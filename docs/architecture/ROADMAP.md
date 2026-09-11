@@ -24,7 +24,9 @@ Exit criteria:
 
 - editor is responsive;
 - memory is measured;
-- startup baseline is known on macOS and Windows.
+- startup baseline is known on macOS.
+
+Windows was removed from M0 on 2026-09-11. It is deferred rather than dropped; see [the M0 scope note](../tasks/M0.md#scope-macos-only).
 
 # M1 — Query Core
 

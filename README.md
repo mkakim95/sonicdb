@@ -13,7 +13,7 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [Benchmark method](docs/benchmarks/README.md)
 - [macOS measurements and outstanding limits](docs/benchmarks/2026-09-11-macos.md)
 
-A task is complete only after its acceptance checks pass. macOS is the first validation platform; M0 remains open until Windows has equivalent evidence.
+A task is complete only after its acceptance checks pass. macOS is the only validated platform: M0 was narrowed to macOS on 2026-09-11, and a Windows build should be treated as unvalidated.
 
 ## Develop
 
@@ -36,7 +36,7 @@ npm run test:ui
 npm run build:desktop
 ```
 
-`npm run check:all` runs frontend checks, Rust tests and WebKit UI checks in order. This is the provider-independent CI entry point; no remote CI service is configured. UI checks require a graphical/WebKit-capable environment. Windows validation needs a compatible browser test environment and a separate native run.
+`npm run check:all` runs frontend checks, Rust tests and WebKit UI checks in order. This is the provider-independent CI entry point; no remote CI service is configured. UI checks require a graphical/WebKit-capable environment.
 
 macOS app output: `src-tauri/target/release/bundle/macos/nimbledb.app` (local development bundle; not notarized for distribution).
 

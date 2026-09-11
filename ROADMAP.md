@@ -2,11 +2,11 @@
 
 | Stage | Status | Evidence |
 |---|---|---|
-| M0 | Open on Windows validation alone; every macOS budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
+| M0 | **Complete for macOS.** Every budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
 | M1 | Not started | Database connections and queries |
 | M2 | Not started | Everyday usability |
 
-Windows validation is required to close M0, including an agreed Windows equivalent of the macOS footprint metric.
+M0 covers macOS only. Windows was removed from its scope on 2026-09-11 by decision, not by evidence: a Windows build is unvalidated, its WebView2 helpers have no memory attribution, and the footprint metric the memory target now uses is macOS-only. [Scope](docs/tasks/M0.md#scope-macos-only) lists what would have to be established before Windows numbers mean anything.
 
 ---
 
@@ -36,7 +36,7 @@ Exit criteria:
 
 - editor is responsive;
 - memory is measured;
-- startup baseline is known on macOS and Windows.
+- startup baseline is known on macOS.
 
 # M1 — Query Core
 

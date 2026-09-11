@@ -48,8 +48,8 @@ Wall-clock coordination can be affected by system clock corrections. Reference r
 
 Compare p95 against initial targets in [PERFORMANCE.md](../architecture/PERFORMANCE.md): window <300ms, editor <500ms, idle app footprint <150MiB. The report evaluates memory twice, as `idleFootprintBytes` and `idleRssBytes`; the first is the target, the second is context. Report both. Record deviations; shared-runner timings and memory do not fail CI. Deterministic functional checks and summary validation may fail CI.
 
-`phys_footprint` is a macOS metric. Windows validation needs an equivalent — private working set, or commit — chosen and written down before its numbers can be compared with this target.
+`phys_footprint` is a macOS metric. If another platform is ever taken on, it needs an agreed equivalent — private working set, or commit — chosen and written down before its numbers can be compared with this target.
 
 The browser suite inserts SQL of 1KiB, 100KiB and 1MiB via paste, switches tabs and checks that the DOM remains virtualized. It verifies behavior, not the native 100ms interaction budget. Native manual checks and their limitations are recorded in [M0.md](../tasks/M0.md).
 
-Windows startup/RSS and native interaction validation remain outstanding. macOS evidence is not a substitute: WebView2 splits work across its own helper processes, which need a separate attribution mechanism before a whole-application total can be reported there.
+This method is macOS-only. The memory phase uses `open`, and attribution relies on the macOS process-responsibility relationship; neither has a counterpart elsewhere. Nothing here is evidence about another platform — see [the M0 scope note](../tasks/M0.md#scope-macos-only).

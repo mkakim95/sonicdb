@@ -23,7 +23,7 @@ Initial targets:
 | Editor accepts input, warm start | < 500 ms |
 | Empty workspace usable, warm start | < 500 ms |
 
-Cold Windows/WebView2 results must be measured before these values become release gates.
+These are macOS warm-start targets and are measured as such. Cold-start results, and results on any platform other than macOS, must be measured before these values become release gates; M0 covers macOS only as of 2026-09-11.
 
 ## 3. Interaction Targets
 
