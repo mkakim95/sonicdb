@@ -2,7 +2,7 @@
 
 | Stage | Status | Evidence |
 |---|---|---|
-| M0 | Open: macOS startup budgets met and WebView memory now attributable; Windows validation and the idle-memory metric decision pending | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
+| M0 | Open: macOS startup budgets met and WebView memory now attributable, but idle RSS misses its target; Windows validation and the Dock → Quit check also pending | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
 | M1 | Not started | Database connections and queries |
 | M2 | Not started | Everyday usability |
 

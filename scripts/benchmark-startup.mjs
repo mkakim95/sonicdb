@@ -23,11 +23,11 @@ const destination = resolve(
 // measured interval.
 const launcher =
   platform() === "darwin"
-    ? resolve("src-tauri/target/release/disclaimed-launch")
+    ? resolve("src-tauri/target/release/examples/disclaimed-launch")
     : null;
 if (launcher && !existsSync(launcher)) {
   throw new Error(
-    `Missing ${launcher}. Run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin disclaimed-launch`,
+    `Missing ${launcher}. Run: cargo build --manifest-path src-tauri/Cargo.toml --release --example disclaimed-launch`,
   );
 }
 const command = (file, args) => {
@@ -145,7 +145,7 @@ try {
         "Successful native show() and initial focus calls are a window-shown proxy, not measured compositor paint.",
       launch:
         platform() === "darwin"
-          ? "Spawned through src-tauri/src/bin/disclaimed-launch.rs so the application is its own macOS responsibility root, as it is when launched from Finder. The launcher's exec is inside the measured interval."
+          ? "Spawned through src-tauri/examples/disclaimed-launch.rs so the application is its own macOS responsibility root, as it is when launched from Finder. The launcher's exec is inside the measured interval."
           : "Spawned directly by this runner.",
       memory:
         "Main-process RSS plus the RSS of every process the OS attributes to this instance (macOS: the process-responsibility relationship that also groups WebKit XPC services under their application). null is unavailable, never zero, and one incomplete run makes the whole-application total unknown. Summed RSS counts pages shared between those processes once each, so it is an upper bound; totalAttributedFootprintBytes sums phys_footprint, which excludes shared clean memory.",

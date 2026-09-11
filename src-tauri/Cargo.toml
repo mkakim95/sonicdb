@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
+# The crate also builds the benchmark launcher, so the application binary must
+# be named explicitly: otherwise `cargo run` is ambiguous and `tauri build`
+# bundles whichever target it picks.
+default-run = "nimbledb"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

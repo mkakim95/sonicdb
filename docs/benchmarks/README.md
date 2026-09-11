@@ -9,11 +9,11 @@ npm run build:desktop
 npm run bench:startup
 ```
 
-`build:desktop` also builds `disclaimed-launch`, the small launcher the runner needs on macOS.
+`build:desktop` also builds `disclaimed-launch`, the small launcher the runner needs on macOS. It is an example target, not a `bin`, because the Tauri bundler copies every `bin` of the package into the shipped `.app`.
 
 The runner starts the release executable once to warm it up, then 20 measured times, sequentially. Each instance writes a sample approximately two seconds after editor readiness and exits. The default report is `artifacts/startup-macos.json`; this directory is ignored by Git. Promote reviewed reference results into this directory with hardware and OS information retained.
 
-On macOS each launch goes through `src-tauri/src/bin/disclaimed-launch.rs`, which sets the spawn attribute that makes the application its own *responsibility* root — the relationship LaunchServices creates for a Finder launch. Without it the application inherits the runner's root, its WebKit services become unattributable, and startup measures slower than a real launch. The launcher's own exec is inside the measured interval.
+On macOS each launch goes through `src-tauri/examples/disclaimed-launch.rs`, which sets the spawn attribute that makes the application its own *responsibility* root — the relationship LaunchServices creates for a Finder launch. Without it the application inherits the runner's root, its WebKit services become unattributable, and startup measures slower than a real launch. The launcher's own exec is inside the measured interval.
 
 Environment options:
 

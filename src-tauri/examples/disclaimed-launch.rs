@@ -9,6 +9,10 @@
 //! The startup harness needs the launch relationship a real user gets without
 //! paying LaunchServices' variable latency inside the measured interval, so it
 //! spawns through this launcher. Exit status is forwarded unchanged.
+//!
+//! This is an example rather than a `bin` target on purpose: the Tauri bundler
+//! copies every `bin` of the package into the shipped `.app`, and a benchmark
+//! tool has no business inside the application users install.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
