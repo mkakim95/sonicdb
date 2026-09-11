@@ -162,6 +162,9 @@ async function runPhase(phase, measuredRuns, title) {
   console.log(`\n${title}`);
   const collected = [];
   for (let i = 0; i <= measuredRuns; i++) {
+    // Back-to-back launches let a departing instance's AppKit helper be
+    // attributed to the next one, so every memory run starts from quiet.
+    if (phase === "memory") await settle();
     collected.push(
       await launch({
         phase,
@@ -200,7 +203,6 @@ try {
   );
   let memoryRuns = [];
   if (isMac) {
-    await settle();
     memoryRuns = await runPhase(
       "memory",
       memoryCount,
@@ -217,9 +219,11 @@ try {
           .join(","),
       ),
     );
+    // Runs that measured different process sets cannot be summarized together,
+    // and a reference recorded from them would be quietly wrong.
     if (helperSets.size > 1) {
-      console.warn(
-        `  WARNING: memory runs saw different helper sets, so the totals mix launches:\n    ${[...helperSets].join("\n    ")}`,
+      throw new Error(
+        `Memory runs measured different helper sets, so their totals are not comparable. Retry on a quieter machine.\n    ${[...helperSets].join("\n    ")}`,
       );
     }
   }
