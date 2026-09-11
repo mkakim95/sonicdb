@@ -13,12 +13,21 @@ npm run bench:startup
 
 The runner starts the release executable once to warm it up, then 20 measured times, sequentially. Each instance writes a sample approximately two seconds after editor readiness and exits. The default report is `artifacts/startup-macos.json`; this directory is ignored by Git. Promote reviewed reference results into this directory with hardware and OS information retained.
 
-On macOS each launch goes through `src-tauri/examples/disclaimed-launch.rs`, which sets the spawn attribute that makes the application its own *responsibility* root — the relationship LaunchServices creates for a Finder launch. Without it the application inherits the runner's root, its WebKit services become unattributable, and startup measures slower than a real launch. The launcher's own exec is inside the measured interval.
+The runner measures timing and memory in **two phases**, because no single launch serves both.
+
+- **Timing phase** (1 warmup + `NIMBLEDB_BENCHMARK_RUNS`, default 20) goes through `src-tauri/examples/disclaimed-launch.rs`, which sets the spawn attribute that makes the application its own *responsibility* root — the relationship LaunchServices creates for a Finder launch. Without it the application inherits the runner's root, its WebKit services become unattributable, and startup measures slower than a real launch. The launcher's own exec is inside the measured interval.
+- **Memory phase** (1 warmup + `NIMBLEDB_BENCHMARK_MEMORY_RUNS`, default 5, macOS only) launches the bundled `.app` with `open -n -W`, which is what a user does. That spawn attribute alone is not a full LaunchServices launch: a directly spawned process also gets an AppKit `ThemeWidgetControlViewService` helper that a real launch never has, so timing-phase memory overstates a real launch. Timings from this phase include LaunchServices latency and must not be compared with the timing phase.
+
+The runner waits for the timing phase to fully exit before the memory phase starts. Without that wait a departing instance's helper was attributed to the next launch, putting the artifact back into the numbers. The runner also warns if the memory runs do not all see the same helper set.
+
+The report keeps both: `summary` is the timing phase, `memorySummary` is the memory phase, and every target records which phase it came from. On platforms without LaunchServices there is no memory phase and memory falls back to the timing phase.
 
 Environment options:
 
 - `NIMBLEDB_BINARY`: full path to an alternative executable.
-- `NIMBLEDB_BENCHMARK_RUNS`: measured launch count (default 20; 1–100).
+- `NIMBLEDB_BENCHMARK_RUNS`: measured timing launches (default 20; 1–100).
+- `NIMBLEDB_BENCHMARK_MEMORY_RUNS`: measured memory launches (default 5; 1–100).
+- `NIMBLEDB_APP_BUNDLE`: path to the `.app` the memory phase launches.
 - `NIMBLEDB_BENCHMARK_REPORT`: destination JSON report.
 
 The harness creates its own temporary per-run output paths and sets `NIMBLEDB_BENCHMARK_OUTPUT` plus `NIMBLEDB_BENCHMARK_LAUNCHED_AT_UNIX_MS` for the child. An absolute output path explicitly enables release diagnostics and automatic benchmark exit. Do not set it for ordinary interactive use. SQL text and credentials are never included in reports.
