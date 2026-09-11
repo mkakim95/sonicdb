@@ -438,7 +438,6 @@ fn platform_memory_note() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{CloseGuard, DiagnosticsMode, StartupLifecycle};
-    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -494,7 +493,7 @@ mod tests {
         assert!(!relative.diagnostic_enabled);
         assert_eq!(relative.benchmark_output, None);
 
-        let absolute_path = PathBuf::from("/tmp/nimbledb-benchmark.json");
+        let absolute_path = std::env::temp_dir().join("nimbledb-benchmark.json");
         let benchmark =
             DiagnosticsMode::from_env_value(Some(absolute_path.clone().into_os_string()), false);
         assert!(benchmark.diagnostic_enabled);
