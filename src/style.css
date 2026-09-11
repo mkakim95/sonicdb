@@ -112,7 +112,7 @@ button:not(:disabled):hover {
   width: 29px;
   height: 29px;
   flex-shrink: 0;
-  color: var(--accent);
+  object-fit: contain;
 }
 .workspace-label {
   color: var(--secondary);
