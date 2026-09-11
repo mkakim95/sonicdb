@@ -108,22 +108,11 @@ button:not(:disabled):hover {
   color: var(--secondary);
 }
 .brand-mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   width: 29px;
   height: 29px;
-  background: var(--accent);
-  color: var(--surface);
-  border-radius: 8px;
-  font-size: 25px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: -3px;
-  padding-right: 3px;
-}
-.brand-mark span {
-  font-size: 26px;
+  flex-shrink: 0;
+  color: var(--accent);
 }
 .workspace-label {
   color: var(--secondary);

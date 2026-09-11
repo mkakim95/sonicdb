@@ -204,8 +204,28 @@ onBeforeUnmount(() => {
   >
     <header class="app-header">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">n<span>·</span></span
-        ><strong>Nimble<span>DB</span></strong>
+        <svg
+          class="brand-mark"
+          viewBox="0 0 32 32"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M3 14.5C10 7 19 3.5 30 3L20.5 13H11L3 14.5Z"
+            fill="currentColor"
+          />
+          <path
+            d="M7 19C12 15.5 17 14 23 13.5L15 22H10L4 25L7 19Z"
+            fill="currentColor"
+            opacity=".72"
+          />
+          <path
+            d="M3 29L7.5 24.5H12L7.5 29H3Z"
+            fill="currentColor"
+            opacity=".42"
+          />
+        </svg>
+        <strong>Nimble<span>DB</span></strong>
       </div>
       <div class="workspace-label">
         Workspace <span class="tag">LOCAL</span>
