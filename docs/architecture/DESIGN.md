@@ -1,0 +1,345 @@
+# NimbleDB Design
+
+This document describes the current implementation design. Unlike ADRs, this file is expected to change frequently.
+
+## 1. Product Scope
+
+NimbleDB is a focused desktop SQL workbench for:
+
+- PostgreSQL;
+- ClickHouse.
+
+Primary goals:
+
+- fast startup;
+- low idle memory;
+- responsive UI;
+- large-schema usability;
+- bounded result memory;
+- safe interaction with production databases.
+
+## 2. Core Components
+
+```text
+Frontend
+  AppShell
+  ConnectionSidebar
+  SchemaExplorer
+  SqlEditor
+  ResultGrid
+  ValueInspector
+  MessagesPanel
+
+Rust backend
+  SessionManager
+  QueryManager
+  ResultManager
+  MetadataManager
+  HistoryManager
+  ExportManager
+  CredentialStore
+  SshManager
+```
+
+## 3. Frontend State
+
+Frontend state is intentionally shallow.
+
+It may contain:
+
+- active connection;
+- active editor tab;
+- editor text;
+- tree expansion state;
+- selected cells;
+- bounded row cache;
+- result column metadata;
+- query status;
+- transaction indicators.
+
+It must not contain complete large result sets.
+
+## 4. Database Adapter Interface
+
+Conceptual interface:
+
+```rust
+trait DatabaseAdapter {
+    async fn connect(...);
+    async fn execute(...);
+    async fn cancel(...);
+    async fn load_metadata(...);
+    async fn search_objects(...);
+    async fn explain(...);
+
+    fn capabilities(&self) -> DatabaseCapabilities;
+}
+```
+
+Adapters are allowed to diverge internally.
+
+## 5. Query Lifecycle
+
+```text
+Editor
+  |
+  v
+execute(statement)
+  |
+  v
+QueryManager
+  |
+  +-- allocate query_id
+  +-- bind session
+  +-- start timer
+  |
+  v
+DatabaseAdapter
+  |
+  v
+typed row stream / messages
+  |
+  v
+ResultManager
+  |
+  +-- build RecordBatches
+  +-- enforce thresholds
+  +-- enforce global memory budget
+  |
+  v
+Frontend ResultHandle
+```
+
+## 6. Result Access
+
+The frontend reads rows through an offset/window API.
+
+Conceptually:
+
+```text
+get_viewport(
+  result_id,
+  row_start,
+  row_count,
+  column_start,
+  column_count
+)
+```
+
+A bounded read-ahead cache avoids IPC on every scroll event.
+
+## 7. Result Grid
+
+v1 grid behavior:
+
+- fixed row height;
+- row virtualization;
+- column virtualization;
+- bounded read-ahead;
+- type-derived initial widths;
+- no full-result content measurement;
+- read-only cells;
+- large values opened in a side inspector.
+
+## 8. Metadata
+
+Metadata is loaded in layers:
+
+```text
+L0 connection
+L1 databases/schemas
+L2 tables/views
+L3 columns
+L4 indexes/constraints
+L5 detailed objects
+```
+
+Expanding one tree node must not force loading sibling details.
+
+## 9. Metadata Search
+
+Large object searches should execute server-side metadata queries.
+
+PostgreSQL sources include:
+
+```text
+pg_catalog
+information_schema
+```
+
+ClickHouse sources include:
+
+```text
+system.databases
+system.tables
+system.columns
+```
+
+## 10. Metadata Cache
+
+Local SQLite cache stores reusable metadata.
+
+Suggested conceptual tables:
+
+```text
+connections
+metadata_objects
+metadata_columns
+metadata_indexes
+metadata_cache_state
+query_history
+```
+
+Cache invalidation sources:
+
+- manual refresh;
+- TTL expiration;
+- successful DDL through NimbleDB;
+- connection config changes.
+
+Successful DDL invalidates conservatively at schema level in v1.
+
+## 11. Credentials and Transport Security
+
+Connection secrets are stored in the operating system credential facility.
+
+Do not store passwords in:
+
+- SQLite plaintext;
+- JSON;
+- localStorage;
+- source files.
+
+Connection profiles must expose TLS settings from the first usable version:
+
+```text
+PostgreSQL: TLS mode, hostname verification, custom CA where needed
+ClickHouse: HTTPS, certificate verification, custom CA where needed
+```
+
+Production connections must not silently disable certificate verification.
+
+## 12. SSH
+
+SSH support is required before production validation.
+
+Expected capabilities:
+
+- bastion host;
+- private key;
+- passphrase;
+- known-host validation;
+- keepalive;
+- reconnect;
+- local forwarding.
+
+The SSH transport must support opening an independent path for PostgreSQL CancelRequest.
+
+## 13. Query History
+
+History stores:
+
+```text
+connection_id
+database
+sql
+started_at
+duration_ms
+status
+row_count
+error_summary
+```
+
+Query history can contain sensitive SQL literals.
+
+For v1, history storage must live in the application-private data directory and users must be able to disable history per connection. Advanced masking/redaction is deferred.
+
+## 14. Export
+
+Interactive result rendering and full export are separate workflows.
+
+```text
+Interactive
+  -> bounded result
+
+Export
+  -> Rust stream
+  -> CSV / JSON / Parquet
+  -> file
+```
+
+Large exports must bypass JavaScript.
+
+## 15. Messages
+
+Each query statement may emit:
+
+```text
+tabular result
+affected row count
+NOTICE
+WARNING
+INFO
+DDL success
+error
+cancelled
+truncated
+```
+
+These events are presented in the `Messages` panel.
+
+## 16. Error Mapping
+
+The QueryManager stores both:
+
+- original editor range;
+- extracted statement text.
+
+Database error positions are translated back to document offsets before CodeMirror diagnostics are rendered.
+
+## 17. DDL Handling
+
+v1 detects likely DDL sufficiently to trigger conservative metadata invalidation.
+
+It does not attempt a complete semantic resolver.
+
+## 18. Cleanup
+
+On result-tab close:
+
+1. detach frontend state;
+2. drop `ResultHandle`;
+3. release Rust result buffers;
+4. release the bounded frontend viewport cache.
+
+v1 does not create automatic spill files for interactive query results.
+
+## 19. Observability for Development
+
+Internal development builds should expose:
+
+- current RSS;
+- result-memory usage;
+- active sessions;
+- active queries;
+- metadata query count;
+- IPC bytes;
+- result cache hit rate.
+
+This is development instrumentation, not product telemetry.
+
+## 20. Explicitly Deferred
+
+- editable result grid;
+- AI assistant;
+- schema diagrams;
+- MySQL support;
+- plugin system;
+- sync between machines;
+- cloud connection sharing;
+- auto-update;
+- telemetry;
+- full semantic SQL parser;
+- PostgreSQL portal-based paging;
+- automatic spill-to-disk for interactive results;
+- ClickHouse experimental transactions.
