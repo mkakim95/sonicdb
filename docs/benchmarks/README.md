@@ -21,7 +21,7 @@ The harness creates its own temporary per-run output paths and sets `NIMBLEDB_BE
 
 ## Meaning of measurements
 
-- **Process launch → window shown**: wall-clock timestamp immediately before spawning the executable, joined to the native entry timestamp and monotonic show milestone. `show()` returning is the native visibility proxy; it does not prove compositor presentation.
+- **Process launch → window shown**: wall-clock timestamp immediately before spawning the executable, joined to the native entry timestamp and monotonic show milestone. `show()` and initial focus returning are the native visibility proxy; it does not prove compositor presentation.
 - **Process launch → editor ready**: same origin, ending after the actual editor is created, close guards registered and two animation frames passed. Readiness is not a simulated keystroke latency measurement.
 - **Native-only milestones**: monotonic intervals starting at the first native main statement; reported separately so process-loader overhead is not hidden.
 - **Main RSS**: operating-system resident-memory measurement taken after the idle delay. WebView services live outside the main process. If attribution is unavailable, related RSS is null, not zero; total application RSS compliance is then **unverified**.

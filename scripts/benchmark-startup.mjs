@@ -109,7 +109,7 @@ try {
       clock:
         "Process launch: Date.now immediately before spawn, joined to native SystemTime entry and monotonic milestone deltas. Susceptible to clock adjustment. Native-only elapsed metrics are separate.",
       window:
-        "Successful native show() call is a window-shown proxy, not measured compositor paint.",
+        "Successful native show() and initial focus calls are a window-shown proxy, not measured compositor paint.",
       memory:
         "Main-process RSS plus attributable descendant WebView RSS where available. null is unavailable, never zero; shared/XPC WebKit services may be unassignable. No full-app RSS compliance claim when attribution is incomplete.",
     },
