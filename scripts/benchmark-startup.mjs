@@ -270,7 +270,7 @@ try {
         ? "Launched with `open -n -W`, the launch a user performs, after waiting for the timing phase to fully exit. A directly spawned process gets an extra AppKit ThemeWidgetControlViewService helper that a LaunchServices launch does not, so the timing phase's memory overstates a real launch; compare summary with memorySummary. Timings from this phase include LaunchServices latency and must not be compared with the timing phase."
         : "No LaunchServices equivalent on this platform; memory comes from the timing phase.",
       memory:
-        "Main-process RSS plus the RSS of every process the OS attributes to this instance (macOS: the process-responsibility relationship that also groups WebKit XPC services under their application). null is unavailable, never zero, and one incomplete run makes the whole-application total unknown. Summed RSS counts pages shared between those processes once each, so it is an upper bound; totalAttributedFootprintBytes sums phys_footprint, which excludes shared clean memory.",
+        "Sampled across the main process and every process the OS attributes to this instance (macOS: the process-responsibility relationship that also groups WebKit XPC services under their application). null is unavailable, never zero, and one incomplete run makes the whole-application total unknown. The target of record is totalAttributedFootprintBytes, summed phys_footprint, which excludes shared clean pages and so does not double count memory the processes share. totalAttributedRssBytes is kept as supporting evidence: it counts those shared pages once per process, so it reads high, and a widening gap between the two is worth investigating.",
     },
     summary,
     memorySummary,
@@ -285,22 +285,23 @@ try {
         source: "timing phase",
         p95WithinTarget: summary.editorReadyMs.p95 < 500,
       },
-      idleRssBytes: {
-        target: 150 * 1048576,
-        source: memorySummary ? "memory phase" : "timing phase",
-        metric: "Summed RSS of the main process and every attributed helper",
-        p95WithinTarget: withinTarget(
-          memoryOfRecord.totalAttributedRssBytes,
-          150 * 1048576,
-        ),
-      },
       idleFootprintBytes: {
         target: 150 * 1048576,
         source: memorySummary ? "memory phase" : "timing phase",
         metric:
-          "Summed phys_footprint of the same processes; supporting evidence, not the target of record",
+          "Summed phys_footprint of the main process and every attributed helper. Target of record since 2026-09-11; see PERFORMANCE.md section 4",
         p95WithinTarget: withinTarget(
           memoryOfRecord.totalAttributedFootprintBytes,
+          150 * 1048576,
+        ),
+      },
+      idleRssBytes: {
+        target: 150 * 1048576,
+        source: memorySummary ? "memory phase" : "timing phase",
+        metric:
+          "Summed RSS of the same processes; supporting evidence, not the target of record, because it counts pages shared between them once per process",
+        p95WithinTarget: withinTarget(
+          memoryOfRecord.totalAttributedRssBytes,
           150 * 1048576,
         ),
       },

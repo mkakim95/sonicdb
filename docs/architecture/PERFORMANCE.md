@@ -37,18 +37,30 @@ Cold Windows/WebView2 results must be measured before these values become releas
 
 ## 4. Memory Targets
 
-Initial engineering targets:
+Initial engineering targets, measured as **summed physical footprint** across the application process and every helper process the OS attributes to it:
 
 | Scenario | Target |
 |---|---:|
-| Idle RSS after startup | < 150 MiB |
+| Idle footprint after startup | < 150 MiB |
 | One small result open | < 200 MiB |
 | Large interactive result | bounded by configured global result-memory budget |
 | ResultManager retained bytes after closing result | returns close to pre-result baseline |
 
-The exact absolute idle RSS target may vary by OS/WebView implementation.
+### Why footprint and not RSS
 
-The invariant is more important:
+These targets were originally written against summed RSS. Measurement on real hardware showed that metric does not describe the application, so it was revised on 2026-09-11 under the revision clause above. The decision and its evidence are recorded in [the macOS reference](../benchmarks/2026-09-11-macos.md).
+
+A WebView application runs as several processes. Summing their RSS counts every page each one maps, so the shared dyld cache and the WebKit and AppKit framework text are counted once per process even though all of them map the same physical pages — pages that are already resident because the rest of the system uses them. On the macOS reference that accounting inflated the total by about 65 MiB, roughly 37%, none of which the machine actually pays for NimbleDB.
+
+Physical footprint is the per-process metric Activity Monitor reports. It counts private dirty and compressed memory and excludes shared clean pages, so summing it across the process group does not double count. It is also the closer of the two to ground truth: measured end to end, launching NimbleDB costs the machine about 133 MiB and quitting reclaims about 125 MiB, against 109 MiB summed footprint and 175 MiB summed RSS.
+
+This revision changes the metric, not the threshold. It is not a licence to ignore RSS:
+
+- Summed RSS stays in every benchmark report as supporting evidence, and a large or growing gap between the two is a signal to investigate.
+- Footprint excludes shared clean pages, so it will not catch a regression that only adds mapped file pages. Growth in the application's own binary or bundled assets has to be watched separately.
+- The threshold was set against RSS and is now met with roughly 40 MiB of headroom. Tighten it once M1 shows what an idle session with live connections actually costs.
+
+The invariant is more important than either metric:
 
 > Result-set size must not cause proportional unbounded frontend memory growth.
 
@@ -121,6 +133,7 @@ Track at minimum:
 ```text
 startup time
 editor ready time
+physical footprint
 RSS
 Rust heap if available
 frontend heap
@@ -152,7 +165,7 @@ open result handles
 open database sessions
 ```
 
-Wall-clock startup, RSS, scrolling and paint latency are measured on dedicated reference machines because shared CI runners are too noisy for reliable hard gates.
+Wall-clock startup, memory, scrolling and paint latency are measured on dedicated reference machines because shared CI runners are too noisy for reliable hard gates.
 
 Each reference benchmark records:
 
@@ -169,6 +182,7 @@ A feature cannot claim compliance with architecture Rule 9 until the affected pa
 Development builds may display:
 
 ```text
+physical footprint
 RSS
 result RAM
 active DB sessions

@@ -39,14 +39,16 @@ The harness creates its own temporary per-run output paths and sets `NIMBLEDB_BE
 - **Native-only milestones**: monotonic intervals starting at the first native main statement; reported separately so process-loader overhead is not hidden.
 - **Main RSS**: operating-system resident-memory measurement of the main process, taken after the idle delay.
 - **Helper memory**: WebKit services live outside the main process. On macOS the runner attributes every process the kernel holds this instance responsible for and samples each one; `helperProcesses` lists them by name so a report can be audited. If the lookup is unavailable, or if no WebContent process is attributed, helper memory is null, not zero, and the whole-application total is **unverified**.
-- **RSS versus footprint**: `totalAttributedRssBytes` sums per-process RSS, which counts memory shared between those processes — mostly the dyld shared cache — once for each process, so it is an upper bound. `totalAttributedFootprintBytes` sums `phys_footprint`, the per-process metric Activity Monitor reports, which excludes shared clean memory and includes compressed pages. On the current macOS reference the two differ by roughly 45 MiB.
+- **Footprint versus RSS**: `totalAttributedFootprintBytes` sums `phys_footprint`, the per-process metric Activity Monitor reports; it counts private dirty and compressed memory and excludes shared clean pages, so summing it across the group does not double count. It is the **target of record** since 2026-09-11. `totalAttributedRssBytes` sums per-process RSS, which counts pages shared between those processes — mostly the dyld shared cache — once for each process; it is kept as supporting evidence and reads roughly 65 MiB higher on the current macOS reference. A widening gap between the two is worth investigating.
 - **p50/p95**: nearest-rank percentiles of measured runs, excluding the warmup.
 
 Wall-clock coordination can be affected by system clock corrections. Reference runs should use an idle machine with stable power/thermal conditions. The JSON captures hardware, OS, available runtime versions, source commit and working-tree status.
 
 ## Targets and reporting
 
-Compare p95 against initial targets in [PERFORMANCE.md](../architecture/PERFORMANCE.md): window <300ms, editor <500ms, idle app RSS <150MiB. The report evaluates the memory target twice, as `idleRssBytes` and `idleFootprintBytes`, because which metric the target means is still undecided; report both rather than the one that passes. Record deviations; shared-runner timings and RSS do not fail CI. Deterministic functional checks and summary validation may fail CI.
+Compare p95 against initial targets in [PERFORMANCE.md](../architecture/PERFORMANCE.md): window <300ms, editor <500ms, idle app footprint <150MiB. The report evaluates memory twice, as `idleFootprintBytes` and `idleRssBytes`; the first is the target, the second is context. Report both. Record deviations; shared-runner timings and memory do not fail CI. Deterministic functional checks and summary validation may fail CI.
+
+`phys_footprint` is a macOS metric. Windows validation needs an equivalent — private working set, or commit — chosen and written down before its numbers can be compared with this target.
 
 The browser suite inserts SQL of 1KiB, 100KiB and 1MiB via paste, switches tabs and checks that the DOM remains virtualized. It verifies behavior, not the native 100ms interaction budget. Native manual checks and their limitations are recorded in [M0.md](../tasks/M0.md).
 

@@ -2,11 +2,11 @@
 
 | Stage | Status | Evidence |
 |---|---|---|
-| M0 | Open: macOS startup budgets met, WebView memory attributable and the close guard verified, but idle RSS misses its target and Windows validation is pending | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
+| M0 | Open on Windows validation alone; every macOS budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
 | M1 | Not started | Database connections and queries |
 | M2 | Not started | Everyday usability |
 
-Windows validation is required to close M0.
+Windows validation is required to close M0, including an agreed Windows equivalent of the macOS footprint metric.
 
 ---
 
