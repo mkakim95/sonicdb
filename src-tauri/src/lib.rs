@@ -1,11 +1,66 @@
 mod diagnostics;
 
-#[cfg(all(test, target_os = "macos"))]
+trait StartupWindow {
+    type Error;
+
+    fn show_window(&self) -> Result<(), Self::Error>;
+    fn focus_window(&self) -> Result<(), Self::Error>;
+}
+
+impl<R: tauri::Runtime> StartupWindow for tauri::WebviewWindow<R> {
+    type Error = tauri::Error;
+
+    fn show_window(&self) -> Result<(), Self::Error> {
+        self.show()
+    }
+
+    fn focus_window(&self) -> Result<(), Self::Error> {
+        self.set_focus()
+    }
+}
+
+fn show_startup_window<W: StartupWindow>(window: &W) -> Result<(), W::Error> {
+    window.show_window()?;
+    window.focus_window()
+}
+
+#[cfg(test)]
 mod tests {
-    use super::protected_quit_menu_spec;
+    use super::{show_startup_window, StartupWindow};
+    use std::cell::RefCell;
+
+    struct RecordingWindow {
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl StartupWindow for RecordingWindow {
+        type Error = ();
+
+        fn show_window(&self) -> Result<(), Self::Error> {
+            self.calls.borrow_mut().push("show");
+            Ok(())
+        }
+
+        fn focus_window(&self) -> Result<(), Self::Error> {
+            self.calls.borrow_mut().push("focus");
+            Ok(())
+        }
+    }
 
     #[test]
+    fn startup_window_is_shown_before_it_is_focused() {
+        let window = RecordingWindow {
+            calls: RefCell::new(Vec::new()),
+        };
+        show_startup_window(&window).expect("startup window should open");
+        assert_eq!(*window.calls.borrow(), ["show", "focus"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn protected_macos_quit_is_a_normal_menu_event() {
+        use super::protected_quit_menu_spec;
+
         let spec = protected_quit_menu_spec();
         assert_eq!(spec.id, "nimbledb.quit");
         assert_eq!(spec.accelerator, "CmdOrCtrl+Q");
@@ -184,7 +239,7 @@ pub fn run_with_native_main_start(
             let window = app
                 .get_webview_window("main")
                 .ok_or("main webview window is missing")?;
-            window.show()?;
+            show_startup_window(&window)?;
             let state = app.state::<DiagnosticsState>();
             let window_shown_ms = state.lifecycle.mark_window_shown(Instant::now());
             if state.mode.benchmark_output.is_some() {
