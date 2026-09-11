@@ -11,6 +11,7 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
 - [Benchmark method](docs/benchmarks/README.md)
+- [macOS measurements and outstanding limits](docs/benchmarks/2026-09-11-macos.md)
 
 A task is complete only after its acceptance checks pass. macOS is the first validation platform; M0 remains open until Windows has equivalent evidence.
 

@@ -2,7 +2,7 @@
 
 | Stage | Status | Evidence |
 |---|---|---|
-| M0 | In progress: macOS first | [Tasks](docs/tasks/M0.md) |
+| M0 | Open: macOS foundation delivered; Windows and follow-ups pending | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
 | M1 | Not started | Database connections and queries |
 | M2 | Not started | Everyday usability |
 
