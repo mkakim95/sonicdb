@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+const modifier = process.platform === "darwin" ? "Meta" : "Control";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
@@ -14,7 +15,7 @@ test("tab text and undo stay independent in a single editor", async ({
   await editor(page).fill("select 7;");
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();
   await expect(editor(page)).toHaveText("select 42;");
-  await editor(page).press("Meta+z");
+  await editor(page).press(`${modifier}+z`);
   await expect(editor(page).locator(".cm-placeholder")).toBeVisible();
   await page.getByRole("tab", { name: "Query 2", exact: true }).click();
   await expect(editor(page)).toHaveText("select 7;");
@@ -38,15 +39,15 @@ test("close guard keeps text on cancel and discards only after confirmation", as
 test("shortcuts create and close tabs and search is available", async ({
   page,
 }) => {
-  await editor(page).press("Meta+t");
+  await editor(page).press(`${modifier}+t`);
   await expect(
     page.getByRole("tab", { name: "Query 2", exact: true }),
   ).toBeVisible();
-  await editor(page).press("Meta+w");
+  await editor(page).press(`${modifier}+w`);
   await expect(
     page.getByRole("tab", { name: "Query 1", exact: true }),
   ).toBeVisible();
-  await editor(page).press("Meta+f");
+  await editor(page).press(`${modifier}+f`);
   await expect(page.locator(".cm-search")).toBeVisible();
 });
 test("empty panels and disabled execution do not pretend to connect", async ({
@@ -63,7 +64,7 @@ test("scroll and selection survive tab switches", async ({ page }) => {
   await editor(page).fill(
     Array.from({ length: 400 }, (_, i) => `select ${i};`).join("\n"),
   );
-  await editor(page).press("Meta+Home");
+  await editor(page).press(`${modifier}+Home`);
   await editor(page).press("Shift+ArrowRight");
   await page.locator(".cm-scroller").evaluate((el) => {
     el.scrollTop = 1800;
@@ -79,7 +80,7 @@ test("scroll and selection survive tab switches", async ({ page }) => {
     .toBeGreaterThan(before - 60);
   // The selection may be outside the visible viewport; replacing it proves it survived.
   await editor(page).press("x");
-  await editor(page).press("Meta+Home");
+  await editor(page).press(`${modifier}+Home`);
   await expect(page.locator(".cm-line").first()).toHaveText("xelect 0;");
 });
 test("panels resize by keyboard without overflowing the window", async ({
@@ -121,29 +122,33 @@ for (const bytes of [1024, 102400, 1048576]) {
   test(`editor remains interactive with ${bytes} bytes SQL`, async ({
     page,
   }) => {
-    test.setTimeout(90000);
     const line = "select account_id, created_at from events where id = 42;\n";
-    await editor(page).evaluate(
-      (element, text) => {
-        const data = new DataTransfer();
-        data.setData("text/plain", text);
-        element.dispatchEvent(
-          new ClipboardEvent("paste", {
-            clipboardData: data,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      },
-      line.repeat(Math.ceil(bytes / line.length)).slice(0, bytes),
-    );
-    await editor(page).press("Meta+End");
-    await editor(page).press("End");
+    const text = line.repeat(Math.ceil(bytes / line.length)).slice(0, bytes);
+    const lines = text.split("\n");
+    const expectedCursor = `Ln ${lines.length}, Col ${lines.at(-1)!.length + 1}`;
+    await editor(page).evaluate((element, text) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, text);
+    await expect(page.locator(".status-bar")).toContainText(expectedCursor);
     await page.getByRole("button", { name: "New SQL tab" }).click();
     await editor(page).fill("select 1;");
     await expect(editor(page)).toHaveText("select 1;");
     await page.getByRole("tab", { name: "Query 1", exact: true }).click();
     await expect(page.locator(".cm-editor")).toHaveCount(1);
+    await expect(page.locator(".status-bar")).toContainText(expectedCursor);
+    await expect(page.locator(".cm-line").last()).toHaveText(lines.at(-1)!);
+    await editor(page).press("x");
+    await expect(page.locator(".cm-line").last()).toHaveText(
+      lines.at(-1)! + "x",
+    );
     expect(await page.locator(".cm-line").count()).toBeLessThan(250);
   });
 }

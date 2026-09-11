@@ -1,0 +1,6 @@
+node_modules
+src-tauri
+package-lock.json
+docs/architecture
+artifacts
+test-results

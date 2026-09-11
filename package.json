@@ -13,7 +13,9 @@
     "check": "npm run test && npm run build",
     "bench:startup": "node scripts/benchmark-startup.mjs",
     "check:all": "node scripts/check.mjs",
-    "build:desktop": "tauri build --bundles app"
+    "build:desktop": "tauri build --bundles app",
+    "format": "prettier --write src tests scripts *.ts",
+    "format:check": "prettier --check src tests scripts *.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

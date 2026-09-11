@@ -13,6 +13,7 @@ async function refresh() {
     snapshot.value = await getDiagnostics(props.tabCount);
     error.value = "";
   } catch (cause) {
+    snapshot.value = null;
     error.value = String(cause);
   }
   if (!stopped) timer = setTimeout(refresh, 1500);
