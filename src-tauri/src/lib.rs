@@ -291,11 +291,17 @@ pub fn run_with_native_main_start(
     native_main_started_at: Instant,
     native_main_started_wall_clock: SystemTime,
 ) {
+    let diagnostics = DiagnosticsState::new(native_main_started_at, native_main_started_wall_clock);
+    if diagnostics.mode.benchmark_output.is_some() {
+        // The harness cannot always learn this process's identity from the
+        // outside: LaunchServices launches are not its children, and macOS
+        // hides another process's environment. Announcing it here lets a
+        // timed-out run be ended precisely instead of by matching the
+        // executable path, which would also hit instances a person opened.
+        eprintln!("[nimbledb-benchmark] pid {}", std::process::id());
+    }
     let builder = tauri::Builder::default()
-        .manage(DiagnosticsState::new(
-            native_main_started_at,
-            native_main_started_wall_clock,
-        ))
+        .manage(diagnostics)
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(create_protected_menu);

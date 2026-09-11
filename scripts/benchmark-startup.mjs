@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from "node:child_process";
 import { readFile, writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir, platform, release, arch, cpus, totalmem } from "node:os";
 import { summarizeRuns } from "./benchmark-summary.ts";
@@ -77,12 +77,19 @@ async function launch({ phase, index, label, output }) {
   // `open -n -W` starts a fresh instance through LaunchServices and waits for
   // it; --env is the only way to reach a process it launches.
   const viaOpen = phase === "memory";
+  // `open` does not relay the application's stderr, so it is redirected to a
+  // file. The application announces its own pid there, which is the only way
+  // to identify a LaunchServices-launched instance: it is not our child, and
+  // macOS hides its environment.
+  const appStderr = `${output}.stderr`;
   const child = viaOpen
     ? spawn(
         "open",
         [
           "-n",
           "-W",
+          "--stderr",
+          appStderr,
           "--env",
           `NIMBLEDB_BENCHMARK_OUTPUT=${output}`,
           "--env",
@@ -103,17 +110,38 @@ async function launch({ phase, index, label, output }) {
     stderr = (stderr + data).slice(-8000);
   });
   child.stdout.resume();
+  /** Everything the run reported, wherever its stderr ended up. */
+  const reported = () => {
+    if (!viaOpen) return stderr;
+    try {
+      return `${readFileSync(appStderr, "utf8")}${stderr}`.slice(-8000);
+    } catch {
+      return stderr;
+    }
+  };
   await new Promise((resolveRun, reject) => {
     const timer = setTimeout(() => {
-      // `open` exits before the application does, so killing the child alone
-      // can leave the instance running.
-      if (viaOpen) command("pkill", ["-f", `${appBundle}/Contents/MacOS/`]);
+      const output = reported();
+      // End only this measurement's instance. Matching the executable path
+      // would also kill instances a person has open, losing their SQL.
+      const announced = /\[nimbledb-benchmark\] pid (\d+)/.exec(output);
+      if (viaOpen && announced) {
+        try {
+          process.kill(Number(announced[1]), "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
         child.kill("SIGKILL");
       }
-      reject(new Error(`${label} timed out after 30s: ${stderr}`));
+      reject(
+        new Error(
+          `${label} timed out after 30s${viaOpen && !announced ? " and never announced its pid, so its instance may still be running" : ""}: ${output}`,
+        ),
+      );
     }, 30000);
     child.once("error", (error) => {
       clearTimeout(timer);
@@ -123,11 +151,11 @@ async function launch({ phase, index, label, output }) {
       clearTimeout(timer);
       code === 0
         ? resolveRun()
-        : reject(new Error(`${label} exited ${code ?? signal}: ${stderr}`));
+        : reject(new Error(`${label} exited ${code ?? signal}: ${reported()}`));
     });
   });
   if (!existsSync(output)) {
-    throw new Error(`${label} wrote no sample to ${output}: ${stderr}`);
+    throw new Error(`${label} wrote no sample to ${output}: ${reported()}`);
   }
   const snapshot = JSON.parse(await readFile(output, "utf8"));
   if (
@@ -148,12 +176,23 @@ async function launch({ phase, index, label, output }) {
  * AppKit helper be attributed to the next launch, which put the very artifact
  * this phase exists to avoid back into its numbers.
  */
+let warnedAboutForeignInstance = false;
 async function settle() {
+  let stillRunning = true;
   for (let attempt = 0; attempt < 30; attempt++) {
     const running = command("pgrep", ["-f", `${appBundle}/Contents/MacOS/`]);
-    const stillRunning = running !== "unavailable" && running.length > 0;
+    stillRunning = running !== "unavailable" && running.length > 0;
     if (!stillRunning && attempt > 0) break;
     await new Promise((done) => setTimeout(done, 1000));
+  }
+  // An instance that outlasts the wait is not ours to close — someone may be
+  // working in it. Say so once and measure anyway; its memory is not attributed
+  // to these runs, but it does share the machine.
+  if (stillRunning && !warnedAboutForeignInstance) {
+    warnedAboutForeignInstance = true;
+    console.warn(
+      "  NOTE: another NimbleDB instance is open. It is left alone, so each run waits for it and shares the machine with it. Close it for a clean reference.",
+    );
   }
   await new Promise((done) => setTimeout(done, 4000));
 }

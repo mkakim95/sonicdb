@@ -7,6 +7,7 @@ import {
   onMounted,
   ref,
   useTemplateRef,
+  watch,
 } from "vue";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
@@ -45,6 +46,7 @@ const cursor = computed(() => {
   return `Ln ${line.number}, Col ${pos - line.from + 1}`;
 });
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
+const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
 const pendingClose = ref<
@@ -69,6 +71,39 @@ let readySent = false;
 const refresh = () => {
   revision.value++;
 };
+/**
+ * Keep the active tab inside the visible strip. Tabs do not shrink, so once
+ * they overflow a newly opened one sits past the right edge with nothing to
+ * show the user where it went. Only the strip's own scroll position is
+ * touched, never an ancestor's.
+ */
+function revealActiveTab() {
+  const strip = tabStrip.value;
+  const active = strip?.querySelector<HTMLElement>(".tab-item.active");
+  if (!strip || !active) return;
+  const stripBox = strip.getBoundingClientRect();
+  const tabBox = active.getBoundingClientRect();
+  if (tabBox.left < stripBox.left)
+    strip.scrollLeft -= stripBox.left - tabBox.left;
+  else if (tabBox.right > stripBox.right)
+    strip.scrollLeft += tabBox.right - stripBox.right;
+}
+
+// Opening, switching and closing all move the active tab, and the strip also
+// narrows when the window or the sidebar is resized.
+watch(
+  () => [
+    activeId.value,
+    tabs.value.length,
+    windowWidth.value,
+    sidebarWidth.value,
+  ],
+  async () => {
+    await nextTick();
+    revealActiveTab();
+  },
+);
+
 function addTab() {
   editor.value?.captureScroll();
   workspace.add();
@@ -260,7 +295,12 @@ onBeforeUnmount(() => {
       />
       <section class="query-workspace" aria-label="SQL workspace">
         <div class="tab-bar">
-          <div class="sql-tabs" role="tablist" aria-label="SQL tabs">
+          <div
+            ref="tabStrip"
+            class="sql-tabs"
+            role="tablist"
+            aria-label="SQL tabs"
+          >
             <div
               v-for="tab in tabs"
               :key="tab.id"

@@ -50,6 +50,37 @@ test("shortcuts create and close tabs and search is available", async ({
   await editor(page).press(`${modifier}+f`);
   await expect(page.locator(".cm-search")).toBeVisible();
 });
+test("the active tab stays visible once the strip overflows", async ({
+  page,
+}) => {
+  // toBeVisible() passes for a tab scrolled out of its own container, so the
+  // assertion has to compare the tab's box with the strip's.
+  const withinStrip = (name: string) =>
+    page.getByRole("tab", { name, exact: true }).evaluate((tab: Element) => {
+      const strip = tab.closest(".sql-tabs");
+      if (!strip) throw new Error("tab is not inside the strip");
+      const stripBox = strip.getBoundingClientRect();
+      const tabBox = tab.getBoundingClientRect();
+      return (
+        tabBox.left >= stripBox.left - 1 && tabBox.right <= stripBox.right + 1
+      );
+    });
+
+  for (let index = 0; index < 9; index++)
+    await editor(page).press(`${modifier}+t`);
+  const strip = page.locator(".sql-tabs");
+  expect(
+    await strip.evaluate((node) => node.scrollWidth > node.clientWidth),
+  ).toBe(true);
+  await expect(
+    page.getByRole("tab", { name: "Query 10", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  expect(await withinStrip("Query 10")).toBe(true);
+
+  // Switching back has to scroll the other way.
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  expect(await withinStrip("Query 1")).toBe(true);
+});
 test("empty panels and disabled execution do not pretend to connect", async ({
   page,
 }) => {
