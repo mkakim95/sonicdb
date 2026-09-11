@@ -172,6 +172,12 @@ pub struct CloseGuard {
     exit_allowed: AtomicBool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTerminationDecision {
+    Cancel,
+    Proceed,
+}
+
 impl CloseGuard {
     pub fn begin_close_request(&self) -> bool {
         !self.exit_allowed()
@@ -183,6 +189,14 @@ impl CloseGuard {
 
     pub fn exit_allowed(&self) -> bool {
         self.exit_allowed.load(Ordering::Acquire)
+    }
+
+    pub fn native_termination_decision(&self) -> NativeTerminationDecision {
+        if self.exit_allowed() {
+            NativeTerminationDecision::Proceed
+        } else {
+            NativeTerminationDecision::Cancel
+        }
     }
 }
 
@@ -437,7 +451,7 @@ fn platform_memory_note() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseGuard, DiagnosticsMode, StartupLifecycle};
+    use super::{CloseGuard, DiagnosticsMode, NativeTerminationDecision, StartupLifecycle};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -511,12 +525,20 @@ mod tests {
     fn close_confirmation_is_idempotent_and_unconfirmed_requests_can_repeat() {
         let guard = CloseGuard::default();
         assert!(!guard.exit_allowed());
+        assert_eq!(
+            guard.native_termination_decision(),
+            NativeTerminationDecision::Cancel
+        );
         assert!(guard.begin_close_request());
         assert!(guard.begin_close_request());
 
         guard.confirm();
         guard.confirm();
         assert!(guard.exit_allowed());
+        assert_eq!(
+            guard.native_termination_decision(),
+            NativeTerminationDecision::Proceed
+        );
     }
 
     #[cfg(target_os = "macos")]

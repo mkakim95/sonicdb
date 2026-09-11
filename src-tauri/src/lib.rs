@@ -1,5 +1,75 @@
 mod diagnostics;
 
+#[cfg(target_os = "macos")]
+mod macos_termination {
+    use super::{diagnostics::NativeTerminationDecision, request_app_close, DiagnosticsState};
+    use objc2::{
+        runtime::{AnyObject, ClassBuilder, Sel},
+        sel,
+    };
+    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
+    use std::sync::OnceLock;
+    use tauri::Manager;
+
+    static APP_HANDLE: OnceLock<tauri::AppHandle<tauri::Wry>> = OnceLock::new();
+
+    pub fn install(app: &tauri::AppHandle<tauri::Wry>) -> Result<(), String> {
+        APP_HANDLE
+            .set(app.clone())
+            .map_err(|_| "macOS termination guard was installed more than once".to_string())?;
+
+        let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
+            "macOS termination guard must be installed on the main thread".to_string()
+        })?;
+        let application = NSApplication::sharedApplication(main_thread);
+        let delegate = application
+            .delegate()
+            .ok_or_else(|| "Tao macOS application delegate is missing".to_string())?;
+        let delegate_object = AsRef::<AnyObject>::as_ref(&*delegate);
+        let tao_delegate_class = delegate_object.class();
+        let mut subclass = ClassBuilder::new(c"NimbleDBTaoAppDelegate", tao_delegate_class)
+            .ok_or_else(|| "NimbleDB macOS delegate subclass already exists".to_string())?;
+        unsafe {
+            subclass.add_method(
+                sel!(applicationShouldTerminate:),
+                application_should_terminate
+                    as extern "C-unwind" fn(_, _, _) -> NSApplicationTerminateReply,
+            );
+        }
+        let subclass = subclass.register();
+        let previous_class = unsafe { AnyObject::set_class(delegate_object, subclass) };
+        if previous_class != tao_delegate_class {
+            return Err("macOS application delegate changed during guard installation".into());
+        }
+        // AppKit may cache which optional delegate selectors are implemented when the
+        // delegate is assigned. Reassign the same retained Tao delegate after changing
+        // its runtime class so Dock Quit observes applicationShouldTerminate:.
+        application.setDelegate(Some(&delegate));
+        Ok(())
+    }
+
+    extern "C-unwind" fn application_should_terminate(
+        _delegate: &AnyObject,
+        _selector: Sel,
+        _application: &NSApplication,
+    ) -> NSApplicationTerminateReply {
+        let Some(app) = APP_HANDLE.get() else {
+            return NSApplicationTerminateReply::TerminateCancel;
+        };
+        match app
+            .state::<DiagnosticsState>()
+            .close_guard
+            .native_termination_decision()
+        {
+            NativeTerminationDecision::Proceed => NSApplicationTerminateReply::TerminateNow,
+            NativeTerminationDecision::Cancel => {
+                request_app_close(app);
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+    }
+}
+
 trait StartupWindow {
     type Error;
 
@@ -236,6 +306,8 @@ pub fn run_with_native_main_start(
             confirm_app_close
         ])
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            macos_termination::install(app.handle())?;
             let window = app
                 .get_webview_window("main")
                 .ok_or("main webview window is missing")?;
