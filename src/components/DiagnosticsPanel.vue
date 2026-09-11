@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { getDiagnostics, type DiagnosticSnapshot } from "../platform/desktop";
+import {
+  getDiagnostics,
+  totalAttributedBytes,
+  type DiagnosticSnapshot,
+} from "../platform/desktop";
 const props = defineProps<{ tabCount: number }>();
 const snapshot = ref<DiagnosticSnapshot | null>(null);
 const error = ref("");
@@ -42,14 +46,48 @@ onBeforeUnmount(() => {
           <dd>{{ mib(snapshot.mainRssBytes) }}</dd>
         </div>
         <div>
-          <dt>Related WebView RSS</dt>
-          <dd>{{ mib(snapshot.webviewRssBytes) }}</dd>
+          <dt>
+            Helper processes ({{ snapshot.helperProcesses?.length ?? "—" }})
+          </dt>
+          <dd>{{ mib(snapshot.helperRssBytes) }}</dd>
+        </div>
+        <div>
+          <dt>Whole application RSS</dt>
+          <dd>
+            {{
+              mib(
+                totalAttributedBytes(
+                  snapshot.mainRssBytes,
+                  snapshot.helperRssBytes,
+                ),
+              )
+            }}
+          </dd>
+        </div>
+        <div>
+          <dt>Whole application footprint</dt>
+          <dd>
+            {{
+              mib(
+                totalAttributedBytes(
+                  snapshot.mainFootprintBytes,
+                  snapshot.helperFootprintBytes,
+                ),
+              )
+            }}
+          </dd>
         </div>
         <div>
           <dt>Open SQL tabs</dt>
           <dd>{{ tabCount }}</dd>
         </div>
       </dl>
+      <ul v-if="snapshot.helperProcesses?.length" class="helpers">
+        <li v-for="helper in snapshot.helperProcesses" :key="helper.pid">
+          {{ helper.name }} — {{ mib(helper.rssBytes) }} RSS,
+          {{ mib(helper.footprintBytes) }} footprint
+        </li>
+      </ul>
       <p>{{ snapshot.memoryNote }}</p>
       <p>
         Timings start at native entry. See the benchmark report for

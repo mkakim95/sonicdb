@@ -2,16 +2,34 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+export interface HelperProcess {
+  pid: number;
+  name: string;
+  rssBytes: number;
+  footprintBytes: number;
+}
+
 export interface DiagnosticSnapshot {
   pid: number;
   windowShownMs: number | null;
   editorReadyMs: number | null;
   mainRssBytes: number;
-  webviewRssBytes: number | null;
+  mainFootprintBytes: number | null;
+  helperRssBytes: number | null;
+  helperFootprintBytes: number | null;
+  helperProcesses: HelperProcess[] | null;
   memoryNote: string;
   tabCount: number;
   diagnosticEnabled: boolean;
   nativeElapsedMs: number;
+}
+
+// Null is unavailable, never zero, so a missing part makes the total unknown.
+export function totalAttributedBytes(
+  main: number | null,
+  helpers: number | null,
+): number | null {
+  return main === null || helpers === null ? null : main + helpers;
 }
 
 export async function registerCloseGuard(

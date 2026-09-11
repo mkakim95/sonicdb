@@ -2,7 +2,9 @@ export interface RunMetrics {
   windowShownMs: number;
   editorReadyMs: number;
   mainRssBytes: number;
-  webviewRssBytes: number | null;
+  mainFootprintBytes: number | null;
+  helperRssBytes: number | null;
+  helperFootprintBytes: number | null;
 }
 export function percentile(values: number[], p: number): number {
   if (
@@ -26,15 +28,28 @@ export function summarizeRuns(runs: RunMetrics[], warmupCount = 1) {
     p50: percentile(values, 50),
     p95: percentile(values, 95),
   });
+  // A missing part is unavailable, never zero: one incomplete run makes the
+  // whole-application total unknown rather than optimistic.
+  const total = (parts: ((run: RunMetrics) => number | null)[]) =>
+    measured.every((run) => parts.every((part) => part(run) !== null))
+      ? metric(
+          measured.map((run) =>
+            parts.reduce((sum, part) => sum + part(run)!, 0),
+          ),
+        )
+      : null;
   return {
     measuredRuns: measured.length,
     windowShownMs: metric(measured.map((run) => run.windowShownMs)),
     editorReadyMs: metric(measured.map((run) => run.editorReadyMs)),
     mainRssBytes: metric(measured.map((run) => run.mainRssBytes)),
-    totalAttributedRssBytes: measured.every(
-      (run) => run.webviewRssBytes !== null,
-    )
-      ? metric(measured.map((run) => run.mainRssBytes + run.webviewRssBytes!))
-      : null,
+    totalAttributedRssBytes: total([
+      (run) => run.mainRssBytes,
+      (run) => run.helperRssBytes,
+    ]),
+    totalAttributedFootprintBytes: total([
+      (run) => run.mainFootprintBytes,
+      (run) => run.helperFootprintBytes,
+    ]),
   };
 }
