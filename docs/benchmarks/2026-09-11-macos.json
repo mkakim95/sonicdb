@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-09-11T07:16:26.775Z",
+  "recordedAt": "2026-09-11T10:22:03.298Z",
   "reference": {
     "platform": "darwin",
     "osRelease": "24.3.0",
@@ -11,1112 +11,1433 @@
     "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "macOS": "ProductName:\t\tmacOS\nProductVersion:\t\t15.3.2\nBuildVersion:\t\t24D81",
     "webKitBundleVersion": "20620.2.4.11.6",
-    "gitCommit": "44d09ab874ddb6afd0ee7c78f48c589fd5bbb38b",
+    "gitCommit": "9e2a1ded49d3031d500db76d32f077848c8175e6",
     "workingTree": "",
-    "executable": "/Users/merey610/IdeaProjects/nimbledb/src-tauri/target/release/nimbledb"
+    "executable": "/Users/merey610/IdeaProjects/nimbledb/src-tauri/target/release/nimbledb",
+    "appBundle": "/Users/merey610/IdeaProjects/nimbledb/src-tauri/target/release/bundle/macos/nimbledb.app"
   },
   "method": {
     "warmupRuns": 1,
     "measuredRuns": 20,
+    "measuredMemoryRuns": 5,
     "quantiles": "Nearest rank; warmup excluded",
     "idleSample": "Approximately 2 seconds after editor ready; see native report",
     "clock": "Process launch: Date.now immediately before spawn, joined to native SystemTime entry and monotonic milestone deltas. Susceptible to clock adjustment. Native-only elapsed metrics are separate.",
     "window": "Successful native show() and initial focus calls are a window-shown proxy, not measured compositor paint.",
-    "launch": "Spawned through src-tauri/src/bin/disclaimed-launch.rs so the application is its own macOS responsibility root, as it is when launched from Finder. The launcher's exec is inside the measured interval.",
+    "timingLaunch": "Spawned through src-tauri/examples/disclaimed-launch.rs so the application is its own macOS responsibility root, as it is when launched from Finder. The launcher's exec is inside the measured interval.",
+    "memoryLaunch": "Launched with `open -n -W`, the launch a user performs, after waiting for the timing phase to fully exit. A directly spawned process gets an extra AppKit ThemeWidgetControlViewService helper that a LaunchServices launch does not, so the timing phase's memory overstates a real launch; compare summary with memorySummary. Timings from this phase include LaunchServices latency and must not be compared with the timing phase.",
     "memory": "Main-process RSS plus the RSS of every process the OS attributes to this instance (macOS: the process-responsibility relationship that also groups WebKit XPC services under their application). null is unavailable, never zero, and one incomplete run makes the whole-application total unknown. Summed RSS counts pages shared between those processes once each, so it is an upper bound; totalAttributedFootprintBytes sums phys_footprint, which excludes shared clean memory."
   },
   "summary": {
     "measuredRuns": 20,
     "windowShownMs": {
-      "p50": 180,
-      "p95": 193
+      "p50": 162,
+      "p95": 214
     },
     "editorReadyMs": {
-      "p50": 421,
-      "p95": 441
+      "p50": 399,
+      "p95": 475
     },
     "mainRssBytes": {
-      "p50": 80576512,
-      "p95": 81051648
+      "p50": 81346560,
+      "p95": 81657856
     },
     "totalAttributedRssBytes": {
-      "p50": 205078528,
-      "p95": 205389824
+      "p50": 206258176,
+      "p95": 207011840
     },
     "totalAttributedFootprintBytes": {
-      "p50": 121398400,
-      "p95": 122791104
+      "p50": 121480576,
+      "p95": 124363968
+    }
+  },
+  "memorySummary": {
+    "measuredRuns": 5,
+    "windowShownMs": {
+      "p50": 220,
+      "p95": 235
+    },
+    "editorReadyMs": {
+      "p50": 429,
+      "p95": 473
+    },
+    "mainRssBytes": {
+      "p50": 81559552,
+      "p95": 81772544
+    },
+    "totalAttributedRssBytes": {
+      "p50": 182665216,
+      "p95": 183156736
+    },
+    "totalAttributedFootprintBytes": {
+      "p50": 114417408,
+      "p95": 114843328
     }
   },
   "targets": {
     "windowShownMs": {
       "target": 300,
+      "source": "timing phase",
       "p95WithinTarget": true
     },
     "editorReadyMs": {
       "target": 500,
+      "source": "timing phase",
       "p95WithinTarget": true
     },
     "idleRssBytes": {
       "target": 157286400,
+      "source": "memory phase",
       "metric": "Summed RSS of the main process and every attributed helper",
       "p95WithinTarget": false
     },
     "idleFootprintBytes": {
       "target": 157286400,
+      "source": "memory phase",
       "metric": "Summed phys_footprint of the same processes; supporting evidence, not the target of record",
       "p95WithinTarget": true
     }
   },
   "runs": [
     {
-      "pid": 13538,
-      "windowShownMs": 159,
-      "editorReadyMs": 408,
-      "mainRssBytes": 80969728,
-      "mainFootprintBytes": 22072128,
-      "helperRssBytes": 124108800,
-      "helperFootprintBytes": 99637952,
+      "pid": 30055,
+      "windowShownMs": 137,
+      "editorReadyMs": 385,
+      "mainRssBytes": 81494016,
+      "mainFootprintBytes": 22072000,
+      "helperRssBytes": 125009920,
+      "helperFootprintBytes": 101243584,
       "helperProcesses": [
         {
-          "pid": 13539,
+          "pid": 30056,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32735232,
-          "footprintBytes": 25986688
+          "rssBytes": 33259520,
+          "footprintBytes": 26527360
         },
         {
-          "pid": 13540,
+          "pid": 30057,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52051968,
-          "footprintBytes": 58312640
+          "rssBytes": 52248576,
+          "footprintBytes": 59295680
         },
         {
-          "pid": 13541,
+          "pid": 30058,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15679488,
-          "footprintBytes": 5686656
+          "rssBytes": 15695872,
+          "footprintBytes": 5621120
         },
         {
-          "pid": 13542,
+          "pid": 30059,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23642112,
-          "footprintBytes": 9651968
+          "rssBytes": 23805952,
+          "footprintBytes": 9799424
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2415,
-      "nativeStartedAtUnixMs": 1789110935562,
-      "windowShownAtUnixMs": 1789110935721,
-      "editorReadyAtUnixMs": 1789110935970,
-      "processSpawnToNativeMainMs": 12,
-      "processSpawnToWindowShownMs": 171,
-      "processSpawnToEditorReadyMs": 420,
+      "nativeElapsedMs": 2394,
+      "nativeStartedAtUnixMs": 1789122051631,
+      "windowShownAtUnixMs": 1789122051768,
+      "editorReadyAtUnixMs": 1789122052016,
+      "processSpawnToNativeMainMs": 11,
+      "processSpawnToWindowShownMs": 148,
+      "processSpawnToEditorReadyMs": 396,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": true
     },
     {
-      "pid": 13544,
-      "windowShownMs": 168,
-      "editorReadyMs": 425,
-      "mainRssBytes": 80265216,
-      "mainFootprintBytes": 22039424,
-      "helperRssBytes": 124469248,
-      "helperFootprintBytes": 99195392,
+      "pid": 30124,
+      "windowShownMs": 140,
+      "editorReadyMs": 391,
+      "mainRssBytes": 81281024,
+      "mainFootprintBytes": 21990080,
+      "helperRssBytes": 124600320,
+      "helperFootprintBytes": 98687616,
       "helperProcesses": [
         {
-          "pid": 13550,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32784384,
-          "footprintBytes": 25364096
-        },
-        {
-          "pid": 13551,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52297728,
-          "footprintBytes": 58558336
-        },
-        {
-          "pid": 13552,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15695872,
-          "footprintBytes": 5539136
-        },
-        {
-          "pid": 13553,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23691264,
-          "footprintBytes": 9733824
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2431,
-      "nativeStartedAtUnixMs": 1789110937998,
-      "windowShownAtUnixMs": 1789110938166,
-      "editorReadyAtUnixMs": 1789110938423,
-      "processSpawnToNativeMainMs": 12,
-      "processSpawnToWindowShownMs": 180,
-      "processSpawnToEditorReadyMs": 437,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13572,
-      "windowShownMs": 155,
-      "editorReadyMs": 402,
-      "mainRssBytes": 80691200,
-      "mainFootprintBytes": 21695168,
-      "helperRssBytes": 124436480,
-      "helperFootprintBytes": 99801728,
-      "helperProcesses": [
-        {
-          "pid": 13575,
+          "pid": 30129,
           "name": "com.apple.WebKit.GPU",
           "rssBytes": 32931840,
-          "footprintBytes": 26101440
+          "footprintBytes": 23856832
         },
         {
-          "pid": 13576,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52264960,
-          "footprintBytes": 58427264
-        },
-        {
-          "pid": 13577,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15482880,
-          "footprintBytes": 5555520
-        },
-        {
-          "pid": 13578,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23756800,
-          "footprintBytes": 9717504
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2409,
-      "nativeStartedAtUnixMs": 1789110940455,
-      "windowShownAtUnixMs": 1789110940610,
-      "editorReadyAtUnixMs": 1789110940857,
-      "processSpawnToNativeMainMs": 15,
-      "processSpawnToWindowShownMs": 170,
-      "processSpawnToEditorReadyMs": 417,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13580,
-      "windowShownMs": 149,
-      "editorReadyMs": 381,
-      "mainRssBytes": 81051648,
-      "mainFootprintBytes": 21875520,
-      "helperRssBytes": 124076032,
-      "helperFootprintBytes": 98097792,
-      "helperProcesses": [
-        {
-          "pid": 13583,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32702464,
-          "footprintBytes": 24233664
-        },
-        {
-          "pid": 13584,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51658752,
-          "footprintBytes": 58361792
-        },
-        {
-          "pid": 13585,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15925248,
-          "footprintBytes": 5702976
-        },
-        {
-          "pid": 13586,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23789568,
-          "footprintBytes": 9799360
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2384,
-      "nativeStartedAtUnixMs": 1789110942885,
-      "windowShownAtUnixMs": 1789110943034,
-      "editorReadyAtUnixMs": 1789110943266,
-      "processSpawnToNativeMainMs": 16,
-      "processSpawnToWindowShownMs": 165,
-      "processSpawnToEditorReadyMs": 397,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13588,
-      "windowShownMs": 180,
-      "editorReadyMs": 421,
-      "mainRssBytes": 81166336,
-      "mainFootprintBytes": 21891968,
-      "helperRssBytes": 124174336,
-      "helperFootprintBytes": 99801600,
-      "helperProcesses": [
-        {
-          "pid": 13594,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32800768,
-          "footprintBytes": 26084992
-        },
-        {
-          "pid": 13595,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52117504,
-          "footprintBytes": 58492800
-        },
-        {
-          "pid": 13596,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15679488,
-          "footprintBytes": 5653888
-        },
-        {
-          "pid": 13597,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23576576,
-          "footprintBytes": 9569920
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2431,
-      "nativeStartedAtUnixMs": 1789110945287,
-      "windowShownAtUnixMs": 1789110945467,
-      "editorReadyAtUnixMs": 1789110945708,
-      "processSpawnToNativeMainMs": 13,
-      "processSpawnToWindowShownMs": 193,
-      "processSpawnToEditorReadyMs": 434,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13599,
-      "windowShownMs": 165,
-      "editorReadyMs": 404,
-      "mainRssBytes": 81035264,
-      "mainFootprintBytes": 21842624,
-      "helperRssBytes": 124354560,
-      "helperFootprintBytes": 100063936,
-      "helperProcesses": [
-        {
-          "pid": 13602,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32686080,
-          "footprintBytes": 26330816
-        },
-        {
-          "pid": 13603,
+          "pid": 30130,
           "name": "com.apple.WebKit.WebContent",
           "rssBytes": 52166656,
-          "footprintBytes": 58312704
+          "footprintBytes": 59492352
         },
         {
-          "pid": 13604,
+          "pid": 30131,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15843328,
-          "footprintBytes": 5735808
+          "rssBytes": 15794176,
+          "footprintBytes": 5670208
         },
         {
-          "pid": 13605,
+          "pid": 30132,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23707648,
+          "footprintBytes": 9668224
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2397,
+      "nativeStartedAtUnixMs": 1789122054051,
+      "windowShownAtUnixMs": 1789122054191,
+      "editorReadyAtUnixMs": 1789122054442,
+      "processSpawnToNativeMainMs": 13,
+      "processSpawnToWindowShownMs": 153,
+      "processSpawnToEditorReadyMs": 404,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30134,
+      "windowShownMs": 140,
+      "editorReadyMs": 379,
+      "mainRssBytes": 81444864,
+      "mainFootprintBytes": 22317888,
+      "helperRssBytes": 124502016,
+      "helperFootprintBytes": 98048512,
+      "helperProcesses": [
+        {
+          "pid": 30138,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33046528,
+          "footprintBytes": 23627456
+        },
+        {
+          "pid": 30139,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52428800,
+          "footprintBytes": 59361216
+        },
+        {
+          "pid": 30140,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15368192,
+          "footprintBytes": 5457216
+        },
+        {
+          "pid": 30141,
           "name": "ThemeWidgetControlViewService",
           "rssBytes": 23658496,
-          "footprintBytes": 9684608
+          "footprintBytes": 9602624
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2412,
-      "nativeStartedAtUnixMs": 1789110947737,
-      "windowShownAtUnixMs": 1789110947902,
-      "editorReadyAtUnixMs": 1789110948141,
-      "processSpawnToNativeMainMs": 11,
-      "processSpawnToWindowShownMs": 176,
-      "processSpawnToEditorReadyMs": 415,
+      "nativeElapsedMs": 2383,
+      "nativeStartedAtUnixMs": 1789122056479,
+      "windowShownAtUnixMs": 1789122056619,
+      "editorReadyAtUnixMs": 1789122056858,
+      "processSpawnToNativeMainMs": 20,
+      "processSpawnToWindowShownMs": 160,
+      "processSpawnToEditorReadyMs": 399,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13607,
-      "windowShownMs": 170,
-      "editorReadyMs": 409,
-      "mainRssBytes": 80953344,
-      "mainFootprintBytes": 21760704,
-      "helperRssBytes": 124616704,
-      "helperFootprintBytes": 100211392,
+      "pid": 30143,
+      "windowShownMs": 141,
+      "editorReadyMs": 385,
+      "mainRssBytes": 81346560,
+      "mainFootprintBytes": 21957376,
+      "helperRssBytes": 124567552,
+      "helperFootprintBytes": 98507456,
       "helperProcesses": [
         {
-          "pid": 13610,
+          "pid": 30146,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32899072,
-          "footprintBytes": 26281664
+          "rssBytes": 33030144,
+          "footprintBytes": 23873216
         },
         {
-          "pid": 13611,
+          "pid": 30147,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52084736,
-          "footprintBytes": 58394624
+          "rssBytes": 52150272,
+          "footprintBytes": 59344832
         },
         {
-          "pid": 13612,
+          "pid": 30148,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15810560,
-          "footprintBytes": 5686656
+          "rssBytes": 15613952,
+          "footprintBytes": 5522816
         },
         {
-          "pid": 13613,
+          "pid": 30149,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23822336,
-          "footprintBytes": 9848448
+          "rssBytes": 23773184,
+          "footprintBytes": 9766592
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2416,
-      "nativeStartedAtUnixMs": 1789110950169,
-      "windowShownAtUnixMs": 1789110950339,
-      "editorReadyAtUnixMs": 1789110950578,
-      "processSpawnToNativeMainMs": 15,
-      "processSpawnToWindowShownMs": 185,
-      "processSpawnToEditorReadyMs": 424,
+      "nativeElapsedMs": 2395,
+      "nativeStartedAtUnixMs": 1789122058890,
+      "windowShownAtUnixMs": 1789122059031,
+      "editorReadyAtUnixMs": 1789122059275,
+      "processSpawnToNativeMainMs": 18,
+      "processSpawnToWindowShownMs": 159,
+      "processSpawnToEditorReadyMs": 403,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13615,
-      "windowShownMs": 171,
-      "editorReadyMs": 406,
-      "mainRssBytes": 80560128,
-      "mainFootprintBytes": 21859072,
-      "helperRssBytes": 124698624,
-      "helperFootprintBytes": 100194944,
+      "pid": 30151,
+      "windowShownMs": 150,
+      "editorReadyMs": 384,
+      "mainRssBytes": 81444864,
+      "mainFootprintBytes": 22186688,
+      "helperRssBytes": 124829696,
+      "helperFootprintBytes": 98916928,
       "helperProcesses": [
         {
-          "pid": 13621,
+          "pid": 30156,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32915456,
-          "footprintBytes": 26216128
+          "rssBytes": 32964608,
+          "footprintBytes": 23955072
         },
         {
-          "pid": 13622,
+          "pid": 30157,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52199424,
-          "footprintBytes": 58525632
+          "rssBytes": 52281344,
+          "footprintBytes": 59344832
         },
         {
-          "pid": 13623,
+          "pid": 30158,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15761408,
-          "footprintBytes": 5588288
+          "rssBytes": 15679488,
+          "footprintBytes": 5719360
         },
         {
-          "pid": 13624,
+          "pid": 30159,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23822336,
-          "footprintBytes": 9864896
+          "rssBytes": 23904256,
+          "footprintBytes": 9897664
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2416,
-      "nativeStartedAtUnixMs": 1789110952605,
-      "windowShownAtUnixMs": 1789110952776,
-      "editorReadyAtUnixMs": 1789110953011,
-      "processSpawnToNativeMainMs": 15,
-      "processSpawnToWindowShownMs": 186,
-      "processSpawnToEditorReadyMs": 421,
+      "nativeElapsedMs": 2396,
+      "nativeStartedAtUnixMs": 1789122061307,
+      "windowShownAtUnixMs": 1789122061457,
+      "editorReadyAtUnixMs": 1789122061691,
+      "processSpawnToNativeMainMs": 12,
+      "processSpawnToWindowShownMs": 162,
+      "processSpawnToEditorReadyMs": 396,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13626,
-      "windowShownMs": 156,
-      "editorReadyMs": 404,
-      "mainRssBytes": 80887808,
-      "mainFootprintBytes": 22022784,
-      "helperRssBytes": 123863040,
-      "helperFootprintBytes": 97229312,
+      "pid": 30169,
+      "windowShownMs": 162,
+      "editorReadyMs": 396,
+      "mainRssBytes": 81248256,
+      "mainFootprintBytes": 22055616,
+      "helperRssBytes": 124993536,
+      "helperFootprintBytes": 98458304,
       "helperProcesses": [
         {
-          "pid": 13629,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32505856,
-          "footprintBytes": 23774912
-        },
-        {
-          "pid": 13630,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51838976,
-          "footprintBytes": 58116032
-        },
-        {
-          "pid": 13631,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15843328,
-          "footprintBytes": 5653824
-        },
-        {
-          "pid": 13632,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23674880,
-          "footprintBytes": 9684544
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2411,
-      "nativeStartedAtUnixMs": 1789110955049,
-      "windowShownAtUnixMs": 1789110955205,
-      "editorReadyAtUnixMs": 1789110955453,
-      "processSpawnToNativeMainMs": 19,
-      "processSpawnToWindowShownMs": 175,
-      "processSpawnToEditorReadyMs": 423,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13635,
-      "windowShownMs": 163,
-      "editorReadyMs": 394,
-      "mainRssBytes": 80887808,
-      "mainFootprintBytes": 21990080,
-      "helperRssBytes": 124272640,
-      "helperFootprintBytes": 100063936,
-      "helperProcesses": [
-        {
-          "pid": 13638,
+          "pid": 30173,
           "name": "com.apple.WebKit.GPU",
           "rssBytes": 32948224,
-          "footprintBytes": 26248832
+          "footprintBytes": 23611072
         },
         {
-          "pid": 13639,
+          "pid": 30174,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51920896,
-          "footprintBytes": 58378176
+          "rssBytes": 52412416,
+          "footprintBytes": 59426752
         },
         {
-          "pid": 13640,
+          "pid": 30175,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15712256,
-          "footprintBytes": 5686656
+          "rssBytes": 15908864,
+          "footprintBytes": 5719424
         },
         {
-          "pid": 13641,
+          "pid": 30176,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23691264,
-          "footprintBytes": 9750272
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2404,
-      "nativeStartedAtUnixMs": 1789110957483,
-      "windowShownAtUnixMs": 1789110957646,
-      "editorReadyAtUnixMs": 1789110957877,
-      "processSpawnToNativeMainMs": 18,
-      "processSpawnToWindowShownMs": 181,
-      "processSpawnToEditorReadyMs": 412,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13644,
-      "windowShownMs": 161,
-      "editorReadyMs": 400,
-      "mainRssBytes": 80560128,
-      "mainFootprintBytes": 21531456,
-      "helperRssBytes": 123781120,
-      "helperFootprintBytes": 99834432,
-      "helperProcesses": [
-        {
-          "pid": 13650,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32768000,
-          "footprintBytes": 26298048
-        },
-        {
-          "pid": 13651,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51953664,
-          "footprintBytes": 58328960
-        },
-        {
-          "pid": 13652,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15400960,
-          "footprintBytes": 5506368
-        },
-        {
-          "pid": 13653,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23658496,
+          "rssBytes": 23724032,
           "footprintBytes": 9701056
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2407,
-      "nativeStartedAtUnixMs": 1789110959902,
-      "windowShownAtUnixMs": 1789110960063,
-      "editorReadyAtUnixMs": 1789110960302,
-      "processSpawnToNativeMainMs": 8,
-      "processSpawnToWindowShownMs": 169,
+      "nativeElapsedMs": 2405,
+      "nativeStartedAtUnixMs": 1789122063729,
+      "windowShownAtUnixMs": 1789122063891,
+      "editorReadyAtUnixMs": 1789122064125,
+      "processSpawnToNativeMainMs": 12,
+      "processSpawnToWindowShownMs": 174,
       "processSpawnToEditorReadyMs": 408,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13655,
-      "windowShownMs": 154,
-      "editorReadyMs": 410,
-      "mainRssBytes": 80330752,
-      "mainFootprintBytes": 21514880,
-      "helperRssBytes": 124420096,
-      "helperFootprintBytes": 101276224,
+      "pid": 30190,
+      "windowShownMs": 146,
+      "editorReadyMs": 380,
+      "mainRssBytes": 81051648,
+      "mainFootprintBytes": 21957504,
+      "helperRssBytes": 125075456,
+      "helperFootprintBytes": 102390400,
       "helperProcesses": [
         {
-          "pid": 13659,
+          "pid": 30193,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32948224,
-          "footprintBytes": 27543232
+          "rssBytes": 33046528,
+          "footprintBytes": 27395776
         },
         {
-          "pid": 13660,
+          "pid": 30194,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52051968,
-          "footprintBytes": 58394496
+          "rssBytes": 52527104,
+          "footprintBytes": 59590592
         },
         {
-          "pid": 13662,
+          "pid": 30195,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15663104,
-          "footprintBytes": 5588288
+          "rssBytes": 15859712,
+          "footprintBytes": 5735744
         },
         {
-          "pid": 13663,
+          "pid": 30196,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23756800,
-          "footprintBytes": 9750208
+          "rssBytes": 23642112,
+          "footprintBytes": 9668288
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2416,
-      "nativeStartedAtUnixMs": 1789110962330,
-      "windowShownAtUnixMs": 1789110962484,
-      "editorReadyAtUnixMs": 1789110962740,
+      "nativeElapsedMs": 2391,
+      "nativeStartedAtUnixMs": 1789122066162,
+      "windowShownAtUnixMs": 1789122066308,
+      "editorReadyAtUnixMs": 1789122066542,
       "processSpawnToNativeMainMs": 16,
-      "processSpawnToWindowShownMs": 170,
-      "processSpawnToEditorReadyMs": 426,
+      "processSpawnToWindowShownMs": 162,
+      "processSpawnToEditorReadyMs": 396,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13665,
-      "windowShownMs": 175,
-      "editorReadyMs": 417,
-      "mainRssBytes": 80756736,
-      "mainFootprintBytes": 21678912,
-      "helperRssBytes": 124633088,
-      "helperFootprintBytes": 101980928,
+      "pid": 30215,
+      "windowShownMs": 143,
+      "editorReadyMs": 361,
+      "mainRssBytes": 81657856,
+      "mainFootprintBytes": 22170560,
+      "helperRssBytes": 124567552,
+      "helperFootprintBytes": 98556480,
       "helperProcesses": [
         {
-          "pid": 13668,
+          "pid": 30220,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 33210368,
-          "footprintBytes": 28231360
+          "rssBytes": 33128448,
+          "footprintBytes": 23840384
         },
         {
-          "pid": 13669,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51757056,
-          "footprintBytes": 58279872
-        },
-        {
-          "pid": 13670,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15777792,
-          "footprintBytes": 5539136
-        },
-        {
-          "pid": 13671,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23887872,
-          "footprintBytes": 9930560
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2426,
-      "nativeStartedAtUnixMs": 1789110964768,
-      "windowShownAtUnixMs": 1789110964943,
-      "editorReadyAtUnixMs": 1789110965185,
-      "processSpawnToNativeMainMs": 16,
-      "processSpawnToWindowShownMs": 191,
-      "processSpawnToEditorReadyMs": 433,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13675,
-      "windowShownMs": 206,
-      "editorReadyMs": 479,
-      "mainRssBytes": 80281600,
-      "mainFootprintBytes": 21236480,
-      "helperRssBytes": 123944960,
-      "helperFootprintBytes": 97884672,
-      "helperProcesses": [
-        {
-          "pid": 13681,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32636928,
-          "footprintBytes": 24233664
-        },
-        {
-          "pid": 13682,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52199424,
-          "footprintBytes": 58410944
-        },
-        {
-          "pid": 13683,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15450112,
-          "footprintBytes": 5571904
-        },
-        {
-          "pid": 13684,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23658496,
-          "footprintBytes": 9668160
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2488,
-      "nativeStartedAtUnixMs": 1789110967215,
-      "windowShownAtUnixMs": 1789110967421,
-      "editorReadyAtUnixMs": 1789110967694,
-      "processSpawnToNativeMainMs": 14,
-      "processSpawnToWindowShownMs": 220,
-      "processSpawnToEditorReadyMs": 493,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13686,
-      "windowShownMs": 164,
-      "editorReadyMs": 411,
-      "mainRssBytes": 80986112,
-      "mainFootprintBytes": 21613376,
-      "helperRssBytes": 124338176,
-      "helperFootprintBytes": 99211968,
-      "helperProcesses": [
-        {
-          "pid": 13689,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32768000,
-          "footprintBytes": 25315008
-        },
-        {
-          "pid": 13690,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52133888,
-          "footprintBytes": 58492864
-        },
-        {
-          "pid": 13691,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15695872,
-          "footprintBytes": 5670272
-        },
-        {
-          "pid": 13692,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23740416,
-          "footprintBytes": 9733824
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2418,
-      "nativeStartedAtUnixMs": 1789110969732,
-      "windowShownAtUnixMs": 1789110969896,
-      "editorReadyAtUnixMs": 1789110970143,
-      "processSpawnToNativeMainMs": 20,
-      "processSpawnToWindowShownMs": 184,
-      "processSpawnToEditorReadyMs": 431,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13694,
-      "windowShownMs": 162,
-      "editorReadyMs": 402,
-      "mainRssBytes": 80773120,
-      "mainFootprintBytes": 21924672,
-      "helperRssBytes": 124502016,
-      "helperFootprintBytes": 99375616,
-      "helperProcesses": [
-        {
-          "pid": 13697,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32915456,
-          "footprintBytes": 25462464
-        },
-        {
-          "pid": 13698,
+          "pid": 30221,
           "name": "com.apple.WebKit.WebContent",
           "rssBytes": 52428800,
-          "footprintBytes": 58673024
+          "footprintBytes": 59672512
         },
         {
-          "pid": 13699,
+          "pid": 30222,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15384576,
-          "footprintBytes": 5506368
+          "rssBytes": 15515648,
+          "footprintBytes": 5522752
         },
         {
-          "pid": 13700,
+          "pid": 30223,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23773184,
-          "footprintBytes": 9733760
+          "rssBytes": 23494656,
+          "footprintBytes": 9520832
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
-      "nativeElapsedMs": 2409,
-      "nativeStartedAtUnixMs": 1789110972168,
-      "windowShownAtUnixMs": 1789110972330,
-      "editorReadyAtUnixMs": 1789110972570,
-      "processSpawnToNativeMainMs": 11,
-      "processSpawnToWindowShownMs": 173,
-      "processSpawnToEditorReadyMs": 413,
+      "nativeElapsedMs": 2374,
+      "nativeStartedAtUnixMs": 1789122068573,
+      "windowShownAtUnixMs": 1789122068716,
+      "editorReadyAtUnixMs": 1789122068934,
+      "processSpawnToNativeMainMs": 10,
+      "processSpawnToWindowShownMs": 153,
+      "processSpawnToEditorReadyMs": 371,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13702,
-      "windowShownMs": 153,
-      "editorReadyMs": 399,
-      "mainRssBytes": 80461824,
-      "mainFootprintBytes": 21990144,
-      "helperRssBytes": 124387328,
-      "helperFootprintBytes": 99949056,
+      "pid": 30227,
+      "windowShownMs": 159,
+      "editorReadyMs": 391,
+      "mainRssBytes": 81281024,
+      "mainFootprintBytes": 22317952,
+      "helperRssBytes": 124813312,
+      "helperFootprintBytes": 97770048,
       "helperProcesses": [
         {
-          "pid": 13708,
+          "pid": 30230,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32849920,
-          "footprintBytes": 26101440
+          "rssBytes": 33112064,
+          "footprintBytes": 23135936
         },
         {
-          "pid": 13709,
+          "pid": 30232,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52150272,
-          "footprintBytes": 58427328
+          "rssBytes": 52363264,
+          "footprintBytes": 59443200
         },
         {
-          "pid": 13710,
+          "pid": 30233,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15663104,
-          "footprintBytes": 5686592
+          "rssBytes": 15761408,
+          "footprintBytes": 5653824
         },
         {
-          "pid": 13711,
+          "pid": 30234,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23724032,
-          "footprintBytes": 9733696
+          "rssBytes": 23576576,
+          "footprintBytes": 9537088
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
       "nativeElapsedMs": 2405,
-      "nativeStartedAtUnixMs": 1789110974603,
-      "windowShownAtUnixMs": 1789110974756,
-      "editorReadyAtUnixMs": 1789110975002,
-      "processSpawnToNativeMainMs": 18,
-      "processSpawnToWindowShownMs": 171,
-      "processSpawnToEditorReadyMs": 417,
+      "nativeStartedAtUnixMs": 1789122070968,
+      "windowShownAtUnixMs": 1789122071127,
+      "editorReadyAtUnixMs": 1789122071359,
+      "processSpawnToNativeMainMs": 13,
+      "processSpawnToWindowShownMs": 172,
+      "processSpawnToEditorReadyMs": 404,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
+      "phase": "timing",
       "warmup": false
     },
     {
-      "pid": 13713,
-      "windowShownMs": 163,
-      "editorReadyMs": 411,
-      "mainRssBytes": 80576512,
-      "mainFootprintBytes": 21809984,
-      "helperRssBytes": 124502016,
-      "helperFootprintBytes": 98015808,
+      "pid": 30243,
+      "windowShownMs": 143,
+      "editorReadyMs": 377,
+      "mainRssBytes": 81674240,
+      "mainFootprintBytes": 22498112,
+      "helperRssBytes": 124846080,
+      "helperFootprintBytes": 101112320,
       "helperProcesses": [
         {
-          "pid": 13716,
+          "pid": 30246,
           "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32899072,
-          "footprintBytes": 24282752
+          "rssBytes": 33292288,
+          "footprintBytes": 26773184
         },
         {
-          "pid": 13717,
+          "pid": 30247,
           "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52035584,
-          "footprintBytes": 58296256
+          "rssBytes": 51953664,
+          "footprintBytes": 59049920
         },
         {
-          "pid": 13718,
+          "pid": 30248,
           "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15712256,
+          "rssBytes": 15843328,
           "footprintBytes": 5571904
         },
         {
-          "pid": 13719,
+          "pid": 30249,
           "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23855104,
-          "footprintBytes": 9864896
+          "rssBytes": 23756800,
+          "footprintBytes": 9717312
         }
       ],
       "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2388,
+      "nativeStartedAtUnixMs": 1789122073391,
+      "windowShownAtUnixMs": 1789122073534,
+      "editorReadyAtUnixMs": 1789122073768,
+      "processSpawnToNativeMainMs": 13,
+      "processSpawnToWindowShownMs": 156,
+      "processSpawnToEditorReadyMs": 390,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30251,
+      "windowShownMs": 145,
+      "editorReadyMs": 379,
+      "mainRssBytes": 81461248,
+      "mainFootprintBytes": 22334528,
+      "helperRssBytes": 125550592,
+      "helperFootprintBytes": 99326400,
+      "helperProcesses": [
+        {
+          "pid": 30255,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33062912,
+          "footprintBytes": 24102592
+        },
+        {
+          "pid": 30257,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52740096,
+          "footprintBytes": 59787200
+        },
+        {
+          "pid": 30258,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15941632,
+          "footprintBytes": 5686592
+        },
+        {
+          "pid": 30259,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23805952,
+          "footprintBytes": 9750016
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2394,
+      "nativeStartedAtUnixMs": 1789122075797,
+      "windowShownAtUnixMs": 1789122075942,
+      "editorReadyAtUnixMs": 1789122076176,
+      "processSpawnToNativeMainMs": 14,
+      "processSpawnToWindowShownMs": 159,
+      "processSpawnToEditorReadyMs": 393,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30261,
+      "windowShownMs": 139,
+      "editorReadyMs": 373,
+      "mainRssBytes": 81461248,
+      "mainFootprintBytes": 21940992,
+      "helperRssBytes": 125157376,
+      "helperFootprintBytes": 98540160,
+      "helperProcesses": [
+        {
+          "pid": 30265,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33210368,
+          "footprintBytes": 23987904
+        },
+        {
+          "pid": 30266,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52445184,
+          "footprintBytes": 59246528
+        },
+        {
+          "pid": 30267,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15646720,
+          "footprintBytes": 5490048
+        },
+        {
+          "pid": 30268,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23855104,
+          "footprintBytes": 9815680
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2383,
+      "nativeStartedAtUnixMs": 1789122078219,
+      "windowShownAtUnixMs": 1789122078358,
+      "editorReadyAtUnixMs": 1789122078592,
+      "processSpawnToNativeMainMs": 18,
+      "processSpawnToWindowShownMs": 157,
+      "processSpawnToEditorReadyMs": 391,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30270,
+      "windowShownMs": 156,
+      "editorReadyMs": 389,
+      "mainRssBytes": 81625088,
+      "mainFootprintBytes": 22497984,
+      "helperRssBytes": 124846080,
+      "helperFootprintBytes": 98474368,
+      "helperProcesses": [
+        {
+          "pid": 30282,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33193984,
+          "footprintBytes": 24053440
+        },
+        {
+          "pid": 30283,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52445184,
+          "footprintBytes": 59328384
+        },
+        {
+          "pid": 30284,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15630336,
+          "footprintBytes": 5571904
+        },
+        {
+          "pid": 30285,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23576576,
+          "footprintBytes": 9520640
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2401,
+      "nativeStartedAtUnixMs": 1789122080628,
+      "windowShownAtUnixMs": 1789122080784,
+      "editorReadyAtUnixMs": 1789122081017,
+      "processSpawnToNativeMainMs": 16,
+      "processSpawnToWindowShownMs": 172,
+      "processSpawnToEditorReadyMs": 405,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30287,
+      "windowShownMs": 150,
+      "editorReadyMs": 384,
+      "mainRssBytes": 81149952,
+      "mainFootprintBytes": 22203200,
+      "helperRssBytes": 124928000,
+      "helperFootprintBytes": 100244032,
+      "helperProcesses": [
+        {
+          "pid": 30292,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33210368,
+          "footprintBytes": 25691776
+        },
+        {
+          "pid": 30293,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52494336,
+          "footprintBytes": 59475968
+        },
+        {
+          "pid": 30294,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15646720,
+          "footprintBytes": 5489984
+        },
+        {
+          "pid": 30295,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23576576,
+          "footprintBytes": 9586304
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2392,
+      "nativeStartedAtUnixMs": 1789122083058,
+      "windowShownAtUnixMs": 1789122083208,
+      "editorReadyAtUnixMs": 1789122083442,
+      "processSpawnToNativeMainMs": 19,
+      "processSpawnToWindowShownMs": 169,
+      "processSpawnToEditorReadyMs": 403,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30299,
+      "windowShownMs": 147,
+      "editorReadyMs": 380,
+      "mainRssBytes": 81494016,
+      "mainFootprintBytes": 22186752,
+      "helperRssBytes": 125059072,
+      "helperFootprintBytes": 99293824,
+      "helperProcesses": [
+        {
+          "pid": 30303,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33259520,
+          "footprintBytes": 24217280
+        },
+        {
+          "pid": 30304,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52445184,
+          "footprintBytes": 59705280
+        },
+        {
+          "pid": 30305,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15646720,
+          "footprintBytes": 5637440
+        },
+        {
+          "pid": 30306,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23707648,
+          "footprintBytes": 9733824
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2391,
+      "nativeStartedAtUnixMs": 1789122085479,
+      "windowShownAtUnixMs": 1789122085626,
+      "editorReadyAtUnixMs": 1789122085859,
+      "processSpawnToNativeMainMs": 19,
+      "processSpawnToWindowShownMs": 166,
+      "processSpawnToEditorReadyMs": 399,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30312,
+      "windowShownMs": 145,
+      "editorReadyMs": 377,
+      "mainRssBytes": 81575936,
+      "mainFootprintBytes": 22137600,
+      "helperRssBytes": 125386752,
+      "helperFootprintBytes": 100407872,
+      "helperProcesses": [
+        {
+          "pid": 30315,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33243136,
+          "footprintBytes": 25560704
+        },
+        {
+          "pid": 30316,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52543488,
+          "footprintBytes": 59475904
+        },
+        {
+          "pid": 30317,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15925248,
+          "footprintBytes": 5719424
+        },
+        {
+          "pid": 30318,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23674880,
+          "footprintBytes": 9651840
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2383,
+      "nativeStartedAtUnixMs": 1789122087897,
+      "windowShownAtUnixMs": 1789122088042,
+      "editorReadyAtUnixMs": 1789122088274,
+      "processSpawnToNativeMainMs": 17,
+      "processSpawnToWindowShownMs": 162,
+      "processSpawnToEditorReadyMs": 394,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30324,
+      "windowShownMs": 150,
+      "editorReadyMs": 383,
+      "mainRssBytes": 81264640,
+      "mainFootprintBytes": 22432576,
+      "helperRssBytes": 124928000,
+      "helperFootprintBytes": 101341824,
+      "helperProcesses": [
+        {
+          "pid": 30329,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33226752,
+          "footprintBytes": 26707648
+        },
+        {
+          "pid": 30330,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52379648,
+          "footprintBytes": 59426752
+        },
+        {
+          "pid": 30331,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15679488,
+          "footprintBytes": 5604736
+        },
+        {
+          "pid": 30333,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23642112,
+          "footprintBytes": 9602688
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2394,
+      "nativeStartedAtUnixMs": 1789122090312,
+      "windowShownAtUnixMs": 1789122090462,
+      "editorReadyAtUnixMs": 1789122090695,
+      "processSpawnToNativeMainMs": 13,
+      "processSpawnToWindowShownMs": 163,
+      "processSpawnToEditorReadyMs": 396,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30352,
+      "windowShownMs": 167,
+      "editorReadyMs": 417,
+      "mainRssBytes": 81444864,
+      "mainFootprintBytes": 22006528,
+      "helperRssBytes": 125157376,
+      "helperFootprintBytes": 100440704,
+      "helperProcesses": [
+        {
+          "pid": 30356,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33357824,
+          "footprintBytes": 25675456
+        },
+        {
+          "pid": 30357,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52625408,
+          "footprintBytes": 59574208
+        },
+        {
+          "pid": 30358,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15663104,
+          "footprintBytes": 5637440
+        },
+        {
+          "pid": 30361,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23511040,
+          "footprintBytes": 9553600
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2429,
+      "nativeStartedAtUnixMs": 1789122092733,
+      "windowShownAtUnixMs": 1789122092900,
+      "editorReadyAtUnixMs": 1789122093150,
+      "processSpawnToNativeMainMs": 15,
+      "processSpawnToWindowShownMs": 182,
+      "processSpawnToEditorReadyMs": 432,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30365,
+      "windowShownMs": 569,
+      "editorReadyMs": 1037,
+      "mainRssBytes": 80838656,
+      "mainFootprintBytes": 22252480,
+      "helperRssBytes": 126402560,
+      "helperFootprintBytes": 108043008,
+      "helperProcesses": [
+        {
+          "pid": 30369,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33570816,
+          "footprintBytes": 32458432
+        },
+        {
+          "pid": 30370,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52985856,
+          "footprintBytes": 59869184
+        },
+        {
+          "pid": 30371,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15810560,
+          "footprintBytes": 5686656
+        },
+        {
+          "pid": 30372,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 24035328,
+          "footprintBytes": 10028736
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 3049,
+      "nativeStartedAtUnixMs": 1789122095334,
+      "windowShownAtUnixMs": 1789122095903,
+      "editorReadyAtUnixMs": 1789122096371,
+      "processSpawnToNativeMainMs": 20,
+      "processSpawnToWindowShownMs": 589,
+      "processSpawnToEditorReadyMs": 1057,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30374,
+      "windowShownMs": 173,
+      "editorReadyMs": 434,
+      "mainRssBytes": 81330176,
+      "mainFootprintBytes": 22153856,
+      "helperRssBytes": 125534208,
+      "helperFootprintBytes": 102210112,
+      "helperProcesses": [
+        {
+          "pid": 30380,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33456128,
+          "footprintBytes": 26937024
+        },
+        {
+          "pid": 30381,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52494336,
+          "footprintBytes": 59820032
+        },
+        {
+          "pid": 30382,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15777792,
+          "footprintBytes": 5686592
+        },
+        {
+          "pid": 30383,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23805952,
+          "footprintBytes": 9766464
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2446,
+      "nativeStartedAtUnixMs": 1789122098432,
+      "windowShownAtUnixMs": 1789122098605,
+      "editorReadyAtUnixMs": 1789122098866,
+      "processSpawnToNativeMainMs": 41,
+      "processSpawnToWindowShownMs": 214,
+      "processSpawnToEditorReadyMs": 475,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30385,
+      "windowShownMs": 153,
+      "editorReadyMs": 437,
+      "mainRssBytes": 81297408,
+      "mainFootprintBytes": 21990144,
+      "helperRssBytes": 124960768,
+      "helperFootprintBytes": 102226688,
+      "helperProcesses": [
+        {
+          "pid": 30388,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33144832,
+          "footprintBytes": 27346688
+        },
+        {
+          "pid": 30389,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52281344,
+          "footprintBytes": 59508736
+        },
+        {
+          "pid": 30390,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15876096,
+          "footprintBytes": 5752192
+        },
+        {
+          "pid": 30391,
+          "name": "ThemeWidgetControlViewService",
+          "rssBytes": 23658496,
+          "footprintBytes": 9619072
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2453,
+      "nativeStartedAtUnixMs": 1789122100898,
+      "windowShownAtUnixMs": 1789122101051,
+      "editorReadyAtUnixMs": 1789122101335,
+      "processSpawnToNativeMainMs": 12,
+      "processSpawnToWindowShownMs": 165,
+      "processSpawnToEditorReadyMs": 449,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "timing",
+      "warmup": false
+    },
+    {
+      "pid": 30445,
+      "windowShownMs": 192,
+      "editorReadyMs": 408,
+      "mainRssBytes": 80838656,
+      "mainFootprintBytes": 22072256,
+      "helperRssBytes": 101498880,
+      "helperFootprintBytes": 91870080,
+      "helperProcesses": [
+        {
+          "pid": 30446,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33243136,
+          "footprintBytes": 26429056
+        },
+        {
+          "pid": 30447,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52477952,
+          "footprintBytes": 59656128
+        },
+        {
+          "pid": 30448,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15777792,
+          "footprintBytes": 5784896
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2420,
+      "nativeStartedAtUnixMs": 1789122108517,
+      "windowShownAtUnixMs": 1789122108709,
+      "editorReadyAtUnixMs": 1789122108925,
+      "processSpawnToNativeMainMs": 91,
+      "processSpawnToWindowShownMs": 283,
+      "processSpawnToEditorReadyMs": 499,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "memory",
+      "warmup": true
+    },
+    {
+      "pid": 30467,
+      "windowShownMs": 178,
+      "editorReadyMs": 423,
+      "mainRssBytes": 81772544,
+      "mainFootprintBytes": 23137024,
+      "helperRssBytes": 101384192,
+      "helperFootprintBytes": 91706304,
+      "helperProcesses": [
+        {
+          "pid": 30473,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33325056,
+          "footprintBytes": 26609344
+        },
+        {
+          "pid": 30474,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52363264,
+          "footprintBytes": 59377600
+        },
+        {
+          "pid": 30475,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15695872,
+          "footprintBytes": 5719360
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2430,
+      "nativeStartedAtUnixMs": 1789122111003,
+      "windowShownAtUnixMs": 1789122111181,
+      "editorReadyAtUnixMs": 1789122111426,
+      "processSpawnToNativeMainMs": 50,
+      "processSpawnToWindowShownMs": 228,
+      "processSpawnToEditorReadyMs": 473,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "memory",
+      "warmup": false
+    },
+    {
+      "pid": 30493,
+      "windowShownMs": 170,
+      "editorReadyMs": 379,
+      "mainRssBytes": 81461248,
+      "mainFootprintBytes": 23038720,
+      "helperRssBytes": 101105664,
+      "helperFootprintBytes": 91493376,
+      "helperProcesses": [
+        {
+          "pid": 30496,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33357824,
+          "footprintBytes": 26478272
+        },
+        {
+          "pid": 30497,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52232192,
+          "footprintBytes": 59459520
+        },
+        {
+          "pid": 30498,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15515648,
+          "footprintBytes": 5555584
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2394,
+      "nativeStartedAtUnixMs": 1789122113498,
+      "windowShownAtUnixMs": 1789122113668,
+      "editorReadyAtUnixMs": 1789122113877,
+      "processSpawnToNativeMainMs": 50,
+      "processSpawnToWindowShownMs": 220,
+      "processSpawnToEditorReadyMs": 429,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "memory",
+      "warmup": false
+    },
+    {
+      "pid": 30516,
+      "windowShownMs": 178,
+      "editorReadyMs": 397,
+      "mainRssBytes": 81559552,
+      "mainFootprintBytes": 22678272,
+      "helperRssBytes": 101105664,
+      "helperFootprintBytes": 91460608,
+      "helperProcesses": [
+        {
+          "pid": 30519,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33193984,
+          "footprintBytes": 26265280
+        },
+        {
+          "pid": 30520,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52428800,
+          "footprintBytes": 59639744
+        },
+        {
+          "pid": 30521,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15482880,
+          "footprintBytes": 5555584
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2407,
+      "nativeStartedAtUnixMs": 1789122115939,
+      "windowShownAtUnixMs": 1789122116117,
+      "editorReadyAtUnixMs": 1789122116336,
+      "processSpawnToNativeMainMs": 32,
+      "processSpawnToWindowShownMs": 210,
+      "processSpawnToEditorReadyMs": 429,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "memory",
+      "warmup": false
+    },
+    {
+      "pid": 30539,
+      "windowShownMs": 160,
+      "editorReadyMs": 382,
+      "mainRssBytes": 81248256,
+      "mainFootprintBytes": 22760192,
+      "helperRssBytes": 101040128,
+      "helperFootprintBytes": 91657216,
+      "helperProcesses": [
+        {
+          "pid": 30545,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33325056,
+          "footprintBytes": 26576576
+        },
+        {
+          "pid": 30546,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52264960,
+          "footprintBytes": 59492352
+        },
+        {
+          "pid": 30547,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15450112,
+          "footprintBytes": 5588288
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
+      "tabCount": 1,
+      "diagnosticEnabled": true,
+      "nativeElapsedMs": 2394,
+      "nativeStartedAtUnixMs": 1789122118405,
+      "windowShownAtUnixMs": 1789122118565,
+      "editorReadyAtUnixMs": 1789122118787,
+      "processSpawnToNativeMainMs": 47,
+      "processSpawnToWindowShownMs": 207,
+      "processSpawnToEditorReadyMs": 429,
+      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
+      "platform": "macos",
+      "architecture": "aarch64",
+      "appVersion": "0.1.0",
+      "phase": "memory",
+      "warmup": false
+    },
+    {
+      "pid": 30565,
+      "windowShownMs": 181,
+      "editorReadyMs": 407,
+      "mainRssBytes": 81723392,
+      "mainFootprintBytes": 22793024,
+      "helperRssBytes": 101416960,
+      "helperFootprintBytes": 91526016,
+      "helperProcesses": [
+        {
+          "pid": 30568,
+          "name": "com.apple.WebKit.GPU",
+          "rssBytes": 33243136,
+          "footprintBytes": 26461824
+        },
+        {
+          "pid": 30569,
+          "name": "com.apple.WebKit.WebContent",
+          "rssBytes": 52494336,
+          "footprintBytes": 59393920
+        },
+        {
+          "pid": 30570,
+          "name": "com.apple.WebKit.Networking",
+          "rssBytes": 15679488,
+          "footprintBytes": 5670272
+        }
+      ],
+      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 3 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
       "tabCount": 1,
       "diagnosticEnabled": true,
       "nativeElapsedMs": 2422,
-      "nativeStartedAtUnixMs": 1789110977025,
-      "windowShownAtUnixMs": 1789110977188,
-      "editorReadyAtUnixMs": 1789110977436,
-      "processSpawnToNativeMainMs": 9,
-      "processSpawnToWindowShownMs": 172,
-      "processSpawnToEditorReadyMs": 420,
+      "nativeStartedAtUnixMs": 1789122120864,
+      "windowShownAtUnixMs": 1789122121045,
+      "editorReadyAtUnixMs": 1789122121271,
+      "processSpawnToNativeMainMs": 54,
+      "processSpawnToWindowShownMs": 235,
+      "processSpawnToEditorReadyMs": 461,
       "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
       "platform": "macos",
       "architecture": "aarch64",
       "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13721,
-      "windowShownMs": 168,
-      "editorReadyMs": 403,
-      "mainRssBytes": 79183872,
-      "mainFootprintBytes": 20630208,
-      "helperRssBytes": 123748352,
-      "helperFootprintBytes": 97212928,
-      "helperProcesses": [
-        {
-          "pid": 13724,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32473088,
-          "footprintBytes": 23725760
-        },
-        {
-          "pid": 13725,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 51937280,
-          "footprintBytes": 58345408
-        },
-        {
-          "pid": 13726,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15745024,
-          "footprintBytes": 5588288
-        },
-        {
-          "pid": 13727,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23592960,
-          "footprintBytes": 9553472
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2411,
-      "nativeStartedAtUnixMs": 1789110979466,
-      "windowShownAtUnixMs": 1789110979634,
-      "editorReadyAtUnixMs": 1789110979869,
-      "processSpawnToNativeMainMs": 13,
-      "processSpawnToWindowShownMs": 181,
-      "processSpawnToEditorReadyMs": 416,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13729,
-      "windowShownMs": 161,
-      "editorReadyMs": 408,
-      "mainRssBytes": 80576512,
-      "mainFootprintBytes": 21695424,
-      "helperRssBytes": 124354560,
-      "helperFootprintBytes": 100358720,
-      "helperProcesses": [
-        {
-          "pid": 13735,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32800768,
-          "footprintBytes": 26445440
-        },
-        {
-          "pid": 13736,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52051968,
-          "footprintBytes": 58378176
-        },
-        {
-          "pid": 13737,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15712256,
-          "footprintBytes": 5702976
-        },
-        {
-          "pid": 13738,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23789568,
-          "footprintBytes": 9832128
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2411,
-      "nativeStartedAtUnixMs": 1789110981903,
-      "windowShownAtUnixMs": 1789110982064,
-      "editorReadyAtUnixMs": 1789110982311,
-      "processSpawnToNativeMainMs": 19,
-      "processSpawnToWindowShownMs": 180,
-      "processSpawnToEditorReadyMs": 427,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
-      "warmup": false
-    },
-    {
-      "pid": 13740,
-      "windowShownMs": 170,
-      "editorReadyMs": 426,
-      "mainRssBytes": 80363520,
-      "mainFootprintBytes": 21400256,
-      "helperRssBytes": 124256256,
-      "helperFootprintBytes": 99998144,
-      "helperProcesses": [
-        {
-          "pid": 13743,
-          "name": "com.apple.WebKit.GPU",
-          "rssBytes": 32784384,
-          "footprintBytes": 26248896
-        },
-        {
-          "pid": 13744,
-          "name": "com.apple.WebKit.WebContent",
-          "rssBytes": 52215808,
-          "footprintBytes": 58640320
-        },
-        {
-          "pid": 13745,
-          "name": "com.apple.WebKit.Networking",
-          "rssBytes": 15663104,
-          "footprintBytes": 5571904
-        },
-        {
-          "pid": 13746,
-          "name": "ThemeWidgetControlViewService",
-          "rssBytes": 23592960,
-          "footprintBytes": 9537024
-        }
-      ],
-      "memoryNote": "mainRssBytes is this Mach task's resident size. helperRssBytes sums the 4 process(es) the macOS responsibility relationship assigns to this instance, including the WKWebView services. Summed RSS counts shared pages such as the dyld cache once per process, so it is an upper bound; footprint values are phys_footprint, the per-process metric Activity Monitor reports.",
-      "tabCount": 1,
-      "diagnosticEnabled": true,
-      "nativeElapsedMs": 2434,
-      "nativeStartedAtUnixMs": 1789110984335,
-      "windowShownAtUnixMs": 1789110984505,
-      "editorReadyAtUnixMs": 1789110984761,
-      "processSpawnToNativeMainMs": 15,
-      "processSpawnToWindowShownMs": 185,
-      "processSpawnToEditorReadyMs": 441,
-      "startupTimeOrigin": "Rust native main entry; measure process-spawn delta with the external harness",
-      "platform": "macos",
-      "architecture": "aarch64",
-      "appVersion": "0.1.0",
+      "phase": "memory",
       "warmup": false
     }
   ]
