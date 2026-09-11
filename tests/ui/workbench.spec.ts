@@ -1,0 +1,149 @@
+import { test, expect } from "@playwright/test";
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/");
+});
+const editor = (page: import("@playwright/test").Page) =>
+  page.getByRole("textbox", { name: "SQL editor" });
+
+test("tab text and undo stay independent in a single editor", async ({
+  page,
+}) => {
+  await editor(page).fill("select 42;");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await editor(page).fill("select 7;");
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(editor(page)).toHaveText("select 42;");
+  await editor(page).press("Meta+z");
+  await expect(editor(page).locator(".cm-placeholder")).toBeVisible();
+  await page.getByRole("tab", { name: "Query 2", exact: true }).click();
+  await expect(editor(page)).toHaveText("select 7;");
+  await expect(page.locator(".cm-editor")).toHaveCount(1);
+});
+test("close guard keeps text on cancel and discards only after confirmation", async ({
+  page,
+}) => {
+  await editor(page).fill("delete from important;");
+  await page.getByRole("button", { name: "Close Query 1" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await expect(editor(page)).toHaveText("delete from important;");
+  await page.getByRole("button", { name: "Close Query 1" }).click();
+  await page.getByRole("button", { name: "Discard and close" }).click();
+  await expect(
+    page.getByRole("tab", { name: "Query 2", exact: true }),
+  ).toBeVisible();
+  await expect(editor(page).locator(".cm-placeholder")).toBeVisible();
+});
+test("shortcuts create and close tabs and search is available", async ({
+  page,
+}) => {
+  await editor(page).press("Meta+t");
+  await expect(
+    page.getByRole("tab", { name: "Query 2", exact: true }),
+  ).toBeVisible();
+  await editor(page).press("Meta+w");
+  await expect(
+    page.getByRole("tab", { name: "Query 1", exact: true }),
+  ).toBeVisible();
+  await editor(page).press("Meta+f");
+  await expect(page.locator(".cm-search")).toBeVisible();
+});
+test("empty panels and disabled execution do not pretend to connect", async ({
+  page,
+}) => {
+  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+  await expect(page.getByText("No connections yet")).toBeVisible();
+  await page.getByRole("tab", { name: "Messages", exact: true }).click();
+  await expect(page.getByText("No messages yet")).toBeVisible();
+  await page.getByRole("tab", { name: "Results", exact: true }).click();
+  await expect(page.getByText("Your results will appear here")).toBeVisible();
+});
+test("scroll and selection survive tab switches", async ({ page }) => {
+  await editor(page).fill(
+    Array.from({ length: 400 }, (_, i) => `select ${i};`).join("\n"),
+  );
+  await editor(page).press("Meta+Home");
+  await editor(page).press("Shift+ArrowRight");
+  await page.locator(".cm-scroller").evaluate((el) => {
+    el.scrollTop = 1800;
+  });
+  await page.waitForTimeout(150);
+  const before = await page
+    .locator(".cm-scroller")
+    .evaluate((el) => el.scrollTop);
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect
+    .poll(() => page.locator(".cm-scroller").evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(before - 60);
+  // The selection may be outside the visible viewport; replacing it proves it survived.
+  await editor(page).press("x");
+  await editor(page).press("Meta+Home");
+  await expect(page.locator(".cm-line").first()).toHaveText("xelect 0;");
+});
+test("panels resize by keyboard without overflowing the window", async ({
+  page,
+}) => {
+  const sidebar = page.getByRole("separator", { name: "Resize sidebar" });
+  const before = Number(await sidebar.getAttribute("aria-valuenow"));
+  await sidebar.press("ArrowRight");
+  expect(Number(await sidebar.getAttribute("aria-valuenow"))).toBeGreaterThan(
+    before,
+  );
+  const results = page.getByRole("separator", { name: "Resize results" });
+  const height = Number(await results.getAttribute("aria-valuenow"));
+  await results.press("ArrowUp");
+  expect(Number(await results.getAttribute("aria-valuenow"))).toBeGreaterThan(
+    height,
+  );
+  await page.setViewportSize({ width: 900, height: 600 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`system ${colorScheme} theme`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator(".workbench")).toBeVisible();
+    const bg = await page
+      .locator(".workbench")
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg).toBe(
+      colorScheme === "dark" ? "rgb(22, 27, 29)" : "rgb(247, 249, 248)",
+    );
+    await page.screenshot({ path: `artifacts/workbench-${colorScheme}.png` });
+  });
+}
+for (const bytes of [1024, 102400, 1048576]) {
+  test(`editor remains interactive with ${bytes} bytes SQL`, async ({
+    page,
+  }) => {
+    test.setTimeout(90000);
+    const line = "select account_id, created_at from events where id = 42;\n";
+    await editor(page).evaluate(
+      (element, text) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        element.dispatchEvent(
+          new ClipboardEvent("paste", {
+            clipboardData: data,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+      line.repeat(Math.ceil(bytes / line.length)).slice(0, bytes),
+    );
+    await editor(page).press("Meta+End");
+    await editor(page).press("End");
+    await page.getByRole("button", { name: "New SQL tab" }).click();
+    await editor(page).fill("select 1;");
+    await expect(editor(page)).toHaveText("select 1;");
+    await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+    await expect(page.locator(".cm-editor")).toHaveCount(1);
+    expect(await page.locator(".cm-line").count()).toBeLessThan(250);
+  });
+}
