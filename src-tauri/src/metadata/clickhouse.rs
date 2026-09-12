@@ -1,0 +1,627 @@
+use super::model::*;
+use crate::connections::model::{ConnectionDraft, TlsMode};
+use std::time::Duration;
+
+/// A tree expansion that hangs is a worse failure than one that reports a
+/// timeout, so catalog reads do not inherit the profile's query timeout.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+// Every identifier reaches the server as a typed HTTP query parameter, so no
+// catalog statement is ever built by formatting a name into SQL.
+pub const NAMESPACES_SQL: &str = "SELECT name FROM system.databases \
+WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+pub const RELATIONS_SQL: &str = "SELECT name, engine FROM system.tables \
+WHERE database = {namespace:String} ORDER BY name LIMIT {limit:UInt32} \
+FORMAT JSONCompactEachRow";
+pub const COLUMNS_SQL: &str = "SELECT name, type FROM system.columns \
+WHERE database = {namespace:String} AND table = {relation:String} \
+ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+pub const SEARCH_SQL: &str = "SELECT * FROM (\
+SELECT database, name AS object, '' AS field, engine FROM system.tables \
+WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND positionCaseInsensitive(name, {term:String}) > 0 \
+UNION ALL \
+SELECT database, table AS object, name AS field, '' AS engine FROM system.columns \
+WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND positionCaseInsensitive(name, {term:String}) > 0\
+) ORDER BY database, object, field LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+
+pub struct ClickHouseCatalog {
+    client: reqwest::Client,
+    draft: ConnectionDraft,
+    password: String,
+}
+
+fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
+    row.get(index)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "ClickHouse returned an unexpected catalog response.".into())
+}
+
+fn relation_kind(engine: &str) -> MetadataKind {
+    if engine.ends_with("View") {
+        MetadataKind::View
+    } else {
+        MetadataKind::Table
+    }
+}
+
+impl ClickHouseCatalog {
+    pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+        draft.validate()?;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
+            .timeout(Duration::from_secs(draft.connect_timeout_seconds) + QUERY_TIMEOUT)
+            .pool_max_idle_per_host(1);
+        if let Some(pem) = &draft.ca_certificate_pem {
+            builder = builder.add_root_certificate(
+                reqwest::Certificate::from_pem(pem.as_bytes())
+                    .map_err(|_| "Invalid CA certificate.")?,
+            );
+        }
+        Ok(Self {
+            client: builder
+                .build()
+                .map_err(|_| "Could not initialize verified HTTP transport.")?,
+            draft: draft.clone(),
+            password: password.into(),
+        })
+    }
+
+    fn url(&self, params: &[(&str, &str)], limit: usize) -> Result<reqwest::Url, String> {
+        let scheme = if self.draft.tls_mode == TlsMode::Disable {
+            "http"
+        } else {
+            "https"
+        };
+        let mut url = reqwest::Url::parse(&format!("{scheme}://localhost/")).unwrap();
+        let host = if self.draft.host.contains(':') {
+            format!("[{}]", self.draft.host)
+        } else {
+            self.draft.host.clone()
+        };
+        url.set_host(Some(&host))
+            .map_err(|_| "Invalid ClickHouse host.")?;
+        url.set_port(Some(self.draft.port))
+            .map_err(|_| "Invalid ClickHouse port.")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs
+                .append_pair("database", &self.draft.database)
+                .append_pair("query_id", &uuid::Uuid::new_v4().to_string())
+                .append_pair("max_execution_time", &QUERY_TIMEOUT.as_secs().to_string())
+                .append_pair("max_result_rows", &limit.to_string())
+                .append_pair("result_overflow_mode", "throw")
+                .append_pair("wait_end_of_query", "1")
+                .append_pair("param_limit", &limit.to_string());
+            // Catalog reads carry no session_id, so they can neither expire nor
+            // observe a logical session the editor owns.
+            for (name, value) in params {
+                pairs.append_pair(&format!("param_{name}"), value);
+            }
+        }
+        Ok(url)
+    }
+
+    async fn rows(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        limit: usize,
+    ) -> Result<Vec<Vec<serde_json::Value>>, String> {
+        let request = self
+            .client
+            .post(self.url(params, limit)?)
+            .header("X-ClickHouse-User", &self.draft.username)
+            .header("X-ClickHouse-Key", &self.password)
+            .body(sql.to_string());
+        let operation = async {
+            let mut response = request.send().await.map_err(http_error)?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return Err(
+                    "ClickHouse denied access to its system tables. Check the account's rights."
+                        .to_string(),
+                );
+            }
+            if status.is_redirection() {
+                return Err("ClickHouse returned a redirect. Enter the final server address; redirects are not followed.".into());
+            }
+            if !status.is_success() {
+                return Err(format!(
+                    "ClickHouse could not read object metadata (HTTP {}).",
+                    status.as_u16()
+                ));
+            }
+            if response
+                .headers()
+                .get("X-ClickHouse-Exception-Code")
+                .is_some_and(|value| value != "0")
+            {
+                return Err("ClickHouse reported an exception while reading metadata.".into());
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+                if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(
+                        "ClickHouse returned more metadata than NimbleDB reads at once.".into(),
+                    );
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let text =
+                String::from_utf8(body).map_err(|_| "ClickHouse metadata was not valid UTF-8.")?;
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    serde_json::from_str::<Vec<serde_json::Value>>(line)
+                        .map_err(|_| "ClickHouse returned an unexpected catalog response.".into())
+                })
+                .collect()
+        };
+        tokio::time::timeout(
+            Duration::from_secs(self.draft.connect_timeout_seconds) + QUERY_TIMEOUT,
+            operation,
+        )
+        .await
+        .map_err(|_| "Reading object metadata from ClickHouse timed out.")?
+    }
+
+    pub async fn children(
+        &self,
+        expansion: &Expansion,
+    ) -> Result<(Vec<MetadataNode>, bool), String> {
+        // One row past the cap is requested so truncation is observed rather
+        // than inferred from a full page.
+        let limit = MAX_CHILDREN + 1;
+        let rows = match expansion {
+            Expansion::Namespaces => self.rows(NAMESPACES_SQL, &[], limit).await?,
+            Expansion::Relations { namespace } => {
+                self.rows(RELATIONS_SQL, &[("namespace", namespace)], limit)
+                    .await?
+            }
+            Expansion::Columns {
+                namespace,
+                relation,
+            } => {
+                self.rows(
+                    COLUMNS_SQL,
+                    &[("namespace", namespace), ("relation", relation)],
+                    limit,
+                )
+                .await?
+            }
+        };
+        let truncated = rows.len() > MAX_CHILDREN;
+        let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
+        for row in rows.into_iter().take(MAX_CHILDREN) {
+            let name = text(&row, 0)?;
+            identifier(&name)?;
+            nodes.push(match expansion {
+                Expansion::Namespaces => MetadataNode {
+                    id: NodeId::Namespace {
+                        namespace: name.clone(),
+                    }
+                    .encode(),
+                    kind: MetadataKind::Namespace,
+                    name,
+                    detail: String::new(),
+                    expandable: true,
+                },
+                Expansion::Relations { namespace } => {
+                    let engine = text(&row, 1)?;
+                    MetadataNode {
+                        id: NodeId::Relation {
+                            namespace: namespace.clone(),
+                            relation: name.clone(),
+                        }
+                        .encode(),
+                        kind: relation_kind(&engine),
+                        name,
+                        detail: engine,
+                        expandable: true,
+                    }
+                }
+                Expansion::Columns {
+                    namespace,
+                    relation,
+                } => MetadataNode {
+                    id: NodeId::Column {
+                        namespace: namespace.clone(),
+                        relation: relation.clone(),
+                        column: name.clone(),
+                    }
+                    .encode(),
+                    kind: MetadataKind::Column,
+                    detail: text(&row, 1)?,
+                    name,
+                    expandable: false,
+                },
+            });
+        }
+        Ok((nodes, truncated))
+    }
+
+    pub async fn search(&self, term: &str) -> Result<MetadataSearchResult, String> {
+        let limit = MAX_SEARCH_HITS + 1;
+        let rows = self.rows(SEARCH_SQL, &[("term", term)], limit).await?;
+        let truncated = rows.len() > MAX_SEARCH_HITS;
+        let mut hits = Vec::with_capacity(rows.len().min(MAX_SEARCH_HITS));
+        for row in rows.into_iter().take(MAX_SEARCH_HITS) {
+            let namespace = text(&row, 0)?;
+            let object = text(&row, 1)?;
+            let field = text(&row, 2)?;
+            identifier(&namespace)?;
+            identifier(&object)?;
+            let (column, kind) = if field.is_empty() {
+                (None, relation_kind(&text(&row, 3)?))
+            } else {
+                identifier(&field)?;
+                (Some(field), MetadataKind::Column)
+            };
+            hits.push(MetadataSearchHit {
+                namespace,
+                object,
+                column,
+                kind,
+            });
+        }
+        Ok(MetadataSearchResult { hits, truncated })
+    }
+}
+
+fn http_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "Reading object metadata from ClickHouse timed out."
+    } else {
+        "Could not reach ClickHouse to read object metadata. Check the host, network and TLS settings."
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connections::model::example;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn fixture(
+        status: &str,
+        body: String,
+    ) -> (ConnectionDraft, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&data).into_owned();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length: usize = text
+                        .lines()
+                        .find_map(|line| {
+                            line.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|value| value.trim().to_string())
+                        })
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    if data.len() >= head + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let _ = socket.write_all(response.as_bytes()).await;
+            String::from_utf8_lossy(&data).into_owned()
+        });
+        let mut draft = example();
+        draft.host = "127.0.0.1".into();
+        draft.port = port;
+        draft.tls_mode = TlsMode::Disable;
+        (draft, task)
+    }
+
+    fn rows(values: &[&str]) -> String {
+        values.iter().map(|value| format!("{value}\n")).collect()
+    }
+
+    #[tokio::test]
+    async fn identifiers_travel_as_parameters_and_never_enter_the_statement() {
+        let hostile = "public'; DROP TABLE x --";
+        let (draft, server) = fixture("200 OK", rows(&[r#"["id","UInt64"]"#])).await;
+        let catalog = ClickHouseCatalog::connect(&draft, "secret-local-fixture")
+            .await
+            .unwrap();
+        let (nodes, truncated) = catalog
+            .children(&Expansion::Columns {
+                namespace: hostile.into(),
+                relation: "or ders".into(),
+            })
+            .await
+            .unwrap();
+        assert!(!truncated);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "id");
+        assert_eq!(nodes[0].detail, "UInt64");
+        assert_eq!(nodes[0].kind, MetadataKind::Column);
+        assert!(!nodes[0].expandable);
+
+        let request = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, COLUMNS_SQL);
+        assert!(!body.contains("DROP TABLE"));
+        assert!(head.contains("param_namespace=public%27%3B+DROP+TABLE+x+--"));
+        assert!(head.contains("param_relation=or+ders"));
+        assert!(!head.contains("session_id"));
+        // The password authenticates through a header; it must never reach the
+        // request line, which servers and proxies routinely log.
+        assert!(!head
+            .lines()
+            .next()
+            .unwrap()
+            .contains("secret-local-fixture"));
+        assert!(head
+            .to_lowercase()
+            .contains("x-clickhouse-key: secret-local-fixture"));
+    }
+
+    #[tokio::test]
+    async fn relation_kind_comes_from_the_engine_and_the_cap_marks_truncation() {
+        let mut listing: Vec<String> = (0..=MAX_CHILDREN)
+            .map(|index| format!(r#"["table_{index}","MergeTree"]"#))
+            .collect();
+        listing[0] = r#"["a_view","MaterializedView"]"#.into();
+        let body = listing.iter().map(|row| format!("{row}\n")).collect();
+        let (draft, server) = fixture("200 OK", body).await;
+        let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
+        let (nodes, truncated) = catalog
+            .children(&Expansion::Relations {
+                namespace: "default".into(),
+            })
+            .await
+            .unwrap();
+        assert!(truncated);
+        assert_eq!(nodes.len(), MAX_CHILDREN);
+        assert_eq!(nodes[0].kind, MetadataKind::View);
+        assert_eq!(nodes[0].detail, "MaterializedView");
+        assert_eq!(nodes[1].kind, MetadataKind::Table);
+        assert!(nodes[0].expandable);
+        let request = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        // One row beyond the cap is requested purely to detect truncation.
+        assert!(request.contains(&format!("param_limit={}", MAX_CHILDREN + 1)));
+    }
+
+    #[tokio::test]
+    async fn unusable_responses_are_refused_rather_than_partly_shown() {
+        let oversized = rows(&[r#"["a","UInt8"]"#]).repeat(MAX_RESPONSE_BYTES / 8);
+        for body in [
+            "not json\n".to_string(),
+            rows(&[r#"["only-one-column"]"#]),
+            rows(&[r#"["ok","UInt8"]"#, r#"[123,"UInt8"]"#]),
+            // A name carrying the path separator cannot be addressed.
+            rows(&["[\"a\u{1f}b\",\"UInt8\"]"]),
+            oversized,
+        ] {
+            let (draft, server) = fixture("200 OK", body).await;
+            let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
+            assert!(catalog
+                .children(&Expansion::Columns {
+                    namespace: "default".into(),
+                    relation: "t".into(),
+                })
+                .await
+                .is_err());
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn server_errors_do_not_leak_credentials_or_bodies() {
+        for (status, body) in [
+            ("401 Unauthorized", "secret-local-fixture denied"),
+            (
+                "500 Internal Server Error",
+                "Code: 241. secret-local-fixture",
+            ),
+        ] {
+            let (draft, server) = fixture(status, body.to_string()).await;
+            let catalog = ClickHouseCatalog::connect(&draft, "secret-local-fixture")
+                .await
+                .unwrap();
+            let error = catalog.children(&Expansion::Namespaces).await.unwrap_err();
+            assert!(!error.contains("secret-local-fixture"));
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn search_matches_objects_and_columns_within_the_hit_cap() {
+        let mut listing: Vec<String> = (0..=MAX_SEARCH_HITS)
+            .map(|index| format!(r#"["default","orders_{index}","","MergeTree"]"#))
+            .collect();
+        listing[0] = r#"["default","orders","order_id",""]"#.into();
+        let body = listing.iter().map(|row| format!("{row}\n")).collect();
+        let (draft, server) = fixture("200 OK", body).await;
+        let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
+        let result = catalog.search("ord").await.unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.hits.len(), MAX_SEARCH_HITS);
+        assert_eq!(result.hits[0].column.as_deref(), Some("order_id"));
+        assert_eq!(result.hits[0].kind, MetadataKind::Column);
+        assert_eq!(result.hits[0].object, "orders");
+        assert_eq!(result.hits[1].column, None);
+        assert_eq!(result.hits[1].kind, MetadataKind::Table);
+        let request = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.contains("param_term=ord"));
+        // Substring matching leaves no pattern metacharacters to escape.
+        assert!(!request.contains('%'));
+    }
+
+    fn live_draft() -> ConnectionDraft {
+        let mut draft = example();
+        draft.engine = crate::connections::model::Engine::ClickHouse;
+        draft.host = "127.0.0.1".into();
+        draft.port = std::env::var("NIMBLEDB_TEST_CH_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        draft.username = "nimbledb".into();
+        draft.database = "default".into();
+        draft.tls_mode = TlsMode::Disable;
+        draft
+    }
+
+    async fn execute(draft: &ConnectionDraft, sql: &str) {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://127.0.0.1:{}/", draft.port))
+            .header("X-ClickHouse-User", &draft.username)
+            .header("X-ClickHouse-Key", "nimbledb-test-only")
+            .body(sql.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        assert!(
+            status.is_success(),
+            "{sql}: {}",
+            response.text().await.unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    async fn live_clickhouse_tree_reads_system_tables_and_binds_identifiers() {
+        let draft = live_draft();
+        execute(&draft, "DROP DATABASE IF EXISTS meta_probe").await;
+        execute(&draft, "CREATE DATABASE meta_probe").await;
+        execute(
+            &draft,
+            "CREATE TABLE meta_probe.orders (id UInt64, total Decimal(20,4)) \
+             ENGINE = MergeTree ORDER BY id",
+        )
+        .await;
+        execute(&draft, "CREATE VIEW meta_probe.recent AS SELECT 1 AS one").await;
+
+        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        let (namespaces, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+        assert!(!truncated);
+        assert!(namespaces.iter().any(|node| node.name == "meta_probe"));
+        assert!(namespaces
+            .iter()
+            .all(|node| node.name != "system" && node.kind == MetadataKind::Namespace));
+
+        let (relations, _) = catalog
+            .children(&Expansion::Relations {
+                namespace: "meta_probe".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            relations
+                .iter()
+                .map(|node| (node.name.as_str(), node.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("orders", MetadataKind::Table),
+                ("recent", MetadataKind::View)
+            ]
+        );
+
+        let (columns, _) = catalog
+            .children(&Expansion::Columns {
+                namespace: "meta_probe".into(),
+                relation: "orders".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].name, "id");
+        assert_eq!(columns[0].detail, "UInt64");
+        assert_eq!(columns[1].name, "total");
+        assert!(columns[1].detail.starts_with("Decimal("));
+        assert!(columns.iter().all(|node| !node.expandable));
+
+        // A hostile name is a parameter value, so it matches nothing and the
+        // database it tries to drop is still there afterwards.
+        let (none, _) = catalog
+            .children(&Expansion::Relations {
+                namespace: "meta_probe'; DROP DATABASE meta_probe; --".into(),
+            })
+            .await
+            .unwrap();
+        assert!(none.is_empty());
+        assert!(!catalog
+            .children(&Expansion::Relations {
+                namespace: "meta_probe".into()
+            })
+            .await
+            .unwrap()
+            .0
+            .is_empty());
+
+        execute(&draft, "DROP DATABASE meta_probe").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    async fn live_clickhouse_search_matches_objects_and_columns() {
+        let draft = live_draft();
+        execute(&draft, "DROP DATABASE IF EXISTS meta_search").await;
+        execute(&draft, "CREATE DATABASE meta_search").await;
+        execute(
+            &draft,
+            "CREATE TABLE meta_search.orders (order_ref String) ENGINE = MergeTree ORDER BY order_ref",
+        )
+        .await;
+
+        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        let result = catalog.search("ORDER_R").await.unwrap();
+        assert!(!result.truncated);
+        assert!(result
+            .hits
+            .iter()
+            .any(|hit| hit.column.as_deref() == Some("order_ref")
+                && hit.object == "orders"
+                && hit.kind == MetadataKind::Column));
+        let objects = catalog.search("meta_search").await.unwrap();
+        assert!(objects.hits.iter().all(|hit| hit.namespace != "system"));
+
+        execute(&draft, "DROP DATABASE meta_search").await;
+    }
+}

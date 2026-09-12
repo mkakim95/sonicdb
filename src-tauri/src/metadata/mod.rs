@@ -1,0 +1,374 @@
+mod clickhouse;
+mod model;
+mod postgres;
+
+use crate::connections::{model::Engine, ConnectionsState};
+use model::{MetadataChildren, MetadataSearchResult};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::sync::Mutex as AsyncMutex;
+
+/// Browsing must not consume production connections the way an editor session
+/// would, so the whole application shares a small pool that also expires.
+pub const MAX_CONNECTIONS: usize = 8;
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+enum Catalog {
+    Postgres(Box<postgres::PostgresCatalog>),
+    ClickHouse(Box<clickhouse::ClickHouseCatalog>),
+}
+
+struct CatalogSlot {
+    // Holding this across an operation is what limits a profile to one
+    // in-flight catalog read; a second request waits rather than opening a
+    // second connection.
+    catalog: Arc<AsyncMutex<Option<Catalog>>>,
+    last_used: Mutex<Instant>,
+    // A caller holds a lease from the moment it reserves the slot until its
+    // read returns. Without it, a slot could be evicted after it was handed out
+    // but before it connected, and the pool bound would be exceeded.
+    leases: AtomicUsize,
+}
+
+impl CatalogSlot {
+    // The manager passes its own clock so expiry is decided against one
+    // consistent instant rather than two readings microseconds apart.
+    fn new(now: Instant) -> Self {
+        Self {
+            catalog: Arc::new(AsyncMutex::new(None)),
+            last_used: Mutex::new(now),
+            leases: AtomicUsize::new(0),
+        }
+    }
+    fn idle_since(&self) -> Instant {
+        *self.last_used.lock().unwrap()
+    }
+    fn busy(&self) -> bool {
+        self.leases.load(Ordering::SeqCst) > 0 || self.catalog.try_lock().is_err()
+    }
+}
+
+/// Keeps a slot reserved for one caller. Dropping it makes the slot eligible
+/// for expiry again.
+struct SlotLease(Arc<CatalogSlot>);
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        self.0.leases.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+impl std::ops::Deref for SlotLease {
+    type Target = CatalogSlot;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct MetadataManager {
+    slots: Arc<Mutex<HashMap<String, Arc<CatalogSlot>>>>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl MetadataManager {
+    /// Reserve the profile's slot, expiring idle connections first. Dropped
+    /// slots are released after the map lock so a connection never closes while
+    /// the registry is held.
+    fn slot(&self, profile: &str, now: Instant) -> Result<SlotLease, String> {
+        crate::connections::model::validate_id(profile)?;
+        let mut retired = Vec::new();
+        let slot = {
+            let mut slots = self.slots.lock().unwrap();
+            slots.retain(|_, slot| {
+                let expired = now.saturating_duration_since(slot.idle_since()) >= IDLE_TIMEOUT
+                    && !slot.busy();
+                if expired {
+                    retired.push(slot.clone());
+                }
+                !expired
+            });
+            let reserved = if let Some(slot) = slots.get(profile) {
+                slot.clone()
+            } else {
+                if slots.len() >= MAX_CONNECTIONS {
+                    let oldest = slots
+                        .iter()
+                        .filter(|(_, slot)| !slot.busy())
+                        .min_by_key(|(_, slot)| slot.idle_since())
+                        .map(|(id, _)| id.clone())
+                        .ok_or("Too many connections are reading object metadata. Try again in a moment.")?;
+                    if let Some(slot) = slots.remove(&oldest) {
+                        retired.push(slot);
+                    }
+                }
+                let slot = Arc::new(CatalogSlot::new(now));
+                slots.insert(profile.to_string(), slot.clone());
+                slot
+            };
+            reserved.leases.fetch_add(1, Ordering::SeqCst);
+            reserved
+        };
+        drop(retired);
+        Ok(SlotLease(slot))
+    }
+
+    async fn open(
+        &self,
+        app: &tauri::AppHandle,
+        profile: &str,
+        catalog: &mut Option<Catalog>,
+    ) -> Result<(), String> {
+        if catalog.is_some() {
+            return Ok(());
+        }
+        let connections = app.state::<ConnectionsState>();
+        let (draft, password) =
+            crate::connections::session_credentials(app.clone(), &connections, profile.to_string())
+                .await?;
+        *catalog = Some(match draft.engine {
+            Engine::PostgreSql => Catalog::Postgres(Box::new(
+                postgres::PostgresCatalog::connect(&draft, &password).await?,
+            )),
+            Engine::ClickHouse => Catalog::ClickHouse(Box::new(
+                clickhouse::ClickHouseCatalog::connect(&draft, &password).await?,
+            )),
+        });
+        Ok(())
+    }
+
+    pub async fn children(
+        &self,
+        app: tauri::AppHandle,
+        profile: String,
+        parent: Option<String>,
+    ) -> Result<MetadataChildren, String> {
+        let expansion = model::expansion(parent.as_deref())?;
+        let slot = self.slot(&profile, Instant::now())?;
+        let mut guard = slot.catalog.clone().lock_owned().await;
+        self.open(&app, &profile, &mut guard).await?;
+        let loaded = match guard.as_ref() {
+            Some(Catalog::Postgres(catalog)) => catalog.children(&expansion).await,
+            Some(Catalog::ClickHouse(catalog)) => catalog.children(&expansion).await,
+            None => Err("The metadata connection is unavailable.".into()),
+        };
+        let (nodes, truncated) = self.settle(&slot, &mut guard, loaded)?;
+        Ok(MetadataChildren {
+            nodes,
+            truncated,
+            // Cached reads arrive with the metadata cache in the next block;
+            // every response here comes from the server.
+            source: "server",
+            loaded_at_ms: now_ms(),
+        })
+    }
+
+    pub async fn search(
+        &self,
+        app: tauri::AppHandle,
+        profile: String,
+        term: String,
+    ) -> Result<MetadataSearchResult, String> {
+        let term = model::search_term(&term)?;
+        let slot = self.slot(&profile, Instant::now())?;
+        let mut guard = slot.catalog.clone().lock_owned().await;
+        self.open(&app, &profile, &mut guard).await?;
+        let found = match guard.as_ref() {
+            Some(Catalog::Postgres(catalog)) => catalog.search(&term).await,
+            Some(Catalog::ClickHouse(catalog)) => catalog.search(&term).await,
+            None => Err("The metadata connection is unavailable.".into()),
+        };
+        self.settle(&slot, &mut guard, found)
+    }
+
+    /// Keep the connection only when the read succeeded. Telling a dead
+    /// connection from a refused one would mean classifying error text, so a
+    /// failure costs at most one reconnection instead.
+    fn settle<T>(
+        &self,
+        slot: &SlotLease,
+        guard: &mut Option<Catalog>,
+        outcome: Result<T, String>,
+    ) -> Result<T, String> {
+        match outcome {
+            Ok(value) => {
+                *slot.last_used.lock().unwrap() = Instant::now();
+                Ok(value)
+            }
+            Err(error) => {
+                *guard = None;
+                Err(error)
+            }
+        }
+    }
+
+    /// Drop a profile's metadata connection. An in-flight read owns the
+    /// connection until it returns, and the connection closes immediately
+    /// afterwards.
+    pub fn forget(&self, profile: &str) {
+        let removed = self.slots.lock().unwrap().remove(profile);
+        drop(removed);
+    }
+
+    pub fn close_all(&self) {
+        let removed = std::mem::take(&mut *self.slots.lock().unwrap());
+        drop(removed);
+    }
+}
+
+use tauri::Manager;
+
+#[tauri::command]
+pub async fn metadata_children(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    parent_id: Option<String>,
+) -> Result<MetadataChildren, String> {
+    state
+        .inner()
+        .clone()
+        .children(app, profile_id, parent_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn metadata_search(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    term: String,
+) -> Result<MetadataSearchResult, String> {
+    state.inner().clone().search(app, profile_id, term).await
+}
+
+#[tauri::command]
+pub fn metadata_disconnect(state: tauri::State<'_, MetadataManager>, profile_id: String) {
+    state.forget(&profile_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(index: usize) -> String {
+        format!("00000000-0000-4000-8000-{index:012}")
+    }
+
+    #[test]
+    fn only_well_formed_profiles_reserve_a_slot() {
+        let manager = MetadataManager::default();
+        for id in ["", "not-a-uuid", "../etc", &"9".repeat(64)] {
+            assert!(manager.slot(id, Instant::now()).is_err(), "accepted {id:?}");
+        }
+        assert!(manager.slot(&profile(1), Instant::now()).is_ok());
+        // The same profile reuses its slot rather than opening a second one.
+        assert!(manager.slot(&profile(1), Instant::now()).is_ok());
+        assert_eq!(manager.slots.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_pool_stays_bounded_by_retiring_the_least_recently_used_profile() {
+        let manager = MetadataManager::default();
+        let start = Instant::now();
+        for index in 0..MAX_CONNECTIONS {
+            // Distinct timestamps make "least recently used" unambiguous.
+            manager
+                .slot(&profile(index), start + Duration::from_millis(index as u64))
+                .unwrap();
+            *manager.slots.lock().unwrap()[&profile(index)]
+                .last_used
+                .lock()
+                .unwrap() = start + Duration::from_millis(index as u64);
+        }
+        assert_eq!(manager.slots.lock().unwrap().len(), MAX_CONNECTIONS);
+        manager
+            .slot(&profile(MAX_CONNECTIONS), start + Duration::from_millis(99))
+            .unwrap();
+        let slots = manager.slots.lock().unwrap();
+        assert_eq!(slots.len(), MAX_CONNECTIONS);
+        assert!(!slots.contains_key(&profile(0)));
+        assert!(slots.contains_key(&profile(MAX_CONNECTIONS)));
+    }
+
+    #[test]
+    fn idle_connections_expire_and_one_in_use_is_never_retired() {
+        let manager = MetadataManager::default();
+        let start = Instant::now();
+        manager.slot(&profile(1), start).unwrap();
+        let reading = manager.slot(&profile(2), start).unwrap();
+        let held = reading.catalog.clone().try_lock_owned().unwrap();
+
+        manager.slot(&profile(3), start + IDLE_TIMEOUT).unwrap();
+        let slots = manager.slots.lock().unwrap();
+        assert!(!slots.contains_key(&profile(1)), "idle slot survived");
+        assert!(slots.contains_key(&profile(2)), "slot in use was retired");
+        drop(slots);
+        drop(held);
+        drop(reading);
+
+        // Once the reader is gone the slot expires like any other.
+        manager.slot(&profile(4), start + IDLE_TIMEOUT).unwrap();
+        assert!(!manager.slots.lock().unwrap().contains_key(&profile(2)));
+    }
+
+    #[test]
+    fn a_reserved_slot_is_not_evicted_before_its_connection_exists() {
+        let manager = MetadataManager::default();
+        let start = Instant::now();
+        // Reserved first, so it is also the oldest eviction candidate. Its
+        // caller has not connected yet, which is exactly the window in which a
+        // registry-only bound would hand the pool a ninth connection.
+        let reserved = manager.slot(&profile(0), start).unwrap();
+        for index in 1..MAX_CONNECTIONS {
+            manager
+                .slot(&profile(index), start + Duration::from_millis(index as u64))
+                .unwrap();
+        }
+        manager
+            .slot(
+                &profile(MAX_CONNECTIONS),
+                start + Duration::from_millis(500),
+            )
+            .unwrap();
+        let slots = manager.slots.lock().unwrap();
+        assert_eq!(slots.len(), MAX_CONNECTIONS);
+        assert!(slots.contains_key(&profile(0)), "reserved slot was evicted");
+        assert!(!slots.contains_key(&profile(1)), "wrong slot was evicted");
+        drop(slots);
+        drop(reserved);
+    }
+
+    #[test]
+    fn a_fully_reserved_pool_refuses_a_new_profile_instead_of_growing() {
+        let manager = MetadataManager::default();
+        let start = Instant::now();
+        let held: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|index| manager.slot(&profile(index), start).unwrap())
+            .collect();
+        assert!(manager.slot(&profile(MAX_CONNECTIONS), start).is_err());
+        drop(held);
+        assert!(manager.slot(&profile(MAX_CONNECTIONS), start).is_ok());
+    }
+
+    #[test]
+    fn forgetting_and_closing_release_every_slot() {
+        let manager = MetadataManager::default();
+        manager.slot(&profile(1), Instant::now()).unwrap();
+        manager.slot(&profile(2), Instant::now()).unwrap();
+        manager.forget(&profile(1));
+        assert_eq!(manager.slots.lock().unwrap().len(), 1);
+        manager.close_all();
+        assert!(manager.slots.lock().unwrap().is_empty());
+    }
+}

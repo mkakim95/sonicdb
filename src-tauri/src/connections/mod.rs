@@ -53,10 +53,17 @@ pub async fn save_connection(
     draft: ConnectionDraft,
     password: PasswordChange,
 ) -> Result<SaveConnectionResult, String> {
-    with_store(app, state.0.clone(), move |store| {
+    let edited = draft.id.clone();
+    let saved = with_store(app.clone(), state.0.clone(), move |store| {
         store.save(draft, password)
     })
-    .await
+    .await?;
+    // The saved target may authenticate as a different role, so the metadata
+    // connection opened for the old configuration must not be reused.
+    if let Some(id) = edited {
+        app.state::<crate::metadata::MetadataManager>().forget(&id);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -65,7 +72,11 @@ pub async fn delete_connection(
     state: tauri::State<'_, ConnectionsState>,
     id: String,
 ) -> Result<DeleteConnectionResult, String> {
-    with_store(app, state.0.clone(), move |store| store.delete(&id)).await
+    let forgotten = id.clone();
+    let deleted = with_store(app.clone(), state.0.clone(), move |store| store.delete(&id)).await?;
+    app.state::<crate::metadata::MetadataManager>()
+        .forget(&forgotten);
+    Ok(deleted)
 }
 
 #[tauri::command]

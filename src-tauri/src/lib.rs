@@ -1,6 +1,7 @@
 mod connections;
 mod diagnostics;
 mod lifecycle;
+mod metadata;
 mod queries;
 
 trait StartupWindow {
@@ -164,6 +165,7 @@ pub fn run_with_native_main_start(
         .manage(lifecycle::CloseGuard::default())
         .manage(connections::ConnectionsState::default())
         .manage(queries::SessionManager::default())
+        .manage(metadata::MetadataManager::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
@@ -188,7 +190,10 @@ pub fn run_with_native_main_start(
             queries::cancel_query,
             queries::session_snapshot,
             queries::close_session,
-            queries::close_all_sessions
+            queries::close_all_sessions,
+            metadata::metadata_children,
+            metadata::metadata_search,
+            metadata::metadata_disconnect
         ])
         .setup(|app| {
             lifecycle::install(app.handle())?;

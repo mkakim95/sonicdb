@@ -364,7 +364,11 @@ pub async fn close_session(
     state.close(&tab_id).await
 }
 #[tauri::command]
-pub async fn close_all_sessions(state: tauri::State<'_, SessionManager>) -> Result<(), String> {
+pub async fn close_all_sessions(
+    state: tauri::State<'_, SessionManager>,
+    metadata: tauri::State<'_, crate::metadata::MetadataManager>,
+) -> Result<(), String> {
+    metadata.close_all();
     state.close_all().await
 }
 

@@ -77,13 +77,13 @@ interface MetadataSearchResult { hits: MetadataSearchHit[]; truncated: boolean }
 
 Files: `src-tauri/src/metadata/{mod,model,postgres,clickhouse}.rs`, `src-tauri/src/lib.rs`.
 
-- [ ] Write failing tests for node id encoding and rejection: unit-separator and NUL in identifiers, over-long ids, ids whose level does not match the requested operation.
-- [ ] Write failing fixture tests asserting catalog SQL is fixed text with bound parameters, that no identifier reaches the SQL string, and that responses are bounded by the per-node cap and a byte ceiling.
-- [ ] Implement PostgreSQL namespace, relation and column queries against `pg_catalog`, carrying native type text and relation kind, excluding system schemas unless requested, ordered stably.
-- [ ] Implement ClickHouse queries against `system.databases`, `system.tables` and `system.columns` using typed HTTP query parameters, `FORMAT JSONCompactEachRow`, no `session_id`, and the existing bounded-body and no-redirect client rules.
-- [ ] Implement the per-profile metadata connection: lazy creation, the 8-connection and 5-minute idle bounds, one in-flight operation per profile, close on profile edit, delete, disconnect and application close.
-- [ ] Implement server-side search for both engines with the two-character minimum, 200-hit cap and bounded response.
-- [ ] Run Rust tests; exercise both engines against disposable local servers, including a schema large enough to trigger truncation, and a role that cannot see every object.
+- [x] Write failing tests for node id encoding and rejection: unit-separator and NUL in identifiers, over-long ids, ids whose level does not match the requested operation.
+- [x] Write failing fixture tests asserting catalog SQL is fixed text with bound parameters, that no identifier reaches the SQL string, and that responses are bounded by the per-node cap and a byte ceiling.
+- [x] Implement PostgreSQL namespace, relation and column queries against `pg_catalog`, carrying native type text and relation kind, excluding system schemas unless requested, ordered stably.
+- [x] Implement ClickHouse queries against `system.databases`, `system.tables` and `system.columns` using typed HTTP query parameters, `FORMAT JSONCompactEachRow`, no `session_id`, and the existing bounded-body and no-redirect client rules.
+- [x] Implement the per-profile metadata connection: lazy creation, the 8-connection and 5-minute idle bounds, one in-flight operation per profile, close on profile edit, delete, disconnect and application close.
+- [x] Implement server-side search for both engines with the two-character minimum, 200-hit cap and bounded response.
+- [x] Run Rust tests; exercise both engines against disposable local servers, including a schema large enough to trigger truncation, and a role that cannot see every object.
 
 ## Task 2: Metadata cache and invalidation
 
