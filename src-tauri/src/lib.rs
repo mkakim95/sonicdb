@@ -198,6 +198,12 @@ pub fn run_with_native_main_start(
         ])
         .setup(|app| {
             lifecycle::install(app.handle())?;
+            // Browsing connections expire on their own, so a closed panel stops
+            // holding one open rather than waiting for the next expansion.
+            app.state::<metadata::MetadataManager>()
+                .inner()
+                .clone()
+                .start_idle_sweeper();
             let window = app
                 .get_webview_window("main")
                 .ok_or("main webview window is missing")?;

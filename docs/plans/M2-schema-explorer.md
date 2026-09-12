@@ -27,7 +27,7 @@ The roadmap left these open. Each is chosen here, with the reason and the reject
 | Per-node cap | 1,000 children, with an explicit truncation marker that points at search | Keeps rendered nodes bounded without tree virtualization, which is deferred. A schema with more than 1,000 tables is not browsable by scrolling anyway, which is what search exists for |
 | Search | Server-side only, never cached. Minimum two characters, debounced in the UI, at most 200 hits, matched against object and column names | DESIGN section 9 requires server-side execution. Caching search would need its own invalidation for no everyday benefit |
 | Metadata timeouts | Profile connect timeout for connecting; catalog queries bounded at 15 seconds regardless of the profile's query timeout | A profile's query timeout is chosen for user SQL and can be long. A tree expansion that hangs for minutes is a worse failure than one that reports a timeout |
-| Connection lifetime | At most 8 metadata connections; each closes after 5 idle minutes, on profile edit or delete, and on application close | Bounds production connection use, which is the reason DESIGN makes editor sessions lazy in the first place |
+| Connection lifetime | At most 8 metadata connections; each closes after 5 idle minutes (found by a 30-second sweep, so idleness alone closes it), on profile edit or delete, and on application close | Bounds production connection use, which is the reason DESIGN makes editor sessions lazy in the first place |
 
 ## Global constraints
 

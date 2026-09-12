@@ -22,6 +22,11 @@ use tokio::sync::Mutex as AsyncMutex;
 /// would, so the whole application shares a small pool that also expires.
 pub const MAX_CONNECTIONS: usize = 8;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Expiry that only ran when the next expansion arrived kept a connection open
+/// for as long as nobody browsed, which for a closed panel is until the
+/// application exits. A timer looks instead, so a connection outlives its idle
+/// window by less than this rather than indefinitely.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 enum Catalog {
     Postgres(Box<postgres::PostgresCatalog>),
@@ -115,6 +120,24 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Take out connections idle for longer than the timeout. They are collected
+/// rather than dropped here: a connection must never close while the registry
+/// lock is held.
+fn retire_idle(
+    slots: &mut HashMap<String, Arc<CatalogSlot>>,
+    now: Instant,
+    retired: &mut Vec<Arc<CatalogSlot>>,
+) {
+    slots.retain(|_, slot| {
+        let expired =
+            now.saturating_duration_since(slot.idle_since()) >= IDLE_TIMEOUT && !slot.busy();
+        if expired {
+            retired.push(slot.clone());
+        }
+        !expired
+    });
+}
+
 impl MetadataManager {
     /// Reserve the profile's slot, expiring idle connections first. Dropped
     /// slots are released after the map lock so a connection never closes while
@@ -124,14 +147,7 @@ impl MetadataManager {
         let mut retired = Vec::new();
         let slot = {
             let mut slots = self.slots.lock().unwrap();
-            slots.retain(|_, slot| {
-                let expired = now.saturating_duration_since(slot.idle_since()) >= IDLE_TIMEOUT
-                    && !slot.busy();
-                if expired {
-                    retired.push(slot.clone());
-                }
-                !expired
-            });
+            retire_idle(&mut slots, now, &mut retired);
             let reserved = if let Some(slot) = slots.get(profile) {
                 slot.clone()
             } else {
@@ -371,6 +387,35 @@ impl MetadataManager {
         aligned.ok()
     }
 
+    /// Close every connection idle for longer than the timeout, whether or not
+    /// anything asked for a slot. Returns how many were closed.
+    fn sweep(&self, now: Instant) -> usize {
+        let mut retired = Vec::new();
+        retire_idle(&mut self.slots.lock().unwrap(), now, &mut retired);
+        let closed = retired.len();
+        // Released only now that the registry lock is gone.
+        drop(retired);
+        closed
+    }
+
+    /// Run the sweep on a timer for as long as the application does. Nothing
+    /// stops it: the manager lives in application state, and the task holds
+    /// only the registry it sweeps.
+    pub fn start_idle_sweeper(self) {
+        tauri::async_runtime::spawn(self.sweeping(SWEEP_INTERVAL));
+    }
+
+    async fn sweeping(self, interval: Duration) {
+        let mut ticker = tokio::time::interval(interval);
+        // A machine that slept through several ticks needs one sweep, not a
+        // burst of them.
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            self.sweep(Instant::now());
+        }
+    }
+
     /// Drop a profile's metadata connection. An in-flight read owns the
     /// connection until it returns, and the connection closes immediately
     /// afterwards.
@@ -556,6 +601,44 @@ mod tests {
         manager.forget(&profile(1));
         manager.close_all();
         assert_eq!(generation(counters, &profile(1)), began);
+    }
+
+    #[test]
+    fn idle_connections_close_on_the_timer_without_another_request() {
+        let manager = MetadataManager::default();
+        let start = Instant::now();
+        manager.slot(&profile(1), start).unwrap();
+        let reading = manager.slot(&profile(2), start).unwrap();
+        let held = reading.catalog.clone().try_lock_owned().unwrap();
+
+        // Nobody reserves a slot again from here on, which is the case the
+        // request path could not reach: the panel is closed and the connection
+        // would otherwise stay open until the application exits.
+        assert_eq!(
+            manager.sweep(start + IDLE_TIMEOUT - Duration::from_millis(1)),
+            0,
+            "a connection closed before its window elapsed"
+        );
+        assert_eq!(manager.slots.lock().unwrap().len(), 2);
+
+        assert_eq!(manager.sweep(start + IDLE_TIMEOUT), 1);
+        let slots = manager.slots.lock().unwrap();
+        assert!(
+            !slots.contains_key(&profile(1)),
+            "an idle connection outlived its window"
+        );
+        assert!(
+            slots.contains_key(&profile(2)),
+            "a connection in use was closed"
+        );
+        drop(slots);
+
+        // Once its reader is gone the busy slot expires on a later tick.
+        drop(held);
+        drop(reading);
+        assert_eq!(manager.sweep(start + IDLE_TIMEOUT), 1);
+        assert!(manager.slots.lock().unwrap().is_empty());
+        assert_eq!(manager.sweep(start + IDLE_TIMEOUT), 0);
     }
 
     #[test]
