@@ -136,3 +136,126 @@ async fn failed_load_is_terminal_and_cannot_be_retried_implicitly() {
         )
         .is_ok());
 }
+
+/// The session a submission left behind, as `execute_query` reads it back.
+fn left(transaction: Transaction, connected: bool) -> SessionSnapshot {
+    SessionSnapshot {
+        profile_id: "00000000-0000-4000-8000-000000000001".into(),
+        engine: Engine::PostgreSql,
+        activity: Activity::Idle,
+        transaction,
+        affinity: Affinity::Unknown,
+        connected,
+        query_id: None,
+        transaction_started_at: None,
+        capabilities: vec![],
+    }
+}
+
+#[test]
+fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
+    let open = left(Transaction::Active, true);
+    let closed = left(Transaction::None, true);
+
+    // BEGIN; CREATE TABLE t — the metadata connection cannot see the table
+    // yet, so the discard is owed a second time.
+    let after_ddl = cache_verdict(true, QueryStatus::Completed, &open, false);
+    assert_eq!(
+        after_ddl,
+        CacheVerdict {
+            invalidate: true,
+            pending: true
+        }
+    );
+
+    // Ordinary statements inside the same transaction neither settle the
+    // change nor forget it.
+    let waiting = cache_verdict(false, QueryStatus::Completed, &open, after_ddl.pending);
+    assert_eq!(
+        waiting,
+        CacheVerdict {
+            invalidate: false,
+            pending: true
+        }
+    );
+
+    // COMMIT is recognized by the transaction it closes, not by its text.
+    assert_eq!(
+        cache_verdict(false, QueryStatus::Completed, &closed, waiting.pending),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        }
+    );
+
+    // A transaction that failed has not ended, and the change is still owed
+    // once the rollback that ends it arrives.
+    let failed = left(Transaction::Failed, true);
+    assert!(cache_verdict(false, QueryStatus::Failed, &failed, true).pending);
+    assert!(cache_verdict(false, QueryStatus::Completed, &closed, true).invalidate);
+
+    // A lost session rolled its transaction back, but a commit that succeeded
+    // before the session was lost is indistinguishable here: reload rather
+    // than risk a tree that is missing a table.
+    assert_eq!(
+        cache_verdict(
+            false,
+            QueryStatus::Failed,
+            &left(Transaction::Active, false),
+            true
+        ),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        }
+    );
+}
+
+#[test]
+fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
+    let closed = left(Transaction::None, true);
+    // CREATE TABLE t in autocommit, and BEGIN; CREATE TABLE t; COMMIT as one
+    // submission: both are visible the moment they return.
+    assert_eq!(
+        cache_verdict(true, QueryStatus::Completed, &closed, false),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        }
+    );
+    // ClickHouse reports no transaction at all, so it never defers.
+    let clickhouse = SessionSnapshot {
+        engine: Engine::ClickHouse,
+        ..closed.clone()
+    };
+    assert_eq!(
+        cache_verdict(true, QueryStatus::Truncated, &clickhouse, false),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        }
+    );
+    // A statement the server refused changed nothing.
+    for status in [
+        QueryStatus::Failed,
+        QueryStatus::Cancelled,
+        QueryStatus::TimedOut,
+    ] {
+        assert_eq!(
+            cache_verdict(true, status, &closed, false),
+            CacheVerdict {
+                invalidate: false,
+                pending: false
+            },
+            "a {status:?} statement invalidated the cache"
+        );
+    }
+    // A read leaves the cache alone.
+    assert_eq!(
+        cache_verdict(false, QueryStatus::Completed, &closed, false),
+        CacheVerdict {
+            invalidate: false,
+            pending: false
+        }
+    );
+}

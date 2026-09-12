@@ -68,6 +68,55 @@ async fn live_postgres_ready_for_query_transaction_status() {
 }
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_postgres_uncommitted_ddl_reaches_the_cache_only_at_commit() {
+    use crate::queries::cache_verdict;
+    let mut editor = session().await;
+    // Objects are browsed over a connection of their own, so this second
+    // session is what the metadata connection would see.
+    let mut browser = session().await;
+    let editing = control();
+    let absent = "DO $$ BEGIN IF to_regclass('public.live_commit_test') IS NOT NULL THEN RAISE EXCEPTION 'visible before commit'; END IF; END $$";
+    let present = "DO $$ BEGIN IF to_regclass('public.live_commit_test') IS NULL THEN RAISE EXCEPTION 'missing after commit'; END IF; END $$";
+
+    let mut pending = false;
+    for (sql, transaction, invalidate, owed) in [
+        (
+            "BEGIN; CREATE TABLE live_commit_test (x int)",
+            Transaction::Active,
+            true,
+            true,
+        ),
+        ("SELECT 1", Transaction::Active, false, true),
+        ("COMMIT", Transaction::None, true, false),
+    ] {
+        let result = editor.execute(sql, editing.clone()).await;
+        assert_eq!(result.status, QueryStatus::Completed, "{sql:?} {result:?}");
+        let state = editing.state.lock().unwrap().clone();
+        assert_eq!(state.transaction, transaction, "{sql:?}");
+        // The table the other session can see is what the cache may hold.
+        succeeds(
+            &mut browser,
+            if transaction == Transaction::None {
+                present
+            } else {
+                absent
+            },
+        )
+        .await;
+        let verdict = cache_verdict(
+            crate::metadata::touches_schema(sql),
+            result.status,
+            &state,
+            pending,
+        );
+        assert_eq!(verdict.invalidate, invalidate, "{sql:?}");
+        assert_eq!(verdict.pending, owed, "{sql:?}");
+        pending = verdict.pending;
+    }
+    succeeds(&mut editor, "DROP TABLE live_commit_test").await;
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
 async fn live_postgres_cancel_drain_and_timeout() {
     let mut session = session().await;
     let signal = control();
