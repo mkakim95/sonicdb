@@ -327,6 +327,8 @@ impl ClickHouseSession {
                         rows_seen: rows,
                         message: "Query completed.".into(),
                         reusable: true,
+                        // ClickHouse has no transaction to commit here.
+                        committed: false,
                     },
                     Err(error) => summary(
                         error.status,

@@ -59,6 +59,9 @@ pub struct ExecutionSummary {
     pub rows_seen: u64,
     pub message: String,
     pub reusable: bool,
+    // Whether the server reported a transaction committing during this
+    // submission. Only PostgreSQL reports one.
+    pub committed: bool,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +75,10 @@ pub struct QueryOutcome {
     pub message: String,
     pub session: SessionSnapshot,
     pub result: super::results::ResultDescriptor,
+    // Read by the command to decide what the submission did to the metadata
+    // cache. The editor has no use for it.
+    #[serde(skip)]
+    pub committed: bool,
 }
 // One control per operation. State is shared with the session's read-only IPC snapshot.
 pub struct QueryControl {

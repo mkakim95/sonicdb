@@ -159,7 +159,7 @@ fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
 
     // BEGIN; CREATE TABLE t — the metadata connection cannot see the table
     // yet, so the discard is owed a second time.
-    let after_ddl = cache_verdict(true, QueryStatus::Completed, &open, false);
+    let after_ddl = cache_verdict(true, QueryStatus::Completed, &open, false, false);
     assert_eq!(
         after_ddl,
         CacheVerdict {
@@ -170,7 +170,13 @@ fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
 
     // Ordinary statements inside the same transaction neither settle the
     // change nor forget it.
-    let waiting = cache_verdict(false, QueryStatus::Completed, &open, after_ddl.pending);
+    let waiting = cache_verdict(
+        false,
+        QueryStatus::Completed,
+        &open,
+        false,
+        after_ddl.pending,
+    );
     assert_eq!(
         waiting,
         CacheVerdict {
@@ -181,7 +187,13 @@ fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
 
     // COMMIT is recognized by the transaction it closes, not by its text.
     assert_eq!(
-        cache_verdict(false, QueryStatus::Completed, &closed, waiting.pending),
+        cache_verdict(
+            false,
+            QueryStatus::Completed,
+            &closed,
+            true,
+            waiting.pending
+        ),
         CacheVerdict {
             invalidate: true,
             pending: false
@@ -191,8 +203,8 @@ fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
     // A transaction that failed has not ended, and the change is still owed
     // once the rollback that ends it arrives.
     let failed = left(Transaction::Failed, true);
-    assert!(cache_verdict(false, QueryStatus::Failed, &failed, true).pending);
-    assert!(cache_verdict(false, QueryStatus::Completed, &closed, true).invalidate);
+    assert!(cache_verdict(false, QueryStatus::Failed, &failed, false, true).pending);
+    assert!(cache_verdict(false, QueryStatus::Completed, &closed, true, true).invalidate);
 
     // A lost session rolled its transaction back, but a commit that succeeded
     // before the session was lost is indistinguishable here: reload rather
@@ -202,6 +214,7 @@ fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
             false,
             QueryStatus::Failed,
             &left(Transaction::Active, false),
+            false,
             true
         ),
         CacheVerdict {
@@ -217,7 +230,7 @@ fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
     // CREATE TABLE t in autocommit, and BEGIN; CREATE TABLE t; COMMIT as one
     // submission: both are visible the moment they return.
     assert_eq!(
-        cache_verdict(true, QueryStatus::Completed, &closed, false),
+        cache_verdict(true, QueryStatus::Completed, &closed, false, false),
         CacheVerdict {
             invalidate: true,
             pending: false
@@ -229,7 +242,7 @@ fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
         ..closed.clone()
     };
     assert_eq!(
-        cache_verdict(true, QueryStatus::Truncated, &clickhouse, false),
+        cache_verdict(true, QueryStatus::Truncated, &clickhouse, false, false),
         CacheVerdict {
             invalidate: true,
             pending: false
@@ -242,7 +255,7 @@ fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
         QueryStatus::TimedOut,
     ] {
         assert_eq!(
-            cache_verdict(true, status, &closed, false),
+            cache_verdict(true, status, &closed, false, false),
             CacheVerdict {
                 invalidate: false,
                 pending: false
@@ -252,7 +265,66 @@ fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
     }
     // A read leaves the cache alone.
     assert_eq!(
-        cache_verdict(false, QueryStatus::Completed, &closed, false),
+        cache_verdict(false, QueryStatus::Completed, &closed, false, false),
+        CacheVerdict {
+            invalidate: false,
+            pending: false
+        }
+    );
+}
+
+#[test]
+fn a_commit_that_opens_another_transaction_still_settles_the_change() {
+    let open = left(Transaction::Active, true);
+
+    // COMMIT; BEGIN as one submission. The change is committed and visible,
+    // but the submission ends inside a transaction again, so the end state on
+    // its own would say nothing happened.
+    assert_eq!(
+        cache_verdict(false, QueryStatus::Completed, &open, true, true),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        }
+    );
+
+    // COMMIT AND CHAIN reaches here the same way, as does a commit followed by
+    // a change: what follows the commit is owed again, and nothing says on
+    // which side of the commit the change fell.
+    assert_eq!(
+        cache_verdict(true, QueryStatus::Completed, &open, true, true),
+        CacheVerdict {
+            invalidate: true,
+            pending: true
+        }
+    );
+
+    // ROLLBACK TO SAVEPOINT ends nothing, and is not reported as a commit, so
+    // the change stays owed until the transaction really ends.
+    let after_savepoint = cache_verdict(false, QueryStatus::Completed, &open, false, true);
+    assert_eq!(
+        after_savepoint,
+        CacheVerdict {
+            invalidate: false,
+            pending: true
+        }
+    );
+    assert!(
+        cache_verdict(
+            false,
+            QueryStatus::Completed,
+            &left(Transaction::None, true),
+            false,
+            after_savepoint.pending
+        )
+        .invalidate,
+        "the change was forgotten before its transaction ended"
+    );
+
+    // A commit owing nothing invalidates nothing: an editor working in
+    // explicit transactions does not reload the tree on every COMMIT.
+    assert_eq!(
+        cache_verdict(false, QueryStatus::Completed, &open, true, false),
         CacheVerdict {
             invalidate: false,
             pending: false

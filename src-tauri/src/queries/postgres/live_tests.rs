@@ -78,35 +78,36 @@ async fn live_postgres_uncommitted_ddl_reaches_the_cache_only_at_commit() {
     let absent = "DO $$ BEGIN IF to_regclass('public.live_commit_test') IS NOT NULL THEN RAISE EXCEPTION 'visible before commit'; END IF; END $$";
     let present = "DO $$ BEGIN IF to_regclass('public.live_commit_test') IS NULL THEN RAISE EXCEPTION 'missing after commit'; END IF; END $$";
 
+    // A run that failed part-way leaves the table behind, and every step here
+    // is written against a database that does not have it yet.
+    succeeds(&mut editor, "DROP TABLE IF EXISTS live_commit_test").await;
+
     let mut pending = false;
-    for (sql, transaction, invalidate, owed) in [
+    for (sql, transaction, visible, invalidate, owed) in [
         (
             "BEGIN; CREATE TABLE live_commit_test (x int)",
             Transaction::Active,
+            false,
             true,
             true,
         ),
-        ("SELECT 1", Transaction::Active, false, true),
-        ("COMMIT", Transaction::None, true, false),
+        ("SELECT 1", Transaction::Active, false, false, true),
+        // The commit is real and the table is visible, but the submission ends
+        // inside a transaction again: its end state alone says nothing changed.
+        ("COMMIT; BEGIN", Transaction::Active, true, true, false),
+        ("ROLLBACK", Transaction::None, true, false, false),
     ] {
         let result = editor.execute(sql, editing.clone()).await;
         assert_eq!(result.status, QueryStatus::Completed, "{sql:?} {result:?}");
         let state = editing.state.lock().unwrap().clone();
         assert_eq!(state.transaction, transaction, "{sql:?}");
-        // The table the other session can see is what the cache may hold.
-        succeeds(
-            &mut browser,
-            if transaction == Transaction::None {
-                present
-            } else {
-                absent
-            },
-        )
-        .await;
+        // What the other session can see is what the cache may hold.
+        succeeds(&mut browser, if visible { present } else { absent }).await;
         let verdict = cache_verdict(
             crate::metadata::touches_schema(sql),
             result.status,
             &state,
+            result.committed,
             pending,
         );
         assert_eq!(verdict.invalidate, invalidate, "{sql:?}");

@@ -17,6 +17,10 @@ pub(super) struct Observer {
     remaining: usize,
     ready: bool,
     pub transaction: Option<Transaction>,
+    // A commit is only reported by its own command tag. The ReadyForQuery that
+    // ends the submission says a transaction is open again when COMMIT is
+    // followed by BEGIN, which would otherwise hide the commit entirely.
+    pub committed: bool,
     pub sequence: u64,
     pub oversized: bool,
     description: bool,
@@ -89,6 +93,14 @@ impl Observer {
             }
             self.remaining -= take;
             if self.message && self.remaining == 0 {
+                // PostgreSQL tags COMMIT, END and COMMIT AND CHAIN alike, and
+                // reports ROLLBACK for a COMMIT that found a failed
+                // transaction — which leaves the session idle, where the
+                // submission's own end state settles it instead. ROLLBACK TO
+                // SAVEPOINT carries that same ROLLBACK tag without ending
+                // anything, so only this tag is trusted.
+                self.committed |= self.header[0] == b'C'
+                    && self.payload.strip_suffix(&[0]).unwrap_or(&self.payload) == b"COMMIT";
                 self.messages.push(parse_message(
                     self.header[0],
                     &self.payload,

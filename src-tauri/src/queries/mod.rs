@@ -266,6 +266,7 @@ impl SessionManager {
             rows_seen: result.rows_seen.to_string(),
             message: result.message,
             session: snapshot,
+            committed: result.committed,
         }
     }
     pub async fn close(&self, tab: &str) -> Result<(), String> {
@@ -331,12 +332,16 @@ struct CacheVerdict {
 /// session: a change made inside an open transaction stays invisible to it
 /// until that transaction ends. The statement text cannot say when that
 /// happens — `COMMIT` may arrive in a later submission, and `END` or a
-/// `ROLLBACK` on a failed transaction end one just as well — but the session
-/// state the server reports can, so that is what settles it.
+/// `ROLLBACK` on a failed transaction end one just as well — so the server is
+/// asked instead, in two ways. `committed` is a commit the server reported
+/// while the submission ran, and the session state is what it was left in.
+/// Both are needed: `COMMIT; BEGIN` leaves a transaction open again, so the
+/// end state alone would hide the commit that happened in between.
 fn cache_verdict(
     may_change_schema: bool,
     status: QueryStatus,
     session: &SessionSnapshot,
+    committed: bool,
     pending: bool,
 ) -> CacheVerdict {
     // A statement that failed, timed out or was cancelled changed nothing:
@@ -347,12 +352,18 @@ fn cache_verdict(
     // A lost session takes its transaction with it, so nothing stays open on
     // it. ClickHouse never reports a transaction, and so always settles at once.
     let open = session.transaction != Transaction::None && session.connected;
+    // The change this submission owed is no longer owed once the transaction
+    // holding it ended, either by committing or by leaving nothing open.
+    let settled = pending && (committed || !open);
     CacheVerdict {
         // A transaction that ended by rolling back discarded its change, and a
         // lost session never committed one, but neither is worth telling apart
         // here: reloading once beats serving a tree that is missing a table.
-        invalidate: changed || (pending && !open),
-        pending: (changed || pending) && open,
+        invalidate: changed || settled,
+        // A change made in this submission is owed whenever a transaction is
+        // still open, even next to a commit: nothing here says whether it came
+        // before that commit or after it.
+        pending: open && (changed || (pending && !committed)),
     }
 }
 
@@ -362,6 +373,8 @@ fn summary(status: QueryStatus, message: &str, reusable: bool) -> ExecutionSumma
         rows_seen: 0,
         message: message.into(),
         reusable,
+        // A submission that never reached the server committed nothing.
+        committed: false,
     }
 }
 
@@ -395,6 +408,7 @@ pub async fn execute_query(
         may_change_schema,
         outcome.status,
         &outcome.session,
+        outcome.committed,
         session.uncommitted_schema_change.load(Ordering::SeqCst),
     );
     session

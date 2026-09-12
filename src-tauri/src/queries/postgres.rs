@@ -163,6 +163,7 @@ impl PostgresSession {
             observer.descriptions.clear();
             observer.messages = Default::default();
             observer.oversized = false;
+            observer.committed = false;
         }
         let operation = async {
             let stream = self
@@ -260,6 +261,7 @@ impl PostgresSession {
             rows_seen: rows,
             message,
             reusable,
+            committed: self.observer.lock().unwrap().committed,
         }
     }
 }
