@@ -94,6 +94,24 @@ pub async fn test_connection(
     probe::test(draft, secret).await
 }
 
+/// Resolve a saved profile's target without touching its secret. Serving a
+/// cached tree must not require Keychain access.
+pub(crate) async fn profile_target(
+    app: tauri::AppHandle,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<ConnectionDraft, String> {
+    with_store(app, state.0.clone(), move |store| {
+        store
+            .list()?
+            .into_iter()
+            .find(|profile| profile.draft.id.as_deref() == Some(&id))
+            .map(|profile| profile.draft)
+            .ok_or_else(|| "Connection profile no longer exists. Select another profile.".into())
+    })
+    .await
+}
+
 // Resolve only a stored profile, on the existing serialized blocking boundary.
 pub(crate) async fn session_credentials(
     app: tauri::AppHandle,

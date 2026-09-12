@@ -62,6 +62,9 @@ pub struct MetadataChildren {
     pub truncated: bool,
     pub source: &'static str,
     pub loaded_at_ms: u64,
+    /// Set when the cache could not be used and the tree fell back to the
+    /// server. The tree still works; the reader should know it is slower.
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

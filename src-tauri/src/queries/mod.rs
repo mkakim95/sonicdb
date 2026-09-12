@@ -331,15 +331,37 @@ pub async fn execute_query(
 ) -> Result<QueryOutcome, String> {
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &query_id, &sql)?;
     let manager = state.inner().clone();
+    // Decided before the SQL moves into the worker, and acted on only after the
+    // server accepted it.
+    let may_change_schema = crate::metadata::touches_schema(&sql);
+    let profile = profile_id.clone();
+    let host = app.clone();
     // The worker owns cleanup even if the IPC caller disappears.
-    tauri::async_runtime::spawn(async move {
+    let outcome = tauri::async_runtime::spawn(async move {
         let connection_state = app.state::<connections::ConnectionsState>();
         let credentials =
             connections::session_credentials(app.clone(), connection_state.inner(), profile_id);
         manager.run(slot, control, query_id, sql, credentials).await
     })
     .await
-    .map_err(|_| "Query worker could not complete.".into())
+    .map_err(|_| "Query worker could not complete.".to_string())?;
+    // A statement that failed, timed out or was cancelled changed nothing:
+    // PostgreSQL rolls a failed multi-statement submission back, and ClickHouse
+    // runs one statement per request.
+    if may_change_schema
+        && matches!(
+            outcome.status,
+            QueryStatus::Completed | QueryStatus::Truncated
+        )
+    {
+        let _ = host
+            .state::<crate::metadata::MetadataManager>()
+            .inner()
+            .clone()
+            .invalidate(&host, &profile)
+            .await;
+    }
+    Ok(outcome)
 }
 #[tauri::command]
 pub async fn cancel_query(

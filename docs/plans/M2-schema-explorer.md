@@ -89,12 +89,12 @@ Files: `src-tauri/src/metadata/{mod,model,postgres,clickhouse}.rs`, `src-tauri/s
 
 Files: `src-tauri/src/metadata/cache.rs`, `src-tauri/src/queries/mod.rs`.
 
-- [ ] Write failing tests for the fingerprint: a changed username, database, host, port, TLS mode or CA discards cached nodes; an unchanged target keeps them.
-- [ ] Write failing tests for TTL expiry, manual refresh of one node and of a whole profile, and for a cache miss never returning partial children.
-- [ ] Implement `metadata.sqlite3` with the DESIGN table shapes, opened lazily with 0600 permissions and `user_version = 1`, and a sweep that drops entries older than seven days on open.
-- [ ] Implement the DDL detector as a pure function with its own table-driven tests, including comment stripping, leading whitespace, string literals that begin with a keyword, and every engine-specific keyword listed above.
-- [ ] Hook successful execution in `SessionManager` to discard the profile's cached nodes when the detector fires. A failed or cancelled statement must not invalidate.
-- [ ] Verify a corrupt or unreadable cache file degrades to server loads with a warning rather than failing the tree, and that deleting the file is always safe.
+- [x] Write failing tests for the fingerprint: a changed username, database, host, port, TLS mode or CA discards cached nodes; an unchanged target keeps them.
+- [x] Write failing tests for TTL expiry, manual refresh of one node and of a whole profile, and for a cache miss never returning partial children.
+- [x] Implement `metadata.sqlite3` with the DESIGN table shapes, opened lazily with 0600 permissions and `user_version = 1`, and a sweep that drops entries older than seven days on open.
+- [x] Implement the DDL detector as a pure function with its own table-driven tests, including comment stripping, leading whitespace, string literals that begin with a keyword, and every engine-specific keyword listed above.
+- [x] Hook successful execution in `SessionManager` to discard the profile's cached nodes when the detector fires. A failed or cancelled statement must not invalidate.
+- [x] Verify a corrupt or unreadable cache file degrades to server loads with a warning rather than failing the tree, and that deleting the file is always safe.
 
 ## Task 3: Schema explorer UI and search
 

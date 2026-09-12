@@ -192,6 +192,7 @@ pub fn run_with_native_main_start(
             queries::close_session,
             queries::close_all_sessions,
             metadata::metadata_children,
+            metadata::metadata_refresh,
             metadata::metadata_search,
             metadata::metadata_disconnect
         ])

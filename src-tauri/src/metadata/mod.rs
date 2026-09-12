@@ -1,11 +1,15 @@
+mod cache;
 mod clickhouse;
+mod ddl;
 mod model;
 mod postgres;
+
+pub use ddl::touches_schema;
 
 use crate::connections::{model::Engine, ConnectionsState};
 use model::{MetadataChildren, MetadataSearchResult};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -72,6 +76,12 @@ impl std::ops::Deref for SlotLease {
 #[derive(Default, Clone)]
 pub struct MetadataManager {
     slots: Arc<Mutex<HashMap<String, Arc<CatalogSlot>>>>,
+    // SQLite work is serialized on a blocking worker, matching how connection
+    // profiles are stored.
+    cache_gate: Arc<Mutex<()>>,
+    // A discard that could not be written must not leave a stale tree being
+    // served. Until it succeeds, the profile does not read from the cache.
+    unflushed: Arc<Mutex<HashSet<String>>>,
 }
 
 fn now_ms() -> u64 {
@@ -152,8 +162,38 @@ impl MetadataManager {
         app: tauri::AppHandle,
         profile: String,
         parent: Option<String>,
+        refresh: bool,
     ) -> Result<MetadataChildren, String> {
         let expansion = model::expansion(parent.as_deref())?;
+        crate::connections::model::validate_id(&profile)?;
+        // Reading the target needs no secret, so a cache hit never reaches the
+        // Keychain or the network.
+        let connections = app.state::<ConnectionsState>();
+        let draft =
+            crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
+        let fingerprint = cache::fingerprint(&draft);
+        let usable = self.cache_ready(&app, &profile, &fingerprint).await;
+        let warning = (!usable).then(|| {
+            "The metadata cache is unavailable, so objects are loaded from the server.".to_string()
+        });
+
+        if usable && !refresh {
+            let owned = profile.clone();
+            let wanted = expansion.clone();
+            if let Ok(Some(scope)) = self
+                .with_cache(&app, move |cache| cache.children(&owned, &wanted, now_ms()))
+                .await
+            {
+                return Ok(MetadataChildren {
+                    nodes: scope.nodes,
+                    truncated: scope.truncated,
+                    source: "cache",
+                    loaded_at_ms: scope.loaded_at_ms,
+                    warning: None,
+                });
+            }
+        }
+
         let slot = self.slot(&profile, Instant::now())?;
         let mut guard = slot.catalog.clone().lock_owned().await;
         self.open(&app, &profile, &mut guard).await?;
@@ -163,13 +203,26 @@ impl MetadataManager {
             None => Err("The metadata connection is unavailable.".into()),
         };
         let (nodes, truncated) = self.settle(&slot, &mut guard, loaded)?;
+        drop(guard);
+
+        let loaded_at_ms = now_ms();
+        if usable {
+            let owned = profile.clone();
+            let wanted = expansion.clone();
+            let stored = nodes.clone();
+            // A cache write that fails costs a reload, never a wrong answer.
+            let _ = self
+                .with_cache(&app, move |cache| {
+                    cache.store(&owned, &wanted, &stored, truncated, loaded_at_ms)
+                })
+                .await;
+        }
         Ok(MetadataChildren {
             nodes,
             truncated,
-            // Cached reads arrive with the metadata cache in the next block;
-            // every response here comes from the server.
             source: "server",
-            loaded_at_ms: now_ms(),
+            loaded_at_ms,
+            warning,
         })
     }
 
@@ -212,6 +265,65 @@ impl MetadataManager {
         }
     }
 
+    async fn with_cache<T: Send + 'static>(
+        &self,
+        app: &tauri::AppHandle,
+        action: impl FnOnce(&mut cache::MetadataCache) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let gate = self.cache_gate.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = gate
+                .lock()
+                .map_err(|_| "The metadata cache is unavailable.")?;
+            let directory = app
+                .path()
+                .app_data_dir()
+                .map_err(|_| "Application data directory is unavailable.")?
+                .join("metadata");
+            let mut cache = cache::MetadataCache::open(&directory, now_ms())?;
+            action(&mut cache)
+        })
+        .await
+        .map_err(|_| "Could not complete the metadata cache operation.")?
+    }
+
+    /// Discard a profile's cached tree. Remembered and retried when the cache
+    /// cannot be written, so a failure can never leave stale rows in service.
+    pub async fn invalidate(&self, app: &tauri::AppHandle, profile: &str) -> Result<(), String> {
+        self.unflushed.lock().unwrap().insert(profile.to_string());
+        let owned = profile.to_string();
+        let discarded = self
+            .with_cache(app, move |cache| cache.discard(&owned))
+            .await;
+        if discarded.is_ok() {
+            self.unflushed.lock().unwrap().remove(profile);
+        }
+        discarded
+    }
+
+    /// Bring the cache in line with the profile's current target, retrying any
+    /// discard that failed earlier. Returns false when the cache must not be
+    /// read for this request.
+    async fn cache_ready(&self, app: &tauri::AppHandle, profile: &str, target: &str) -> bool {
+        let owed = self.unflushed.lock().unwrap().contains(profile);
+        let owned = profile.to_string();
+        let fingerprint = target.to_string();
+        let aligned = self
+            .with_cache(app, move |cache| {
+                if owed {
+                    cache.discard(&owned)?;
+                }
+                cache.align(&owned, &fingerprint)
+            })
+            .await
+            .is_ok();
+        if aligned && owed {
+            self.unflushed.lock().unwrap().remove(profile);
+        }
+        aligned
+    }
+
     /// Drop a profile's metadata connection. An in-flight read owns the
     /// connection until it returns, and the connection closes immediately
     /// afterwards.
@@ -234,12 +346,24 @@ pub async fn metadata_children(
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
     parent_id: Option<String>,
+    refresh: bool,
 ) -> Result<MetadataChildren, String> {
     state
         .inner()
         .clone()
-        .children(app, profile_id, parent_id)
+        .children(app, profile_id, parent_id, refresh)
         .await
+}
+
+/// Discard a profile's cached tree without dropping its connection.
+#[tauri::command]
+pub async fn metadata_refresh(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+) -> Result<(), String> {
+    crate::connections::model::validate_id(&profile_id)?;
+    state.inner().clone().invalidate(&app, &profile_id).await
 }
 
 #[tauri::command]
