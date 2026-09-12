@@ -104,7 +104,7 @@ Files: `src/metadata/{types,api,tree}.ts`, `src/components/SchemaExplorer.vue`, 
 - [ ] Implement the pure tree model — expansion state, node insertion, truncation, stale-response rejection — outside the component, with unit tests, following the `useConnections` and `WindowCache` separation.
 - [ ] Implement the sidebar component below the existing profile list in the current visual language: lazy disclosure, per-node loading and error states, engine-appropriate namespace label, column type text, manual refresh, and a debounced search field.
 - [ ] Discard superseded expansions and searches by generation, exactly as the result viewport does; a late reply must never populate the wrong node.
-- [ ] Keep the sidebar usable at the existing minimum width and preserve all editor and result behavior. Verify both themes.
+- [ ] Keep the sidebar usable at the existing minimum width and preserve all editor and result behavior. Verify against the dark palette, which is now the only theme.
 - [ ] Verify UI tests with IPC mocked at the native boundary, plus TypeScript and the production build.
 
 ## Task 4: Review, verification and tracking
