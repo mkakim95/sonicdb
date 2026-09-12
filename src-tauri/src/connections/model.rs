@@ -1,0 +1,206 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    PostgreSql,
+    ClickHouse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    VerifyFull,
+    Disable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionDraft {
+    pub id: Option<String>,
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub tls_mode: TlsMode,
+    pub ca_certificate_pem: Option<String>,
+    pub connect_timeout_seconds: u64,
+    pub query_timeout_seconds: u64,
+}
+
+impl ConnectionDraft {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value, limit) in [
+            ("Name", &self.name, 128),
+            ("Database", &self.database, 256),
+            ("Username", &self.username, 256),
+        ] {
+            if value.trim().is_empty() || value.len() > limit || value.chars().any(char::is_control)
+            {
+                return Err(format!("{name} is required and must contain at most {limit} bytes without control characters."));
+            }
+        }
+        let ip = self.host.parse::<std::net::IpAddr>().is_ok();
+        let dns = !self.host.is_empty()
+            && self.host.len() <= 253
+            && self
+                .host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+            && self.host.bytes().any(|c| c.is_ascii_alphanumeric());
+        if !ip && !dns {
+            return Err("Enter a hostname or IP address without a scheme, port or path.".into());
+        }
+        if self.port == 0 {
+            return Err("Port must be between 1 and 65535.".into());
+        }
+        if !(1..=120).contains(&self.connect_timeout_seconds) {
+            return Err("Connection timeout must be between 1 and 120 seconds.".into());
+        }
+        if !(1..=3600).contains(&self.query_timeout_seconds) {
+            return Err("Query timeout must be between 1 and 3600 seconds.".into());
+        }
+        if let Some(id) = &self.id {
+            validate_id(id)?;
+        }
+        if let Some(pem) = &self.ca_certificate_pem {
+            if self.tls_mode == TlsMode::Disable {
+                return Err("A CA certificate requires verified TLS.".into());
+            }
+            if pem.len() > 65536 || native_tls::Certificate::from_pem(pem.as_bytes()).is_err() {
+                return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.database == other.database
+            && self.username == other.username
+            && self.tls_mode == other.tls_mode
+            && self.ca_certificate_pem == other.ca_certificate_pem
+    }
+}
+
+pub fn validate_id(id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(id)
+        .map(|_| ())
+        .map_err(|_| "Invalid connection identifier.".into())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionProfile {
+    #[serde(flatten)]
+    pub draft: ConnectionDraft,
+    pub has_password: bool,
+}
+
+// Deliberately no Debug/Serialize: secrets only enter Rust through this type.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PasswordChange {
+    Keep,
+    Replace { value: String },
+    Forget,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveConnectionResult {
+    pub profile: ConnectionProfile,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct DeleteConnectionResult {
+    pub warning: Option<String>,
+}
+
+#[cfg(test)]
+pub(crate) fn example() -> ConnectionDraft {
+    ConnectionDraft {
+        id: None,
+        name: "Local PostgreSQL".into(),
+        engine: Engine::PostgreSql,
+        host: "localhost".into(),
+        port: 5432,
+        database: "postgres".into(),
+        username: "postgres".into(),
+        tls_mode: TlsMode::VerifyFull,
+        ca_certificate_pem: None,
+        connect_timeout_seconds: 5,
+        query_timeout_seconds: 30,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_addresses_that_could_change_the_transport_target() {
+        for host in [
+            "",
+            "https://example.com",
+            "user@host",
+            "localhost/path",
+            "host?password=x",
+            "localhost:5432",
+            "host\n",
+            " host",
+            "/tmp",
+        ] {
+            let mut draft = example();
+            draft.host = host.into();
+            assert!(draft.validate().is_err(), "accepted {host:?}");
+        }
+        for host in ["localhost", "db.example.com", "127.0.0.1", "::1"] {
+            let mut draft = example();
+            draft.host = host.into();
+            assert!(draft.validate().is_ok(), "rejected {host}");
+        }
+    }
+
+    #[test]
+    fn reject_unbounded_timeouts_and_empty_identity() {
+        let mut draft = example();
+        draft.port = 0;
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.name = " ".into();
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.username.clear();
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.database.clear();
+        assert!(draft.validate().is_err());
+        for timeout in [0, 121, u64::MAX] {
+            draft = example();
+            draft.connect_timeout_seconds = timeout;
+            assert!(draft.validate().is_err());
+        }
+        draft = example();
+        draft.query_timeout_seconds = 0;
+        assert!(draft.validate().is_err());
+        draft.query_timeout_seconds = 3601;
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn reject_ca_when_tls_is_disabled_and_reject_secret_in_profile() {
+        let mut draft = example();
+        draft.tls_mode = TlsMode::Disable;
+        draft.ca_certificate_pem = Some("certificate".into());
+        assert!(draft.validate().is_err());
+        let mut json = serde_json::to_value(example()).unwrap();
+        json["password"] = "must-not-persist".into();
+        assert!(serde_json::from_value::<ConnectionDraft>(json).is_err());
+    }
+}

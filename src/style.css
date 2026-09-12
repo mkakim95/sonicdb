@@ -619,3 +619,191 @@ p {
     gap: 10px;
   }
 }
+
+.connection-manager {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.connection-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+}
+.connection-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 7px 5px 7px 9px;
+}
+.connection-item:hover {
+  background: var(--accent-soft);
+}
+.connection-item-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.connection-item-main strong,
+.connection-item-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-item-main strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.connection-item-main small {
+  color: var(--secondary);
+  font-size: 10px;
+}
+.connection-item-actions {
+  display: flex;
+  align-items: center;
+}
+.connection-item-actions button {
+  padding: 5px;
+  border-radius: 4px;
+  color: var(--secondary);
+  font-size: 10px;
+}
+.connection-item-actions button:last-child {
+  font-size: 16px;
+  line-height: 1;
+}
+.connection-sidebar-error,
+.connection-notice {
+  margin: 4px 12px;
+  padding: 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.connection-sidebar-error {
+  border: 1px solid #b45151;
+}
+.connection-notice {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.connection-dialog,
+.connection-delete-dialog {
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(90vh, 850px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px;
+  background: var(--editor);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.connection-dialog::backdrop,
+.connection-delete-dialog::backdrop {
+  background: #07171491;
+}
+.connection-dialog h2,
+.connection-delete-dialog h2 {
+  font-size: 17px;
+  margin: 0 0 8px;
+}
+.connection-dialog p,
+.connection-delete-dialog p {
+  margin-bottom: 16px;
+}
+.connection-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.connection-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.connection-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.connection-fields input,
+.connection-fields select,
+.connection-fields textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 9px;
+  font: inherit;
+  font-size: 12px;
+}
+.connection-fields textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.connection-fields textarea:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.connection-transport-note {
+  margin: -4px 0 0 !important;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.connection-fields input:focus,
+.connection-fields select:focus,
+.connection-fields textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.connection-wide {
+  grid-column: 1 / -1;
+}
+.connection-form-error,
+.connection-desktop-note {
+  color: #b45151 !important;
+}
+.connection-test-result,
+.connection-help {
+  color: var(--accent) !important;
+}
+.connection-form-error,
+.connection-test-result,
+.connection-help {
+  margin: 12px 0 0 !important;
+}
+.connection-dialog .dialog-actions,
+.connection-delete-dialog .dialog-actions {
+  margin-top: 20px;
+  justify-content: flex-end;
+}
+.primary-button {
+  background: var(--accent);
+  color: var(--editor);
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.primary-button:hover:not(:disabled) {
+  filter: brightness(0.9);
+  background: var(--accent);
+}
+.primary-button:disabled {
+  opacity: 0.5;
+}
+@media (max-width: 540px) {
+  .connection-fields {
+    grid-template-columns: 1fr;
+  }
+}

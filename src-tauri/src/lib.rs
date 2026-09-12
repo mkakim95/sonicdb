@@ -1,3 +1,4 @@
+mod connections;
 mod diagnostics;
 
 #[cfg(target_os = "macos")]
@@ -302,6 +303,7 @@ pub fn run_with_native_main_start(
     }
     let builder = tauri::Builder::default()
         .manage(diagnostics)
+        .manage(connections::ConnectionsState::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(create_protected_menu);
@@ -309,7 +311,11 @@ pub fn run_with_native_main_start(
         .invoke_handler(tauri::generate_handler![
             editor_ready,
             diagnostics_snapshot,
-            confirm_app_close
+            confirm_app_close,
+            connections::list_connections,
+            connections::save_connection,
+            connections::delete_connection,
+            connections::test_connection
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

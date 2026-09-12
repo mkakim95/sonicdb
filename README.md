@@ -2,12 +2,14 @@
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
-**Current delivery: M0 shell.** CodeMirror SQL tabs, resizable panels, system light/dark theme, in-memory editing and development diagnostics. Database connections and query execution are planned for M1. SQL text is not persisted between launches.
+**Current delivery: M0 editor and M1.1 connection profiles.** CodeMirror SQL tabs, resizable panels, system light/dark theme, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Editor query execution is the next M1 block; SQL text is not persisted between launches.
 
 ## Progress
 
 - [Roadmap and stage status](ROADMAP.md)
 - [M0 tasks and verification evidence](docs/tasks/M0.md)
+- [M1 progress and verification evidence](docs/tasks/M1.md)
+- [M1.1 connection implementation plan](docs/plans/M1-connections.md)
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
 - [Benchmark method](docs/benchmarks/README.md)
@@ -49,4 +51,22 @@ macOS app output: `src-tauri/target/release/bundle/macos/nimbledb.app` (local de
 - Resize panels by dragging a divider, or focus the divider and use arrow keys.
 - Native window close and Quit require confirmation if any tab contains SQL.
 
-Closing the last tab opens a new empty one. Switching tabs preserves document, selections, undo and scroll. Run is disabled until M1 provides connections; no SQL is executed by M0.
+Closing the last tab opens a new empty one. Switching tabs preserves document, selections, undo and scroll. Run is disabled until the query-core block provides editor sessions and bounded results.
+
+## Connections
+
+Use **+** in the connection sidebar to add PostgreSQL or ClickHouse. Choose the host, port, database, username and TLS mode; optionally paste a PEM CA certificate. TLS verifies the certificate and hostname by default. Plaintext is a separate explicit choice. ClickHouse uses its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000.
+
+**Test connection** runs a fixed `SELECT 1` and closes the temporary connection. Success does not open an editor session or enable Run. Saving a profile performs no network operation. Profiles can be edited and deleted; passwords are kept, replaced or removed explicitly. Changing the target or TLS configuration requires re-entering a saved password or choosing no password.
+
+Non-secret profiles live in an application-private SQLite file. Passwords are stored only in macOS Keychain and are never returned to the form. Browser preview displays the form but explains that Test/Save require the desktop app. Credential storage on other operating systems is not implemented. Keychain access failures return an error instead of waiting on a system dialog; unlock Keychain or re-enter the password. Rebuilding this locally signed development app can invalidate access to passwords saved by the previous build.
+
+Connection timeout is 1–120 seconds; query timeout is 1–3600 seconds. PostgreSQL applies these to connection establishment and its test query separately. ClickHouse limits connection establishment and server execution separately, with an overall HTTP test deadline of their sum.
+
+To repeat the live integration checks on macOS with Docker Desktop running:
+
+```sh
+bash scripts/test-connections-live.sh
+```
+
+The runner starts disposable PostgreSQL/ClickHouse containers on random loopback ports, generates a temporary TLS certificate, checks authentication and CA/hostname verification, and removes its containers on exit. The Keychain test creates, reads and deletes one temporary NimbleDB entry. These five live tests are separate from `npm run check:all`; the regular suite uses local protocol fixtures and isolated profile storage.

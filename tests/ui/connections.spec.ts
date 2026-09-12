@@ -1,0 +1,239 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const profile = {
+  id: "profile-1",
+  name: "Warehouse",
+  engine: "postgresql",
+  host: "db.example.test",
+  port: 5432,
+  database: "analytics",
+  username: "analyst",
+  tlsMode: "verify-full",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  hasPassword: true,
+};
+
+async function native(page: Page, initial: (typeof profile)[] = []) {
+  await page.addInitScript((profiles) => {
+    const state = {
+      profiles,
+      testFailure: "",
+      pendingTest: false,
+      pendingSave: false,
+    };
+    Object.assign(window, { __connectionTest: state });
+    Object.assign(window, { isTauri: true });
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "list_connections") return state.profiles;
+          if (command === "save_connection") {
+            if (state.pendingSave)
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            const draft = args.draft as typeof profile;
+            const password = args.password as { action: string };
+            const saved = {
+              ...draft,
+              id: draft.id ?? `profile-${state.profiles.length + 1}`,
+              hasPassword:
+                password.action === "replace" ||
+                (password.action === "keep" &&
+                  state.profiles.some(
+                    (item) => item.id === draft.id && item.hasPassword,
+                  )),
+            };
+            state.profiles = [
+              ...state.profiles.filter((item) => item.id !== saved.id),
+              saved,
+            ];
+            return { profile: saved, warning: null };
+          }
+          if (command === "delete_connection") {
+            state.profiles = state.profiles.filter(
+              (item) => item.id !== args.id,
+            );
+            return { warning: null };
+          }
+          if (command === "test_connection") {
+            if (state.pendingTest)
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            if (state.testFailure) throw state.testFailure;
+            return { elapsedMs: 12, message: "SELECT 1 completed" };
+          }
+          return null;
+        },
+      },
+    });
+  }, initial);
+  await page.goto("/");
+}
+
+test("browser preview explains that connections require the desktop app", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await expect(page.getByText(/desktop app/i)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Save connection" }),
+  ).toBeDisabled();
+});
+
+test("validates fields and saves a profile that can be reopened and deleted", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.getByText("Name is required")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Local PG");
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("localhost");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("app");
+  await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
+  await page.getByLabel("Password", { exact: true }).fill("secret");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.getByText("Local PG", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit Local PG" }).click();
+  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
+  await page.getByLabel("Saved password").selectOption("replace");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  await page.getByLabel("Saved password").selectOption("keep");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Delete Local PG" }).click();
+  await expect(page.getByText("Local PG", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Delete profile" }).click();
+  await expect(page.getByText("No connections yet")).toBeVisible();
+});
+
+test("saved password can be kept only for the unchanged target or explicitly forgotten", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("other.example.test");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: /replace or forget the saved password/i }),
+  ).toBeVisible();
+  await page.getByLabel("Saved password").selectOption("forget");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await expect(page.getByText("No saved password")).toBeVisible();
+});
+
+test("test result becomes stale on edit and failed tests show an error", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Warehouse 2");
+  await expect(page.getByText(/SELECT 1 completed/)).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as any).__connectionTest.testFailure = "Connection timed out";
+  });
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText("Connection timed out")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+});
+
+test("test and save cannot be duplicated while a request is pending", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.evaluate(() => {
+    (window as any).__connectionTest.pendingTest = true;
+  });
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(
+    page.getByRole("button", { name: "Test connection" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Save connection" }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Test connection" }),
+  ).toBeEnabled();
+  await page.evaluate(() => {
+    (window as any).__connectionTest.pendingSave = true;
+  });
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByRole("button", { name: "Save connection" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Test connection" }),
+  ).toBeDisabled();
+});
+
+test("ClickHouse transport defaults and timeout limits are validated before IPC", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page
+    .getByRole("combobox", { name: "Engine" })
+    .selectOption("clickhouse");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8443",
+  );
+  await page
+    .getByRole("combobox", { name: "TLS mode" })
+    .selectOption("disable");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8123",
+  );
+  await expect(
+    page.getByRole("textbox", { name: "Custom CA certificate (PEM)" }),
+  ).toBeDisabled();
+  await page
+    .getByRole("combobox", { name: "TLS mode" })
+    .selectOption("verify-full");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8443",
+  );
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("CH");
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("ch.example.test");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("default");
+  await page
+    .getByRole("textbox", { name: "Username", exact: true })
+    .fill("default");
+  await page
+    .getByRole("spinbutton", { name: "Connect timeout (seconds)" })
+    .fill("121");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: /connect timeout.*120/i }),
+  ).toBeVisible();
+  await page
+    .getByRole("spinbutton", { name: "Connect timeout (seconds)" })
+    .fill("120");
+  await page
+    .getByRole("spinbutton", { name: "Query timeout (seconds)" })
+    .fill("3601");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: /query timeout.*3600/i }),
+  ).toBeVisible();
+});

@@ -11,6 +11,7 @@ import {
 } from "vue";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
+import ConnectionManager from "./components/ConnectionManager.vue";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { Workspace } from "./editor/workspace";
 import { createSqlState } from "./editor/config";
@@ -163,6 +164,7 @@ async function discard() {
 }
 function shortcuts(event: KeyboardEvent) {
   if (event.isComposing || event.altKey || event.shiftKey) return;
+  if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   if (!(mac ? event.metaKey : event.ctrlKey)) return;
   const key = event.key.toLowerCase();
@@ -252,38 +254,7 @@ onBeforeUnmount(() => {
     </header>
     <div class="workspace-body">
       <aside class="sidebar" aria-label="Connections and objects">
-        <div class="sidebar-heading">
-          <span>CONNECTIONS</span
-          ><button
-            class="icon-button"
-            disabled
-            title="Connections will be available in M1"
-            aria-label="Add connection"
-          >
-            +
-          </button>
-        </div>
-        <div class="connection-empty">
-          <svg
-            class="database-icon"
-            width="36"
-            height="40"
-            viewBox="0 0 36 40"
-            fill="none"
-            aria-hidden="true"
-          >
-            <ellipse cx="18" cy="9" rx="12" ry="5" />
-            <path
-              d="M6 9v20c0 3 5.4 5 12 5s12-2 12-5V9M6 19c0 3 5.4 5 12 5s12-2 12-5"
-            />
-          </svg>
-          <h2>No connections yet</h2>
-          <p>Your PostgreSQL and ClickHouse connections will live here.</p>
-          <span class="coming-label">Coming in M1</span>
-        </div>
-        <div class="sidebar-note">
-          <span class="small-dot" />A lighter way to work with data.
-        </div>
+        <ConnectionManager />
       </aside>
       <ResizeHandle
         label="Resize sidebar"
@@ -345,11 +316,12 @@ onBeforeUnmount(() => {
           <span class="toolbar-separator" />
           <span class="dialect-label">SQL</span>
           <div class="toolbar-right">
-            <span class="connection-hint">Connect a database to run SQL</span
+            <span class="connection-hint"
+              >Query execution arrives in the next block</span
             ><button
               class="run-button"
               aria-label="Run query"
-              title="No connection. Query execution will be available in M1."
+              title="Query execution will be available after the query-core block."
               disabled
             >
               <span aria-hidden="true">▶</span> Run
@@ -430,7 +402,7 @@ onBeforeUnmount(() => {
       <div>
         <span class="small-dot" />Local workspace<span class="status-divider"
           >|</span
-        >Not saved between sessions
+        >SQL text not saved between sessions
       </div>
       <div>
         <button

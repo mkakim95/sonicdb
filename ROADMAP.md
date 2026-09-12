@@ -1,9 +1,9 @@
-# Progress — 2026-09-11
+# Progress — 2026-09-12
 
 | Stage | Status | Evidence |
 |---|---|---|
 | M0 | **Complete for macOS.** Every budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
-| M1 | Not started | Database connections and queries |
+| M1 | **In progress. M1.1 complete for macOS.** Profiles, Keychain and real PostgreSQL/ClickHouse connection tests verified; query core and results remain | [M1 tracker](docs/tasks/M1.md), [connection plan](docs/plans/M1-connections.md) |
 | M2 | Not started | Everyday usability |
 
 M0 covers macOS only. Windows was removed from its scope on 2026-09-11 by decision, not by evidence: a Windows build is unvalidated, its WebView2 helpers have no memory attribution, and the footprint metric the memory target now uses is macOS-only. [Scope](docs/tasks/M0.md#scope-macos-only) lists what would have to be established before Windows numbers mean anything.
