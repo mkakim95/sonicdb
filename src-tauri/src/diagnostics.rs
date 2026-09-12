@@ -167,43 +167,9 @@ impl DiagnosticsMode {
     }
 }
 
-#[derive(Default)]
-pub struct CloseGuard {
-    exit_allowed: AtomicBool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeTerminationDecision {
-    Cancel,
-    Proceed,
-}
-
-impl CloseGuard {
-    pub fn begin_close_request(&self) -> bool {
-        !self.exit_allowed()
-    }
-
-    pub fn confirm(&self) {
-        self.exit_allowed.store(true, Ordering::Release);
-    }
-
-    pub fn exit_allowed(&self) -> bool {
-        self.exit_allowed.load(Ordering::Acquire)
-    }
-
-    pub fn native_termination_decision(&self) -> NativeTerminationDecision {
-        if self.exit_allowed() {
-            NativeTerminationDecision::Proceed
-        } else {
-            NativeTerminationDecision::Cancel
-        }
-    }
-}
-
 pub struct DiagnosticsState {
     pub lifecycle: StartupLifecycle,
     pub mode: DiagnosticsMode,
-    pub close_guard: CloseGuard,
     pub benchmark_scheduled: AtomicBool,
 }
 
@@ -219,7 +185,6 @@ impl DiagnosticsState {
                 benchmark_launched_at_unix_ms(),
             ),
             mode: DiagnosticsMode::from_environment(),
-            close_guard: CloseGuard::default(),
             benchmark_scheduled: AtomicBool::new(false),
         }
     }
@@ -712,10 +677,7 @@ fn platform_memory_note() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CloseGuard, DiagnosticsMode, HelperMemory, HelperProcess, NativeTerminationDecision,
-        StartupLifecycle,
-    };
+    use super::{DiagnosticsMode, HelperMemory, HelperProcess, StartupLifecycle};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -783,26 +745,6 @@ mod tests {
         let mode = DiagnosticsMode::from_env_value(None, true);
         assert!(mode.diagnostic_enabled);
         assert_eq!(mode.benchmark_output, None);
-    }
-
-    #[test]
-    fn close_confirmation_is_idempotent_and_unconfirmed_requests_can_repeat() {
-        let guard = CloseGuard::default();
-        assert!(!guard.exit_allowed());
-        assert_eq!(
-            guard.native_termination_decision(),
-            NativeTerminationDecision::Cancel
-        );
-        assert!(guard.begin_close_request());
-        assert!(guard.begin_close_request());
-
-        guard.confirm();
-        guard.confirm();
-        assert!(guard.exit_allowed());
-        assert_eq!(
-            guard.native_termination_decision(),
-            NativeTerminationDecision::Proceed
-        );
     }
 
     #[test]

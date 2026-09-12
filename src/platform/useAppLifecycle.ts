@@ -1,0 +1,144 @@
+import { nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
+import type { TabSummary } from "../editor/useWorkspace";
+import {
+  confirmAppClose,
+  markEditorReady,
+  registerCloseGuard,
+} from "./desktop";
+
+interface LifecycleOptions {
+  tabs: Readonly<Ref<TabSummary[]>>;
+  activeId: Readonly<Ref<string>>;
+  hasText: Readonly<Ref<boolean>>;
+  dialog: Readonly<Ref<HTMLDialogElement | null>>;
+  keepButton: Readonly<Ref<HTMLButtonElement | null>>;
+  addTab: () => void;
+  closeTab: (id: string, discard?: boolean) => void;
+  focusEditor: () => void;
+}
+
+export function useAppLifecycle(options: LifecycleOptions) {
+  const { dialog, keepButton } = options;
+  const pendingClose = ref<
+    { kind: "tab"; id: string; title: string } | { kind: "app" } | null
+  >(null);
+  const platformError = ref("");
+  const nativeCloseReady = ref(false);
+  let stopClose: (() => void) | undefined;
+  let alive = true;
+  let editorMounted = false;
+  let readySent = false;
+  async function showCloseDialog(
+    value: NonNullable<typeof pendingClose.value>,
+  ) {
+    if (pendingClose.value) return;
+    pendingClose.value = value;
+    await nextTick();
+    dialog.value?.showModal();
+    keepButton.value?.focus();
+  }
+  function requestTabClose(id: string) {
+    const tab = options.tabs.value.find((item) => item.id === id);
+    if (!tab) return;
+    if (tab.hasText)
+      void showCloseDialog({ kind: "tab", id, title: tab.title });
+    else {
+      options.closeTab(id);
+    }
+  }
+  async function requestAppClose() {
+    if (options.hasText.value) await showCloseDialog({ kind: "app" });
+    else await finishAppClose();
+  }
+  async function finishAppClose() {
+    try {
+      await confirmAppClose();
+    } catch (error) {
+      platformError.value = `Could not close the app: ${error}`;
+    }
+  }
+  function keepEditing() {
+    dialog.value?.close();
+    pendingClose.value = null;
+    options.focusEditor();
+  }
+  async function discard() {
+    const pending = pendingClose.value;
+    dialog.value?.close();
+    pendingClose.value = null;
+    if (pending?.kind === "tab") {
+      options.closeTab(pending.id, true);
+      await nextTick();
+      options.focusEditor();
+    } else if (pending?.kind === "app") await finishAppClose();
+  }
+  function shortcuts(event: KeyboardEvent) {
+    if (event.isComposing || event.altKey || event.shiftKey) return;
+    if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    if (!(mac ? event.metaKey : event.ctrlKey)) return;
+    const key = event.key.toLowerCase();
+    if (key !== "t" && key !== "w") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pendingClose.value) return;
+    if (key === "t") options.addTab();
+    else requestTabClose(options.activeId.value);
+  }
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (options.hasText.value) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  }
+  function editorReady() {
+    editorMounted = true;
+    void sendReady();
+  }
+  async function sendReady() {
+    if (!editorMounted || !nativeCloseReady.value || readySent) return;
+    readySent = true;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    if (!alive) return;
+    try {
+      await markEditorReady(options.tabs.value.length);
+    } catch (error) {
+      platformError.value = `Startup diagnostics unavailable: ${error}`;
+    }
+  }
+  onMounted(async () => {
+    window.addEventListener("keydown", shortcuts, true);
+    window.addEventListener("beforeunload", beforeUnload);
+    try {
+      const stop = await registerCloseGuard(() => {
+        void requestAppClose();
+      });
+      if (!alive) {
+        stop();
+        return;
+      }
+      stopClose = stop;
+      nativeCloseReady.value = true;
+      void sendReady();
+    } catch (error) {
+      platformError.value = `Close protection could not be initialized: ${error}`;
+    }
+  });
+  onBeforeUnmount(() => {
+    alive = false;
+    stopClose?.();
+    window.removeEventListener("keydown", shortcuts, true);
+    window.removeEventListener("beforeunload", beforeUnload);
+  });
+
+  return {
+    pendingClose,
+    platformError,
+    requestTabClose,
+    keepEditing,
+    discard,
+    editorReady,
+  };
+}

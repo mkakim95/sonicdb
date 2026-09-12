@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { isProxy } from "vue";
+import { EditorState } from "@codemirror/state";
+import { history, undo } from "@codemirror/commands";
+import { useWorkspace } from "../src/editor/useWorkspace";
+
+const make = () =>
+  useWorkspace(() => EditorState.create({ extensions: [history()] }));
+
+describe("workspace presentation state", () => {
+  it("updates cursor and dirty indicators without a separate refresh call", () => {
+    const ws = make();
+    expect(ws.cursor.value).toBe("Ln 1, Col 1");
+    expect(ws.tabs.value[0].hasText).toBe(false);
+    expect(ws.hasText.value).toBe(false);
+    const state = ws.activeTab.value.state.update({
+      changes: { from: 0, insert: "select\n1" },
+      selection: { anchor: 8 },
+    }).state;
+    ws.update(state);
+    expect(ws.activeTab.value.state).toBe(state);
+    expect(isProxy(ws.activeTab.value.state)).toBe(false);
+    expect(ws.cursor.value).toBe("Ln 2, Col 2");
+    expect(ws.tabs.value[0].hasText).toBe(true);
+    expect(ws.hasText.value).toBe(true);
+  });
+
+  it("keeps each tab's editor state and undo while closing only confirmed text", () => {
+    const ws = make();
+    const first = ws.activeId.value;
+    ws.update(
+      ws.activeTab.value.state.update({
+        changes: { from: 0, insert: "select 1" },
+      }).state,
+    );
+    const saved = ws.activeTab.value.state;
+    const second = ws.add().id;
+    expect(ws.activeId.value).toBe(second);
+    expect(ws.tabs.value).toHaveLength(2);
+    expect(ws.close(first)).toBe(false);
+    ws.activate(first);
+    expect(ws.activeTab.value.state).toBe(saved);
+    undo({
+      state: ws.activeTab.value.state,
+      dispatch: (tr) => ws.update(tr.state),
+    });
+    expect(ws.hasText.value).toBe(false);
+    expect(ws.close(first)).toBe(true);
+    expect(ws.activeId.value).toBe(second);
+    ws.close(second);
+    expect(ws.tabs.value).toHaveLength(1);
+    expect(ws.activeId.value).not.toBe(second);
+  });
+});

@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import {
-  computed,
   defineAsyncComponent,
   nextTick,
-  onBeforeUnmount,
-  onMounted,
   ref,
   useTemplateRef,
   watch,
@@ -13,65 +10,66 @@ import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import ResizeHandle from "./components/ResizeHandle.vue";
-import { Workspace } from "./editor/workspace";
 import { createSqlState } from "./editor/config";
-import {
-  confirmAppClose,
-  markEditorReady,
-  registerCloseGuard,
-} from "./platform/desktop";
+import { useWorkspace } from "./editor/useWorkspace";
+import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
+import { useAppLifecycle } from "./platform/useAppLifecycle";
 import "./style.css";
 
 const DiagnosticsPanel = import.meta.env.DEV
   ? defineAsyncComponent(() => import("./components/DiagnosticsPanel.vue"))
   : null;
-const workspace = new Workspace(createSqlState);
-const revision = ref(0);
-const tabs = computed(() => {
-  void revision.value;
-  return workspace.tabs.map((tab) => ({
-    id: tab.id,
-    title: tab.title,
-    hasText: tab.state.doc.length > 0,
-  }));
-});
-const activeId = computed(() => {
-  void revision.value;
-  return workspace.active.id;
-});
-const cursor = computed(() => {
-  void revision.value;
-  const state = workspace.active.state;
-  const pos = state.selection.main.head;
-  const line = state.doc.lineAt(pos);
-  return `Ln ${line.number}, Col ${pos - line.from + 1}`;
-});
+const {
+  tabs,
+  activeTab,
+  activeId,
+  hasText,
+  cursor,
+  add,
+  activate,
+  close,
+  update,
+  saveScroll,
+} = useWorkspace(createSqlState);
+const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
+  useWorkbenchLayout();
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
-const pendingClose = ref<
-  { kind: "tab"; id: string; title: string } | { kind: "app" } | null
->(null);
 const bottomPanel = ref<"results" | "messages">("results");
-const sidebarWidth = ref(236);
-const resultsHeight = ref(232);
-const windowWidth = ref(window.innerWidth);
-const windowHeight = ref(window.innerHeight);
-const sidebarMax = computed(() =>
-  Math.max(220, Math.min(440, windowWidth.value - 580)),
-);
-const resultsMax = computed(() => Math.max(130, windowHeight.value - 330));
 const showDiagnostics = ref(false);
-const platformError = ref("");
-const nativeCloseReady = ref(false);
-let stopClose: (() => void) | undefined;
-let alive = true;
-let editorMounted = false;
-let readySent = false;
-const refresh = () => {
-  revision.value++;
-};
+
+function addTab() {
+  editor.value?.captureScroll();
+  add();
+}
+function activateTab(id: string) {
+  if (id === activeId.value) return;
+  editor.value?.captureScroll();
+  activate(id);
+}
+function closeTab(id: string, discard = false) {
+  editor.value?.captureScroll();
+  close(id, discard);
+}
+const {
+  pendingClose,
+  platformError,
+  requestTabClose,
+  keepEditing,
+  discard,
+  editorReady,
+} = useAppLifecycle({
+  tabs,
+  activeId,
+  hasText,
+  dialog,
+  keepButton,
+  addTab,
+  closeTab,
+  focusEditor: () => editor.value?.focus(),
+});
 /**
  * Keep the active tab inside the visible strip. Tabs do not shrink, so once
  * they overflow a newly opened one sits past the right edge with nothing to
@@ -104,132 +102,6 @@ watch(
     revealActiveTab();
   },
 );
-
-function addTab() {
-  editor.value?.captureScroll();
-  workspace.add();
-  refresh();
-}
-function activateTab(id: string) {
-  if (id === workspace.active.id) return;
-  editor.value?.captureScroll();
-  workspace.activate(id);
-  refresh();
-}
-async function showCloseDialog(value: NonNullable<typeof pendingClose.value>) {
-  if (pendingClose.value) return;
-  pendingClose.value = value;
-  await nextTick();
-  dialog.value?.showModal();
-  keepButton.value?.focus();
-}
-function requestTabClose(id: string) {
-  const tab = workspace.tabs.find((item) => item.id === id);
-  if (!tab) return;
-  if (tab.state.doc.length)
-    void showCloseDialog({ kind: "tab", id, title: tab.title });
-  else {
-    editor.value?.captureScroll();
-    workspace.close(id);
-    refresh();
-  }
-}
-async function requestAppClose() {
-  if (workspace.hasText) await showCloseDialog({ kind: "app" });
-  else await finishAppClose();
-}
-async function finishAppClose() {
-  try {
-    await confirmAppClose();
-  } catch (error) {
-    platformError.value = `Could not close the app: ${error}`;
-  }
-}
-function keepEditing() {
-  dialog.value?.close();
-  pendingClose.value = null;
-  editor.value?.focus();
-}
-async function discard() {
-  const pending = pendingClose.value;
-  dialog.value?.close();
-  pendingClose.value = null;
-  if (pending?.kind === "tab") {
-    editor.value?.captureScroll();
-    workspace.close(pending.id, true);
-    refresh();
-    await nextTick();
-    editor.value?.focus();
-  } else if (pending?.kind === "app") await finishAppClose();
-}
-function shortcuts(event: KeyboardEvent) {
-  if (event.isComposing || event.altKey || event.shiftKey) return;
-  if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  if (!(mac ? event.metaKey : event.ctrlKey)) return;
-  const key = event.key.toLowerCase();
-  if (key !== "t" && key !== "w") return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (pendingClose.value) return;
-  if (key === "t") addTab();
-  else requestTabClose(workspace.active.id);
-}
-function beforeUnload(event: BeforeUnloadEvent) {
-  if (workspace.hasText) {
-    event.preventDefault();
-    event.returnValue = "";
-  }
-}
-function resize() {
-  windowWidth.value = window.innerWidth;
-  windowHeight.value = window.innerHeight;
-  sidebarWidth.value = Math.min(sidebarWidth.value, sidebarMax.value);
-  resultsHeight.value = Math.min(resultsHeight.value, resultsMax.value);
-}
-function editorReady() {
-  editorMounted = true;
-  void sendReady();
-}
-async function sendReady() {
-  if (!editorMounted || !nativeCloseReady.value || readySent) return;
-  readySent = true;
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
-  if (!alive) return;
-  try {
-    await markEditorReady(workspace.tabs.length);
-  } catch (error) {
-    platformError.value = `Startup diagnostics unavailable: ${error}`;
-  }
-}
-onMounted(async () => {
-  window.addEventListener("keydown", shortcuts, true);
-  window.addEventListener("beforeunload", beforeUnload);
-  window.addEventListener("resize", resize);
-  try {
-    const stop = await registerCloseGuard(() => {
-      void requestAppClose();
-    });
-    if (!alive) {
-      stop();
-      return;
-    }
-    stopClose = stop;
-    nativeCloseReady.value = true;
-    void sendReady();
-  } catch (error) {
-    platformError.value = `Close protection could not be initialized: ${error}`;
-  }
-});
-onBeforeUnmount(() => {
-  alive = false;
-  stopClose?.();
-  window.removeEventListener("keydown", shortcuts, true);
-  window.removeEventListener("beforeunload", beforeUnload);
-  window.removeEventListener("resize", resize);
-});
 </script>
 
 <template>
@@ -331,9 +203,9 @@ onBeforeUnmount(() => {
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
             ref="editor"
-            :workspace="workspace"
-            :active-id="activeId"
-            @change="refresh"
+            :tab="activeTab"
+            @change="update"
+            @scroll="saveScroll"
             @ready="editorReady"
           />
         </section>

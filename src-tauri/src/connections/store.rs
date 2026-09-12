@@ -10,6 +10,22 @@ struct StoredProfile {
     credential_ref: Option<String>,
 }
 impl StoredProfile {
+    fn decode(id: &str, json: &str, credential_ref: Option<String>) -> Result<Self, String> {
+        validate_id(id)?;
+        let draft: ConnectionDraft = serde_json::from_str(json).map_err(|_| STORAGE_ERROR)?;
+        draft.validate()?;
+        if draft.id.as_deref() != Some(id) {
+            return Err(STORAGE_ERROR.into());
+        }
+        if let Some(reference) = &credential_ref {
+            validate_id(reference)?;
+        }
+        Ok(Self {
+            draft,
+            credential_ref,
+        })
+    }
+
     fn public(self) -> ConnectionProfile {
         ConnectionProfile {
             has_password: self.credential_ref.is_some(),
@@ -66,31 +82,26 @@ impl ProfileStore {
             .map_err(|_| STORAGE_ERROR)?;
         let (json, credential_ref) =
             row.ok_or("This connection no longer exists. Reload the connection list.")?;
-        let draft: ConnectionDraft = serde_json::from_str(&json).map_err(|_| STORAGE_ERROR)?;
-        draft.validate()?;
-        if draft.id.as_deref() != Some(id) {
-            return Err(STORAGE_ERROR.into());
-        }
-        if let Some(reference) = &credential_ref {
-            validate_id(reference)?;
-        }
-        Ok(StoredProfile {
-            draft,
-            credential_ref,
-        })
+        StoredProfile::decode(id, &json, credential_ref)
     }
 
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db
-            .prepare("SELECT id FROM connection_profiles ORDER BY rowid")
+            .prepare("SELECT id, config, credential_ref FROM connection_profiles ORDER BY rowid")
             .map_err(|_| STORAGE_ERROR)?;
-        let ids = statement
-            .query_map([], |row| row.get::<_, String>(0))
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
             .map_err(|_| STORAGE_ERROR)?;
-        ids.map(|id| {
-            self.get(&id.map_err(|_| STORAGE_ERROR)?)
-                .map(StoredProfile::public)
+        rows.map(|row| {
+            let (id, json, credential_ref) = row.map_err(|_| STORAGE_ERROR)?;
+            StoredProfile::decode(&id, &json, credential_ref).map(StoredProfile::public)
         })
         .collect()
     }
@@ -255,6 +266,68 @@ mod tests {
     fn replace(value: &str) -> PasswordChange {
         PasswordChange::Replace {
             value: value.into(),
+        }
+    }
+
+    #[test]
+    fn list_preserves_insertion_order_and_reads_updated_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault).unwrap();
+        let mut first = example();
+        first.name = "Z first".into();
+        let mut first = store.save(first, replace("saved-secret")).unwrap().profile;
+        let mut second = example();
+        second.name = "A second".into();
+        let second = store.save(second, PasswordChange::Forget).unwrap().profile;
+        first.draft.name = "Renamed first".into();
+        store
+            .save(first.draft.clone(), PasswordChange::Keep)
+            .unwrap();
+
+        let profiles = store.list().unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].draft.id, first.draft.id);
+        assert_eq!(profiles[0].draft.name, "Renamed first");
+        assert!(profiles[0].has_password);
+        assert_eq!(profiles[1].draft.id, second.draft.id);
+        assert!(!profiles[1].has_password);
+    }
+
+    #[test]
+    fn list_and_get_reject_the_same_corrupt_stored_profiles() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut draft = example();
+        draft.id = Some(id.clone());
+        let valid_json = serde_json::to_string(&draft).unwrap();
+        let mut wrong_id = draft.clone();
+        wrong_id.id = Some(uuid::Uuid::new_v4().to_string());
+        let mut invalid_draft = draft.clone();
+        invalid_draft.port = 0;
+        for (stored_id, json, reference) in [
+            (id.as_str(), "invalid json".into(), None),
+            (id.as_str(), serde_json::to_string(&wrong_id).unwrap(), None),
+            (
+                id.as_str(),
+                serde_json::to_string(&invalid_draft).unwrap(),
+                None,
+            ),
+            (id.as_str(), valid_json.clone(), Some("invalid-reference")),
+            ("invalid-id", valid_json, None),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store =
+                ProfileStore::open(directory.path(), Arc::new(TestVault::default())).unwrap();
+            store.db.execute(
+                "INSERT INTO connection_profiles (id, config, credential_ref) VALUES (?1, ?2, ?3)",
+                params![stored_id, json, reference],
+            ).unwrap();
+            let get_error = store
+                .get(stored_id)
+                .err()
+                .expect("get must reject corruption");
+            let list_error = store.list().err().expect("list must reject corruption");
+            assert_eq!(get_error, list_error);
         }
     }
 

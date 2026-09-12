@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { EditorView } from "@codemirror/view";
-import type { Workspace } from "../editor/workspace";
-const props = defineProps<{ workspace: Workspace; activeId: string }>();
-const emit = defineEmits<{ change: []; ready: [] }>();
+import type { EditorState } from "@codemirror/state";
+import type { SqlTab } from "../editor/workspace";
+const props = defineProps<{ tab: SqlTab }>();
+const emit = defineEmits<{
+  change: [state: EditorState];
+  scroll: [snapshot: SqlTab["scroll"]];
+  ready: [];
+}>();
 const host = useTemplateRef<HTMLDivElement>("host");
 let view: EditorView | undefined;
 
 onMounted(() => {
   view = new EditorView({
-    state: props.workspace.active.state,
+    state: props.tab.state,
     parent: host.value!,
     dispatchTransactions(transactions, editor) {
       editor.update(transactions);
-      props.workspace.update(editor.state);
-      emit("change");
+      emit("change", editor.state);
     },
   });
   view.focus();
@@ -22,10 +26,10 @@ onMounted(() => {
 });
 
 watch(
-  () => props.activeId,
+  () => props.tab.id,
   () => {
     if (!view) return;
-    const tab = props.workspace.active;
+    const tab = props.tab;
     view.setState(tab.state);
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
@@ -33,7 +37,7 @@ watch(
   },
 );
 function captureScroll() {
-  if (view) props.workspace.active.scroll = view.scrollSnapshot();
+  if (view) emit("scroll", view.scrollSnapshot());
 }
 defineExpose({ captureScroll, focus: () => view?.focus() });
 onBeforeUnmount(() => {
