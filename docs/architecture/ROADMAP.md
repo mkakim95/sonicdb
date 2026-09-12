@@ -45,7 +45,7 @@ Deliverables:
 - `CANCELLING` + PostgreSQL `DRAINING` activity states;
 - PostgreSQL failed-transaction state;
 - typed result model with lossless fallbacks;
-- Arrow-backed ResultManager where lossless;
+- Rust-owned exact result storage, canonical text or native binary;
 - ClickHouse type-expression parser;
 - bounded interactive fetch;
 - result truncation;
@@ -64,7 +64,9 @@ Exit criteria:
 - cancellation works;
 - 1M-row benchmark does not materialize full result in JS;
 - closing a result releases its memory;
-- core benchmarks run in CI.
+- core benchmarks run in the repeatable local check entry point.
+
+Two M1 items changed by decision on 2026-09-12, not by evidence. Arrow is deferred: ADR-002 prefers it only where a mapping is lossless, every delivered type is exact as canonical text or native binary, and nothing was added solely to wrap text. CI stays local: no remote is configured, so `npm run check:all` is the repeatable entry point and the committed workflow has never executed. See [the M1 consolidation note](../tasks/M1.md#consolidation--2026-09-12).
 
 # M2 — Real Database Usability
 

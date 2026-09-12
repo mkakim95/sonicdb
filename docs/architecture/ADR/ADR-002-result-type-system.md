@@ -74,6 +74,8 @@ Nullable(DateTime64(9))
 
 Apache Arrow is the preferred internal columnar representation **only when the mapping is lossless**.
 
+Implementation status: M1 delivered only the exact canonical text/binary path below. Arrow storage is unimplemented, because no type delivered in M1 needed it to stay lossless. This records what exists; it does not reverse the decision. See [the M1 mappings](../M1-result-mappings.md).
+
 Typical mappings:
 
 ```text
