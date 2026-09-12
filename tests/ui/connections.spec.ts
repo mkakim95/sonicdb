@@ -75,7 +75,11 @@ test("browser preview explains that connections require the desktop app", async 
 }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Add connection" }).click();
-  await expect(page.getByText(/desktop app/i)).toBeVisible();
+  await expect(
+    page.getByText("Connections are available in the desktop app.", {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Save connection" }),
   ).toBeDisabled();
@@ -100,7 +104,9 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
   await page.getByLabel("Password", { exact: true }).fill("secret");
   await page.getByRole("button", { name: "Save connection" }).click();
-  await expect(page.getByText("Local PG", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".connection-list").getByText("Local PG", { exact: true }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Edit Local PG" }).click();
   await expect(page.getByLabel("Saved password")).toHaveValue("keep");
   await page.getByLabel("Saved password").selectOption("replace");
@@ -108,7 +114,9 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await page.getByLabel("Saved password").selectOption("keep");
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Delete Local PG" }).click();
-  await expect(page.getByText("Local PG", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".connection-list").getByText("Local PG", { exact: true }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Delete profile" }).click();
   await expect(page.getByText("No connections yet")).toBeVisible();
 });

@@ -13,7 +13,9 @@ interface LifecycleOptions {
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   addTab: () => void;
-  closeTab: (id: string, discard?: boolean) => void;
+  closeTab: (id: string, discard?: boolean) => void | Promise<void>;
+  needsProtection?: (id: string) => boolean;
+  closeSessions?: () => Promise<void>;
   focusEditor: () => void;
 }
 
@@ -40,21 +42,34 @@ export function useAppLifecycle(options: LifecycleOptions) {
   function requestTabClose(id: string) {
     const tab = options.tabs.value.find((item) => item.id === id);
     if (!tab) return;
-    if (tab.hasText)
+    if (tab.hasText || options.needsProtection?.(id))
       void showCloseDialog({ kind: "tab", id, title: tab.title });
     else {
-      options.closeTab(id);
+      void finishTabClose(id);
     }
   }
   async function requestAppClose() {
-    if (options.hasText.value) await showCloseDialog({ kind: "app" });
+    if (
+      options.hasText.value ||
+      options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
+    )
+      await showCloseDialog({ kind: "app" });
     else await finishAppClose();
   }
   async function finishAppClose() {
     try {
+      await options.closeSessions?.();
       await confirmAppClose();
     } catch (error) {
       platformError.value = `Could not close the app: ${error}`;
+    }
+  }
+  async function finishTabClose(id: string, discard = false) {
+    try {
+      await options.closeTab(id, discard);
+    } catch {
+      platformError.value =
+        "Session cleanup failed. The tab remains open; retry closing.";
     }
   }
   function keepEditing() {
@@ -67,7 +82,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     dialog.value?.close();
     pendingClose.value = null;
     if (pending?.kind === "tab") {
-      options.closeTab(pending.id, true);
+      await finishTabClose(pending.id, true);
       await nextTick();
       options.focusEditor();
     } else if (pending?.kind === "app") await finishAppClose();
@@ -86,7 +101,10 @@ export function useAppLifecycle(options: LifecycleOptions) {
     else requestTabClose(options.activeId.value);
   }
   function beforeUnload(event: BeforeUnloadEvent) {
-    if (options.hasText.value) {
+    if (
+      options.hasText.value ||
+      options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
+    ) {
       event.preventDefault();
       event.returnValue = "";
     }

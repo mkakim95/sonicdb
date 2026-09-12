@@ -1,0 +1,262 @@
+use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
+use crate::connections::model::{ConnectionDraft, TlsMode};
+use futures_util::StreamExt;
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio_postgres::{Client, Config, SimpleQueryMessage};
+mod transport;
+use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer};
+const MAX_ROWS: u64 = 100_000;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const RECOVERY: Duration = Duration::from_secs(5);
+
+pub struct PostgresSession {
+    client: Client,
+    task: tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+    observer: Arc<Mutex<Observer>>,
+    token: tokio_postgres::CancelToken,
+    peer: SocketAddr,
+    host: String,
+    tls: Option<native_tls::TlsConnector>,
+    timeout: Duration,
+}
+impl Drop for PostgresSession {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl PostgresSession {
+    pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+        draft.validate()?;
+        let mut config = Config::new();
+        config
+            .user(&draft.username)
+            .password(password)
+            .dbname(&draft.database)
+            .application_name("NimbleDB")
+            .options(format!(
+                "-c statement_timeout={}",
+                draft.query_timeout_seconds * 1000
+            ));
+        let observer = Arc::new(Mutex::new(Observer::default()));
+        let tls = if draft.tls_mode == TlsMode::VerifyFull {
+            config.ssl_mode(tokio_postgres::config::SslMode::Require);
+            let mut builder = native_tls::TlsConnector::builder();
+            if let Some(pem) = &draft.ca_certificate_pem {
+                builder.add_root_certificate(
+                    native_tls::Certificate::from_pem(pem.as_bytes())
+                        .map_err(|_| "Invalid CA certificate.")?,
+                );
+            }
+            Some(
+                builder
+                    .build()
+                    .map_err(|_| "Could not initialize verified TLS.")?,
+            )
+        } else {
+            config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+            None
+        };
+        let operation = async {
+            let socket = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))
+                .await
+                .map_err(|_| "Could not connect to PostgreSQL.")?;
+            let peer = socket
+                .peer_addr()
+                .map_err(|_| "Could not identify PostgreSQL connection.")?;
+            let (client, task) = if let Some(tls) = tls.clone() {
+                let connector = ObservedTls {
+                    connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
+                    observer: observer.clone(),
+                };
+                let (client, connection) = config
+                    .connect_raw(socket, connector)
+                    .await
+                    .map_err(safe_error)?;
+                (client, tokio::spawn(connection))
+            } else {
+                let socket = Observed {
+                    inner: socket,
+                    observer: observer.clone(),
+                };
+                let (client, connection) = config
+                    .connect_raw(socket, tokio_postgres::NoTls)
+                    .await
+                    .map_err(safe_error)?;
+                (client, tokio::spawn(connection))
+            };
+            Ok::<_, String>(Self {
+                token: client.cancel_token(),
+                client,
+                task,
+                observer,
+                peer,
+                host: draft.host.clone(),
+                tls,
+                timeout: Duration::from_secs(draft.query_timeout_seconds),
+            })
+        };
+        tokio::time::timeout(
+            Duration::from_secs(draft.connect_timeout_seconds),
+            operation,
+        )
+        .await
+        .map_err(|_| "PostgreSQL connection timed out.".to_string())?
+    }
+
+    async fn cancel(&self) -> Result<(), String> {
+        let socket = tokio::net::TcpStream::connect(self.peer)
+            .await
+            .map_err(|_| "Cancellation connection failed.")?;
+        if let Some(tls) = self.tls.clone() {
+            self.token
+                .cancel_query_raw(
+                    socket,
+                    CancelTls(postgres_native_tls::TlsConnector::new(tls, &self.host)),
+                )
+                .await
+                .map_err(safe_error)
+        } else {
+            self.token
+                .cancel_query_raw(CancelStream(socket), tokio_postgres::NoTls)
+                .await
+                .map_err(safe_error)
+        }
+    }
+
+    pub async fn execute(&mut self, sql: &str, control: Arc<QueryControl>) -> ExecutionSummary {
+        control.activity(Activity::Running);
+        let mut rows = 0;
+        let initial_sequence = self.observer.lock().unwrap().sequence;
+        let mut bytes = 0usize;
+        let operation = async {
+            let stream = self
+                .client
+                .simple_query_raw(sql)
+                .await
+                .map_err(safe_error)?;
+            futures_util::pin_mut!(stream);
+            while let Some(message) = stream.next().await {
+                if let SimpleQueryMessage::Row(row) = message.map_err(safe_error)? {
+                    rows += 1;
+                    for column in 0..row.len() {
+                        bytes = bytes.saturating_add(
+                            row.try_get(column).map_err(safe_error)?.map_or(0, str::len),
+                        );
+                    }
+                    if rows >= MAX_ROWS || bytes >= MAX_BYTES {
+                        return Ok(QueryStatus::Truncated);
+                    }
+                }
+            }
+            Ok(QueryStatus::Completed)
+        };
+        let (mut status, mut message) = tokio::select! {
+            biased;
+            _ = control.cancelled() => (QueryStatus::Cancelled, "Cancellation requested; the query may have completed before cancellation.".to_string()),
+            result = tokio::time::timeout(self.timeout, operation) => match result {
+                Err(_) => (QueryStatus::TimedOut, "Query timeout reached; cancellation requested. The query may have completed before cancellation.".to_string()),
+                Ok(Err(error)) => (QueryStatus::Failed, error),
+                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Execution stopped at the summary row/byte limit.".to_string()),
+                Ok(Ok(_)) => (QueryStatus::Completed, "Query completed.".to_string()),
+            }
+        };
+        let stopped = matches!(
+            status,
+            QueryStatus::Cancelled | QueryStatus::TimedOut | QueryStatus::Truncated
+        );
+        // Dropping the response stream lets the driver discard remaining frames.
+        // An empty simple-query fence proves that it processed ReadyForQuery,
+        // including after an ErrorResponse (which ends the public stream early).
+        let reusable = if status == QueryStatus::Completed {
+            !self.client.is_closed() && self.observer.lock().unwrap().sequence > initial_sequence
+        } else {
+            let recovery = async {
+                if stopped {
+                    control.activity(Activity::Cancelling);
+                    self.cancel().await?;
+                }
+                control.activity(Activity::Draining);
+                self.client.batch_execute("").await.map_err(safe_error)?;
+                Ok::<_, String>(())
+            };
+            matches!(tokio::time::timeout(RECOVERY, recovery).await, Ok(Ok(())))
+                && !self.client.is_closed()
+        };
+        if self.observer.lock().unwrap().oversized {
+            status = QueryStatus::Truncated;
+        }
+        if reusable {
+            if let Some(transaction) = self.observer.lock().unwrap().transaction {
+                control.postgres_state(transaction, Affinity::Unknown);
+            }
+        } else {
+            self.task.abort();
+            message.push_str(" Session state was lost; disconnect explicitly before reconnecting.");
+        }
+        ExecutionSummary {
+            status,
+            rows_seen: rows,
+            message,
+            reusable,
+        }
+    }
+}
+fn safe_error(error: tokio_postgres::Error) -> String {
+    match error.code() {
+        Some(code) => format!(
+            "PostgreSQL rejected the operation (SQLSTATE {}).",
+            code.code()
+        ),
+        None => {
+            "PostgreSQL operation failed. Check the connection, TLS and server settings.".into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn observer_fragmented_ready_statuses() {
+        let mut observer = Observer::default();
+        for (byte, expected) in [
+            (b'I', Transaction::None),
+            (b'T', Transaction::Active),
+            (b'E', Transaction::Failed),
+        ] {
+            for part in [b'Z', 0, 0, 0, 5, byte] {
+                observer.feed(&[part]).unwrap();
+            }
+            assert_eq!(observer.transaction, Some(expected));
+        }
+        assert_eq!(observer.sequence, 3);
+    }
+    #[test]
+    fn observer_skips_payload_without_treating_embedded_z_as_status() {
+        let mut observer = Observer::default();
+        observer.feed(&[b'D', 0, 0, 0, 10]).unwrap();
+        observer.feed(&[b'Z', 0, 0, 0, 5, b'T']).unwrap();
+        assert_eq!(observer.sequence, 0);
+        observer.feed(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        assert_eq!(observer.transaction, Some(Transaction::None));
+        assert!(std::mem::size_of::<Observer>() < 128);
+    }
+    #[test]
+    fn observer_rejects_invalid_and_unbounded_frames() {
+        for bytes in [
+            &[b'D', 0, 0, 0, 3][..],
+            &[b'Z', 0, 0, 0, 6],
+            &[b'Z', 0, 0, 0, 5, b'X'],
+            &[b'D', 0x7f, 0xff, 0xff, 0xff],
+        ] {
+            assert!(Observer::default().feed(bytes).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_tests;

@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import {
+  computed,
+  onBeforeUnmount,
   defineAsyncComponent,
   nextTick,
   ref,
   useTemplateRef,
   watch,
 } from "vue";
+import QueryControls from "./components/QueryControls.vue";
+import { QuerySessions, selectedSql } from "./queries/sessions";
+import { queryApi, queriesAvailable } from "./queries/api";
+import type { ConnectionProfile } from "./connections/types";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
@@ -39,6 +45,29 @@ const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
 const bottomPanel = ref<"results" | "messages">("results");
 const showDiagnostics = ref(false);
+const profiles = ref<ConnectionProfile[]>([]);
+const sessions = new QuerySessions(queryApi);
+const session = computed(() => sessions.get(activeId.value));
+const desktop = queriesAvailable();
+const poller = setInterval(() => {
+  for (const [id, state] of Object.entries(sessions.states))
+    if (state.busy) void sessions.poll(id);
+}, 250);
+onBeforeUnmount(() => clearInterval(poller));
+function runQuery() {
+  if (desktop)
+    void sessions.run(activeId.value, selectedSql(activeTab.value.state));
+}
+async function disconnect() {
+  const id = activeId.value;
+  const profileId = session.value.profileId;
+  try {
+    await sessions.close(id);
+    sessions.select(id, profileId);
+  } catch {
+    /* Error is visible in session controls. */
+  }
+}
 
 function addTab() {
   editor.value?.captureScroll();
@@ -49,8 +78,9 @@ function activateTab(id: string) {
   editor.value?.captureScroll();
   activate(id);
 }
-function closeTab(id: string, discard = false) {
+async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
+  await sessions.close(id);
   close(id, discard);
 }
 const {
@@ -68,6 +98,8 @@ const {
   keepButton,
   addTab,
   closeTab,
+  needsProtection: (id) => sessions.needsProtection(id),
+  closeSessions: () => sessions.closeAll(),
   focusEditor: () => editor.value?.focus(),
 });
 /**
@@ -121,12 +153,14 @@ watch(
         Workspace <span class="tag">LOCAL</span>
       </div>
       <div class="header-right">
-        <span class="status-dot" />No active connection
+        <span class="status-dot" />{{
+          session.snapshot?.connected ? "Connected" : "No active connection"
+        }}
       </div>
     </header>
     <div class="workspace-body">
       <aside class="sidebar" aria-label="Connections and objects">
-        <ConnectionManager />
+        <ConnectionManager @profiles="profiles = $event" />
       </aside>
       <ResizeHandle
         label="Resize sidebar"
@@ -181,25 +215,16 @@ watch(
             +
           </button>
         </div>
-        <div class="editor-toolbar">
-          <span class="connection-chip"
-            ><span class="status-dot" />No connection</span
-          >
-          <span class="toolbar-separator" />
-          <span class="dialect-label">SQL</span>
-          <div class="toolbar-right">
-            <span class="connection-hint"
-              >Query execution arrives in the next block</span
-            ><button
-              class="run-button"
-              aria-label="Run query"
-              title="Query execution will be available after the query-core block."
-              disabled
-            >
-              <span aria-hidden="true">▶</span> Run
-            </button>
-          </div>
-        </div>
+        <QueryControls
+          :session="session"
+          :profiles="profiles"
+          :desktop="desktop"
+          :has-sql="!!activeTab.state.doc.toString().trim()"
+          @select="sessions.select(activeId, $event)"
+          @run="runQuery"
+          @cancel="sessions.cancel(activeId)"
+          @disconnect="disconnect"
+        />
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
             ref="editor"
@@ -236,10 +261,24 @@ watch(
                 Messages
               </button>
             </div>
-            <span class="output-status">No query executed</span>
+            <span class="output-status">{{
+              session.outcome
+                ? `${session.outcome.status} · ${session.outcome.elapsedMs} ms · ${session.outcome.rowsSeen} rows seen`
+                : "No query executed"
+            }}</span>
           </div>
           <div
-            v-if="bottomPanel === 'results'"
+            v-if="session.outcome"
+            class="query-summary"
+            role="tabpanel"
+            :aria-label="bottomPanel === 'results' ? 'Results' : 'Messages'"
+          >
+            <h2>{{ session.outcome.status }}</h2>
+            <p>{{ session.outcome.message }}</p>
+            <p>Row preview is not available yet.</p>
+          </div>
+          <div
+            v-else-if="bottomPanel === 'results'"
             class="output-empty"
             role="tabpanel"
             aria-label="Results"
@@ -312,7 +351,8 @@ watch(
           }}
         </h2>
         <p>
-          Your SQL text is only stored in this session. Closing will discard it.
+          Closing discards SQL text, cancels active work, rolls back open
+          transactions, and releases session state.
         </p>
         <div class="dialog-actions">
           <button

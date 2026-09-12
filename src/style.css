@@ -807,3 +807,42 @@ p {
     grid-template-columns: 1fr;
   }
 }
+
+.query-controls select {
+  max-width: 220px;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px;
+}
+.session-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 5px 14px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.session-details input {
+  width: 55px;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--border);
+}
+.transaction-warning,
+.query-error {
+  color: var(--syntax-number);
+}
+.query-error {
+  margin: 4px 14px;
+}
+.query-summary {
+  padding: 16px 24px;
+  font-size: 13px;
+}
+.query-summary h2 {
+  font-size: 16px;
+  text-transform: capitalize;
+}

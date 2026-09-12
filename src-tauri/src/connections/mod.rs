@@ -82,3 +82,21 @@ pub async fn test_connection(
     .await?;
     probe::test(draft, secret).await
 }
+
+// Resolve only a stored profile, on the existing serialized blocking boundary.
+pub(crate) async fn session_credentials(
+    app: tauri::AppHandle,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<(ConnectionDraft, String), String> {
+    with_store(app, state.0.clone(), move |store| {
+        let profile = store
+            .list()?
+            .into_iter()
+            .find(|profile| profile.draft.id.as_deref() == Some(&id))
+            .ok_or("Connection profile no longer exists. Select another profile.")?;
+        let password = store.resolve_password(&profile.draft, PasswordChange::Keep)?;
+        Ok((profile.draft, password))
+    })
+    .await
+}

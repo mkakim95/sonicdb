@@ -140,10 +140,8 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`system ${colorScheme} theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
     await expect(page.locator(".workbench")).toBeVisible();
-    const bg = await page
-      .locator(".workbench")
-      .evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(bg).toBe(
+    await expect(page.locator(".workbench")).toHaveCSS(
+      "background-color",
       colorScheme === "dark" ? "rgb(22, 27, 29)" : "rgb(247, 249, 248)",
     );
     await page.screenshot({ path: `artifacts/workbench-${colorScheme}.png` });

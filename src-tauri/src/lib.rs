@@ -1,6 +1,7 @@
 mod connections;
 mod diagnostics;
 mod lifecycle;
+mod queries;
 
 trait StartupWindow {
     type Error;
@@ -162,6 +163,7 @@ pub fn run_with_native_main_start(
         .manage(diagnostics)
         .manage(lifecycle::CloseGuard::default())
         .manage(connections::ConnectionsState::default())
+        .manage(queries::SessionManager::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
@@ -173,7 +175,12 @@ pub fn run_with_native_main_start(
             connections::list_connections,
             connections::save_connection,
             connections::delete_connection,
-            connections::test_connection
+            connections::test_connection,
+            queries::execute_query,
+            queries::cancel_query,
+            queries::session_snapshot,
+            queries::close_session,
+            queries::close_all_sessions
         ])
         .setup(|app| {
             lifecycle::install(app.handle())?;

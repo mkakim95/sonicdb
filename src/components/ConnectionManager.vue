@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, useTemplateRef } from "vue";
+import { nextTick, onMounted, ref, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
 import { useConnections } from "../connections/useConnections";
 import type { ConnectionProfile } from "../connections/types";
 
 const { desktop, profiles, listError, notice, busy, load, save, test, remove } =
   useConnections();
+const emit = defineEmits<{ profiles: [profiles: ConnectionProfile[]] }>();
+watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
 const deleteDialog = ref<HTMLDialogElement | null>(null);
 const deleting = ref<ConnectionProfile | null>(null);
