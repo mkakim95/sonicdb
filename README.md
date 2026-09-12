@@ -2,7 +2,7 @@
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
-**Current delivery: M0 editor, M1.1 profiles and M1.2 query sessions.** CodeMirror SQL tabs, resizable panels, system light/dark theme, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and bounded execution summaries. Row previews and the result grid follow in M1.3–M1.4; SQL text is not persisted between launches.
+**Current delivery: M0 editor and M1.1–M1.4 query workbench.** CodeMirror SQL tabs, resizable panels, system light/dark theme, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. SQL text is not persisted between launches.
 
 ## Progress
 
@@ -11,6 +11,9 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [M1 progress and verification evidence](docs/tasks/M1.md)
 - [M1.1 connection implementation plan](docs/plans/M1-connections.md)
 - [M1.2 query sessions implementation plan](docs/plans/M1-query-sessions.md)
+- [M1.3 typed results implementation plan](docs/plans/M1-typed-results.md)
+- [M1.4 result UI implementation plan](docs/plans/M1-result-ui.md)
+- [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
 - [Benchmark method](docs/benchmarks/README.md)
@@ -78,6 +81,20 @@ PostgreSQL uses a dedicated connection per active editor session. `SET`, tempora
 
 ClickHouse uses a unique logical HTTP session and query IDs. Cancellation uses a separate authenticated `KILL QUERY` request without the occupied session ID. Server sessions expire after 60 idle seconds; a missing established session is reported as lost and is never silently recreated. Disconnect drops the local HTTP client; server-side temporary state expires with the session timeout. Manual ClickHouse transaction controls are not supported.
 
-This block returns execution summaries, not row data: no result rows enter JavaScript. PostgreSQL streams and discards rows, stopping at 100,000 rows or 64 MiB of value bytes; oversized protocol frames also close the session. This temporary wire/value guard is distinct from the decoded-result memory budget planned for M1.3. ClickHouse uses `Null` output with server execution/result guards; omit explicit output formats. An exception, unexpected body or incomplete response cannot become a successful result. Its summary count is rows read by the server, not necessarily output rows.
+M1.3 adds Rust-owned exact results. PostgreSQL retains server text and native OID/type modifiers from the original response; ClickHouse uses binary RowBinaryWithNamesAndTypes. Values remain in Rust, with descriptors and bounded viewport/exact-cell APIs across IPC. M1.4 displays bounded previews in a grid that virtualizes rows and columns.
 
-SQL is sent once as authored. PostgreSQL accepts simple-query batches with its own transaction semantics; ClickHouse rejects multiple statements. There is no client-side statement splitter. `COPY` streaming, result types/grid, notices/error positions and CSV export remain later blocks. There are at most 32 open backend sessions and 1 MiB of SQL per execution. Native execution requires the desktop app.
+Defaults are 100,000 retained rows / 64 MiB decoded allocations per query and 256 MiB globally. Runtime settings can lower those budgets or change row limits within validated bounds. Old inactive results can be evicted; reactivating their tab shows an explicit rerun message. Rerunning, disconnecting, releasing or closing the owner cleans up data. There is no automatic spill to disk. These are result-storage limits, not total process-memory guarantees; M1.5 measurements distinguish retained storage from whole-app footprint; see the [acceptance method](docs/benchmarks/M1-results.md).
+
+ClickHouse requires a server supporting `X-ClickHouse-Exception-Tag` for verified binary execution (validated on 26.3). Omit explicit FORMAT or use RowBinaryWithNamesAndTypes. Tagged late exceptions, unsupported types/formats and partial values fail explicitly. Structured values/UUID/FixedString can retain exact native binary bytes, and dates/timestamps currently retain exact epoch values plus their type declarations. See [result mappings](docs/architecture/M1-result-mappings.md) for presentation limitations.
+
+SQL is sent once as authored. PostgreSQL accepts simple-query batches with its own transaction semantics; ClickHouse rejects multiple statements. There is no client-side statement splitter. `COPY` streaming remains unsupported. There are at most 32 open backend sessions and 1 MiB of SQL per execution. Native execution requires the desktop app.
+
+## Results, messages and CSV (M1.4)
+
+Choose a result set, scroll in either direction, and click a cell to inspect its exact value. Arrow keys move the selection; Escape closes the inspector. NULL is distinct from empty text. Preview truncation is marked with an ellipsis. The inspector replaces each 64 KiB source page instead of accumulating a large value; native binary values are shown as hexadecimal. Exact copy supports up to 1 MiB of encoded text.
+
+Messages show bounded PostgreSQL notices, command completions, errors and SQLSTATE. **Go to error** accounts for Unicode and a selected SQL fragment; editing the document clears obsolete highlighting. Query/server messages remain in memory and are not logged or persisted.
+
+**Export retained rows to CSV** opens macOS Save and streams the selected stored set from Rust without rerunning SQL. Truncated, cancelled or failed results are explicitly incomplete. CSV uses quoted UTF-8 values and headers, CRLF record separators, unquoted `\N` for NULL, `""` for empty text and `\x` plus hex for native binary. Quotes and embedded line breaks are preserved. Closing or replacing a result during export aborts the unfinished file; an existing destination is replaced only after successful writing. Native CSV export on other operating systems is not implemented.
+
+M1.5 adds generated live PostgreSQL/ClickHouse acceptance, deterministic frontend bounds, a macOS process-group memory sampler and CI gates. See the [method](docs/benchmarks/M1-results.md) and [reference evidence](docs/benchmarks/2026-09-12-m1-results.md). Sampled memory peaks are not continuous peak or direct JS-heap measurements.

@@ -1,6 +1,10 @@
+#[cfg(test)]
+mod acceptance_tests;
 mod clickhouse;
+mod export;
 pub mod model;
 mod postgres;
+pub mod results;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +37,9 @@ struct SessionSlot {
 }
 #[derive(Default, Clone)]
 pub struct SessionManager {
+    export_busy: Arc<AtomicBool>,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionSlot>>>>,
+    results: Arc<Mutex<results::ResultStore>>,
 }
 
 impl SessionManager {
@@ -99,13 +105,23 @@ impl SessionManager {
         if !new && !state.connected {
             return Err("Session was lost. Disconnect explicitly before starting a new session; prior session state cannot be restored.".into());
         }
+        if let Err(error) = self.results.lock().unwrap().begin(tab, query) {
+            drop(state);
+            if new {
+                sessions.remove(tab);
+            }
+            return Err(error);
+        }
         state.activity = if new {
             Activity::Connecting
         } else {
             Activity::Running
         };
         state.query_id = Some(query.into());
-        let control = Arc::new(QueryControl::new(slot.state.clone()));
+        let mut control = QueryControl::new(slot.state.clone());
+        control.results = self.results.clone();
+        control.result_id = query.into();
+        let control = Arc::new(control);
         *slot.control.lock().unwrap() = Some(control.clone());
         drop(state);
         Ok((slot, control, new))
@@ -212,6 +228,18 @@ impl SessionManager {
         if !result.reusable {
             adapter.take();
         }
+        let descriptor = {
+            let mut results = self.results.lock().unwrap();
+            let status = match result.status {
+                QueryStatus::Completed => "completed",
+                QueryStatus::Cancelled => "cancelled",
+                QueryStatus::TimedOut => "timedOut",
+                QueryStatus::Truncated => "truncated",
+                QueryStatus::Failed => "failed",
+            };
+            results.finish(&query, status);
+            results.descriptor(&query).unwrap()
+        };
         let snapshot = {
             let mut state = slot.state.lock().unwrap();
             state.connected = result.reusable && adapter.is_some();
@@ -221,7 +249,12 @@ impl SessionManager {
             state.clone()
         };
         slot.done.notify_waiters();
+
+        let messages = std::mem::take(&mut *control.messages.lock().unwrap());
         QueryOutcome {
+            messages: messages.items,
+            messages_truncated: messages.truncated,
+            result: descriptor,
             query_id: query,
             status: result.status,
             elapsed_ms: started.elapsed().as_millis() as u64,
@@ -266,6 +299,7 @@ impl SessionManager {
             .is_some_and(|current| Arc::ptr_eq(current, &slot))
         {
             sessions.remove(tab);
+            self.results.lock().unwrap().close(tab);
         }
         Ok(())
     }
@@ -332,4 +366,109 @@ pub async fn close_session(
 #[tauri::command]
 pub async fn close_all_sessions(state: tauri::State<'_, SessionManager>) -> Result<(), String> {
     state.close_all().await
+}
+
+#[tauri::command]
+pub fn result_descriptor(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<results::ResultDescriptor, String> {
+    state.results.lock().unwrap().descriptor(&result_id)
+}
+#[tauri::command]
+pub fn result_viewport(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set_index: usize,
+    row_start: usize,
+    row_count: usize,
+    column_start: usize,
+    column_count: usize,
+) -> Result<results::Viewport, String> {
+    state.results.lock().unwrap().viewport(
+        &result_id,
+        set_index,
+        row_start,
+        row_count,
+        column_start,
+        column_count,
+    )
+}
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn result_cell(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set_index: usize,
+    row_index: usize,
+    column_index: usize,
+    offset: usize,
+    max_bytes: usize,
+) -> Result<results::ExactCell, String> {
+    state.results.lock().unwrap().cell(
+        &result_id,
+        set_index,
+        row_index,
+        column_index,
+        offset,
+        max_bytes,
+    )
+}
+#[tauri::command]
+pub fn set_result_active(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    active: bool,
+) -> Result<(), String> {
+    state.results.lock().unwrap().set_active(&result_id, active)
+}
+#[tauri::command]
+pub fn release_result(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<(), String> {
+    state.results.lock().unwrap().release(&result_id)
+}
+#[tauri::command]
+pub fn set_result_limits(
+    state: tauri::State<'_, SessionManager>,
+    limits: results::ResultLimits,
+) -> Result<(), String> {
+    state.results.lock().unwrap().set_limits(limits)
+}
+
+#[tauri::command]
+pub fn result_copy_cell(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    row: usize,
+    column: usize,
+) -> Result<results::ExactCell, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .copy_cell(&result_id, set, row, column)
+}
+#[tauri::command]
+pub async fn export_result_csv(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+) -> Result<export::ExportOutcome, String> {
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let plan = export::ExportPlan::new(&state.results, &result_id, set)?;
+    let Some(path) = export::choose_destination(&app).await? else {
+        return Ok(plan.outcome(false));
+    };
+    let store = state.results.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        export::save_csv(&store, &plan, &path)?;
+        Ok(plan.outcome(true))
+    })
+    .await
+    .map_err(|_| "CSV export task could not finish.".to_string())?
 }

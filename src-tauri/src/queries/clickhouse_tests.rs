@@ -255,3 +255,296 @@ async fn verified_cancel_and_timeout_are_distinct_from_transport_failure() {
     assert!(!error.session_confirmed);
     server.await.unwrap();
 }
+
+#[test]
+fn tagged_exception_is_rejected_across_every_chunk_boundary_even_if_rows_align() {
+    let marker = b"\r\n__exception__\r\nabcdefghijklmnop\r\nCode: 1 DB::Exception";
+    for split in 0..marker.len() {
+        let mut scanner = ExceptionScanner::new("abcdefghijklmnop".into());
+        let first = scanner.feed(&marker[..split]);
+        if first.is_ok() {
+            assert!(scanner.feed(&marker[split..]).is_err());
+        }
+    }
+}
+#[tokio::test]
+async fn typed_stream_rejects_complete_http_late_exception_and_missing_tag() {
+    for tag in ["X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n", ""] {
+        let body="\u{1}\u{1}x\u{5}UInt8\u{1}\r\n__exception__\r\nabcdefghijklmnop\r\nCode: 1 DB::Exception";
+        let headers = format!("X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n{tag}");
+        let (draft, server) = fixture(response(body, &headers)).await;
+        let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
+        assert!(adapter
+            .request_data("SELECT 1", "fixture", true, false, Some(&control()))
+            .await
+            .is_err());
+        server.await.unwrap();
+    }
+}
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    let c = control();
+    let result=session.execute("SELECT toUInt64('18446744073709551615') AS wide, toDecimal128('12345678901234567890.123456789',9) AS exact, CAST(NULL AS Nullable(String)) AS nil, toDateTime64('2026-09-11 00:01:02.123456789',9,'UTC') AS ts, [toInt64(-1),2] AS arr, map('x',toUInt64(7)) AS m, CAST('a' AS Enum8('a'=1,'b'=-1)) AS e",&uuid::Uuid::new_v4().to_string(),c.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    {
+        let mut store = c.results.lock().unwrap();
+        let d = store.descriptor(&c.result_id).unwrap();
+        assert_eq!(d.sets[0].columns[0].native_type, "UInt64");
+        assert_eq!(d.sets[0].columns[3].native_type, "DateTime64(9, 'UTC')");
+        let v = store.viewport(&c.result_id, 0, 0, 1, 0, 7).unwrap();
+        assert_eq!(v.rows[0][0].text, "18446744073709551615");
+        assert_eq!(v.rows[0][1].text, "12345678901234567890.123456789");
+        assert!(v.rows[0][2].is_null);
+        assert!(v.rows[0][3]
+            .text
+            .ends_with(".123456789 seconds since Unix epoch"));
+        assert_eq!(v.rows[0][4].encoding, "hex");
+        assert_eq!(v.rows[0][4].text, "02ffffffffffffffff0200000000000000");
+        assert_eq!(v.rows[0][6].text, "1");
+    }
+    let c = control();
+    c.results
+        .lock()
+        .unwrap()
+        .set_limits(super::super::results::ResultLimits {
+            max_rows: 10,
+            query_bytes: 1024 * 1024,
+            global_bytes: 2 * 1024 * 1024,
+        })
+        .unwrap();
+    let result = session
+        .execute(
+            "SELECT number FROM numbers(100000)",
+            &uuid::Uuid::new_v4().to_string(),
+            c.clone(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::Truncated, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    assert_eq!(
+        c.results
+            .lock()
+            .unwrap()
+            .descriptor(&c.result_id)
+            .unwrap()
+            .rows_retained,
+        10
+    );
+    let result = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+}
+
+#[tokio::test]
+async fn empty_typed_response_requires_tag_and_cannot_hide_explicit_format_or_missing_header() {
+    for headers in ["", "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\nX-ClickHouse-Format: Null\r\n", "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\nX-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n"] {
+  let(draft,server)=fixture(response("",headers)).await;let adapter=ClickHouseSession::connect(&draft,"").await.unwrap();assert!(adapter.request_data("SELECT 1","fixture",true,false,Some(&control())).await.is_err());server.await.unwrap();
+ }
+}
+
+#[tokio::test]
+async fn late_cancel_requires_verified_tag_and_complete_http_body_for_reuse() {
+    for (trailer, expected_status, confirmed) in [
+        (
+            "Code: 394. DB::Exception".to_string(),
+            QueryStatus::Cancelled,
+            true,
+        ),
+        (
+            "Code: 159. DB::Exception".to_string(),
+            QueryStatus::TimedOut,
+            true,
+        ),
+        (
+            "Code: 1. DB::Exception".to_string(),
+            QueryStatus::Failed,
+            false,
+        ),
+        (
+            "noise Code: 394. DB::Exception".to_string(),
+            QueryStatus::Failed,
+            false,
+        ),
+        (
+            "Code: 394garbage. DB::Exception".to_string(),
+            QueryStatus::Failed,
+            false,
+        ),
+        (
+            format!("Code: 394. {}", "x".repeat(8192)),
+            QueryStatus::Failed,
+            false,
+        ),
+    ] {
+        let body =
+            format!("\u{1}\u{1}x\u{5}UInt8\u{1}\r\n__exception__\r\nabcdefghijklmnop\r\n{trailer}");
+        let headers = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\nX-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";
+        let (draft, server) = fixture(response(&body, headers)).await;
+        let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
+        let failure = adapter
+            .request_data("SELECT 1", "fixture", true, true, Some(&control()))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status, expected_status);
+        assert_eq!(failure.session_confirmed, confirmed);
+        server.await.unwrap();
+    }
+    let body = "\u{1}\u{1}x\u{5}UInt8\u{1}\r\n__exception__\r\nabcdefghijklmnop\r\nCode: 394. DB::Exception";
+    let headers = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\nX-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";
+    let incomplete = response(body, headers).replace(
+        &format!("Content-Length: {}", body.len()),
+        &format!("Content-Length: {}", body.len() + 100),
+    );
+    let (draft, server) = fixture(incomplete).await;
+    let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let failure = adapter
+        .request_data("SELECT 1", "fixture", true, true, Some(&control()))
+        .await
+        .unwrap_err();
+    assert!(!failure.session_confirmed);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn limit_recovery_drains_output_while_synchronous_kill_waits() {
+    async fn read_query_id(socket: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        loop {
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            assert!(n > 0);
+            request.extend_from_slice(&bytes[..n]);
+            if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                let len = headers
+                    .lines()
+                    .find_map(|v| v.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                if request.len() >= end + 4 + len {
+                    break;
+                }
+            }
+        }
+        let request = String::from_utf8(request).unwrap();
+        let target = request
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+        url.query_pairs()
+            .find(|(key, _)| key == "query_id")
+            .unwrap()
+            .1
+            .to_string()
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = crate::connections::model::example();
+    draft.engine = crate::connections::model::Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    let server = tokio::spawn(async move {
+        let (mut query, _) = listener.accept().await.unwrap();
+        let query_id = read_query_id(&mut query).await;
+        let mut initial = b"\x01\x01x\x05UInt8".to_vec();
+        initial.extend_from_slice(&[0; 64]);
+        let trailer = b"\r\n__exception__\r\nabcdefghijklmnop\r\nCode: 394. DB::Exception";
+        let bulk_bytes = 8 * 1024 * 1024;
+        let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nX-ClickHouse-Query-Id: {query_id}\r\nX-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\nX-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n\r\n", initial.len() + bulk_bytes + trailer.len());
+        query.write_all(headers.as_bytes()).await.unwrap();
+        query.write_all(&initial).await.unwrap();
+        let (mut kill, _) = listener.accept().await.unwrap();
+        let kill_id = read_query_id(&mut kill).await;
+        // Model a synchronous KILL waiting for the original writer to finish.
+        // More than the socket buffers prevents a false pass without draining.
+        for _ in 0..32 {
+            query.write_all(&vec![0; bulk_bytes / 32]).await.unwrap();
+        }
+        query.write_all(trailer).await.unwrap();
+        query.shutdown().await.unwrap();
+        kill.write_all(
+            response("", "")
+                .replace(
+                    "X-ClickHouse-Query-Id: fixture",
+                    &format!("X-ClickHouse-Query-Id: {kill_id}"),
+                )
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    });
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    let c = control();
+    c.results
+        .lock()
+        .unwrap()
+        .set_limits(super::super::results::ResultLimits {
+            max_rows: 1,
+            query_bytes: 1024 * 1024,
+            global_bytes: 2 * 1024 * 1024,
+        })
+        .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.execute("SELECT n", &uuid::Uuid::new_v4().to_string(), c),
+    )
+    .await
+    .expect("KILL and response draining must progress together");
+    assert_eq!(result.status, QueryStatus::Truncated);
+    assert!(result.reusable, "{result:?}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn readiness_fence_checks_same_existing_session_and_rejects_missing_locked_or_partial() {
+    for (reply, expected) in [
+        (response("", ""), true),
+        (
+            response("missing", "X-ClickHouse-Exception-Code: 372\r\n")
+                .replace("200 OK", "500 Internal Server Error"),
+            false,
+        ),
+        (
+            response("locked", "X-ClickHouse-Exception-Code: 373\r\n")
+                .replace("200 OK", "500 Internal Server Error"),
+            false,
+        ),
+        (
+            response("", "").replace("Content-Length: 0", "Content-Length: 1"),
+            false,
+        ),
+    ] {
+        let (draft, server) = fixture(reply).await;
+        let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
+        assert_eq!(adapter.confirm_existing_session().await, expected);
+        let request = server.await.unwrap();
+        let target = request
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+        let pairs = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(pairs["session_id"], adapter.session_id);
+        assert_eq!(pairs["session_check"], "1");
+        assert_eq!(pairs["default_format"], "Null");
+        assert_eq!(pairs["wait_end_of_query"], "1");
+        assert!(request.ends_with("SELECT 1 FORMAT Null"));
+    }
+}

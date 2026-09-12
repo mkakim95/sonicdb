@@ -29,6 +29,8 @@ function fixture() {
     snapshot: vi.fn(async () => snapshot),
     close: vi.fn(async () => {}),
     closeAll: vi.fn(async () => {}),
+    resultDescriptor: vi.fn(async (_id: string) => null as any),
+    setResultActive: vi.fn(async (_id: string, _active: boolean) => {}),
   };
   let sequence = 0;
   return {
@@ -154,4 +156,69 @@ describe("query session ownership", () => {
     await poll;
     expect(sessions.get("a").snapshot?.activity).toBe("idle");
   });
+});
+
+describe("result visibility", () => {
+  it("pins a completed result only when its tab is active and transfers visibility on tab switch", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.activate("a");
+    sessions.select("a", "p");
+    const run = sessions.run("a", "select 1");
+    sessions.activate("b");
+    execution.resolve({
+      queryId: "query-1",
+      session: snapshot,
+      status: "completed",
+      result: { resultId: "result-a" },
+    });
+    await run;
+    await sessions.activate("a");
+    expect(api.setResultActive).toHaveBeenLastCalledWith("result-a", true);
+    await sessions.activate("b");
+    expect(api.setResultActive).toHaveBeenLastCalledWith("result-a", false);
+  });
+  it("serializes visibility changes so a delayed pin cannot leave an inactive result protected", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    const pin = deferred<void>();
+    api.setResultActive.mockReturnValueOnce(pin.promise);
+    const run = sessions.run("a", "select 1");
+    execution.resolve({
+      queryId: "query-1",
+      session: snapshot,
+      status: "completed",
+      result: { resultId: "result-a" },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const switchTab = sessions.activate("b");
+    pin.resolve();
+    await run;
+    await switchTab;
+    expect(api.setResultActive).toHaveBeenLastCalledWith("result-a", false);
+  });
+});
+
+it("refreshes eviction state when a result becomes visible again", async () => {
+  const { sessions, api, execution } = fixture();
+  sessions.select("a", "p");
+  const run = sessions.run("a", "select 1");
+  execution.resolve({
+    queryId: "query-1",
+    session: snapshot,
+    status: "completed",
+    result: { resultId: "r", status: "completed" },
+  });
+  await run;
+  api.resultDescriptor.mockResolvedValue({
+    resultId: "r",
+    status: "evicted",
+    sets: [],
+    rowsRetained: 0,
+    retainedBytes: 0,
+    limitReason: null,
+  });
+  await sessions.activate("a");
+  expect(sessions.get("a").outcome?.result.status).toBe("evicted");
 });

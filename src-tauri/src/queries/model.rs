@@ -63,25 +63,71 @@ pub struct ExecutionSummary {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryOutcome {
+    pub messages: Vec<QueryMessage>,
+    pub messages_truncated: bool,
     pub query_id: String,
     pub status: QueryStatus,
     pub elapsed_ms: u64,
     pub rows_seen: String,
     pub message: String,
     pub session: SessionSnapshot,
+    pub result: super::results::ResultDescriptor,
 }
 // One control per operation. State is shared with the session's read-only IPC snapshot.
 pub struct QueryControl {
+    pub messages: Mutex<MessageLog>,
     pub state: Arc<Mutex<SessionSnapshot>>,
+    pub results: Arc<Mutex<super::results::ResultStore>>,
+    pub result_id: String,
     cancelled: AtomicBool,
     notify: Notify,
+    limited: AtomicBool,
+    limit_notify: Notify,
 }
 impl QueryControl {
     pub fn new(state: Arc<Mutex<SessionSnapshot>>) -> Self {
+        let results = Arc::new(Mutex::new(super::results::ResultStore::default()));
+        results.lock().unwrap().begin("test", "test").unwrap();
         Self {
+            messages: Mutex::new(MessageLog::default()),
+            results,
+            result_id: "test".into(),
             state,
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
+            limited: AtomicBool::new(false),
+            limit_notify: Notify::new(),
+        }
+    }
+    pub fn columns(&self, columns: Vec<super::results::ColumnDescriptor>) -> bool {
+        self.results
+            .lock()
+            .unwrap()
+            .columns(&self.result_id, columns)
+    }
+    pub fn row(&self, row: Vec<super::results::Cell>) -> bool {
+        self.results.lock().unwrap().row(&self.result_id, row)
+    }
+    pub fn row_limit(&self) -> bool {
+        self.results.lock().unwrap().at_row_limit(&self.result_id)
+    }
+    pub fn limit(&self, reason: &str) {
+        self.results.lock().unwrap().limit(&self.result_id, reason)
+    }
+    pub fn stop_at_limit(&self) {
+        self.limited.store(true, Ordering::SeqCst);
+        self.limit_notify.notify_one();
+    }
+    pub fn is_limited(&self) -> bool {
+        self.limited.load(Ordering::SeqCst)
+    }
+    pub async fn limited(&self) {
+        loop {
+            let notified = self.limit_notify.notified();
+            if self.is_limited() {
+                return;
+            }
+            notified.await;
         }
     }
     pub fn cancel(&self) {
@@ -117,5 +163,83 @@ impl QueryControl {
         }
         state.transaction = transaction;
         state.affinity = affinity;
+    }
+}
+
+// Server content remains in memory, bounded independently of row retention.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryMessage {
+    pub kind: &'static str,
+    pub text: String,
+    pub sql_state: Option<String>,
+    pub position: Option<u32>,
+    pub truncated: bool,
+}
+#[derive(Default)]
+pub struct MessageLog {
+    pub items: Vec<QueryMessage>,
+    pub truncated: bool,
+    bytes: usize,
+}
+impl MessageLog {
+    pub fn push(&mut self, mut message: QueryMessage) {
+        // Keep the terminal server error navigable even after a notice flood.
+        if message.kind == "error" {
+            while self.items.len() >= 128
+                || 65536usize.saturating_sub(self.bytes) < message.text.len().min(8192)
+            {
+                let Some(removed) = self.items.pop() else {
+                    break;
+                };
+                self.bytes -= removed.text.len();
+                self.truncated = true;
+            }
+        }
+        let available = (65536usize.saturating_sub(self.bytes)).min(8192);
+        if self.items.len() == 128 || available == 0 {
+            self.truncated = true;
+            return;
+        }
+        if message.text.len() > available {
+            let mut end = available;
+            while !message.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.text.truncate(end);
+            message.truncated = true;
+        }
+        self.truncated |= message.truncated;
+        self.bytes += message.text.len();
+        self.items.push(message);
+    }
+}
+
+#[cfg(test)]
+mod message_bound_tests {
+    use super::*;
+    #[test]
+    fn error_metadata_survives_notice_flood() {
+        let mut log = MessageLog::default();
+        for _ in 0..200 {
+            log.push(QueryMessage {
+                kind: "notice",
+                text: "n".repeat(8192),
+                sql_state: None,
+                position: None,
+                truncated: false,
+            });
+        }
+        log.push(QueryMessage {
+            kind: "error",
+            text: "syntax error".into(),
+            sql_state: Some("42601".into()),
+            position: Some(12),
+            truncated: false,
+        });
+        let last = log.items.last().unwrap();
+        assert_eq!(last.kind, "error");
+        assert_eq!(last.position, Some(12));
+        assert!(log.items.iter().map(|m| m.text.len()).sum::<usize>() <= 65536);
     }
 }

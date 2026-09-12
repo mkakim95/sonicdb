@@ -1,4 +1,6 @@
+import type { ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
+import type { ResultDescriptor } from "./results";
 import type { EditorState } from "@codemirror/state";
 export interface SessionSnapshot {
   profileId: string;
@@ -11,6 +13,13 @@ export interface SessionSnapshot {
   transactionStartedAt: number | null;
   capabilities: readonly string[];
 }
+export interface QueryMessage {
+  kind: "notice" | "error" | "command";
+  text: string;
+  sqlState: string | null;
+  position: number | null;
+  truncated: boolean;
+}
 export interface QueryOutcome {
   queryId: string;
   status: "completed" | "cancelled" | "timedOut" | "truncated" | "failed";
@@ -18,6 +27,9 @@ export interface QueryOutcome {
   rowsSeen: string;
   message: string;
   session: SessionSnapshot;
+  result: ResultDescriptor;
+  messages: QueryMessage[];
+  messagesTruncated: boolean;
 }
 export interface QueryApi {
   execute(
@@ -30,6 +42,8 @@ export interface QueryApi {
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
   close(tabId: string): Promise<void>;
   closeAll(): Promise<void>;
+  resultDescriptor(resultId: string): Promise<ResultDescriptor>;
+  setResultActive(resultId: string, active: boolean): Promise<void>;
 }
 export interface QueryTab {
   profileId: string;
@@ -51,10 +65,58 @@ export class QuerySessions {
   private closing = new Map<string, Promise<void>>();
   private pending = new Map<string, Promise<void>>();
   private shuttingDown = false;
+  private activeId = "";
+  private origins = new Map<string, ExecutionOrigin>();
+  origin(id: string) {
+    return this.origins.get(id);
+  }
+  private visibility = Promise.resolve();
+  private pinnedResult: string | null = null;
   constructor(
     private api: QueryApi,
     private uuid = () => crypto.randomUUID(),
   ) {}
+  activate(id: string): Promise<void> {
+    this.activeId = id;
+    return this.syncVisibility();
+  }
+  private syncVisibility(): Promise<void> {
+    this.visibility = this.visibility.then(async () => {
+      const tab = this.states[this.activeId];
+      const next = tab?.outcome?.result?.resultId ?? null;
+      if (next === this.pinnedResult) return;
+      const previous = this.pinnedResult;
+      // Protect the new visible result before releasing the previous pin.
+      if (next) {
+        try {
+          await this.api.setResultActive(next, true);
+        } catch {
+          // An inactive result may already have been evicted or replaced.
+        }
+      }
+      if (next) {
+        try {
+          const descriptor = await this.api.resultDescriptor(next);
+          if (
+            descriptor?.resultId === next &&
+            tab?.outcome?.result?.resultId === next
+          )
+            tab.outcome.result = descriptor;
+        } catch {
+          // The result may have been released while switching tabs.
+        }
+      }
+      this.pinnedResult = next;
+      if (previous) {
+        try {
+          await this.api.setResultActive(previous, false);
+        } catch {
+          // Backend replacement/close may already have released this handle.
+        }
+      }
+    });
+    return this.visibility;
+  }
   get(id: string): QueryTab {
     return (
       this.states[id] ??
@@ -79,10 +141,12 @@ export class QuerySessions {
     const s = this.states[id];
     return !!s && (s.bound || s.busy || s.closing);
   }
-  run(id: string, sql: string): Promise<void> {
+  run(id: string, sql: string, origin?: ExecutionOrigin): Promise<void> {
     const s = this.get(id);
     if (this.shuttingDown || s.busy || s.closing || !s.profileId || !sql.trim())
       return Promise.resolve();
+    if (origin) this.origins.set(id, origin);
+    else this.origins.delete(id);
     s.busy = true;
     s.bound = true;
     s.cancelling = false;
@@ -101,6 +165,7 @@ export class QuerySessions {
         ) {
           s.outcome = outcome;
           s.snapshot = outcome.session;
+          void this.syncVisibility();
         }
       })
       .catch(() => {
@@ -160,6 +225,8 @@ export class QuerySessions {
       await this.pending.get(id);
       await this.api.close(id);
       delete this.states[id];
+      this.origins.delete(id);
+      await this.syncVisibility();
     } catch {
       s.closing = false;
       s.error = "Could not disconnect. Try again before closing.";

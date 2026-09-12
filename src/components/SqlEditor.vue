@@ -3,7 +3,9 @@ import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { EditorView } from "@codemirror/view";
 import type { EditorState } from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
-const props = defineProps<{ tab: SqlTab }>();
+import { queryError } from "../editor/queryError";
+import type { ErrorRange } from "../queries/errors";
+const props = defineProps<{ tab: SqlTab; error?: ErrorRange | null }>();
 const emit = defineEmits<{
   change: [state: EditorState];
   scroll: [snapshot: SqlTab["scroll"]];
@@ -21,6 +23,7 @@ onMounted(() => {
       emit("change", editor.state);
     },
   });
+  applyError();
   view.focus();
   emit("ready");
 });
@@ -33,13 +36,30 @@ watch(
     view.setState(tab.state);
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
+    applyError();
     view.focus();
   },
 );
+watch(() => props.error, applyError);
+let displayedError = "";
+function applyError() {
+  const key = `${props.tab.id}:${props.error?.from}:${props.error?.to}`;
+  if (!view || key === displayedError) return;
+  displayedError = key;
+  view.dispatch({ effects: queryError.of(props.error ?? null) });
+}
+function revealError() {
+  if (!view || !props.error) return;
+  view.dispatch({
+    selection: { anchor: props.error.from, head: props.error.to },
+    effects: EditorView.scrollIntoView(props.error.from, { y: "center" }),
+  });
+  view.focus();
+}
 function captureScroll() {
   if (view) emit("scroll", view.scrollSnapshot());
 }
-defineExpose({ captureScroll, focus: () => view?.focus() });
+defineExpose({ revealError, captureScroll, focus: () => view?.focus() });
 onBeforeUnmount(() => {
   view?.destroy();
   view = undefined;

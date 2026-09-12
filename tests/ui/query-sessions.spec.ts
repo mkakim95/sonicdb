@@ -21,10 +21,13 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
     const calls: any[] = [];
     const snapshots: Record<string, any> = {};
     const pending: Record<string, () => void> = {};
+    const reads: Record<string, number> = {};
     Object.assign(window, {
       isTauri: true,
       __queryCalls: calls,
       __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
         invoke: async (command: string, args: any = {}) => {
           calls.push({ command, ...args });
           if (command === "list_connections") return profiles;
@@ -58,6 +61,27 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
               rowsSeen: "1",
               message: "Query complete",
               session,
+              result: {
+                resultId: args.queryId,
+                status: "completed",
+                sets: [],
+                rowsRetained: 1,
+                retainedBytes: 128,
+                limitReason: null,
+              },
+              messages: [],
+              messagesTruncated: false,
+            };
+          }
+          if (command === "result_descriptor") {
+            reads[args.resultId] = (reads[args.resultId] ?? 0) + 1;
+            return {
+              resultId: args.resultId,
+              status: reads[args.resultId] > 1 ? "evicted" : "completed",
+              sets: [],
+              rowsRetained: 0,
+              retainedBytes: 0,
+              limitReason: null,
             };
           }
           if (command === "session_snapshot")
@@ -95,6 +119,11 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(page.getByLabel("Query connection")).toHaveValue("");
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(
+    page.getByText(
+      "Result data was evicted to keep memory bounded. Run the query again.",
+    ),
+  ).toBeVisible();
   await editor.fill("select sleep");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("button", { name: "Cancel query" }).click();
@@ -109,6 +138,25 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
     page.getByRole("tab", { name: "Query 1", exact: true }),
   ).toHaveCount(0);
   const calls = await page.evaluate(() => (window as any).__queryCalls);
+  const firstResult = calls.find(
+    (c: any) => c.command === "execute_query",
+  ).queryId;
+  expect(
+    calls.some(
+      (c: any) =>
+        c.command === "set_result_active" &&
+        c.resultId === firstResult &&
+        c.active,
+    ),
+  ).toBe(true);
+  expect(
+    calls.some(
+      (c: any) =>
+        c.command === "set_result_active" &&
+        c.resultId === firstResult &&
+        !c.active,
+    ),
+  ).toBe(true);
   expect(calls.filter((c: any) => c.command === "execute_query")).toHaveLength(
     2,
   );

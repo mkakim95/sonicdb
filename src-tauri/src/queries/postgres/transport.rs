@@ -8,8 +8,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, TlsConnect, TlsStream};
 
-// Constant-space observer of decrypted backend frames. No SQL inspection and
-// no payload buffering; the driver remains the protocol owner.
+// Bounded observer of decrypted frames. Only native column descriptions are
+// buffered; the driver remains protocol owner and SQL is never replayed.
 #[derive(Default)]
 pub(super) struct Observer {
     header: [u8; 5],
@@ -19,6 +19,12 @@ pub(super) struct Observer {
     pub transaction: Option<Transaction>,
     pub sequence: u64,
     pub oversized: bool,
+    description: bool,
+    message: bool,
+    message_truncated: bool,
+    pub messages: super::super::model::MessageLog,
+    payload: Vec<u8>,
+    pub descriptions: std::collections::VecDeque<Vec<super::super::results::ColumnDescriptor>>,
 }
 impl Observer {
     pub fn feed(&mut self, mut input: &[u8]) -> io::Result<()> {
@@ -44,6 +50,19 @@ impl Observer {
                 if length < 4 || (self.ready && length != 5) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
+                self.description = self.header[0] == b'T';
+                self.message = matches!(self.header[0], b'N' | b'E' | b'C');
+                self.message_truncated = false;
+                if self.message {
+                    self.payload = Vec::with_capacity((length - 4).min(16384));
+                }
+                if self.description {
+                    if length > 1024 * 1024 || self.descriptions.len() >= 32 {
+                        self.oversized = true;
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    self.payload = Vec::with_capacity(length - 4);
+                }
                 self.header_len = 0;
                 self.remaining = length - 4;
                 if self.remaining == 0 {
@@ -60,11 +79,90 @@ impl Observer {
                 });
                 self.sequence += 1;
             }
+            if self.description {
+                self.payload.extend_from_slice(&input[..take]);
+            }
+            if self.message {
+                let kept = take.min(16384usize.saturating_sub(self.payload.len()));
+                self.payload.extend_from_slice(&input[..kept]);
+                self.message_truncated |= kept < take;
+            }
             self.remaining -= take;
+            if self.message && self.remaining == 0 {
+                self.messages.push(parse_message(
+                    self.header[0],
+                    &self.payload,
+                    self.message_truncated,
+                ));
+                self.payload = Vec::new();
+            }
+            if self.description && self.remaining == 0 {
+                let columns = parse_description(&self.payload)?;
+                self.descriptions.push_back(columns);
+                self.payload = Vec::new();
+            }
             input = &input[take..];
         }
         Ok(())
     }
+}
+
+fn parse_description(payload: &[u8]) -> io::Result<Vec<super::super::results::ColumnDescriptor>> {
+    use super::super::results::ColumnDescriptor;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    if payload.len() < 2 {
+        return Err(invalid());
+    }
+    let count = u16::from_be_bytes(payload[..2].try_into().unwrap()) as usize;
+    if count > super::super::results::MAX_COLUMNS {
+        return Err(invalid());
+    }
+    let mut cursor = 2;
+    let mut columns = Vec::with_capacity(count);
+    for _ in 0..count {
+        let end = payload[cursor..]
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or_else(invalid)?
+            + cursor;
+        if end - cursor > 4096 || end + 19 > payload.len() {
+            return Err(invalid());
+        }
+        let name = std::str::from_utf8(&payload[cursor..end])
+            .map_err(|_| invalid())?
+            .to_string();
+        cursor = end + 1;
+        let oid = u32::from_be_bytes(payload[cursor + 6..cursor + 10].try_into().unwrap());
+        let modifier = i32::from_be_bytes(payload[cursor + 12..cursor + 16].try_into().unwrap());
+        let mut native = tokio_postgres::types::Type::from_oid(oid)
+            .map(|t| t.name().to_string())
+            .unwrap_or_else(|| format!("oid:{oid}"));
+        if modifier >= 4 {
+            match oid {
+                1700 => {
+                    let v = modifier - 4;
+                    let precision = (v >> 16) & 65535;
+                    let scale = ((v & 2047) ^ 1024) - 1024;
+                    native = format!("numeric({precision},{scale})");
+                }
+                1042 | 1043 => native = format!("{native}({})", modifier - 4),
+                _ => {}
+            }
+        }
+        columns.push(ColumnDescriptor {
+            name,
+            native_type: native,
+            native_type_id: Some(oid),
+            type_modifier: Some(modifier),
+            nullable: None,
+            representation: "textOrBinary".into(),
+        });
+        cursor += 18;
+    }
+    if cursor != payload.len() {
+        return Err(invalid());
+    }
+    Ok(columns)
 }
 pub(super) struct Observed<S> {
     pub inner: S,
@@ -195,5 +293,126 @@ mod cancellation_tests {
             .await
             .unwrap()
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    #[test]
+    fn fragmented_native_description_retains_oid_typmod_for_empty_sets() {
+        let mut body = Vec::new();
+        body.extend(1i16.to_be_bytes());
+        body.extend(b"amount\0");
+        body.extend(42u32.to_be_bytes());
+        body.extend(2i16.to_be_bytes());
+        body.extend(1700u32.to_be_bytes());
+        body.extend((-1i16).to_be_bytes());
+        body.extend(655366i32.to_be_bytes());
+        body.extend(0i16.to_be_bytes());
+        let mut frame = vec![b'T'];
+        frame.extend(((body.len() + 4) as u32).to_be_bytes());
+        frame.extend(body);
+        let mut observer = Observer::default();
+        for byte in frame {
+            observer.feed(&[byte]).unwrap();
+        }
+        let columns = observer.descriptions.pop_front().unwrap();
+        assert_eq!(columns[0].native_type_id, Some(1700));
+        assert_eq!(columns[0].type_modifier, Some(655366));
+        assert_eq!(columns[0].name, "amount");
+        assert_eq!(columns[0].native_type, "numeric(10,2)");
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+    fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![kind];
+        out.extend(((body.len() + 4) as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+    #[test]
+    fn messages_preserve_external_position_and_bound_unicode_notices() {
+        let mut observer = Observer::default();
+        for b in frame(
+            b'E',
+            b"SERROR\0C42601\0Msyntax error\0P12\0p99\0qinternal query\0\0",
+        ) {
+            observer.feed(&[b]).unwrap();
+        }
+        observer.feed(&frame(b'C', b"UPDATE 7\0")).unwrap();
+        let notice = format!("SNOTICE\0C00000\0M{}\0\0", "🙂".repeat(20000));
+        for _ in 0..200 {
+            observer.feed(&frame(b'N', notice.as_bytes())).unwrap();
+        }
+        assert_eq!(observer.messages.items[0].position, Some(12));
+        assert_eq!(
+            observer.messages.items[0].sql_state.as_deref(),
+            Some("42601")
+        );
+        assert_eq!(observer.messages.items[1].text, "UPDATE 7");
+        assert!(observer.messages.truncated);
+        assert!(observer.messages.items.len() <= 128);
+        assert!(
+            observer
+                .messages
+                .items
+                .iter()
+                .map(|m| m.text.len())
+                .sum::<usize>()
+                <= 65536
+        );
+        assert!(observer.messages.items[2].text.starts_with("NOTICE: "));
+    }
+    #[test]
+    fn internal_position_is_never_an_editor_position() {
+        let mut observer = Observer::default();
+        observer
+            .feed(&frame(
+                b'E',
+                b"SERROR\0C42601\0Minternal\0p99\0qSELECT nope\0\0",
+            ))
+            .unwrap();
+        assert_eq!(observer.messages.items[0].position, None);
+    }
+}
+
+fn parse_message(kind: u8, payload: &[u8], truncated: bool) -> super::super::model::QueryMessage {
+    use super::super::model::QueryMessage;
+    if kind == b'C' {
+        return QueryMessage {
+            kind: "command",
+            text: String::from_utf8_lossy(payload.strip_suffix(&[0]).unwrap_or(payload))
+                .into_owned(),
+            sql_state: None,
+            position: None,
+            truncated,
+        };
+    }
+    let mut severity = String::new();
+    let mut text = String::new();
+    let mut sql_state = None;
+    let mut position = None;
+    for field in payload.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let value = String::from_utf8_lossy(&field[1..]);
+        match field[0] {
+            b'S' => severity = value.chars().take(32).collect(),
+            b'M' => text = value.into_owned(),
+            b'C' if value.len() == 5 && value.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                sql_state = Some(value.into_owned())
+            }
+            b'P' => position = value.parse::<u32>().ok().filter(|p| *p > 0),
+            _ => {}
+        }
+    }
+    QueryMessage {
+        kind: if kind == b'E' { "error" } else { "notice" },
+        text: format!("{severity}: {text}"),
+        sql_state,
+        position,
+        truncated,
     }
 }

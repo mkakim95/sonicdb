@@ -1,0 +1,66 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic:
+    name: Frontend, WebKit, and macOS Rust
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run check
+      - run: npx playwright install webkit
+      - run: npm run test:ui
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: python3 scripts/sample-app-memory.py --self-check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webkit-acceptance-and-traces
+          path: test-results/
+          if-no-files-found: ignore
+
+  disposable-databases:
+    name: Disposable PostgreSQL and ClickHouse acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run build
+      # This runner creates only ephemeral local containers and executes result
+      # acceptance tests. The macOS Keychain live runner is intentionally separate.
+      - run: bash scripts/test-results-live.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-result-acceptance
+          path: artifacts/results-live/
+          if-no-files-found: warn

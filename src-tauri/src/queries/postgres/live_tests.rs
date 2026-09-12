@@ -139,3 +139,74 @@ async fn live_postgres_session_verified_tls_and_cancel() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_postgres_typed_values_multiple_sets_and_no_replay() {
+    let mut session = session().await;
+    succeeds(&mut session, "CREATE TEMP SEQUENCE typed_seq").await;
+    let c = control();
+    let result=session.execute("SELECT 9223372036854775807::bigint AS wide, 12345678901234567890.123456789::numeric AS exact, NULL::text AS nil, ''::text AS empty, decode('00ff','hex') AS bytes, 'infinity'::timestamptz AS ts, nextval('typed_seq'); SELECT 1::int WHERE false; SELECT nextval('typed_seq')",c.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    let mut store = c.results.lock().unwrap();
+    let descriptor = store.descriptor(&c.result_id).unwrap();
+    assert_eq!(descriptor.sets.len(), 3);
+    assert_eq!(descriptor.sets[1].row_count, 0);
+    assert_eq!(descriptor.sets[0].columns[0].native_type_id, Some(20));
+    let view = store.viewport(&c.result_id, 0, 0, 1, 0, 7).unwrap();
+    assert_eq!(view.rows[0][0].text, "9223372036854775807");
+    assert_eq!(view.rows[0][1].text, "12345678901234567890.123456789");
+    assert!(view.rows[0][2].is_null);
+    assert!(!view.rows[0][3].is_null);
+    assert_eq!(view.rows[0][4].text, "\\x00ff");
+    assert_eq!(view.rows[0][5].text, "infinity");
+    assert_eq!(view.rows[0][6].text, "1");
+    assert_eq!(
+        store.viewport(&c.result_id, 2, 0, 1, 0, 1).unwrap().rows[0][0].text,
+        "2"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_postgres_messages_positions_and_retained_csv() {
+    let mut session = session().await;
+    let c = control();
+    let summary = session
+        .execute(
+            "DO $$ BEGIN RAISE NOTICE 'hello 🙂'; END $$; SELECT 42",
+            c.clone(),
+        )
+        .await;
+    assert_eq!(summary.status, QueryStatus::Completed);
+    {
+        let messages = c.messages.lock().unwrap();
+        assert!(messages
+            .items
+            .iter()
+            .any(|m| m.kind == "notice" && m.text.contains("hello 🙂")));
+        assert!(messages
+            .items
+            .iter()
+            .any(|m| m.kind == "command" && m.text == "SELECT 1"));
+    }
+    c.results.lock().unwrap().finish(&c.result_id, "completed");
+    let plan = crate::queries::export::ExportPlan::new(&c.results, &c.result_id, 0).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("live.csv");
+    crate::queries::export::save_csv(&c.results, &plan, &path).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "\"?column?\"\r\n\"42\"\r\n"
+    );
+    let c = control();
+    let sql = "SELECT '🙂', missing_column";
+    let expected = sql.chars().take_while(|c| *c != 'm').count() as u32 + 1;
+    let summary = session.execute(sql, c.clone()).await;
+    assert_eq!(summary.status, QueryStatus::Failed);
+    assert!(summary.reusable);
+    let messages = c.messages.lock().unwrap();
+    let error = messages.items.iter().find(|m| m.kind == "error").unwrap();
+    assert_eq!(error.sql_state.as_deref(), Some("42703"));
+    assert_eq!(error.position, Some(expected));
+}

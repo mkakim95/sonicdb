@@ -1,3 +1,4 @@
+mod binary;
 use super::{model::*, summary};
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use std::{sync::Arc, time::Duration};
@@ -102,9 +103,42 @@ impl ClickHouseSession {
         session: bool,
         check: bool,
     ) -> Result<u64, RequestFailure> {
+        self.request_data(sql, query_id, session, check, None).await
+    }
+    async fn request_data(
+        &self,
+        sql: &str,
+        query_id: &str,
+        session: bool,
+        check: bool,
+        control: Option<&Arc<QueryControl>>,
+    ) -> Result<u64, RequestFailure> {
+        let mut url = self.url(query_id, session, check)?;
+        if control.is_some() {
+            let pairs = url
+                .query_pairs()
+                .filter(|(key, _)| {
+                    ![
+                        "default_format",
+                        "wait_end_of_query",
+                        "max_result_rows",
+                        "max_result_bytes",
+                    ]
+                    .contains(&key.as_ref())
+                })
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<Vec<_>>();
+            url.set_query(None);
+            url.query_pairs_mut()
+                .extend_pairs(pairs)
+                .append_pair("default_format", "RowBinaryWithNamesAndTypes")
+                .append_pair("wait_end_of_query", "0")
+                .append_pair("max_result_rows", "1000000")
+                .append_pair("max_result_bytes", "268435456");
+        }
         let mut response = self
             .client
-            .post(self.url(query_id, session, check)?)
+            .post(url)
             .header("X-ClickHouse-User", &self.draft.username)
             .header("X-ClickHouse-Key", &self.password)
             .body(sql.to_owned())
@@ -153,24 +187,84 @@ impl ClickHouseSession {
                 session_confirmed: matches!(exception, Some(394 | 159)),
             });
         }
-        // Null output retains no row data. This tiny metadata header is not a JSON result stream.
-        let rows = response
-            .headers()
-            .get("X-ClickHouse-Summary")
-            .filter(|v| v.len() <= 4096)
-            .and_then(|v| serde_json::from_slice::<serde_json::Value>(v.as_bytes()).ok())
-            .and_then(|v| {
-                v.get("read_rows")
-                    .and_then(|v| v.as_str())
-                    .and_then(|v| v.parse::<u64>().ok())
-            })
-            .unwrap_or(0);
-        while let Some(chunk) = response.chunk().await.map_err(http_error)? {
-            if !chunk.is_empty() {
-                return Err("Unexpected query output or late ClickHouse exception. This block supports execution summaries only; remove explicit FORMAT clauses. Completion is unverified.".into());
+
+        if let Some(control) = control {
+            let tag = response
+                .headers()
+                .get("X-ClickHouse-Exception-Tag")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .map(str::to_owned);
+            let format = response
+                .headers()
+                .get("X-ClickHouse-Format")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let tag=tag.ok_or("ClickHouse server does not provide verified streaming exception tags. Typed results require X-ClickHouse-Exception-Tag support.")?;
+            if format
+                .as_deref()
+                .is_some_and(|v| v != "RowBinaryWithNamesAndTypes")
+            {
+                return Err("Unsupported ClickHouse output format. Use RowBinaryWithNamesAndTypes or omit FORMAT.".into());
             }
+            let mut scanner = Some(ExceptionScanner::new(tag));
+            let mut decoder = binary::Decoder::default();
+            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+                if chunk.is_empty() {
+                    continue;
+                }
+                if format.as_deref() != Some("RowBinaryWithNamesAndTypes") {
+                    return Err("Unsupported ClickHouse output format. Use RowBinaryWithNamesAndTypes or omit FORMAT.".into());
+                }
+                let scanner=scanner.as_mut().ok_or("ClickHouse server does not provide verified streaming exception tags. Typed results require a server with X-ClickHouse-Exception-Tag support.")?;
+                let safe = match scanner.feed(&chunk) {
+                    Ok(safe) => safe,
+                    Err(_) => return Err(drain_tagged_exception(&mut response, scanner).await),
+                };
+                decoder.feed(&safe, &mut |event| {
+                    let keep = match event {
+                        binary::Event::Columns(columns) => control.columns(columns),
+                        binary::Event::Row(row) => control.row(row),
+                    };
+                    if !keep || control.row_limit() {
+                        control.limit("Automatic row or decoded-memory limit reached.");
+                        control.stop_at_limit();
+                        false
+                    } else {
+                        true
+                    }
+                })?;
+            }
+            if let Some(scanner) = scanner {
+                decoder.feed(&scanner.tail, &mut |event| {
+                    let keep = match event {
+                        binary::Event::Columns(columns) => control.columns(columns),
+                        binary::Event::Row(row) => control.row(row),
+                    };
+                    if !keep || control.row_limit() {
+                        control.limit("Automatic row or decoded-memory limit reached.");
+                        control.stop_at_limit();
+                        false
+                    } else {
+                        true
+                    }
+                })?;
+            }
+            if format.is_some() {
+                decoder.finish()?;
+            }
+            Ok(decoder.rows)
+        } else {
+            // Dedicated cancellation control requests explicitly use FORMAT Null.
+            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+                if !chunk.is_empty() {
+                    return Err(
+                        "Unexpected cancellation response or late ClickHouse exception.".into(),
+                    );
+                }
+            }
+            Ok(0)
         }
-        Ok(rows)
     }
     async fn kill(&self, query_id: &str) -> Result<(), String> {
         // query_id is generated/validated by the manager, never SQL supplied by a user.
@@ -191,6 +285,17 @@ impl ClickHouseSession {
         .map_err(|error| error.message)?;
         Ok(())
     }
+    async fn confirm_existing_session(&self) -> bool {
+        let id = uuid::Uuid::new_v4().to_string();
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.request("SELECT 1 FORMAT Null", &id, true, true),
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    }
     pub async fn execute(
         &mut self,
         sql: &str,
@@ -198,8 +303,9 @@ impl ClickHouseSession {
         control: Arc<QueryControl>,
     ) -> ExecutionSummary {
         control.state.lock().unwrap().affinity = Affinity::Unknown;
-        let result = {
-            let request = self.request(sql, query_id, true, self.established);
+        let mut needs_session_fence = false;
+        let mut result = {
+            let request = self.request_data(sql, query_id, true, self.established, Some(&control));
             tokio::pin!(request);
             let deadline =
                 tokio::time::sleep(Duration::from_secs(self.draft.query_timeout_seconds));
@@ -207,14 +313,19 @@ impl ClickHouseSession {
             let initial = tokio::select! {
                 result=&mut request=>Ok(result),
                 _=control.cancelled()=>Err(QueryStatus::Cancelled),
+                _=control.limited()=>Err(QueryStatus::Truncated),
                 _=&mut deadline=>Err(QueryStatus::TimedOut),
             };
             if let Ok(result) = initial {
                 match result {
                     Ok(rows) => ExecutionSummary {
-                        status: QueryStatus::Completed,
+                        status: if control.is_limited() {
+                            QueryStatus::Truncated
+                        } else {
+                            QueryStatus::Completed
+                        },
                         rows_seen: rows,
-                        message: "Query completed. Row preview is not available yet.".into(),
+                        message: "Query completed.".into(),
                         reusable: true,
                     },
                     Err(error) => summary(
@@ -226,17 +337,28 @@ impl ClickHouseSession {
             } else {
                 let stop = initial.unwrap_err();
                 control.activity(Activity::Cancelling);
-                let killed = self.kill(query_id).await.is_ok();
-                control.activity(Activity::Draining);
-                let drained = tokio::time::timeout(Duration::from_secs(5), &mut request).await;
+                // KILL SYNC may wait for the original HTTP writer to finish.
+                // Poll its response concurrently so socket backpressure cannot
+                // prevent cancellation from completing. Both remain bounded.
+                let kill = self.kill(query_id);
+                let drain = async {
+                    control.activity(Activity::Draining);
+                    tokio::time::timeout(Duration::from_secs(5), &mut request).await
+                };
+                let (killed, drained) = tokio::join!(kill, drain);
+                let killed = killed.is_ok();
                 let confirmed = match drained {
                     Ok(Ok(_)) => true,
                     Ok(Err(error)) => error.session_confirmed,
                     Err(_) => false,
                 };
-                let reusable = killed && confirmed && self.established;
+                needs_session_fence = killed && !confirmed;
+                let reusable =
+                    killed && confirmed && (self.established || stop == QueryStatus::Truncated);
                 let message = if !reusable {
                     "Query stopped locally; server cancellation or session state could not be confirmed. The session was closed. Disconnect before retrying."
+                } else if stop == QueryStatus::Truncated {
+                    "Result truncated at the retained row/decoded-memory limit."
                 } else if stop == QueryStatus::TimedOut {
                     "Query timeout reached. Cancellation requested; query may have completed before cancellation."
                 } else {
@@ -245,10 +367,114 @@ impl ClickHouseSession {
                 summary(stop, message, reusable)
             }
         };
-        if result.status == QueryStatus::Completed {
+        // The original request future has been dropped by the scope above.
+        // A successful KILL with an incomplete body proves neither result EOF
+        // nor session readiness. Verify the *existing* session is unlocked; do
+        // not recreate it or upgrade the stopped query to Completed.
+        if needs_session_fence && self.confirm_existing_session().await {
+            result.reusable = true;
+            result.message = if result.status == QueryStatus::Truncated {
+                "Result truncated at the retained row/decoded-memory limit."
+            } else {
+                "Query stopped. Readiness of the existing ClickHouse session was confirmed."
+            }
+            .into();
+        }
+        if result.rows_seen == 0 {
+            result.rows_seen = control
+                .results
+                .lock()
+                .unwrap()
+                .descriptor(&control.result_id)
+                .map_or(0, |d| d.rows_retained as u64);
+        }
+        if result.reusable {
             self.established = true;
         }
         result
+    }
+}
+
+// A tagged late exception is not a successful result. Cancellation/timeout can
+// nevertheless leave the logical session reusable, but only after consuming a
+// bounded, completely framed HTTP body. Never reflect server exception detail.
+async fn drain_tagged_exception(
+    response: &mut reqwest::Response,
+    scanner: &ExceptionScanner,
+) -> RequestFailure {
+    let Some(position) = scanner
+        .tail
+        .windows(scanner.marker.len())
+        .position(|v| v == scanner.marker)
+    else {
+        return "ClickHouse streaming completion is unverified.".into();
+    };
+    let trailer = &scanner.tail[position + scanner.marker.len()..];
+    if trailer.len() > 8192 {
+        return "ClickHouse exception trailer exceeded the safety limit.".into();
+    }
+    let mut trailer = trailer.to_vec();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if trailer.len().saturating_add(chunk.len()) > 8192 {
+                    return "ClickHouse exception trailer exceeded the safety limit.".into();
+                }
+                trailer.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(error) => return http_error(error).into(),
+        }
+    }
+    let code = trailer.strip_prefix(b"Code: ").and_then(|value| {
+        let end = value.iter().position(|v| *v == b'.')?;
+        let digits = &value[..end];
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(digits).ok()?.parse::<u32>().ok()
+    });
+    match code {
+        Some(394) => RequestFailure {
+            status: QueryStatus::Cancelled,
+            message: "ClickHouse confirmed query cancellation.".into(),
+            session_confirmed: true,
+        },
+        Some(159) => RequestFailure {
+            status: QueryStatus::TimedOut,
+            message: "ClickHouse query timeout reached.".into(),
+            session_confirmed: true,
+        },
+        _ => "ClickHouse reported a late streaming exception; the result is incomplete.".into(),
+    }
+}
+
+// Hold enough raw bytes to recognize tagged exception trailers across HTTP chunks.
+// Untagged RowBinary EOF alone cannot distinguish aligned error text from rows.
+struct ExceptionScanner {
+    marker: Vec<u8>,
+    tail: Vec<u8>,
+}
+impl ExceptionScanner {
+    fn new(tag: String) -> Self {
+        Self {
+            marker: format!("\r\n__exception__\r\n{tag}\r\n").into_bytes(),
+            tail: Vec::new(),
+        }
+    }
+    fn feed(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.tail.extend_from_slice(bytes);
+        if self
+            .tail
+            .windows(self.marker.len())
+            .any(|v| v == self.marker)
+        {
+            return Err(
+                "ClickHouse reported a late streaming exception; the result is incomplete.".into(),
+            );
+        }
+        let emit = self.tail.len().saturating_sub(self.marker.len() - 1);
+        Ok(self.tail.drain(..emit).collect())
     }
 }
 fn http_error(error: reqwest::Error) -> String {

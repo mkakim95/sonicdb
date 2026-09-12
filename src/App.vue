@@ -8,8 +8,10 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
+import ResultOutput from "./components/ResultOutput.vue";
+import { captureExecution, positionInEditor } from "./queries/errors";
 import QueryControls from "./components/QueryControls.vue";
-import { QuerySessions, selectedSql } from "./queries/sessions";
+import { QuerySessions } from "./queries/sessions";
 import { queryApi, queriesAvailable } from "./queries/api";
 import type { ConnectionProfile } from "./connections/types";
 import brandLogo from "./assets/nimbledb-logo.png";
@@ -43,10 +45,10 @@ const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
-const bottomPanel = ref<"results" | "messages">("results");
 const showDiagnostics = ref(false);
 const profiles = ref<ConnectionProfile[]>([]);
 const sessions = new QuerySessions(queryApi);
+watch(activeId, (id) => void sessions.activate(id), { immediate: true });
 const session = computed(() => sessions.get(activeId.value));
 const desktop = queriesAvailable();
 const poller = setInterval(() => {
@@ -54,9 +56,35 @@ const poller = setInterval(() => {
     if (state.busy) void sessions.poll(id);
 }, 250);
 onBeforeUnmount(() => clearInterval(poller));
+const canNavigate = computed(
+  () =>
+    !!session.value.outcome &&
+    sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
+);
+const errorPosition = computed(() => {
+  const message = session.value.outcome?.messages?.find(
+    (m) => m.kind === "error" && m.position !== null,
+  );
+  return positionInEditor(
+    sessions.origin(activeId.value),
+    activeTab.value.state.doc,
+    message?.position ?? null,
+  );
+});
+function navigateError(position: number) {
+  const range = positionInEditor(
+    sessions.origin(activeId.value),
+    activeTab.value.state.doc,
+    position,
+  );
+  if (range && range.from === errorPosition.value?.from)
+    editor.value?.revealError();
+}
 function runQuery() {
-  if (desktop)
-    void sessions.run(activeId.value, selectedSql(activeTab.value.state));
+  if (desktop) {
+    const origin = captureExecution(activeTab.value.state);
+    void sessions.run(activeId.value, origin.sql, origin);
+  }
 }
 async function disconnect() {
   const id = activeId.value;
@@ -229,6 +257,7 @@ watch(
           <SqlEditor
             ref="editor"
             :tab="activeTab"
+            :error="errorPosition"
             @change="update"
             @scroll="saveScroll"
             @ready="editorReady"
@@ -243,70 +272,13 @@ watch(
           reverse
           @change="resultsHeight = $event"
         />
-        <section class="result-region" aria-label="Query output">
-          <div class="output-header">
-            <div role="tablist" aria-label="Output panels">
-              <button
-                role="tab"
-                :aria-selected="bottomPanel === 'results'"
-                @click="bottomPanel = 'results'"
-              >
-                Results
-              </button>
-              <button
-                role="tab"
-                :aria-selected="bottomPanel === 'messages'"
-                @click="bottomPanel = 'messages'"
-              >
-                Messages
-              </button>
-            </div>
-            <span class="output-status">{{
-              session.outcome
-                ? `${session.outcome.status} · ${session.outcome.elapsedMs} ms · ${session.outcome.rowsSeen} rows seen`
-                : "No query executed"
-            }}</span>
-          </div>
-          <div
-            v-if="session.outcome"
-            class="query-summary"
-            role="tabpanel"
-            :aria-label="bottomPanel === 'results' ? 'Results' : 'Messages'"
-          >
-            <h2>{{ session.outcome.status }}</h2>
-            <p>{{ session.outcome.message }}</p>
-            <p>Row preview is not available yet.</p>
-          </div>
-          <div
-            v-else-if="bottomPanel === 'results'"
-            class="output-empty"
-            role="tabpanel"
-            aria-label="Results"
-          >
-            <svg
-              width="32"
-              height="28"
-              viewBox="0 0 32 28"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect x="2" y="2" width="28" height="24" rx="4" />
-              <path d="M2 10h28M12 10v16M2 18h28" />
-            </svg>
-            <h2>Your results will appear here</h2>
-            <p>Write a query. Connect a database. Explore your data.</p>
-          </div>
-          <div
-            v-else
-            class="output-empty"
-            role="tabpanel"
-            aria-label="Messages"
-          >
-            <span class="message-icon" aria-hidden="true">≡</span>
-            <h2>No messages yet</h2>
-            <p>Query status, timing and database messages will appear here.</p>
-          </div>
-        </section>
+        <ResultOutput
+          :key="activeId"
+          :outcome="session.outcome"
+          :busy="session.busy"
+          :can-navigate="canNavigate"
+          @navigate="navigateError"
+        />
       </section>
     </div>
     <footer class="status-bar">

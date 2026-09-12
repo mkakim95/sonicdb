@@ -1,3 +1,4 @@
+import { queryErrorField } from "./queryError";
 import { EditorState } from "@codemirror/state";
 import {
   EditorView,
@@ -85,6 +86,7 @@ const highlight = HighlightStyle.define([
 export function createSqlState(): EditorState {
   return EditorState.create({
     extensions: [
+      queryErrorField,
       lineNumbers(),
       history(),
       drawSelection(),

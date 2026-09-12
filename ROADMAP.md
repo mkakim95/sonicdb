@@ -3,7 +3,7 @@
 | Stage | Status | Evidence |
 |---|---|---|
 | M0 | **Complete for macOS.** Every budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
-| M1 | **In progress. M1.1 and M1.2 complete for macOS.** Profiles, Keychain, lazy query sessions, cancellation and PostgreSQL transaction state; typed results, grid and acceptance benchmarks remain | [M1 tracker](docs/tasks/M1.md), [connection plan](docs/plans/M1-connections.md), [session plan](docs/plans/M1-query-sessions.md) |
+| M1 | **Complete for macOS acceptance scope.** Profiles, sessions, exact bounded results, grid/inspector/CSV; live million-candidate, cancellation, cleanup and sampled memory verified | [M1 tracker](docs/tasks/M1.md), [M1 acceptance evidence](docs/benchmarks/2026-09-12-m1-results.md), [connection plan](docs/plans/M1-connections.md), [session plan](docs/plans/M1-query-sessions.md), [result plan](docs/plans/M1-typed-results.md), [result UI plan](docs/plans/M1-result-ui.md) |
 | M2 | Not started | Everyday usability |
 
 M0 covers macOS only. Windows was removed from its scope on 2026-09-11 by decision, not by evidence: a Windows build is unvalidated, its WebView2 helpers have no memory attribution, and the footprint metric the memory target now uses is macOS-only. [Scope](docs/tasks/M0.md#scope-macos-only) lists what would have to be established before Windows numbers mean anything.

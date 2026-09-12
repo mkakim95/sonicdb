@@ -9,6 +9,7 @@ use std::{
 use tokio_postgres::{Client, Config, SimpleQueryMessage};
 mod transport;
 use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer};
+#[cfg(test)]
 const MAX_ROWS: u64 = 100_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
@@ -76,7 +77,20 @@ impl PostgresSession {
                     .connect_raw(socket, connector)
                     .await
                     .map_err(safe_error)?;
-                (client, tokio::spawn(connection))
+                (
+                    client,
+                    tokio::spawn(async move {
+                        let mut connection = connection;
+                        // The driver's Future logs server notices. Poll explicitly so
+                        // query/server content remains only in the bounded observer.
+                        while let Some(message) =
+                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
+                        {
+                            message?;
+                        }
+                        Ok::<_, tokio_postgres::Error>(())
+                    }),
+                )
             } else {
                 let socket = Observed {
                     inner: socket,
@@ -86,7 +100,20 @@ impl PostgresSession {
                     .connect_raw(socket, tokio_postgres::NoTls)
                     .await
                     .map_err(safe_error)?;
-                (client, tokio::spawn(connection))
+                (
+                    client,
+                    tokio::spawn(async move {
+                        let mut connection = connection;
+                        // The driver's Future logs server notices. Poll explicitly so
+                        // query/server content remains only in the bounded observer.
+                        while let Some(message) =
+                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
+                        {
+                            message?;
+                        }
+                        Ok::<_, tokio_postgres::Error>(())
+                    }),
+                )
             };
             Ok::<_, String>(Self {
                 token: client.cancel_token(),
@@ -131,7 +158,12 @@ impl PostgresSession {
         control.activity(Activity::Running);
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
-        let mut bytes = 0usize;
+        {
+            let mut observer = self.observer.lock().unwrap();
+            observer.descriptions.clear();
+            observer.messages = Default::default();
+            observer.oversized = false;
+        }
         let operation = async {
             let stream = self
                 .client
@@ -140,16 +172,40 @@ impl PostgresSession {
                 .map_err(safe_error)?;
             futures_util::pin_mut!(stream);
             while let Some(message) = stream.next().await {
-                if let SimpleQueryMessage::Row(row) = message.map_err(safe_error)? {
-                    rows += 1;
-                    for column in 0..row.len() {
-                        bytes = bytes.saturating_add(
-                            row.try_get(column).map_err(safe_error)?.map_or(0, str::len),
-                        );
+                match message.map_err(safe_error)? {
+                    SimpleQueryMessage::RowDescription(_) => {
+                        let columns = self
+                            .observer
+                            .lock()
+                            .unwrap()
+                            .descriptions
+                            .pop_front()
+                            .ok_or("PostgreSQL native metadata was not available.")?;
+                        if !control.columns(columns) {
+                            return Ok(QueryStatus::Truncated);
+                        }
                     }
-                    if rows >= MAX_ROWS || bytes >= MAX_BYTES {
-                        return Ok(QueryStatus::Truncated);
+                    SimpleQueryMessage::Row(row) => {
+                        rows += 1;
+                        let cells = (0..row.len())
+                            .map(|column| {
+                                row.try_get(column)
+                                    .map(|v| match v {
+                                        None => super::results::Cell::Null,
+                                        Some(v) => super::results::Cell::Text(v.into()),
+                                    })
+                                    .map_err(safe_error)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        if !control.row(cells) {
+                            return Ok(QueryStatus::Truncated);
+                        }
+                        if control.row_limit() {
+                            control.limit("Automatic row limit reached.");
+                            return Ok(QueryStatus::Truncated);
+                        }
                     }
+                    _ => {}
                 }
             }
             Ok(QueryStatus::Completed)
@@ -160,7 +216,7 @@ impl PostgresSession {
             result = tokio::time::timeout(self.timeout, operation) => match result {
                 Err(_) => (QueryStatus::TimedOut, "Query timeout reached; cancellation requested. The query may have completed before cancellation.".to_string()),
                 Ok(Err(error)) => (QueryStatus::Failed, error),
-                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Execution stopped at the summary row/byte limit.".to_string()),
+                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Result truncated at the retained row/decoded-memory limit.".to_string()),
                 Ok(Ok(_)) => (QueryStatus::Completed, "Query completed.".to_string()),
             }
         };
@@ -197,6 +253,8 @@ impl PostgresSession {
             self.task.abort();
             message.push_str(" Session state was lost; disconnect explicitly before reconnecting.");
         }
+        *control.messages.lock().unwrap() =
+            std::mem::take(&mut self.observer.lock().unwrap().messages);
         ExecutionSummary {
             status,
             rows_seen: rows,
@@ -243,12 +301,13 @@ mod tests {
         assert_eq!(observer.sequence, 0);
         observer.feed(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
         assert_eq!(observer.transaction, Some(Transaction::None));
-        assert!(std::mem::size_of::<Observer>() < 128);
+        assert!(std::mem::size_of::<Observer>() < 256);
     }
     #[test]
     fn observer_rejects_invalid_and_unbounded_frames() {
         for bytes in [
             &[b'D', 0, 0, 0, 3][..],
+            &[b'T', 0, 0, 0, 3],
             &[b'Z', 0, 0, 0, 6],
             &[b'Z', 0, 0, 0, 5, b'X'],
             &[b'D', 0x7f, 0xff, 0xff, 0xff],
