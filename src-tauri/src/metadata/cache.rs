@@ -176,18 +176,13 @@ impl MetadataCache {
         Ok(())
     }
 
-    /// Drop everything cached for a profile whose target changed.
-    pub fn align(&mut self, profile: &str, fingerprint: &str) -> Result<(), String> {
-        let stored: Option<String> = self
-            .db
-            .query_row(
-                "SELECT fingerprint FROM metadata_targets WHERE profile = ?1",
-                [profile],
-                |row| row.get(0),
-            )
-            .ok();
+    /// Drop everything cached for a profile whose target changed. Returns true
+    /// when the cache was discarded, which also retires every read already in
+    /// flight against the previous target.
+    pub fn align(&mut self, profile: &str, fingerprint: &str) -> Result<bool, String> {
+        let stored: Option<String> = self.target(profile);
         if stored.as_deref() == Some(fingerprint) {
-            return Ok(());
+            return Ok(false);
         }
         self.discard(profile)?;
         self.db
@@ -196,7 +191,18 @@ impl MetadataCache {
                 [profile, fingerprint],
             )
             .map_err(|_| STORAGE_ERROR)?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// The fingerprint the cached tree belongs to, absent once discarded.
+    fn target(&self, profile: &str) -> Option<String> {
+        self.db
+            .query_row(
+                "SELECT fingerprint FROM metadata_targets WHERE profile = ?1",
+                [profile],
+                |row| row.get(0),
+            )
+            .ok()
     }
 
     pub fn children(
@@ -318,7 +324,11 @@ impl MetadataCache {
     }
 
     /// Replace a scope and its record together, so a reader never sees rows
-    /// from two different loads.
+    /// from two different loads. The listing is kept only while the profile
+    /// still points at the target it was read from: a read that outlived a
+    /// discard would otherwise reappear as fresh, and after a profile edit it
+    /// would reappear under a target whose role may see less.
+    /// Returns whether the listing was kept.
     pub fn store(
         &mut self,
         profile: &str,
@@ -326,7 +336,11 @@ impl MetadataCache {
         nodes: &[MetadataNode],
         truncated: bool,
         now_ms: u64,
-    ) -> Result<(), String> {
+        fingerprint: &str,
+    ) -> Result<bool, String> {
+        if self.target(profile).as_deref() != Some(fingerprint) {
+            return Ok(false);
+        }
         let scope = scope(expansion);
         let transaction = self.db.transaction().map_err(|_| STORAGE_ERROR)?;
         match expansion {
@@ -397,7 +411,7 @@ impl MetadataCache {
             )
             .map_err(|_| STORAGE_ERROR)?;
         transaction.commit().map_err(|_| STORAGE_ERROR)?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn discard(&mut self, profile: &str) -> Result<(), String> {
@@ -428,6 +442,7 @@ mod tests {
     const PROFILE: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
     const NOW: u64 = 1_700_000_000_000;
+    const TARGET: &str = "target";
 
     fn cache(directory: &tempfile::TempDir) -> MetadataCache {
         MetadataCache::open(directory.path(), NOW).unwrap()
@@ -504,21 +519,25 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
         cache.align(PROFILE, "target-a").unwrap();
-        cache
+        assert!(cache
             .store(
                 PROFILE,
                 &namespaces(),
                 &[node("public", MetadataKind::Namespace, "")],
                 false,
                 NOW,
+                "target-a",
             )
-            .unwrap();
+            .unwrap());
         assert!(cache
             .children(PROFILE, &namespaces(), NOW)
             .unwrap()
             .is_some());
 
-        cache.align(PROFILE, "target-a").unwrap();
+        assert!(
+            !cache.align(PROFILE, "target-a").unwrap(),
+            "an unchanged target reported a discard"
+        );
         assert!(
             cache
                 .children(PROFILE, &namespaces(), NOW)
@@ -526,7 +545,7 @@ mod tests {
                 .is_some(),
             "an unchanged target lost its cache"
         );
-        cache.align(PROFILE, "target-b").unwrap();
+        assert!(cache.align(PROFILE, "target-b").unwrap());
         assert!(cache
             .children(PROFILE, &namespaces(), NOW)
             .unwrap()
@@ -534,10 +553,50 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_read_before_its_target_moved_is_not_written_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, "target-a").unwrap();
+        let listing = [node("public", MetadataKind::Namespace, "")];
+
+        // The profile was edited while this listing was being read: keeping it
+        // would file one role's objects under another role's target.
+        cache.align(PROFILE, "target-b").unwrap();
+        assert!(!cache
+            .store(PROFILE, &namespaces(), &listing, false, NOW, "target-a")
+            .unwrap());
+        assert!(cache
+            .children(PROFILE, &namespaces(), NOW)
+            .unwrap()
+            .is_none());
+
+        // A refresh or a DDL statement discards the target outright, and a read
+        // that started before it must not put the old tree back.
+        cache.discard(PROFILE).unwrap();
+        assert!(!cache
+            .store(PROFILE, &namespaces(), &listing, false, NOW, "target-b")
+            .unwrap());
+        assert!(cache
+            .children(PROFILE, &namespaces(), NOW)
+            .unwrap()
+            .is_none());
+
+        // A read of the target the profile still points at is kept.
+        cache.align(PROFILE, "target-b").unwrap();
+        assert!(cache
+            .store(PROFILE, &namespaces(), &listing, false, NOW, "target-b")
+            .unwrap());
+        assert!(cache
+            .children(PROFILE, &namespaces(), NOW)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
     fn entries_expire_once_the_ttl_has_passed() {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
-        cache.align(PROFILE, "target").unwrap();
+        cache.align(PROFILE, TARGET).unwrap();
         cache
             .store(
                 PROFILE,
@@ -545,6 +604,7 @@ mod tests {
                 &[node("orders", MetadataKind::Table, "")],
                 false,
                 NOW,
+                TARGET,
             )
             .unwrap();
         let ttl = TTL.as_millis() as u64;
@@ -562,7 +622,7 @@ mod tests {
     fn scopes_round_trip_with_their_order_kind_and_truncation() {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
-        cache.align(PROFILE, "target").unwrap();
+        cache.align(PROFILE, TARGET).unwrap();
         cache
             .store(
                 PROFILE,
@@ -573,6 +633,7 @@ mod tests {
                 ],
                 true,
                 NOW,
+                TARGET,
             )
             .unwrap();
         let scope = cache.children(PROFILE, &relations(), NOW).unwrap().unwrap();
@@ -598,6 +659,7 @@ mod tests {
                 &[node("id", MetadataKind::Column, "bigint")],
                 false,
                 NOW,
+                TARGET,
             )
             .unwrap();
         let scope = cache.children(PROFILE, &columns(), NOW).unwrap().unwrap();
@@ -621,14 +683,14 @@ mod tests {
     fn storing_replaces_a_scope_instead_of_merging_into_it() {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
-        cache.align(PROFILE, "target").unwrap();
+        cache.align(PROFILE, TARGET).unwrap();
         for names in [vec!["a", "b", "c"], vec!["b"]] {
             let nodes: Vec<_> = names
                 .iter()
                 .map(|name| node(name, MetadataKind::Table, ""))
                 .collect();
             cache
-                .store(PROFILE, &relations(), &nodes, false, NOW)
+                .store(PROFILE, &relations(), &nodes, false, NOW, TARGET)
                 .unwrap();
         }
         let scope = cache.children(PROFILE, &relations(), NOW).unwrap().unwrap();
@@ -647,7 +709,7 @@ mod tests {
     fn rows_without_their_scope_record_are_a_miss_not_a_partial_answer() {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
-        cache.align(PROFILE, "target").unwrap();
+        cache.align(PROFILE, TARGET).unwrap();
         cache
             .store(
                 PROFILE,
@@ -655,6 +717,7 @@ mod tests {
                 &[node("orders", MetadataKind::Table, "")],
                 false,
                 NOW,
+                TARGET,
             )
             .unwrap();
         // Losing only the scope record must not expose the rows beneath it as a
@@ -673,7 +736,7 @@ mod tests {
     fn a_row_the_cache_cannot_decode_is_a_miss_rather_than_a_wrong_tree() {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
-        cache.align(PROFILE, "target").unwrap();
+        cache.align(PROFILE, TARGET).unwrap();
         cache
             .store(
                 PROFILE,
@@ -681,6 +744,7 @@ mod tests {
                 &[node("orders", MetadataKind::Table, "")],
                 false,
                 NOW,
+                TARGET,
             )
             .unwrap();
         cache
@@ -695,7 +759,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut cache = cache(&directory);
         for profile in [PROFILE, OTHER] {
-            cache.align(profile, "target").unwrap();
+            cache.align(profile, TARGET).unwrap();
             cache
                 .store(
                     profile,
@@ -703,6 +767,7 @@ mod tests {
                     &[node("public", MetadataKind::Namespace, "")],
                     false,
                     NOW,
+                    TARGET,
                 )
                 .unwrap();
         }
@@ -720,7 +785,7 @@ mod tests {
         {
             let mut cache = cache(&directory);
             for profile in [PROFILE, OTHER] {
-                cache.align(profile, "target").unwrap();
+                cache.align(profile, TARGET).unwrap();
             }
             cache
                 .store(
@@ -729,6 +794,7 @@ mod tests {
                     &[node("public", MetadataKind::Namespace, "")],
                     false,
                     NOW,
+                    TARGET,
                 )
                 .unwrap();
             cache
@@ -738,6 +804,7 @@ mod tests {
                     &[node("public", MetadataKind::Namespace, "")],
                     false,
                     NOW + RETENTION.as_millis() as u64,
+                    TARGET,
                 )
                 .unwrap();
         }
@@ -779,7 +846,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         {
             let mut cache = cache(&directory);
-            cache.align(PROFILE, "target").unwrap();
+            cache.align(PROFILE, TARGET).unwrap();
             cache
                 .store(
                     PROFILE,
@@ -787,6 +854,7 @@ mod tests {
                     &[node("public", MetadataKind::Namespace, "")],
                     false,
                     NOW,
+                    TARGET,
                 )
                 .unwrap();
         }

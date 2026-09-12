@@ -73,6 +73,11 @@ impl std::ops::Deref for SlotLease {
     }
 }
 
+/// How many times a profile's cached tree has been retired. A read carries the
+/// generation it began under, and a write is only kept while that generation
+/// still stands.
+type Generations = Arc<Mutex<HashMap<String, u64>>>;
+
 #[derive(Default, Clone)]
 pub struct MetadataManager {
     slots: Arc<Mutex<HashMap<String, Arc<CatalogSlot>>>>,
@@ -82,6 +87,25 @@ pub struct MetadataManager {
     // A discard that could not be written must not leave a stale tree being
     // served. Until it succeeds, the profile does not read from the cache.
     unflushed: Arc<Mutex<HashSet<String>>>,
+    // Entries are never removed: a profile whose counter went back to zero
+    // would let a read from before its last discard look current again.
+    generations: Generations,
+}
+
+fn generation(counters: &Generations, profile: &str) -> u64 {
+    counters.lock().unwrap().get(profile).copied().unwrap_or(0)
+}
+
+/// Retire every read of this profile that is already in flight.
+fn retire(counters: &Generations, profile: &str) {
+    let mut counters = counters.lock().unwrap();
+    let counter = counters.entry(profile.to_string()).or_insert(0);
+    *counter = counter.wrapping_add(1);
+}
+
+/// Whether a read that began at `began` still describes the current tree.
+fn still_current(counters: &Generations, profile: &str, began: u64) -> bool {
+    generation(counters, profile) == began
 }
 
 fn now_ms() -> u64 {
@@ -172,12 +196,12 @@ impl MetadataManager {
         let draft =
             crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
         let fingerprint = cache::fingerprint(&draft);
-        let usable = self.cache_ready(&app, &profile, &fingerprint).await;
-        let warning = (!usable).then(|| {
+        let reading = self.cache_ready(&app, &profile, &fingerprint).await;
+        let warning = reading.is_none().then(|| {
             "The metadata cache is unavailable, so objects are loaded from the server.".to_string()
         });
 
-        if usable && !refresh {
+        if reading.is_some() && !refresh {
             let owned = profile.clone();
             let wanted = expansion.clone();
             if let Ok(Some(scope)) = self
@@ -206,14 +230,23 @@ impl MetadataManager {
         drop(guard);
 
         let loaded_at_ms = now_ms();
-        if usable {
+        if let Some(began) = reading {
             let owned = profile.clone();
             let wanted = expansion.clone();
             let stored = nodes.clone();
+            let target = fingerprint.clone();
+            let counters = self.generations.clone();
             // A cache write that fails costs a reload, never a wrong answer.
             let _ = self
                 .with_cache(&app, move |cache| {
-                    cache.store(&owned, &wanted, &stored, truncated, loaded_at_ms)
+                    // A refresh, a DDL statement or an edited target while this
+                    // read was in flight has already retired it. Both checks run
+                    // under the cache gate, so a discard is either seen here or
+                    // has yet to take the gate and will clear what this writes.
+                    if !still_current(&counters, &owned, began) {
+                        return Ok(false);
+                    }
+                    cache.store(&owned, &wanted, &stored, truncated, loaded_at_ms, &target)
                 })
                 .await;
         }
@@ -292,6 +325,9 @@ impl MetadataManager {
     /// cannot be written, so a failure can never leave stale rows in service.
     pub async fn invalidate(&self, app: &tauri::AppHandle, profile: &str) -> Result<(), String> {
         self.unflushed.lock().unwrap().insert(profile.to_string());
+        // Retired before the discard is attempted: a discard that never reaches
+        // the cache must still stop a read in flight from writing its tree back.
+        retire(&self.generations, profile);
         let owned = profile.to_string();
         let discarded = self
             .with_cache(app, move |cache| cache.discard(&owned))
@@ -303,25 +339,36 @@ impl MetadataManager {
     }
 
     /// Bring the cache in line with the profile's current target, retrying any
-    /// discard that failed earlier. Returns false when the cache must not be
-    /// read for this request.
-    async fn cache_ready(&self, app: &tauri::AppHandle, profile: &str, target: &str) -> bool {
+    /// discard that failed earlier. Returns the generation this request may
+    /// read and write against, or None when the cache must not be used for it.
+    async fn cache_ready(
+        &self,
+        app: &tauri::AppHandle,
+        profile: &str,
+        target: &str,
+    ) -> Option<u64> {
         let owed = self.unflushed.lock().unwrap().contains(profile);
         let owned = profile.to_string();
         let fingerprint = target.to_string();
+        let counters = self.generations.clone();
         let aligned = self
             .with_cache(app, move |cache| {
                 if owed {
                     cache.discard(&owned)?;
                 }
-                cache.align(&owned, &fingerprint)
+                // Anything discarded here happens under the cache gate, so a
+                // read that began against the old tree cannot slip its write in
+                // between the discard and this counter.
+                if cache.align(&owned, &fingerprint)? || owed {
+                    retire(&counters, &owned);
+                }
+                Ok(generation(&counters, &owned))
             })
-            .await
-            .is_ok();
-        if aligned && owed {
+            .await;
+        if aligned.is_ok() && owed {
             self.unflushed.lock().unwrap().remove(profile);
         }
-        aligned
+        aligned.ok()
     }
 
     /// Drop a profile's metadata connection. An in-flight read owns the
@@ -483,6 +530,32 @@ mod tests {
         assert!(manager.slot(&profile(MAX_CONNECTIONS), start).is_err());
         drop(held);
         assert!(manager.slot(&profile(MAX_CONNECTIONS), start).is_ok());
+    }
+
+    #[test]
+    fn a_read_that_began_before_a_discard_stops_being_current() {
+        let manager = MetadataManager::default();
+        let counters = &manager.generations;
+        let began = generation(counters, &profile(1));
+        assert!(still_current(counters, &profile(1), began));
+
+        // A refresh, a DDL statement or a changed target retires the reads that
+        // are already in flight, so none of them writes its tree back.
+        retire(counters, &profile(1));
+        assert!(!still_current(counters, &profile(1), began));
+
+        // Retiring one profile leaves another profile's reads alone.
+        let began = generation(counters, &profile(1));
+        let other = generation(counters, &profile(2));
+        retire(counters, &profile(2));
+        assert!(still_current(counters, &profile(1), began));
+        assert!(!still_current(counters, &profile(2), other));
+
+        // Dropping the connection must not reset the counter: a read from
+        // before the last discard would look current again.
+        manager.forget(&profile(1));
+        manager.close_all();
+        assert_eq!(generation(counters, &profile(1)), began);
     }
 
     #[test]
