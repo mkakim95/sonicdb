@@ -1,0 +1,143 @@
+//! Query history: every submission the session manager accepted, kept in the
+//! application-private data directory and disabled per connection.
+
+mod store;
+#[cfg(test)]
+mod wiring_tests;
+
+pub use store::HistoryPage;
+
+use crate::{connections::ConnectionsState, queries::model::QueryOutcome};
+use std::{
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
+use tauri::Manager;
+
+/// Opening the app initializes only a lock. SQLite runs lazily on blocking
+/// workers, and every history operation is serialized in this process.
+#[derive(Default)]
+pub struct HistoryState(Arc<Mutex<()>>);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+async fn with_history<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    gate: Arc<Mutex<()>>,
+    action: impl FnOnce(&store::HistoryStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = gate.lock().map_err(|_| store::STORAGE_ERROR)?;
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "Application data directory is unavailable.")?
+            .join("history");
+        let store = store::HistoryStore::open(&directory, now_ms())?;
+        action(&store)
+    })
+    .await
+    .map_err(|_| "Could not complete the query history operation.")?
+}
+
+/// Record one submission. Called after the outcome exists, so a storage failure
+/// can lose an entry but never a result: the caller ignores what this returns.
+pub(crate) async fn record<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: &str,
+    sql: String,
+    started_at_ms: u64,
+    outcome: &QueryOutcome,
+) -> Result<(), String> {
+    let connections = app.state::<ConnectionsState>();
+    // Read at record time, not from the session: a session that connected an
+    // hour ago never saw the switch being turned off.
+    let draft =
+        crate::connections::profile_target(app.clone(), &connections, profile_id.to_string())
+            .await?;
+    if !draft.history_enabled {
+        return Ok(());
+    }
+    let entry = store::NewEntry {
+        profile: profile_id.to_string(),
+        database: draft.database,
+        sql,
+        started_at_ms,
+        duration_ms: outcome.elapsed_ms,
+        status: outcome.status.name(),
+        // The outcome carries the count as decimal text so JavaScript cannot
+        // round it; reading it back is exact.
+        rows_seen: outcome.rows_seen.parse().unwrap_or_default(),
+        // Only a failure has a summary worth keeping: every other status
+        // explains itself, while a server's message does not repeat.
+        error_summary: matches!(outcome.status, crate::queries::model::QueryStatus::Failed)
+            .then(|| outcome.message.clone()),
+    };
+    let state = app.state::<HistoryState>();
+    with_history(app.clone(), state.0.clone(), move |store| {
+        store.append(entry)
+    })
+    .await
+}
+
+/// Forget one profile's history when the profile itself is deleted.
+pub(crate) async fn forget_profile<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: String,
+) -> Result<usize, String> {
+    let state = app.state::<HistoryState>();
+    with_history(app.clone(), state.0.clone(), move |store| {
+        store.clear(Some(&profile_id))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn query_history_page<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HistoryState>,
+    profile_id: Option<String>,
+    filter: Option<String>,
+    before: Option<i64>,
+) -> Result<HistoryPage, String> {
+    if let Some(id) = &profile_id {
+        crate::connections::model::validate_id(id)?;
+    }
+    with_history(app, state.0.clone(), move |store| {
+        store.page(
+            profile_id.as_deref(),
+            filter.as_deref().unwrap_or(""),
+            before,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn query_history_sql<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HistoryState>,
+    id: i64,
+) -> Result<String, String> {
+    with_history(app, state.0.clone(), move |store| store.sql(id)).await
+}
+
+#[tauri::command]
+pub async fn query_history_clear<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HistoryState>,
+    profile_id: Option<String>,
+) -> Result<usize, String> {
+    if let Some(id) = &profile_id {
+        crate::connections::model::validate_id(id)?;
+    }
+    with_history(app, state.0.clone(), move |store| {
+        store.clear(profile_id.as_deref())
+    })
+    .await
+}

@@ -6,48 +6,10 @@
 //! schema change made in the editor leaves the tree correct with no help.
 
 use super::model::NodeId;
-use super::MetadataManager;
 use crate::connections::model::{ConnectionDraft, Engine, PasswordChange, TlsMode};
-use crate::queries::SessionManager;
+use crate::test_app::{mock_app, mock_app_with_ssh};
 use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};
-
-/// An application with a private data directory of its own, so a test can
-/// never read, write or delete the profiles and cache of the installed app.
-/// The directory goes with the value.
-struct MockApp {
-    app: Option<tauri::App<tauri::test::MockRuntime>>,
-    directory: std::path::PathBuf,
-}
-
-impl Drop for MockApp {
-    fn drop(&mut self) {
-        drop(self.app.take());
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
-}
-
-fn mock_app() -> MockApp {
-    mock_app_with_ssh(crate::ssh::SshManager::default())
-}
-fn mock_app_with_ssh(ssh: crate::ssh::SshManager) -> MockApp {
-    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-    // The identifier is what `app_data_dir` is built from. A unique one per run
-    // keeps this test out of every other directory, the real app's included.
-    context.config_mut().identifier = format!("dev.nimbledb.wiring.{}", uuid::Uuid::new_v4());
-    let app = tauri::test::mock_builder()
-        .manage(crate::connections::ConnectionsState::default())
-        .manage(SessionManager::default())
-        .manage(MetadataManager::default())
-        .manage(ssh)
-        .build(context)
-        .unwrap();
-    let directory = app.handle().path().app_data_dir().unwrap();
-    MockApp {
-        app: Some(app),
-        directory,
-    }
-}
 
 fn live_draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();

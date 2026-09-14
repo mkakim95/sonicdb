@@ -87,7 +87,20 @@ pub async fn delete_connection<R: tauri::Runtime>(
     app.state::<crate::metadata::MetadataManager>()
         .forget(&forgotten);
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
-    Ok(deleted)
+    // Deleting a connection is how a user asks to be rid of it; its SQL must
+    // not stay behind in a file they cannot see. A failure here is reported
+    // beside the Keychain's, because the profile itself is already gone.
+    let cleared = crate::history::forget_profile(&app, forgotten).await;
+    let warning = match (deleted.warning, cleared) {
+        (existing, Ok(_)) => existing,
+        (None, Err(_)) => {
+            Some("The connection was deleted, but its query history could not be removed.".into())
+        }
+        (Some(existing), Err(_)) => Some(format!(
+            "{existing} Its query history could not be removed either."
+        )),
+    };
+    Ok(DeleteConnectionResult { warning })
 }
 
 /// The form asks for the key by its path, and only a native panel can report

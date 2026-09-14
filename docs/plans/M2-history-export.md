@@ -1,6 +1,6 @@
 # M2.3 — Query history and JSON export
 
-Status: **Planned**, 2026-09-14. Four tasks are defined below and none is started. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
+Status: **In progress**, 2026-09-14. Task 1 is delivered; Tasks 2, 3 and 4 are open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
 
 **Goal:** Every submission a user makes is recoverable afterwards — what was run, against which connection, when, for how long and how it ended — and a retained result set can leave NimbleDB as JSON with the same exactness the CSV export already guarantees.
 
@@ -81,15 +81,15 @@ interface ExportOutcome {
 
 `ConnectionDraft` keeps `deny_unknown_fields`, so `historyEnabled` is `#[serde(default)]` with a `true` default and profiles stored before this block decode unchanged — the same shape the `ssh` field took in M2.2.
 
-## Task 1: History store and recording
+## Task 1: History store and recording — delivered 2026-09-14
 
 Files: `src-tauri/src/history/{mod,store}.rs`, `src-tauri/src/queries/mod.rs`, `src-tauri/src/connections/{model,store}.rs`, `src-tauri/src/lib.rs`.
 
-- [ ] Write failing tests for the store: the schema opens at `user_version = 1`, an append round-trips every DESIGN field, the entry cap evicts oldest-first, the byte cap evicts on a single huge statement, the 90-day sweep runs at open, and a file from a future version is refused rather than silently rewritten.
-- [ ] Write failing tests for the read paths: keyset paging is stable across an append made between two pages, the preview cuts on a UTF-8 boundary and sets its flag, the filter matches non-ASCII case-insensitively, and clearing one profile leaves the others intact.
-- [ ] Implement the store and the three commands, on the blocking gate pattern the profile store and metadata cache already use.
-- [ ] Add `historyEnabled` to `ConnectionDraft` with a test that a profile stored before this block decodes as enabled, and delete a profile's history in the same operation that removes its Keychain entries.
-- [ ] Record from `execute_query`: read the database and the switch from the profile store, append, and assert by test that a failing store returns the query outcome unchanged.
+- [x] Write failing tests for the store: the schema opens at `user_version = 1`, an append round-trips every DESIGN field, the entry cap evicts oldest-first, the byte cap evicts on a single huge statement, the 90-day sweep runs at open, and a file from a future version is refused rather than silently rewritten.
+- [x] Write failing tests for the read paths: keyset paging is stable across an append made between two pages, the preview cuts on a UTF-8 boundary and sets its flag, the filter matches non-ASCII case-insensitively, and clearing one profile leaves the others intact.
+- [x] Implement the store and the three commands, on the blocking gate pattern the profile store and metadata cache already use.
+- [x] Add `historyEnabled` to `ConnectionDraft` with a test that a profile stored before this block decodes as enabled, and delete a profile's history in the same operation that removes its Keychain entries.
+- [x] Record from `execute_query`: read the database and the switch from the profile store, append, and assert by test that a failing store returns the query outcome unchanged.
 
 ## Task 2: History UI
 

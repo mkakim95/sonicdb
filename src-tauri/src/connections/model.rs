@@ -31,6 +31,14 @@ pub struct ConnectionDraft {
     /// Absent in every profile stored before M2.2, which is a direct connection.
     #[serde(default)]
     pub ssh: Option<crate::ssh::model::SshSettings>,
+    /// Absent in every profile stored before M2.3. Those profiles were
+    /// recording history before the switch existed, so they keep doing it.
+    #[serde(default = "recording")]
+    pub history_enabled: bool,
+}
+
+fn recording() -> bool {
+    true
 }
 
 /// One rule for every address a connection can name. A bastion is validated
@@ -157,6 +165,7 @@ pub(crate) fn example() -> ConnectionDraft {
         connect_timeout_seconds: 5,
         query_timeout_seconds: 30,
         ssh: None,
+        history_enabled: true,
     }
 }
 
@@ -212,6 +221,19 @@ mod tests {
         assert!(draft.validate().is_err());
         draft.query_timeout_seconds = 3601;
         assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn a_profile_stored_before_history_existed_decodes_as_recording() {
+        let mut json = serde_json::to_value(example()).unwrap();
+        assert_eq!(json["historyEnabled"], serde_json::Value::Bool(true));
+        // What every profile written before M2.3 looks like on disk.
+        json.as_object_mut().unwrap().remove("historyEnabled");
+        let decoded: ConnectionDraft = serde_json::from_value(json).unwrap();
+        assert!(
+            decoded.history_enabled,
+            "an older profile keeps recording, rather than silently going quiet"
+        );
     }
 
     #[test]

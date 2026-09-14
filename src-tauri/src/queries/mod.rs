@@ -248,14 +248,7 @@ impl SessionManager {
         }
         let descriptor = {
             let mut results = self.results.lock().unwrap();
-            let status = match result.status {
-                QueryStatus::Completed => "completed",
-                QueryStatus::Cancelled => "cancelled",
-                QueryStatus::TimedOut => "timedOut",
-                QueryStatus::Truncated => "truncated",
-                QueryStatus::Failed => "failed",
-            };
-            results.finish(&query, status);
+            results.finish(&query, result.status.name());
             results.descriptor(&query).unwrap()
         };
         let snapshot = {
@@ -401,6 +394,13 @@ pub async fn execute_query<R: tauri::Runtime>(
 ) -> Result<QueryOutcome, String> {
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &query_id, &sql)?;
     let session = slot.clone();
+    // Kept for history, which records what was submitted whatever becomes of
+    // it. The submission is already bounded at 1 MiB by `reserve`.
+    let submitted = sql.clone();
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let manager = state.inner().clone();
     // Decided before the SQL moves into the worker, and acted on only after the
     // server accepted it.
@@ -439,6 +439,10 @@ pub async fn execute_query<R: tauri::Runtime>(
         // cache. The in-memory browser must retire its copy as well.
         let _ = host.emit("metadata-invalidated", &profile);
     }
+    // History is written after the result exists and its failure is dropped
+    // here on purpose: losing an entry is not losing a query result. An
+    // unusable store is reported when the user opens their history.
+    let _ = crate::history::record(&host, &profile, submitted, started_at_ms, &outcome).await;
     Ok(outcome)
 }
 #[tauri::command]

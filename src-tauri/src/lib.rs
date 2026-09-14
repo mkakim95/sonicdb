@@ -1,9 +1,12 @@
 mod connections;
 mod diagnostics;
+mod history;
 mod lifecycle;
 mod metadata;
 mod queries;
 mod ssh;
+#[cfg(test)]
+mod test_app;
 
 trait StartupWindow {
     type Error;
@@ -167,6 +170,7 @@ pub fn run_with_native_main_start(
         .manage(connections::ConnectionsState::default())
         .manage(queries::SessionManager::default())
         .manage(metadata::MetadataManager::default())
+        .manage(history::HistoryState::default())
         .manage(ssh::SshManager::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
@@ -197,7 +201,10 @@ pub fn run_with_native_main_start(
             metadata::metadata_children,
             metadata::metadata_refresh,
             metadata::metadata_search,
-            metadata::metadata_disconnect
+            metadata::metadata_disconnect,
+            history::query_history_page,
+            history::query_history_sql,
+            history::query_history_clear
         ])
         .setup(|app| {
             lifecycle::install(app.handle())?;

@@ -53,6 +53,18 @@ pub enum QueryStatus {
     Truncated,
     Failed,
 }
+impl QueryStatus {
+    /// One spelling for the result store, the IPC boundary and query history.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timedOut",
+            Self::Truncated => "truncated",
+            Self::Failed => "failed",
+        }
+    }
+}
 #[derive(Debug)]
 pub struct ExecutionSummary {
     pub status: QueryStatus,
