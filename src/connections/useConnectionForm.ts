@@ -16,6 +16,7 @@ import type {
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
+  SshSettings,
 } from "./types";
 
 export function useConnectionForm(options: {
@@ -57,6 +58,10 @@ export function useConnectionForm(options: {
   const sshPassphraseSectionVisible = computed(
     () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
   );
+  // Unticking the box is how a user looks at the form without the tunnel, not
+  // a decision to retype the bastion, so the settings wait here while it is
+  // off. They belong to one form session and are dropped with it.
+  const sshAside = ref<SshSettings | null>(null);
 
   watch(
     [
@@ -105,19 +110,22 @@ export function useConnectionForm(options: {
   function enableSsh(enabled: boolean) {
     if (enabled) {
       if (!draft.value.ssh) {
-        draft.value.ssh = {
-          host: "",
-          port: 22,
-          username: "",
-          privateKeyPath: "",
-        };
+        draft.value.ssh = sshAside.value
+          ? { ...sshAside.value }
+          : {
+              host: "",
+              port: 22,
+              username: "",
+              privateKeyPath: "",
+            };
       }
-      if (original.value?.hasSshPassphrase) {
-        sshPassphraseMode.value = "keep";
-      } else {
-        sshPassphraseMode.value = "forget";
-      }
+      // Restored settings are the profile's own again, so a saved passphrase
+      // is keepable again; a profile without one still has nothing to keep.
+      sshPassphraseMode.value = original.value?.hasSshPassphrase
+        ? "keep"
+        : "forget";
     } else {
+      if (draft.value.ssh) sshAside.value = { ...draft.value.ssh };
       draft.value.ssh = null;
       if (original.value?.hasSshPassphrase) {
         sshPassphraseMode.value = "forget";
@@ -144,6 +152,7 @@ export function useConnectionForm(options: {
     if (options.busy.value) return;
     original.value = profile ?? null;
     draft.value = draftFromProfile(profile);
+    sshAside.value = null;
     passwordMode.value = profile?.hasPassword ? "keep" : "forget";
     sshPassphraseMode.value = profile?.hasSshPassphrase ? "keep" : "forget";
     passwordValue.value = "";
@@ -162,6 +171,7 @@ export function useConnectionForm(options: {
     formDialog.value?.close();
     passwordValue.value = "";
     sshPassphraseValue.value = "";
+    sshAside.value = null;
     original.value = null;
     tested.value = "";
     formError.value = "";

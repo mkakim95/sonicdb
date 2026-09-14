@@ -210,6 +210,47 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
   ).toBeVisible();
 });
 
+// Unticking the box to look at the form without the tunnel must not cost the
+// user the bastion they configured, nor force them to prove the passphrase
+// again for settings that never changed.
+test("re-enabling the tunnel keeps its settings and saves without retyping", async ({
+  page,
+}) => {
+  await native(page, [tunnelProfile]);
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  await page.getByLabel("Use SSH tunnel").uncheck();
+  await expect(
+    page.getByRole("textbox", { name: "SSH host", exact: true }),
+  ).toBeHidden();
+
+  await page.getByLabel("Use SSH tunnel").check();
+  await expect(
+    page.getByRole("textbox", { name: "SSH host", exact: true }),
+  ).toHaveValue("bastion.example.test");
+  await expect(page.getByRole("spinbutton", { name: /SSH port/i })).toHaveValue(
+    "22",
+  );
+  await expect(
+    page.getByRole("textbox", { name: /SSH username/i }),
+  ).toHaveValue("tunnel");
+  await expect(
+    page.getByRole("textbox", { name: /SSH private key path/i }),
+  ).toHaveValue("/Users/me/.ssh/id_ed25519");
+  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
+  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
+
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.locator("dialog.connection-dialog")).toBeHidden();
+  await expect(
+    page.locator(".connection-list").getByText("SSH Profile", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "SSH host", exact: true }),
+  ).toHaveValue("bastion.example.test");
+  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
+});
+
 test("the native key chooser fills the path, and cancelling leaves it alone", async ({
   page,
 }) => {
