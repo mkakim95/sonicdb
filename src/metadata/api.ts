@@ -1,0 +1,35 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  MetadataApi,
+  MetadataChildren,
+  MetadataSearchResult,
+} from "./types";
+
+export const metadataAvailable = () => isTauri();
+
+function desktopOnly(): never {
+  throw new Error("Object browsing is available in the desktop app.");
+}
+
+export const metadataApi: MetadataApi = {
+  children(
+    profileId: string,
+    parentId: string | null,
+    refresh: boolean,
+  ): Promise<MetadataChildren> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_children", { profileId, parentId, refresh });
+  },
+  search(profileId: string, term: string): Promise<MetadataSearchResult> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_search", { profileId, term });
+  },
+  refresh(profileId: string): Promise<void> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_refresh", { profileId });
+  },
+  disconnect(profileId: string): Promise<void> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_disconnect", { profileId });
+  },
+};

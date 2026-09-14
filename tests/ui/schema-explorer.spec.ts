@@ -233,7 +233,8 @@ test("reports an unreachable server on the node and retries it", async ({
     (window as any).__metadataTest.failNode = id;
   }, PUBLIC);
   await objects.getByRole("treeitem", { name: "public" }).click();
-  await expect(page.getByRole("alert")).toContainText(
+  // Scoped to the tree: the workbench's own lifecycle banner is an alert too.
+  await expect(objects.getByRole("alert")).toContainText(
     "Could not reach db.example.test.",
   );
 
@@ -242,7 +243,7 @@ test("reports an unreachable server on the node and retries it", async ({
   });
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(objects.getByRole("treeitem", { name: "orders" })).toBeVisible();
-  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(objects.getByRole("alert")).toBeHidden();
 });
 
 test("leaves the column level lazy until its table is opened", async ({
