@@ -1,0 +1,274 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  columnId,
+  hitPath,
+  namespaceId,
+  relationId,
+  ROOT,
+  SchemaTree,
+} from "../src/metadata/tree";
+import type {
+  MetadataApi,
+  MetadataChildren,
+  MetadataKind,
+  MetadataNode,
+  MetadataSearchResult,
+} from "../src/metadata/types";
+
+const node = (
+  id: string,
+  kind: MetadataKind,
+  name: string,
+  detail = "",
+): MetadataNode => ({ id, kind, name, detail, expandable: kind !== "column" });
+const children = (
+  nodes: MetadataNode[],
+  extra: Partial<MetadataChildren> = {},
+): MetadataChildren => ({
+  nodes,
+  truncated: false,
+  source: "server",
+  loadedAtMs: 1,
+  warning: null,
+  ...extra,
+});
+function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
+  return {
+    children: vi.fn(async () => children([])),
+    search: vi.fn(async () => ({ hits: [], truncated: false })),
+    refresh: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+const publicNs = namespaceId("public");
+const salesNs = namespaceId("sales");
+const orders = relationId("public", "orders");
+const orderId = columnId("public", "orders", "id");
+
+/** Two namespaces, one table under `public`, one column under that table. */
+function schema(overrides: Record<string, MetadataChildren> = {}) {
+  const replies: Record<string, MetadataChildren> = {
+    [ROOT]: children([
+      node(publicNs, "namespace", "public"),
+      node(salesNs, "namespace", "sales"),
+    ]),
+    [publicNs]: children([node(orders, "table", "orders")]),
+    [orders]: children([node(orderId, "column", "id", "int4")]),
+    ...overrides,
+  };
+  return vi.fn(async (_profileId: string, parentId: string | null) => {
+    const reply = replies[parentId ?? ROOT];
+    if (!reply) throw "No such node.";
+    return reply;
+  });
+}
+
+describe("schema tree model", () => {
+  it("encodes node ids the way the backend parses them", () => {
+    const unit = String.fromCharCode(0x1f);
+    expect(publicNs).toBe(`n${unit}public`);
+    expect(orders).toBe(`t${unit}public${unit}orders`);
+    expect(orderId).toBe(`c${unit}public${unit}orders${unit}id`);
+    expect(
+      hitPath({
+        namespace: "public",
+        object: "orders",
+        column: "id",
+        kind: "column",
+      }),
+    ).toEqual([publicNs, orders, orderId]);
+    expect(
+      hitPath({
+        namespace: "public",
+        object: "orders",
+        column: null,
+        kind: "table",
+      }),
+    ).toEqual([publicNs, orders]);
+  });
+
+  it("expands only the requested node and reopens a collapsed one without an IPC", async () => {
+    const load = schema();
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+
+    await tree.toggle("p1", publicNs);
+    expect(tree.rows("p1").map((row) => [row.id, row.depth])).toEqual([
+      [publicNs, 0],
+      [orders, 1],
+      [salesNs, 0],
+    ]);
+    // The sibling namespace was never asked for: expansion is per node.
+    expect(load.mock.calls.map((call) => call[1])).toEqual([null, publicNs]);
+
+    await tree.toggle("p1", publicNs);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    await tree.toggle("p1", publicNs);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      publicNs,
+      orders,
+      salesNs,
+    ]);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders truncation, an empty listing and a cache warning", async () => {
+    // The backend repeats the warning on every server load while the cache is
+    // unavailable, so both replies carry it.
+    const warning =
+      "The metadata cache is unavailable, so objects are loaded from the server.";
+    const load = schema({
+      [ROOT]: children([node(publicNs, "namespace", "public")], {
+        truncated: true,
+        warning,
+      }),
+      [publicNs]: children([], { warning }),
+    });
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    await tree.expand("p1", publicNs);
+    expect(
+      tree.rows("p1").map((row) => [row.kind, row.depth, row.id === publicNs]),
+    ).toEqual([
+      ["node", 0, true],
+      ["empty", 1, false],
+      ["truncated", 0, false],
+    ]);
+    expect(tree.profile("p1").warning).toBe(warning);
+  });
+
+  it("shows a failed node's error and clears it when the node is reloaded", async () => {
+    let fail = true;
+    const load = schema();
+    const tree = new SchemaTree(
+      stub({
+        children: async (profileId, parentId, refresh) => {
+          if (fail) throw "Could not reach the metadata server.";
+          return load(profileId, parentId, refresh);
+        },
+      }),
+    );
+    await tree.expand("p1", ROOT);
+    expect(tree.profile("p1").nodes[ROOT].error).toBe(
+      "Could not reach the metadata server.",
+    );
+    expect(tree.rows("p1")).toEqual([]);
+
+    fail = false;
+    await tree.reload("p1", ROOT);
+    expect(tree.profile("p1").nodes[ROOT].error).toBe("");
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+  });
+
+  it("drops a reply whose tree was refreshed while it was in flight", async () => {
+    let release!: (reply: MetadataChildren) => void;
+    const tree = new SchemaTree(
+      stub({
+        children: () =>
+          new Promise<MetadataChildren>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    const pending = tree.expand("p1", ROOT);
+    const refreshing = tree.refresh("p1");
+    release(children([node(publicNs, "namespace", "public")]));
+    await Promise.all([pending, refreshing]);
+    expect(tree.rows("p1")).toEqual([]);
+    expect(tree.profile("p1").nodes[ROOT].loading).toBe(false);
+  });
+
+  it("reloads every open node on refresh and prunes what the server dropped", async () => {
+    let dropped = false;
+    const load = schema();
+    const api = stub({
+      children: async (profileId, parentId, refresh) =>
+        dropped && parentId === publicNs
+          ? children([])
+          : load(profileId, parentId, refresh),
+    });
+    const tree = new SchemaTree(api);
+    await tree.expand("p1", ROOT);
+    await tree.expand("p1", publicNs);
+    await tree.expand("p1", orders);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      publicNs,
+      orders,
+      orderId,
+      salesNs,
+    ]);
+
+    dropped = true;
+    await tree.refresh("p1");
+    expect(api.refresh).toHaveBeenCalledWith("p1");
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      publicNs,
+      `${publicNs}${String.fromCharCode(0x1f)}#empty`,
+      salesNs,
+    ]);
+    // The table and its column are gone, not merely hidden.
+    expect(tree.profile("p1").nodes[orders]).toBeUndefined();
+    expect(tree.profile("p1").nodes[orderId]).toBeUndefined();
+  });
+
+  it("retires a search that a shorter term superseded", async () => {
+    let release!: (reply: MetadataSearchResult) => void;
+    const tree = new SchemaTree(
+      stub({
+        search: () =>
+          new Promise<MetadataSearchResult>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    const pending = tree.search("p1", "ord");
+    await tree.search("p1", "o");
+    release({
+      hits: [
+        {
+          namespace: "public",
+          object: "orders",
+          column: null,
+          kind: "table",
+        },
+      ],
+      truncated: false,
+    });
+    await pending;
+    const profile = tree.profile("p1");
+    expect(profile.hits).toEqual([]);
+    expect(profile.term).toBe("o");
+    expect(profile.searching).toBe(false);
+  });
+
+  it("reveals a hit by opening its ancestors, and explains a hit past the cap", async () => {
+    const load = schema({
+      [publicNs]: children([node(orders, "table", "orders")], {
+        truncated: true,
+      }),
+    });
+    const tree = new SchemaTree(stub({ children: load }));
+    const revealed = await tree.reveal("p1", {
+      namespace: "public",
+      object: "orders",
+      column: "id",
+      kind: "column",
+    });
+    expect(revealed).toBe(orderId);
+    expect(tree.profile("p1").selectedId).toBe(orderId);
+    expect(tree.rows("p1").map((row) => row.id)).toContain(orderId);
+
+    const missing = await tree.reveal("p1", {
+      namespace: "public",
+      object: "shipments",
+      column: null,
+      kind: "table",
+    });
+    expect(missing).toBe("");
+    expect(tree.profile("p1").searchError).toContain("shipments");
+    expect(tree.profile("p1").selectedId).toBe(orderId);
+  });
+});
