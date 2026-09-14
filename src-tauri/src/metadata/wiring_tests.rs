@@ -1,0 +1,221 @@
+//! The join between the metadata manager and the rest of the application,
+//! against a real database. Unit tests cannot reach these paths because they
+//! need a `tauri::AppHandle`, and the UI tests mock the boundary away: that
+//! the cache is consulted before the server, that a refresh bypasses it, that
+//! an unusable cache degrades to server reads with a warning, and that a
+//! schema change made in the editor leaves the tree correct with no help.
+
+use super::model::NodeId;
+use super::MetadataManager;
+use crate::connections::model::{ConnectionDraft, Engine, PasswordChange, TlsMode};
+use crate::queries::SessionManager;
+use std::sync::{Arc, Mutex};
+use tauri::{Listener, Manager};
+
+/// An application with a private data directory of its own, so a test can
+/// never read, write or delete the profiles and cache of the installed app.
+/// The directory goes with the value.
+struct MockApp {
+    app: Option<tauri::App<tauri::test::MockRuntime>>,
+    directory: std::path::PathBuf,
+}
+
+impl Drop for MockApp {
+    fn drop(&mut self) {
+        drop(self.app.take());
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn mock_app() -> MockApp {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    // The identifier is what `app_data_dir` is built from. A unique one per run
+    // keeps this test out of every other directory, the real app's included.
+    context.config_mut().identifier = format!("dev.nimbledb.wiring.{}", uuid::Uuid::new_v4());
+    let app = tauri::test::mock_builder()
+        .manage(crate::connections::ConnectionsState::default())
+        .manage(SessionManager::default())
+        .manage(MetadataManager::default())
+        .build(context)
+        .unwrap();
+    let directory = app.handle().path().app_data_dir().unwrap();
+    MockApp {
+        app: Some(app),
+        directory,
+    }
+}
+
+fn live_draft() -> ConnectionDraft {
+    let mut draft = crate::connections::model::example();
+    draft.engine = Engine::PostgreSql;
+    draft.host = "127.0.0.1".into();
+    draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    draft.username = "nimbledb".into();
+    draft.database = "nimbledb".into();
+    draft.tls_mode = TlsMode::Disable;
+    draft.id = None;
+    draft
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl() {
+    let mock = mock_app();
+    let app = mock.app.as_ref().unwrap().handle().clone();
+
+    let invalidated: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = invalidated.clone();
+    app.listen("metadata-invalidated", move |event| {
+        seen.lock().unwrap().push(event.payload().to_string());
+    });
+
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        live_draft(),
+        PasswordChange::Replace {
+            value: "nimbledb-test-only".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.clone().unwrap();
+    let public = NodeId::Namespace {
+        namespace: "public".into(),
+    }
+    .encode();
+
+    // An unusable cache must slow the tree down and say so, never break it.
+    let cache_file = mock.directory.join("metadata").join("metadata.sqlite3");
+    std::fs::create_dir_all(&cache_file).unwrap();
+    let degraded = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
+        .await
+        .unwrap();
+    assert_eq!(degraded.source, "server");
+    assert!(
+        degraded.warning.is_some(),
+        "a fallback to the server must be visible to the reader"
+    );
+    assert!(degraded.nodes.iter().any(|node| node.name == "public"));
+    std::fs::remove_dir_all(&cache_file).unwrap();
+
+    // The first read reaches the server; the second answers from the cache,
+    // with the load time of the read that filled it.
+    let first = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
+        .await
+        .unwrap();
+    assert_eq!(first.source, "server");
+    assert!(first.warning.is_none());
+    let second = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
+        .await
+        .unwrap();
+    assert_eq!(second.source, "cache");
+    assert_eq!(second.loaded_at_ms, first.loaded_at_ms);
+    assert_eq!(
+        second.nodes.len(),
+        first.nodes.len(),
+        "the cached listing must be the one that was read"
+    );
+
+    // A refresh goes past the cache for that node.
+    let refreshed = super::metadata_children(app.clone(), app.state(), profile.clone(), None, true)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.source, "server");
+
+    // Prime the level the new table will appear in.
+    crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "wiring-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "DROP TABLE IF EXISTS wiring_probe".into(),
+    )
+    .await
+    .unwrap();
+    let before = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(public.clone()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(before.nodes.iter().all(|node| node.name != "wiring_probe"));
+    let cached = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(public.clone()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cached.source, "cache");
+    invalidated.lock().unwrap().clear();
+
+    // The editor changes the schema. Nothing else is asked of the tree.
+    let outcome = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "wiring-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "CREATE TABLE wiring_probe (id integer)".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.status,
+        crate::queries::model::QueryStatus::Completed
+    );
+    assert!(
+        invalidated
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|payload| payload.contains(&profile)),
+        "the sidebar is told which profile to reload"
+    );
+
+    let after = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(public.clone()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        after.source, "server",
+        "the discarded tree must be read again rather than served stale"
+    );
+    assert!(
+        after.nodes.iter().any(|node| node.name == "wiring_probe"),
+        "the tree shows the new table with no refresh asked of the user"
+    );
+
+    crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "wiring-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "DROP TABLE wiring_probe".into(),
+    )
+    .await
+    .unwrap();
+    crate::queries::close_all_sessions(app.state(), app.state())
+        .await
+        .ok();
+    // Deleting the profile takes its stored password with it.
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+}

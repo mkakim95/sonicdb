@@ -3,6 +3,8 @@ mod clickhouse;
 mod ddl;
 mod model;
 mod postgres;
+#[cfg(test)]
+mod wiring_tests;
 
 pub use ddl::touches_schema;
 
@@ -193,9 +195,9 @@ impl MetadataManager {
         Ok(SlotLease(slot))
     }
 
-    async fn open(
+    async fn open<R: tauri::Runtime>(
         &self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         profile: &str,
         catalog: &mut Option<Catalog>,
     ) -> Result<(), String> {
@@ -217,9 +219,9 @@ impl MetadataManager {
         Ok(())
     }
 
-    pub async fn children(
+    pub async fn children<R: tauri::Runtime>(
         &self,
-        app: tauri::AppHandle,
+        app: tauri::AppHandle<R>,
         profile: String,
         parent: Option<String>,
         refresh: bool,
@@ -295,9 +297,9 @@ impl MetadataManager {
         })
     }
 
-    pub async fn search(
+    pub async fn search<R: tauri::Runtime>(
         &self,
-        app: tauri::AppHandle,
+        app: tauri::AppHandle<R>,
         profile: String,
         term: String,
     ) -> Result<MetadataSearchResult, String> {
@@ -339,9 +341,9 @@ impl MetadataManager {
         }
     }
 
-    async fn with_cache<T: Send + 'static>(
+    async fn with_cache<R: tauri::Runtime, T: Send + 'static>(
         &self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         action: impl FnOnce(&mut cache::MetadataCache) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let gate = self.cache_gate.clone();
@@ -364,7 +366,11 @@ impl MetadataManager {
 
     /// Discard a profile's cached tree. Remembered and retried when the cache
     /// cannot be written, so a failure can never leave stale rows in service.
-    pub async fn invalidate(&self, app: &tauri::AppHandle, profile: &str) -> Result<(), String> {
+    pub async fn invalidate<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        profile: &str,
+    ) -> Result<(), String> {
         self.unflushed.lock().unwrap().insert(profile.to_string());
         // Retired before the discard is attempted: a discard that never reaches
         // the cache must still stop a read in flight from writing its tree back.
@@ -382,9 +388,9 @@ impl MetadataManager {
     /// Bring the cache in line with the profile's current target, retrying any
     /// discard that failed earlier. Returns the generation this request may
     /// read and write against, or None when the cache must not be used for it.
-    async fn cache_ready(
+    async fn cache_ready<R: tauri::Runtime>(
         &self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         profile: &str,
         target: &str,
     ) -> Option<u64> {
@@ -458,8 +464,8 @@ impl MetadataManager {
 use tauri::Manager;
 
 #[tauri::command]
-pub async fn metadata_children(
-    app: tauri::AppHandle,
+pub async fn metadata_children<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
     parent_id: Option<String>,
@@ -474,8 +480,8 @@ pub async fn metadata_children(
 
 /// Discard a profile's cached tree without dropping its connection.
 #[tauri::command]
-pub async fn metadata_refresh(
-    app: tauri::AppHandle,
+pub async fn metadata_refresh<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
 ) -> Result<(), String> {
@@ -484,8 +490,8 @@ pub async fn metadata_refresh(
 }
 
 #[tauri::command]
-pub async fn metadata_search(
-    app: tauri::AppHandle,
+pub async fn metadata_search<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
     term: String,

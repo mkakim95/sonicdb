@@ -16,8 +16,8 @@ use tauri::Manager;
 #[derive(Default)]
 pub struct ConnectionsState(Arc<Mutex<()>>);
 
-async fn with_store<T: Send + 'static>(
-    app: tauri::AppHandle,
+async fn with_store<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
     gate: Arc<Mutex<()>>,
     action: impl FnOnce(store::ProfileStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -39,16 +39,16 @@ async fn with_store<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn list_connections(
-    app: tauri::AppHandle,
+pub async fn list_connections<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, ConnectionsState>,
 ) -> Result<Vec<ConnectionProfile>, String> {
     with_store(app, state.0.clone(), |store| store.list()).await
 }
 
 #[tauri::command]
-pub async fn save_connection(
-    app: tauri::AppHandle,
+pub async fn save_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, ConnectionsState>,
     draft: ConnectionDraft,
     password: PasswordChange,
@@ -67,8 +67,8 @@ pub async fn save_connection(
 }
 
 #[tauri::command]
-pub async fn delete_connection(
-    app: tauri::AppHandle,
+pub async fn delete_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, ConnectionsState>,
     id: String,
 ) -> Result<DeleteConnectionResult, String> {
@@ -80,8 +80,8 @@ pub async fn delete_connection(
 }
 
 #[tauri::command]
-pub async fn test_connection(
-    app: tauri::AppHandle,
+pub async fn test_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, ConnectionsState>,
     draft: ConnectionDraft,
     password: PasswordChange,
@@ -96,8 +96,8 @@ pub async fn test_connection(
 
 /// Resolve a saved profile's target without touching its secret. Serving a
 /// cached tree must not require Keychain access.
-pub(crate) async fn profile_target(
-    app: tauri::AppHandle,
+pub(crate) async fn profile_target<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: &ConnectionsState,
     id: String,
 ) -> Result<ConnectionDraft, String> {
@@ -113,8 +113,8 @@ pub(crate) async fn profile_target(
 }
 
 // Resolve only a stored profile, on the existing serialized blocking boundary.
-pub(crate) async fn session_credentials(
-    app: tauri::AppHandle,
+pub(crate) async fn session_credentials<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: &ConnectionsState,
     id: String,
 ) -> Result<(ConnectionDraft, String), String> {

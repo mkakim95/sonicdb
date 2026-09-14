@@ -378,8 +378,8 @@ fn summary(status: QueryStatus, message: &str, reusable: bool) -> ExecutionSumma
 }
 
 #[tauri::command]
-pub async fn execute_query(
-    app: tauri::AppHandle,
+pub async fn execute_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, SessionManager>,
     tab_id: String,
     profile_id: String,

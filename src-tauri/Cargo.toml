@@ -45,6 +45,9 @@ security-framework = "3.7"
 
 [dev-dependencies]
 libc = "0.2"
+# Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
+# A dev-dependency feature, so a release build never carries it.
+tauri = { version = "2", features = ["test"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
