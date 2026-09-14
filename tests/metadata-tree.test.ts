@@ -28,7 +28,7 @@ const children = (
   nodes,
   truncated: false,
   source: "server",
-  loadedAtMs: 1,
+  loadedAtMs: Date.now(),
   warning: null,
   ...extra,
 });
@@ -66,6 +66,70 @@ function schema(overrides: Record<string, MetadataChildren> = {}) {
 }
 
 describe("schema tree model", () => {
+  it("reloads expired children when reopening a node", async () => {
+    const load = schema({
+      [ROOT]: children([], { loadedAtMs: Date.now() - 900_001 }),
+    });
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    load.mockImplementation(schema());
+    tree.collapse("p1", ROOT);
+    await tree.expand("p1", ROOT);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+  });
+
+  it("refresh retries a failed first load instead of clearing its error into an empty tree", async () => {
+    const load = schema();
+    load.mockRejectedValueOnce("Offline");
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    await tree.refresh("p1");
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+  });
+
+  it("refresh loads the root after the profile target was forgotten", async () => {
+    const tree = new SchemaTree(stub({ children: schema() }));
+    await tree.expand("p1", ROOT);
+    tree.forget("p1");
+    await tree.refresh("p1");
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+  });
+
+  it("overlapping DDL invalidations preserve open descendants and reject the old load", async () => {
+    const load = schema();
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    await tree.expand("p1", publicNs);
+    await tree.expand("p1", orders);
+    let release!: (reply: MetadataChildren) => void;
+    load.mockImplementationOnce(
+      () =>
+        new Promise<MetadataChildren>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const old = tree.refresh("p1", false);
+    await tree.refresh("p1", false);
+    release(children([]));
+    await old;
+    expect(tree.rows("p1").map((row) => row.id)).toContain(orderId);
+  });
+
+  it("refresh reruns the current search so invalidation cannot leave stale hits or a blank search", async () => {
+    const hit = {
+      namespace: "public",
+      object: "orders",
+      column: null,
+      kind: "table" as const,
+    };
+    const search = vi.fn().mockResolvedValue({ hits: [hit], truncated: false });
+    const tree = new SchemaTree(stub({ children: schema(), search }));
+    await tree.expand("p1", ROOT);
+    await tree.search("p1", "ord");
+    await tree.refresh("p1", false);
+    expect(tree.profile("p1").hits).toEqual([hit]);
+    expect(search).toHaveBeenCalledTimes(2);
+  });
   it("encodes node ids the way the backend parses them", () => {
     const unit = String.fromCharCode(0x1f);
     expect(publicNs).toBe(`n${unit}public`);
@@ -167,17 +231,22 @@ describe("schema tree model", () => {
     let release!: (reply: MetadataChildren) => void;
     const tree = new SchemaTree(
       stub({
-        children: () =>
-          new Promise<MetadataChildren>((resolve) => {
-            release = resolve;
-          }),
+        children: vi
+          .fn()
+          .mockImplementationOnce(
+            () =>
+              new Promise<MetadataChildren>((resolve) => {
+                release = resolve;
+              }),
+          )
+          .mockResolvedValue(children([node(salesNs, "namespace", "sales")])),
       }),
     );
     const pending = tree.expand("p1", ROOT);
     const refreshing = tree.refresh("p1");
     release(children([node(publicNs, "namespace", "public")]));
     await Promise.all([pending, refreshing]);
-    expect(tree.rows("p1")).toEqual([]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([salesNs]);
     expect(tree.profile("p1").nodes[ROOT].loading).toBe(false);
   });
 
@@ -242,6 +311,52 @@ describe("schema tree model", () => {
     expect(profile.hits).toEqual([]);
     expect(profile.term).toBe("o");
     expect(profile.searching).toBe(false);
+  });
+
+  it("executes only the latest waiting search and drops a cleared term", async () => {
+    let release!: (reply: MetadataSearchResult) => void;
+    const hit = {
+      namespace: "public",
+      object: "shipments",
+      column: null,
+      kind: "table" as const,
+    };
+    const search = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<MetadataSearchResult>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValue({ hits: [hit], truncated: false });
+    const tree = new SchemaTree(stub({ search }));
+    const active = tree.search("p1", "or");
+    const obsolete = tree.search("p1", "ord");
+    const latest = tree.search("p1", "ship");
+    expect(search.mock.calls.map((call) => call[1])).toEqual(["or"]);
+    release({ hits: [], truncated: false });
+    await Promise.all([active, obsolete, latest]);
+    expect(search.mock.calls.map((call) => call[1])).toEqual(["or", "ship"]);
+    expect(tree.profile("p1").hits).toEqual([hit]);
+
+    search.mockImplementationOnce(
+      () =>
+        new Promise<MetadataSearchResult>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const again = tree.search("p1", "or");
+    const waiting = tree.search("p1", "ord");
+    await tree.search("p1", "");
+    release({ hits: [hit], truncated: false });
+    await Promise.all([again, waiting]);
+    expect(tree.profile("p1").hits).toEqual([]);
+    expect(search.mock.calls.map((call) => call[1])).toEqual([
+      "or",
+      "ship",
+      "or",
+    ]);
   });
 
   it("reveals a hit by opening its ancestors, and explains a hit past the cap", async () => {

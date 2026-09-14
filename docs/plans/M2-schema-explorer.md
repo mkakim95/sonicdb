@@ -68,6 +68,7 @@ interface MetadataSearchResult { hits: MetadataSearchHit[]; truncated: boolean }
 // metadata_search({profileId, term}) -> MetadataSearchResult
 // metadata_refresh({profileId}) -> void       discards cached nodes and the fingerprint
 // metadata_disconnect({profileId}) -> void    closes the metadata connection now
+// metadata-invalidated event: string profileId; emitted after query-driven cache invalidation
 // Errors reject with a safe user-readable string; no raw driver or server body.
 ```
 

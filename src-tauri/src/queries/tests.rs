@@ -274,6 +274,24 @@ fn a_change_outside_a_transaction_still_invalidates_exactly_once() {
 }
 
 #[test]
+fn a_committed_change_is_invalidated_even_if_a_later_statement_fails() {
+    // BEGIN; CREATE TABLE probe(id int); COMMIT; SELECT 1/0;
+    // The error cannot undo the CREATE that already committed.
+    for status in [
+        QueryStatus::Failed,
+        QueryStatus::Cancelled,
+        QueryStatus::TimedOut,
+    ] {
+        let verdict = cache_verdict(true, status, &left(Transaction::None, true), true, false);
+        assert!(verdict.invalidate, "missed a commit before {status:?}");
+        assert!(!verdict.pending);
+        assert!(
+            !cache_verdict(false, status, &left(Transaction::None, true), true, false).invalidate
+        );
+    }
+}
+
+#[test]
 fn a_commit_that_opens_another_transaction_still_settles_the_change() {
     let open = left(Transaction::Active, true);
 

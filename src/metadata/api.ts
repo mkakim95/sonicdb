@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   MetadataApi,
   MetadataChildren,
@@ -6,6 +7,14 @@ import type {
 } from "./types";
 
 export const metadataAvailable = () => isTauri();
+
+export function onMetadataInvalidated(
+  callback: (profileId: string) => void,
+): Promise<() => void> {
+  return listen<string>("metadata-invalidated", (event) =>
+    callback(event.payload),
+  );
+}
 
 function desktopOnly(): never {
   throw new Error("Object browsing is available in the desktop app.");

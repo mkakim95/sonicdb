@@ -14,6 +14,7 @@ import {
 export const SEPARATOR = String.fromCharCode(0x1f);
 /** The profile itself. The backend addresses its children as a null parent. */
 export const ROOT = "";
+const TTL_MS = 15 * 60 * 1000;
 
 export const namespaceId = (namespace: string) => `n${SEPARATOR}${namespace}`;
 export const relationId = (namespace: string, relation: string) =>
@@ -106,8 +107,7 @@ function emptyTree(): ProfileTree {
 /**
  * Expansion state and node storage for the schema explorer, kept out of the
  * component so both can be tested without a DOM. State is held per profile, so
- * switching the active tab's connection and back does not reload a tree the
- * user already opened.
+ * switching the active tab's connection and back can reuse fresh nodes.
  *
  * Every request carries a token and the profile's generation. A reply applies
  * only if its node still wants it and no refresh happened meanwhile, which is
@@ -116,11 +116,16 @@ function emptyTree(): ProfileTree {
 export class SchemaTree {
   readonly profiles = reactive<Record<string, ProfileTree>>({});
   private seq = 0;
+  private searches = new Map<string, Promise<void>>();
+  private refreshing = new Map<string, string[]>();
 
   constructor(private api: MetadataApi) {}
 
   profile(profileId: string): ProfileTree {
-    return (this.profiles[profileId] ??= emptyTree());
+    if (!this.profiles[profileId]) this.profiles[profileId] = emptyTree();
+    // Read back through Vue so the first asynchronous load mutates the same
+    // reactive proxy as subsequent loads, rather than the raw assigned object.
+    return this.profiles[profileId]!;
   }
 
   /** The visible nodes, flattened depth-first, with markers for the tail. */
@@ -171,7 +176,7 @@ export class SchemaTree {
     return this.expand(profileId, id);
   }
 
-  /** Keeps loaded children, so reopening a node costs nothing. */
+  /** Keeps loaded children, so reopening a fresh node costs nothing. */
   collapse(profileId: string, id: string) {
     const state = this.profiles[profileId]?.nodes[id];
     if (state) state.expanded = false;
@@ -186,7 +191,8 @@ export class SchemaTree {
     const state = profile.nodes[id];
     if (!state) return;
     state.expanded = true;
-    if (state.children && !refresh) return;
+    if (state.children && !refresh && Date.now() - state.loadedAtMs <= TTL_MS)
+      return;
     const token = ++this.seq;
     const generation = profile.generation;
     state.pending = token;
@@ -198,7 +204,12 @@ export class SchemaTree {
         id === ROOT ? null : id,
         refresh,
       );
-      if (state.pending !== token || profile.generation !== generation) return;
+      if (
+        state.pending !== token ||
+        profile.generation !== generation ||
+        profile.nodes[id] !== state
+      )
+        return;
       this.apply(profile, state, reply);
       profile.warning = reply.warning ?? "";
     } catch (error) {
@@ -218,37 +229,72 @@ export class SchemaTree {
   }
 
   /**
-   * Discard the profile's cached tree and load every open node again. The
+   * Discard the profile's cached tree and load every open node again. A DDL
+   * event has already discarded the backend cache and passes discard=false. The
    * generation is raised first, so a read that began under the old tree can no
    * longer write into it even if the discard itself fails.
    */
-  async refresh(profileId: string): Promise<void> {
+  async refresh(profileId: string, discard = true): Promise<void> {
     const profile = this.profile(profileId);
-    profile.generation++;
-    const order = this.openOrder(profile);
+    const generation = ++profile.generation;
+    // Another invalidation may arrive while only the new root exists. Keep
+    // the original expansion intent until the newest refresh has replayed it.
+    const order = [
+      ...new Set([
+        ...(this.refreshing.get(profileId) ?? []),
+        ...this.openOrder(profile),
+      ]),
+    ];
     // Everything below the root goes, rather than being emptied in place: a
     // node the reload no longer reports would otherwise be left behind with
     // nothing to prune it, and every refresh would add more of them.
     const root = profile.nodes[ROOT];
     if (!root) return;
+    this.refreshing.set(profileId, order);
+    const searchToken = profile.searchToken;
     profile.nodes = { [ROOT]: root };
     root.children = null;
     root.truncated = false;
     root.error = "";
     root.loading = false;
     root.pending = 0;
+    profile.hits = [];
+    profile.hitsTruncated = false;
+    profile.searchError = "";
     try {
-      await this.api.refresh(profileId);
+      if (discard) await this.api.refresh(profileId);
+      for (const id of order) {
+        if (profile.generation !== generation) return;
+        // An ancestor's reload prunes what it no longer reports, so a node that
+        // disappeared is skipped rather than resurrected as a ghost.
+        if (!profile.nodes[id]) continue;
+        await this.expand(profileId, id, true);
+      }
+      if (
+        profile.generation === generation &&
+        profile.searchToken === searchToken &&
+        profile.term.length >= MIN_SEARCH_CHARS
+      ) {
+        await this.search(profileId, profile.term);
+      }
     } catch (error) {
+      if (profile.generation !== generation) return;
       const root = profile.nodes[ROOT];
       if (root) root.error = errorText(error);
-      return;
+    } finally {
+      if (profile.generation === generation) this.refreshing.delete(profileId);
     }
-    for (const id of order) {
-      // An ancestor's reload prunes what it no longer reports, so a node that
-      // disappeared is skipped rather than resurrected as a ghost.
-      if (!profile.nodes[id]) continue;
-      await this.expand(profileId, id, true);
+  }
+
+  /** Revalidate only visible, expanded nodes; collapsed subtrees stay lazy. */
+  async revalidate(profileId: string): Promise<void> {
+    const profile = this.profile(profileId);
+    const generation = profile.generation;
+    for (const id of this.openOrder(profile)) {
+      if (profile.generation !== generation) return;
+      const node = profile.nodes[id];
+      if (!node || node.loading || node.error) continue;
+      await this.expand(profileId, id);
     }
   }
 
@@ -268,7 +314,27 @@ export class SchemaTree {
     const generation = profile.generation;
     profile.searching = true;
     try {
-      const reply = await this.api.search(profileId, trimmed);
+      // All waiting terms share the active request's completion. Once it
+      // finishes, only the latest token may reach the native catalog queue.
+      while (this.searches.has(profileId)) {
+        await this.searches.get(profileId);
+        if (profile.searchToken !== token || profile.generation !== generation)
+          return;
+      }
+      let finish!: () => void;
+      this.searches.set(
+        profileId,
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      let reply;
+      try {
+        reply = await this.api.search(profileId, trimmed);
+      } finally {
+        this.searches.delete(profileId);
+        finish();
+      }
       if (profile.searchToken !== token || profile.generation !== generation)
         return;
       profile.hits = reply.hits;
@@ -315,6 +381,7 @@ export class SchemaTree {
     const profile = this.profiles[profileId];
     if (!profile) return;
     profile.generation++;
+    this.refreshing.delete(profileId);
     delete this.profiles[profileId];
   }
 
@@ -349,14 +416,14 @@ export class SchemaTree {
     delete profile.nodes[id];
   }
 
-  /** Loaded, open nodes, parents before children, so a reload can replay them. */
+  /** Open nodes, including an unloaded root, in parent-before-child order. */
   private openOrder(profile: ProfileTree): string[] {
     const order: string[] = [];
     const walk = (id: string) => {
       const state = profile.nodes[id];
-      if (!state || !state.expanded || !state.children) return;
+      if (!state || !state.expanded) return;
       order.push(id);
-      for (const child of state.children) walk(child);
+      for (const child of state.children ?? []) walk(child);
     };
     walk(ROOT);
     return order;

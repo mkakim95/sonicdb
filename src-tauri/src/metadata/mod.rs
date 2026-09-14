@@ -43,6 +43,7 @@ struct CatalogSlot {
     // read returns. Without it, a slot could be evicted after it was handed out
     // but before it connected, and the pool bound would be exceeded.
     leases: AtomicUsize,
+    search_revision: tokio::sync::watch::Sender<u64>,
 }
 
 impl CatalogSlot {
@@ -53,6 +54,7 @@ impl CatalogSlot {
             catalog: Arc::new(AsyncMutex::new(None)),
             last_used: Mutex::new(now),
             leases: AtomicUsize::new(0),
+            search_revision: tokio::sync::watch::channel(0).0,
         }
     }
     fn idle_since(&self) -> Instant {
@@ -60,6 +62,24 @@ impl CatalogSlot {
     }
     fn busy(&self) -> bool {
         self.leases.load(Ordering::SeqCst) > 0 || self.catalog.try_lock().is_err()
+    }
+    async fn search_lock(&self) -> Option<tokio::sync::OwnedMutexGuard<Option<Catalog>>> {
+        let mut revision = self.search_revision.subscribe();
+        let mut wanted = 0;
+        self.search_revision.send_modify(|value| {
+            *value = value.wrapping_add(1);
+            wanted = *value;
+        });
+        if *revision.borrow_and_update() != wanted {
+            return None;
+        }
+        // Only queued work is superseded. Dropping a running catalog query
+        // would leave its transport in an unverified state.
+        tokio::select! {
+            biased;
+            _ = revision.changed() => None,
+            guard = self.catalog.clone().lock_owned() => Some(guard),
+        }
     }
 }
 
@@ -283,7 +303,12 @@ impl MetadataManager {
     ) -> Result<MetadataSearchResult, String> {
         let term = model::search_term(&term)?;
         let slot = self.slot(&profile, Instant::now())?;
-        let mut guard = slot.catalog.clone().lock_owned().await;
+        let Some(mut guard) = slot.search_lock().await else {
+            return Ok(MetadataSearchResult {
+                hits: vec![],
+                truncated: false,
+            });
+        };
         self.open(&app, &profile, &mut guard).await?;
         let found = match guard.as_ref() {
             Some(Catalog::Postgres(catalog)) => catalog.search(&term).await,
@@ -476,6 +501,24 @@ pub fn metadata_disconnect(state: tauri::State<'_, MetadataManager>, profile_id:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn superseded_searches_leave_the_queue_before_the_active_read_finishes() {
+        let slot = CatalogSlot::new(Instant::now());
+        let active = slot.catalog.clone().lock_owned().await;
+        let old = slot.search_lock();
+        tokio::pin!(old);
+        assert!(futures_util::poll!(&mut old).is_pending());
+        let latest = slot.search_lock();
+        tokio::pin!(latest);
+        assert!(futures_util::poll!(&mut latest).is_pending());
+        assert!(
+            matches!(futures_util::poll!(&mut old), std::task::Poll::Ready(None)),
+            "the obsolete search still waits behind the active query"
+        );
+        drop(active);
+        assert!(latest.await.is_some());
+    }
 
     fn profile(index: usize) -> String {
         format!("00000000-0000-4000-8000-{index:012}")

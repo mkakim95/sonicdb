@@ -18,10 +18,10 @@ impl Statement {
     fn changes_schema(&self) -> bool {
         match self.first.as_deref() {
             Some(word) if KEYWORDS.contains(&word) => true,
-            // SELECT ... INTO creates a table in PostgreSQL. Only a statement
-            // that starts with SELECT is inspected this way, so INSERT INTO
-            // cannot be mistaken for it.
-            Some("select") => self.into,
+            // SELECT ... INTO may start with WITH. For a CTE, conservatively
+            // invalidate on INTO rather than resolve the full statement grammar.
+            // Ordinary INSERT INTO still leaves the cache alone.
+            Some("select" | "with") => self.into,
             _ => false,
         }
     }
@@ -176,6 +176,8 @@ mod tests {
             "RENAME TABLE a TO b",
             // PostgreSQL creates a table from this form.
             "SELECT * INTO backup FROM t",
+            "WITH seed AS (SELECT 1 AS id) SELECT * INTO new_table FROM seed",
+            "WITH RECURSIVE seed AS (SELECT 1) SELECT * INTO TEMP TABLE backup FROM seed",
         ] {
             assert!(touches_schema(sql), "missed {sql:?}");
         }

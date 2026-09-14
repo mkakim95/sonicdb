@@ -21,7 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 enum Adapter {
@@ -344,11 +344,10 @@ fn cache_verdict(
     committed: bool,
     pending: bool,
 ) -> CacheVerdict {
-    // A statement that failed, timed out or was cancelled changed nothing:
-    // PostgreSQL rolls a failed multi-statement submission back, and ClickHouse
-    // runs one statement per request.
-    let changed =
-        may_change_schema && matches!(status, QueryStatus::Completed | QueryStatus::Truncated);
+    // A later failure cannot undo an explicit COMMIT earlier in the same
+    // submission. Conservatively retain any schema change around that commit.
+    let changed = may_change_schema
+        && (committed || matches!(status, QueryStatus::Completed | QueryStatus::Truncated));
     // A lost session takes its transaction with it, so nothing stays open on
     // it. ClickHouse never reports a transaction, and so always settles at once.
     let open = session.transaction != Transaction::None && session.connected;
@@ -421,6 +420,9 @@ pub async fn execute_query(
             .clone()
             .invalidate(&host, &profile)
             .await;
+        // Even a failed SQLite discard retires old reads and bypasses the
+        // cache. The in-memory browser must retire its copy as well.
+        let _ = host.emit("metadata-invalidated", &profile);
     }
     Ok(outcome)
 }

@@ -33,6 +33,8 @@ async function native(page: Page) {
       failNode: "",
       truncated: false,
       extraTable: false,
+      callbacks: {} as Record<number, (event: unknown) => void>,
+      listeners: {} as Record<string, number>,
     };
     Object.assign(window, { __metadataTest: state });
     Object.assign(window, { isTauri: true });
@@ -40,7 +42,7 @@ async function native(page: Page) {
       nodes,
       truncated,
       source: "server",
-      loadedAtMs: 1_757_000_000_000,
+      loadedAtMs: Date.now(),
       warning: null,
     });
     const listing = (parentId: string | null) => {
@@ -99,8 +101,22 @@ async function native(page: Page) {
     };
     Object.assign(window, {
       __TAURI_INTERNALS__: {
+        transformCallback: (callback: (event: unknown) => void) => {
+          const id = Object.keys(state.callbacks).length + 1;
+          state.callbacks[id] = callback;
+          return id;
+        },
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "plugin:event|listen") {
+            state.listeners[String(args.event)] = Number(args.handler);
+            return args.handler;
+          }
           if (command === "list_connections") return [only];
+          if (command === "save_connection") {
+            Object.assign(only, args.draft);
+            state.extraTable = true;
+            return { profile: { ...only }, warning: null };
+          }
           if (command === "metadata_children") {
             const parentId = (args.parentId as string | null) ?? null;
             state.calls.push({ parentId, refresh: !!args.refresh });
@@ -140,6 +156,72 @@ async function native(page: Page) {
 const tree = (page: Page) => page.getByRole("tree", { name: "Schema objects" });
 const calls = (page: Page) =>
   page.evaluate(() => (window as any).__metadataTest.calls);
+
+test("DDL invalidation reloads the open tree without clicking Refresh", async ({
+  page,
+}) => {
+  await native(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "orders" }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    const state = (window as any).__metadataTest;
+    state.extraTable = true;
+    state.callbacks[state.listeners["metadata-invalidated"]]?.({
+      payload: "profile-1",
+    });
+  });
+  await expect(
+    tree(page).getByRole("treeitem", { name: "shipments" }),
+  ).toBeVisible();
+});
+
+test("the TTL timer updates open nodes while keeping unopened tables lazy", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await native(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "orders" }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__metadataTest.extraTable = true;
+  });
+  await page.clock.fastForward(16 * 60 * 1000);
+  await expect(
+    tree(page).getByRole("treeitem", { name: "shipments" }),
+  ).toBeVisible();
+  expect(
+    (await calls(page)).every(
+      (call: { parentId: string | null }) =>
+        call.parentId === null || call.parentId === PUBLIC,
+    ),
+  ).toBe(true);
+});
+
+test("editing the active profile target loads a new tree without changing selection", async ({
+  page,
+}) => {
+  await native(page);
+  await expect(
+    tree(page).getByRole("treeitem", { name: "public" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Host", { exact: true }).fill("other.example.test");
+  await form.getByLabel("Saved password").selectOption("forget");
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "public" }),
+  ).toBeVisible();
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "shipments" }),
+  ).toBeVisible();
+});
 
 test("browser preview explains that object browsing requires the desktop app", async ({
   page,
