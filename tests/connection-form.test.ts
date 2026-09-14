@@ -40,7 +40,7 @@ describe("connection form rules", () => {
       value: "new-secret",
     });
     expect(connectionPayload(draft, "keep", "").sshPassphrase).toEqual({
-      action: "forget",
+      action: "keep",
     });
     expect(
       connectionPayload(draft, "replace", "new-secret", "replace", "new-pass")
@@ -155,6 +155,33 @@ describe("connection form rules", () => {
   // stays in the list. Sharing the nested SSH object would mutate the profile
   // as the user types, and every "did the route change?" comparison would then
   // compare a value with itself.
+  // The IPC contract says an omitted sshPassphrase means Keep: a caller that
+  // says nothing changes nothing. A default of forget would delete a stored
+  // passphrase by silence.
+  it("treats an unstated SSH passphrase decision as keep", () => {
+    const withPassphrase: ConnectionProfile = {
+      ...original,
+      hasSshPassphrase: true,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+    const draft = draftFromProfile(withPassphrase);
+    expect(connectionPayload(draft, "keep", "").sshPassphrase).toEqual({
+      action: "keep",
+    });
+    expect(validateConnectionForm(draft, "keep", "", withPassphrase)).toBe("");
+    // And an unstated decision is still refused where Keep itself would be:
+    // the route changed, so the passphrase has to be decided about.
+    draft.ssh!.host = "other-bastion.example.com";
+    expect(validateConnectionForm(draft, "forget", "", withPassphrase)).toBe(
+      "Replace or forget the saved SSH key passphrase after changing SSH settings",
+    );
+  });
+
   it("does not share the SSH settings with the profile it was copied from", () => {
     const tunnelled: ConnectionProfile = {
       ...original,

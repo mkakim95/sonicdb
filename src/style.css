@@ -734,6 +734,21 @@ p {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+/* A checkbox is not one of the grid's fields: it keeps its own size and sits
+   beside its words instead of under them. */
+.connection-fields input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+.connection-fields label.connection-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
 .connection-inline-input {
   display: flex;
   gap: 8px;

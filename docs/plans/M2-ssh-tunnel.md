@@ -1,6 +1,6 @@
 # M2.2 — SSH tunnel
 
-Status: In progress. Tasks 1 and 2 are delivered and verified against a real bastion; Tasks 3 and 4 are open. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
+Status: In progress. Tasks 1, 2 and 3 are delivered: 1 and 2 verified against a real bastion, 3 through unit and WebKit tests, with the four defects found reviewing it corrected in [the M2 tracker's Task 3 entries](../tasks/M2.md). Task 4 is open. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
 
 **Goal:** Reach PostgreSQL and ClickHouse that are only routable through a bastion, with a cancellation path that keeps working through the tunnel, and without weakening any credential or verification guarantee M1 delivered.
 
@@ -92,10 +92,10 @@ Files: `src-tauri/src/ssh/forward.rs`, `src-tauri/src/queries/clickhouse.rs`, `s
 
 Files: `src/connections/types.ts`, `src/components/ConnectionForm.vue`, `tests/connection-form.test.ts`, `tests/ui/`.
 
-- [ ] Add failing tests: enabling SSH reveals and requires its fields, a saved profile shows the passphrase as kept rather than blank, disabling SSH offers to forget the passphrase, and Test reports which hop failed.
-- [ ] Implement the section in the existing visual language, with a native file picker for the key path and the existing Keep/Replace/Forget affordance for the passphrase.
-- [ ] Keep the form usable at the existing minimum width and leave every direct-connection path byte-identical in behavior.
-- [ ] Verify with unit tests, WebKit tests at the IPC boundary, TypeScript and the production build.
+- [x] Add failing tests: enabling SSH reveals and requires its fields, a saved profile shows the passphrase as kept rather than blank, disabling SSH offers to forget the passphrase, and Test reports which hop failed.
+- [x] Implement the section in the existing visual language, with a native file picker for the key path and the existing Keep/Replace/Forget affordance for the passphrase. The picker is an `NSOpenPanel` behind a `choose_ssh_private_key` command, on the AppKit binding the CSV export already uses: a web file input reports a name, never a path.
+- [x] Keep the form usable at the existing minimum width and leave every direct-connection path byte-identical in behavior.
+- [x] Verify with unit tests, WebKit tests at the IPC boundary, TypeScript and the production build.
 
 ## Task 4: Review, verification and tracking
 

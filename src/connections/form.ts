@@ -95,7 +95,9 @@ export function validateConnectionForm(
   passwordMode: PasswordMode,
   passwordValue: string,
   original: ConnectionProfile | null,
-  sshPassphraseMode: PasswordMode = "forget",
+  // An unstated decision is Keep, as the IPC contract says: saying nothing
+  // about a stored secret must not change it.
+  sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
 ): string {
   if (!draft.name.trim()) return "Name is required";
@@ -167,7 +169,9 @@ export function connectionPayload(
   draft: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
-  sshPassphraseMode: PasswordMode = "forget",
+  // An unstated decision is Keep, as the IPC contract says: saying nothing
+  // about a stored secret must not change it.
+  sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
 ): {
   draft: ConnectionDraft;

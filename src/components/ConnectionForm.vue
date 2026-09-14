@@ -155,8 +155,7 @@ defineExpose({ open });
             @input="passwordMode = passwordValue ? 'replace' : 'forget'"
         /></label>
 
-        <label class="connection-wide">
-          Use SSH tunnel
+        <label class="connection-wide connection-checkbox">
           <input
             type="checkbox"
             :checked="sshEnabled"
@@ -166,6 +165,7 @@ defineExpose({ open });
               )
             "
           />
+          Use SSH tunnel
         </label>
         <label class="connection-wide" v-if="sshEnabled"
           >SSH host<input
@@ -251,7 +251,7 @@ defineExpose({ open });
         v-if="original && !sshEnabled && original.hasSshPassphrase"
         class="connection-help"
       >
-        Forget the saved SSH passphrase before disabling SSH.
+        Saving without the tunnel removes the saved SSH passphrase.
       </p>
       <p v-if="formError" class="connection-form-error" role="alert">
         {{ formError }}

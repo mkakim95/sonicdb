@@ -205,9 +205,29 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
   await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("forget");
   await page.getByLabel("Saved SSH passphrase").selectOption("keep");
   await page.getByLabel("Use SSH tunnel").uncheck();
+  // Disabling the tunnel has already decided the passphrase, so the form
+  // reports what saving will do instead of asking for a done action.
+  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("forget");
   await expect(
-    page.getByText(/Forget the saved SSH passphrase before disabling SSH/i),
+    page.getByText(
+      /Saving without the tunnel removes the saved SSH passphrase/i,
+    ),
   ).toBeVisible();
+});
+
+// `.connection-fields input` styles every field in the grid; the checkbox is
+// not a field, and a 100%-wide one turns the whole row into its hit area.
+test("the tunnel switch is a checkbox beside its label, not a field", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  const checkbox = await page.getByLabel("Use SSH tunnel").boundingBox();
+  const row = await page
+    .locator("label", { hasText: "Use SSH tunnel" })
+    .boundingBox();
+  expect(checkbox!.width).toBeLessThan(40);
+  expect(row!.height).toBeLessThan(24);
 });
 
 // Unticking the box to look at the form without the tunnel must not cost the

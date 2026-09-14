@@ -51,8 +51,7 @@ export function useQueryExecution(options: {
       activeTab.value.state.doc,
       position,
     );
-    if (range && range.from === errorPosition.value?.from)
-      revealActiveError();
+    if (range && range.from === errorPosition.value?.from) revealActiveError();
   }
 
   function runQuery() {
