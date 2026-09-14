@@ -1,4 +1,7 @@
 use super::model::*;
+use crate::connections::clickhouse_transport::{
+    clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
+};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -144,43 +147,10 @@ async fn clickhouse(
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     use std::time::Duration;
-    let forwarder = match tunnel {
-        Some(tunnel) => Some(
-            tokio::time::timeout_at(
-                deadline,
-                crate::ssh::forward::Forwarder::open(
-                    tunnel,
-                    &draft.host,
-                    draft.port,
-                    deadline.saturating_duration_since(tokio::time::Instant::now()),
-                ),
-            )
-            .await
-            .map_err(|_| "The SSH connection timed out.")??,
-        ),
-        None => None,
-    };
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let secure = draft.tls_mode == TlsMode::VerifyFull;
-    let mut url = reqwest::Url::parse(if secure {
-        "https://localhost/"
-    } else {
-        "http://localhost/"
-    })
-    .unwrap();
-    // URL::set_host expects brackets for IPv6; raw PostgreSQL hosts do not.
-    let host = if draft.host.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{}]", draft.host)
-    } else {
-        draft.host.clone()
-    };
-    url.set_host(Some(&host))
-        .map_err(|_| "Invalid ClickHouse hostname.")?;
-    url.set_port(Some(draft.port))
-        .map_err(|_| "Invalid ClickHouse port.")?;
+    let forwarder = open_clickhouse_forwarder(draft, tunnel.as_ref(), remaining).await?;
+    let mut url = clickhouse_url(draft, &draft.database, &uuid::Uuid::new_v4().to_string())?;
     url.query_pairs_mut()
-        .append_pair("database", &draft.database)
-        .append_pair("query_id", &uuid::Uuid::new_v4().to_string())
         .append_pair(
             "max_execution_time",
             &draft.query_timeout_seconds.to_string(),
@@ -189,21 +159,13 @@ async fn clickhouse(
         .append_pair("max_result_bytes", "1024")
         .append_pair("result_overflow_mode", "throw")
         .append_pair("wait_end_of_query", "1");
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(remaining)
-        .timeout(remaining + Duration::from_secs(draft.query_timeout_seconds))
-        .pool_max_idle_per_host(0);
-    if let Some(pem) = &draft.ca_certificate_pem {
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(pem.as_bytes())
-                .map_err(|_| "Invalid CA certificate.")?,
-        );
-    }
-    if let Some(forwarder) = &forwarder {
-        builder = forwarder.configure(builder)?;
-    }
+    let builder = clickhouse_client(
+        draft,
+        forwarder.as_ref(),
+        remaining,
+        Some(remaining.saturating_add(Duration::from_secs(draft.query_timeout_seconds))),
+        0,
+    )?;
     let client = builder
         .build()
         .map_err(|_| "Could not initialize the HTTP/TLS client.")?;

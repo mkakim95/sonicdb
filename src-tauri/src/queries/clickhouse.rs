@@ -1,6 +1,9 @@
 mod binary;
 use super::{model::*, summary};
-use crate::connections::model::{ConnectionDraft, TlsMode};
+use crate::connections::clickhouse_transport::{
+    clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
+};
+use crate::connections::model::ConnectionDraft;
 use std::{sync::Arc, time::Duration};
 
 #[derive(Debug)]
@@ -47,32 +50,23 @@ impl ClickHouseSession {
         if draft.ssh.is_some() && tunnel.is_none() {
             return Err("The SSH tunnel was not opened.".into());
         }
-        let forwarder = match tunnel {
-            Some(tunnel) => Some(
-                crate::ssh::forward::Forwarder::open(
-                    tunnel,
-                    &draft.host,
-                    draft.port,
-                    Duration::from_secs(draft.connect_timeout_seconds),
-                )
-                .await?,
-            ),
-            None => None,
+        let forwarder = if let Some(tunnel) = tunnel {
+            open_clickhouse_forwarder(
+                draft,
+                Some(&tunnel),
+                Duration::from_secs(draft.connect_timeout_seconds),
+            )
+            .await?
+        } else {
+            None
         };
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
-            .pool_max_idle_per_host(1);
-        if let Some(pem) = &draft.ca_certificate_pem {
-            builder = builder.add_root_certificate(
-                reqwest::Certificate::from_pem(pem.as_bytes())
-                    .map_err(|_| "Invalid CA certificate.")?,
-            );
-        }
-        if let Some(forwarder) = &forwarder {
-            builder = forwarder.configure(builder)?;
-        }
+        let builder = clickhouse_client(
+            draft,
+            forwarder.as_ref(),
+            Duration::from_secs(draft.connect_timeout_seconds),
+            None,
+            1,
+        )?;
         Ok(Self {
             forwarder,
             client: builder
@@ -85,26 +79,10 @@ impl ClickHouseSession {
         })
     }
     fn url(&self, query_id: &str, session: bool, check: bool) -> Result<reqwest::Url, String> {
-        let scheme = if self.draft.tls_mode == TlsMode::Disable {
-            "http"
-        } else {
-            "https"
-        };
-        let mut url = reqwest::Url::parse(&format!("{scheme}://localhost/")).unwrap();
-        let host = if self.draft.host.contains(':') {
-            format!("[{}]", self.draft.host)
-        } else {
-            self.draft.host.clone()
-        };
-        url.set_host(Some(&host))
-            .map_err(|_| "Invalid ClickHouse host.")?;
-        url.set_port(Some(self.draft.port))
-            .map_err(|_| "Invalid ClickHouse port.")?;
+        let mut url = clickhouse_url(&self.draft, &self.draft.database, query_id)?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs
-                .append_pair("database", &self.draft.database)
-                .append_pair("query_id", query_id)
                 .append_pair("default_format", "Null")
                 .append_pair("wait_end_of_query", "1")
                 .append_pair("buffer_size", "65536")

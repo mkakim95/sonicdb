@@ -1,0 +1,88 @@
+import { computed, onBeforeUnmount, type Ref, watch } from "vue";
+import type { EditorState } from "@codemirror/state";
+import { captureExecution, positionInEditor } from "./errors";
+import { QuerySessions } from "./sessions";
+import { queryApi, queriesAvailable } from "./api";
+
+export function useQueryExecution(options: {
+  activeId: Ref<string>;
+  activeTab: Ref<{ state: EditorState }>;
+  revealActiveError?: () => void;
+}) {
+  const { activeId, activeTab } = options;
+  const sessions = new QuerySessions(queryApi);
+  const desktop = queriesAvailable();
+  const revealActiveError = options.revealActiveError ?? (() => {});
+
+  watch(
+    activeId,
+    (id) => {
+      void sessions.activate(id);
+    },
+    { immediate: true },
+  );
+
+  const session = computed(() => sessions.get(activeId.value));
+  const poller = setInterval(() => {
+    for (const [id, state] of Object.entries(sessions.states))
+      if (state.busy) void sessions.poll(id);
+  }, 250);
+
+  const canNavigate = computed(
+    () =>
+      !!session.value.outcome &&
+      sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
+  );
+
+  const errorPosition = computed(() => {
+    const message = session.value.outcome?.messages?.find(
+      (m) => m.kind === "error" && m.position !== null,
+    );
+    return positionInEditor(
+      sessions.origin(activeId.value),
+      activeTab.value.state.doc,
+      message?.position ?? null,
+    );
+  });
+
+  function navigateError(position: number) {
+    const range = positionInEditor(
+      sessions.origin(activeId.value),
+      activeTab.value.state.doc,
+      position,
+    );
+    if (range && range.from === errorPosition.value?.from)
+      revealActiveError();
+  }
+
+  function runQuery() {
+    if (desktop) {
+      const origin = captureExecution(activeTab.value.state);
+      void sessions.run(activeId.value, origin.sql, origin);
+    }
+  }
+
+  async function disconnect() {
+    const id = activeId.value;
+    const profileId = session.value.profileId;
+    try {
+      await sessions.close(id);
+      sessions.select(id, profileId);
+    } catch {
+      /* Error is visible in session controls. */
+    }
+  }
+
+  onBeforeUnmount(() => clearInterval(poller));
+
+  return {
+    sessions,
+    desktop,
+    session,
+    canNavigate,
+    errorPosition,
+    navigateError,
+    runQuery,
+    disconnect,
+  };
+}

@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import {
-  computed,
-  onBeforeUnmount,
   defineAsyncComponent,
   nextTick,
   ref,
@@ -9,10 +7,8 @@ import {
   watch,
 } from "vue";
 import ResultOutput from "./components/ResultOutput.vue";
-import { captureExecution, positionInEditor } from "./queries/errors";
 import QueryControls from "./components/QueryControls.vue";
-import { QuerySessions } from "./queries/sessions";
-import { queryApi, queriesAvailable } from "./queries/api";
+import { useQueryExecution } from "./queries/useQueryExecution";
 import type { ConnectionProfile } from "./connections/types";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
@@ -48,55 +44,20 @@ const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
 const showDiagnostics = ref(false);
 const profiles = ref<ConnectionProfile[]>([]);
-const sessions = new QuerySessions(queryApi);
-watch(activeId, (id) => void sessions.activate(id), { immediate: true });
-const session = computed(() => sessions.get(activeId.value));
-const desktop = queriesAvailable();
-const poller = setInterval(() => {
-  for (const [id, state] of Object.entries(sessions.states))
-    if (state.busy) void sessions.poll(id);
-}, 250);
-onBeforeUnmount(() => clearInterval(poller));
-const canNavigate = computed(
-  () =>
-    !!session.value.outcome &&
-    sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
-);
-const errorPosition = computed(() => {
-  const message = session.value.outcome?.messages?.find(
-    (m) => m.kind === "error" && m.position !== null,
-  );
-  return positionInEditor(
-    sessions.origin(activeId.value),
-    activeTab.value.state.doc,
-    message?.position ?? null,
-  );
+const {
+  sessions,
+  desktop,
+  session,
+  canNavigate,
+  errorPosition,
+  navigateError,
+  runQuery,
+  disconnect,
+} = useQueryExecution({
+  activeId,
+  activeTab,
+  revealActiveError: () => editor.value?.revealError(),
 });
-function navigateError(position: number) {
-  const range = positionInEditor(
-    sessions.origin(activeId.value),
-    activeTab.value.state.doc,
-    position,
-  );
-  if (range && range.from === errorPosition.value?.from)
-    editor.value?.revealError();
-}
-function runQuery() {
-  if (desktop) {
-    const origin = captureExecution(activeTab.value.state);
-    void sessions.run(activeId.value, origin.sql, origin);
-  }
-}
-async function disconnect() {
-  const id = activeId.value;
-  const profileId = session.value.profileId;
-  try {
-    await sessions.close(id);
-    sessions.select(id, profileId);
-  } catch {
-    /* Error is visible in session controls. */
-  }
-}
 
 function addTab() {
   editor.value?.captureScroll();

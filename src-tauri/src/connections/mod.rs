@@ -1,3 +1,4 @@
+pub mod clickhouse_transport;
 mod credentials;
 pub mod model;
 mod probe;

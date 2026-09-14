@@ -1,18 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
-import { errorText } from "../connections/errors";
-import {
-  connectionPayload,
-  connectionSshTargetChanged,
-  connectionTargetChanged,
-  draftFromProfile,
-  emptyDraft,
-  validateConnectionForm,
-  type PasswordMode,
-} from "../connections/form";
+import { toRef } from "vue";
+import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
   ConnectionDraft,
-  ConnectionProfile,
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
@@ -32,192 +22,39 @@ const props = defineProps<{
     sshPassphrase?: PasswordChange,
   ) => Promise<ConnectionTestResult | undefined>;
 }>();
-const formDialog = ref<HTMLDialogElement | null>(null);
-const original = ref<ConnectionProfile | null>(null);
-const draft = ref<ConnectionDraft>(emptyDraft("postgresql"));
-const passwordMode = ref<PasswordMode>("forget");
-const passwordValue = ref("");
-const sshPassphraseMode = ref<PasswordMode>("forget");
-const sshPassphraseValue = ref("");
-const formError = ref("");
-const tested = ref("");
-const targetChanged = computed(() =>
-  connectionTargetChanged(draft.value, original.value),
-);
-const sshTargetChanged = computed(() =>
-  connectionSshTargetChanged(draft.value, original.value),
-);
-const sshEnabled = computed(() => draft.value.ssh !== null);
-const keepSshPassphrase = computed(
-  () =>
-    Boolean(original.value?.hasSshPassphrase) &&
-    !sshTargetChanged.value &&
-    sshEnabled.value,
-);
-const sshPassphraseSectionVisible = computed(
-  () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
-);
-const sshKeyInput = ref<HTMLInputElement | null>(null);
-
-watch(
-  [
-    draft,
-    passwordMode,
-    passwordValue,
-    sshPassphraseMode,
-    sshPassphraseValue,
-    sshEnabled,
-  ],
-  () => {
-    tested.value = "";
-    formError.value = "";
-  },
-  { deep: true },
-);
-watch(passwordMode, (mode) => {
-  if (mode !== "replace") passwordValue.value = "";
+const {
+  formDialog,
+  original,
+  draft,
+  passwordMode,
+  passwordValue,
+  sshPassphraseMode,
+  sshPassphraseValue,
+  formError,
+  tested,
+  targetChanged,
+  sshTargetChanged,
+  sshEnabled,
+  keepSshPassphrase,
+  sshPassphraseSectionVisible,
+  sshKeyInput,
+  changeEngine,
+  changeTlsMode,
+  enableSsh,
+  openSshKeyPicker,
+  setSshKeyPath,
+  open,
+  closeForm,
+  save,
+  runTest,
+} = useConnectionForm({
+  desktop: toRef(props, "desktop"),
+  busy: toRef(props, "busy"),
+  saveProfile: props.saveProfile,
+  testProfile: props.testProfile,
 });
-watch(sshPassphraseMode, (mode) => {
-  if (mode !== "replace") sshPassphraseValue.value = "";
-});
-
-function changeEngine() {
-  draft.value.port =
-    draft.value.engine === "postgresql"
-      ? 5432
-      : draft.value.tlsMode === "verify-full"
-        ? 8443
-        : 8123;
-}
-
-function changeTlsMode() {
-  if (draft.value.engine === "clickhouse") {
-    if (draft.value.tlsMode === "disable" && draft.value.port === 8443)
-      draft.value.port = 8123;
-    else if (draft.value.tlsMode === "verify-full" && draft.value.port === 8123)
-      draft.value.port = 8443;
-  }
-  if (draft.value.tlsMode === "disable") draft.value.caCertificatePem = null;
-}
-
-function enableSsh(enabled: boolean) {
-  if (enabled) {
-    if (!draft.value.ssh) {
-      draft.value.ssh = {
-        host: "",
-        port: 22,
-        username: "",
-        privateKeyPath: "",
-      };
-    }
-    if (original.value?.hasSshPassphrase) {
-      sshPassphraseMode.value = "keep";
-    } else {
-      sshPassphraseMode.value = "forget";
-    }
-  } else {
-    draft.value.ssh = null;
-    if (original.value?.hasSshPassphrase) {
-      sshPassphraseMode.value = "forget";
-    }
-    sshPassphraseValue.value = "";
-  }
-}
-
-function openSshKeyPicker() {
-  sshKeyInput.value?.click();
-}
-
-function setSshKeyPath(event: Event) {
-  const target = event.target as HTMLInputElement;
-  const file = target.files?.[0];
-  if (!draft.value.ssh || !file) return;
-  const filePath = (file as { path?: string }).path ?? file.name;
-  draft.value.ssh.privateKeyPath = filePath;
-  target.value = "";
-}
-
-async function open(profile?: ConnectionProfile) {
-  if (props.busy) return;
-  original.value = profile ?? null;
-  draft.value = draftFromProfile(profile);
-  passwordMode.value = profile?.hasPassword ? "keep" : "forget";
-  sshPassphraseMode.value = profile?.hasSshPassphrase ? "keep" : "forget";
-  passwordValue.value = "";
-  sshPassphraseValue.value = "";
-  formError.value = "";
-  tested.value = "";
-  await nextTick();
-  formDialog.value?.showModal();
-}
-
-function closeForm() {
-  if (!props.busy) resetForm();
-}
-
-function resetForm() {
-  formDialog.value?.close();
-  passwordValue.value = "";
-  sshPassphraseValue.value = "";
-  original.value = null;
-  tested.value = "";
-  formError.value = "";
-}
-
-function validate() {
-  formError.value = validateConnectionForm(
-    draft.value,
-    passwordMode.value,
-    passwordValue.value,
-    original.value,
-    sshPassphraseMode.value,
-    sshPassphraseValue.value,
-  );
-  return !formError.value;
-}
-
-async function save() {
-  if (props.busy || !props.desktop || !validate()) return;
-  try {
-    const request = connectionPayload(
-      draft.value,
-      passwordMode.value,
-      passwordValue.value,
-      sshPassphraseMode.value,
-      sshPassphraseValue.value,
-    );
-    const result = await props.saveProfile(
-      request.draft,
-      request.password,
-      request.sshPassphrase,
-    );
-    if (result) resetForm();
-  } catch (error) {
-    formError.value = errorText(error);
-  }
-}
-
-async function runTest() {
-  if (props.busy || !props.desktop || !validate()) return;
-  const request = connectionPayload(
-    draft.value,
-    passwordMode.value,
-    passwordValue.value,
-    sshPassphraseMode.value,
-    sshPassphraseValue.value,
-  );
-  tested.value = "";
-  try {
-    const result = await props.testProfile(
-      request.draft,
-      request.password,
-      request.sshPassphrase,
-    );
-    if (result) tested.value = `${result.message} (${result.elapsedMs} ms)`;
-  } catch (error) {
-    formError.value = errorText(error);
-  }
-}
+void formDialog;
+void sshKeyInput;
 
 defineExpose({ open });
 </script>
