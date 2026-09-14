@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { errorText } from "../connections/errors";
 import {
   connectionPayload,
+  connectionSshTargetChanged,
   connectionTargetChanged,
   draftFromProfile,
   emptyDraft,
@@ -23,10 +24,12 @@ const props = defineProps<{
   saveProfile: (
     draft: ConnectionDraft,
     password: PasswordChange,
+    sshPassphrase?: PasswordChange,
   ) => Promise<SaveConnectionResult | undefined>;
   testProfile: (
     draft: ConnectionDraft,
     password: PasswordChange,
+    sshPassphrase?: PasswordChange,
   ) => Promise<ConnectionTestResult | undefined>;
 }>();
 const formDialog = ref<HTMLDialogElement | null>(null);
@@ -34,14 +37,37 @@ const original = ref<ConnectionProfile | null>(null);
 const draft = ref<ConnectionDraft>(emptyDraft("postgresql"));
 const passwordMode = ref<PasswordMode>("forget");
 const passwordValue = ref("");
+const sshPassphraseMode = ref<PasswordMode>("forget");
+const sshPassphraseValue = ref("");
 const formError = ref("");
 const tested = ref("");
 const targetChanged = computed(() =>
   connectionTargetChanged(draft.value, original.value),
 );
+const sshTargetChanged = computed(() =>
+  connectionSshTargetChanged(draft.value, original.value),
+);
+const sshEnabled = computed(() => draft.value.ssh !== null);
+const keepSshPassphrase = computed(
+  () =>
+    Boolean(original.value?.hasSshPassphrase) &&
+    !sshTargetChanged.value &&
+    sshEnabled.value,
+);
+const sshPassphraseSectionVisible = computed(
+  () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
+);
+const sshKeyInput = ref<HTMLInputElement | null>(null);
 
 watch(
-  [draft, passwordMode, passwordValue],
+  [
+    draft,
+    passwordMode,
+    passwordValue,
+    sshPassphraseMode,
+    sshPassphraseValue,
+    sshEnabled,
+  ],
   () => {
     tested.value = "";
     formError.value = "";
@@ -50,6 +76,9 @@ watch(
 );
 watch(passwordMode, (mode) => {
   if (mode !== "replace") passwordValue.value = "";
+});
+watch(sshPassphraseMode, (mode) => {
+  if (mode !== "replace") sshPassphraseValue.value = "";
 });
 
 function changeEngine() {
@@ -71,12 +100,51 @@ function changeTlsMode() {
   if (draft.value.tlsMode === "disable") draft.value.caCertificatePem = null;
 }
 
+function enableSsh(enabled: boolean) {
+  if (enabled) {
+    if (!draft.value.ssh) {
+      draft.value.ssh = {
+        host: "",
+        port: 22,
+        username: "",
+        privateKeyPath: "",
+      };
+    }
+    if (original.value?.hasSshPassphrase) {
+      sshPassphraseMode.value = "keep";
+    } else {
+      sshPassphraseMode.value = "forget";
+    }
+  } else {
+    draft.value.ssh = null;
+    if (original.value?.hasSshPassphrase) {
+      sshPassphraseMode.value = "forget";
+    }
+    sshPassphraseValue.value = "";
+  }
+}
+
+function openSshKeyPicker() {
+  sshKeyInput.value?.click();
+}
+
+function setSshKeyPath(event: Event) {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+  if (!draft.value.ssh || !file) return;
+  const filePath = (file as { path?: string }).path ?? file.name;
+  draft.value.ssh.privateKeyPath = filePath;
+  target.value = "";
+}
+
 async function open(profile?: ConnectionProfile) {
   if (props.busy) return;
   original.value = profile ?? null;
   draft.value = draftFromProfile(profile);
   passwordMode.value = profile?.hasPassword ? "keep" : "forget";
+  sshPassphraseMode.value = profile?.hasSshPassphrase ? "keep" : "forget";
   passwordValue.value = "";
+  sshPassphraseValue.value = "";
   formError.value = "";
   tested.value = "";
   await nextTick();
@@ -90,6 +158,7 @@ function closeForm() {
 function resetForm() {
   formDialog.value?.close();
   passwordValue.value = "";
+  sshPassphraseValue.value = "";
   original.value = null;
   tested.value = "";
   formError.value = "";
@@ -101,6 +170,8 @@ function validate() {
     passwordMode.value,
     passwordValue.value,
     original.value,
+    sshPassphraseMode.value,
+    sshPassphraseValue.value,
   );
   return !formError.value;
 }
@@ -112,8 +183,14 @@ async function save() {
       draft.value,
       passwordMode.value,
       passwordValue.value,
+      sshPassphraseMode.value,
+      sshPassphraseValue.value,
     );
-    const result = await props.saveProfile(request.draft, request.password);
+    const result = await props.saveProfile(
+      request.draft,
+      request.password,
+      request.sshPassphrase,
+    );
     if (result) resetForm();
   } catch (error) {
     formError.value = errorText(error);
@@ -126,10 +203,16 @@ async function runTest() {
     draft.value,
     passwordMode.value,
     passwordValue.value,
+    sshPassphraseMode.value,
+    sshPassphraseValue.value,
   );
   tested.value = "";
   try {
-    const result = await props.testProfile(request.draft, request.password);
+    const result = await props.testProfile(
+      request.draft,
+      request.password,
+      request.sshPassphrase,
+    );
     if (result) tested.value = `${result.message} (${result.elapsedMs} ms)`;
   } catch (error) {
     formError.value = errorText(error);
@@ -196,8 +279,8 @@ defineExpose({ open });
             spellcheck="false"
             placeholder="Optional PEM certificate"
             :disabled="draft.tlsMode === 'disable'"
-          ></textarea>
-        </label>
+          ></textarea
+        ></label>
         <p
           v-if="draft.tlsMode === 'disable'"
           class="connection-wide connection-transport-note"
@@ -236,6 +319,87 @@ defineExpose({ open });
             type="password"
             autocomplete="new-password"
             @input="passwordMode = passwordValue ? 'replace' : 'forget'"
+        /></label
+        >
+
+        <label class="connection-wide">
+          Use SSH tunnel
+          <input
+            type="checkbox"
+            :checked="sshEnabled"
+            @change="
+              enableSsh(($event.target as HTMLInputElement | null)?.checked ?? false)
+            "
+          />
+        </label>
+        <label class="connection-wide" v-if="sshEnabled"
+          >SSH host<input
+            v-model="draft.ssh!.host"
+            placeholder="host"
+            autocomplete="off"
+        /></label>
+        <label v-if="sshEnabled"
+          >SSH port<input
+            v-model.number="draft.ssh!.port"
+            name="ssh-port"
+            type="number"
+            min="1"
+            max="65535"
+        /></label>
+        <label v-if="sshEnabled"
+          >SSH username<input
+            v-model="draft.ssh!.username"
+            placeholder="root"
+            autocomplete="off"
+        /></label>
+        <label class="connection-wide" v-if="sshEnabled"
+          >SSH private key path<div class="connection-inline-input">
+            <input
+              v-model="draft.ssh!.privateKeyPath"
+              name="ssh-key-path"
+              autocomplete="off"
+              placeholder="/absolute/path/to/id_ed25519"
+            />
+            <button
+              type="button"
+              class="secondary-button"
+              @click="openSshKeyPicker"
+              :disabled="busy"
+            >
+              Browse file
+            </button>
+          </div></label
+        >
+        <input
+          ref="sshKeyInput"
+          type="file"
+          class="connection-hidden-input"
+          accept="*"
+          @change="setSshKeyPath"
+        />
+        <label
+          v-if="sshPassphraseSectionVisible"
+          class="connection-wide"
+          >Saved SSH passphrase<select v-model="sshPassphraseMode">
+            <option v-if="keepSshPassphrase" value="keep">
+              Keep saved SSH passphrase
+            </option>
+            <option v-if="sshEnabled" value="replace">
+              Replace SSH passphrase
+            </option>
+            <option value="forget">Forget SSH passphrase / no passphrase</option>
+          </select></label
+        >
+        <label
+          v-if="sshPassphraseMode === 'replace' && sshEnabled"
+          class="connection-wide"
+          >SSH passphrase<input
+            v-model="sshPassphraseValue"
+            type="password"
+            autocomplete="new-password"
+            @input="
+              sshPassphraseMode = sshPassphraseValue ? 'replace' : 'forget'
+            "
         /></label>
       </fieldset>
       <p v-if="original && !original.hasPassword" class="connection-help">
@@ -247,6 +411,18 @@ defineExpose({ open });
       >
         Replace or forget the saved password after changing the connection
         target.
+      </p>
+      <p
+        v-if="sshTargetChanged && sshPassphraseMode === 'keep'"
+        class="connection-help"
+      >
+        Replace or forget the saved SSH passphrase after changing SSH settings.
+      </p>
+      <p
+        v-if="original && !sshEnabled && original.hasSshPassphrase"
+        class="connection-help"
+      >
+        Forget the saved SSH passphrase before disabling SSH.
       </p>
       <p v-if="formError" class="connection-form-error" role="alert">
         {{ formError }}

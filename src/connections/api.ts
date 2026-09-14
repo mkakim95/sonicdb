@@ -21,9 +21,10 @@ export function listConnections(): Promise<ConnectionProfile[]> {
 export function saveConnection(
   draft: ConnectionDraft,
   password: PasswordChange,
+  sshPassphrase?: PasswordChange,
 ): Promise<SaveConnectionResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke("save_connection", { draft, password });
+  return invoke("save_connection", { draft, password, sshPassphrase });
 }
 export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
   if (!isTauri()) return desktopOnly();
@@ -32,7 +33,8 @@ export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
 export function testConnection(
   draft: ConnectionDraft,
   password: PasswordChange,
+  sshPassphrase?: PasswordChange,
 ): Promise<ConnectionTestResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke("test_connection", { draft, password });
+  return invoke("test_connection", { draft, password, sshPassphrase });
 }

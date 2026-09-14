@@ -3,6 +3,7 @@ import type {
   ConnectionProfile,
   Engine,
   PasswordChange,
+  SshSettings,
 } from "./types";
 
 export type PasswordMode = PasswordChange["action"];
@@ -20,6 +21,7 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     caCertificatePem: null,
     connectTimeoutSeconds: 10,
     queryTimeoutSeconds: 30,
+    ssh: null,
   };
 }
 
@@ -37,6 +39,7 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         caCertificatePem: profile.caCertificatePem,
         connectTimeoutSeconds: profile.connectTimeoutSeconds,
         queryTimeoutSeconds: profile.queryTimeoutSeconds,
+        ssh: profile.ssh ?? null,
       }
     : emptyDraft("postgresql");
 }
@@ -59,11 +62,31 @@ export function connectionTargetChanged(
   ).some((key) => draft[key] !== previous[key]);
 }
 
+export function connectionSshTargetChanged(
+  draft: ConnectionDraft,
+  previous: ConnectionProfile | null,
+): boolean {
+  if (!previous) return false;
+  const previousSsh = previous.ssh ?? null;
+  const currentSsh = draft.ssh ?? null;
+  if (previousSsh === null || currentSsh === null) {
+    return previousSsh !== currentSsh;
+  }
+  return (
+    previousSsh.host !== currentSsh.host ||
+    previousSsh.port !== currentSsh.port ||
+    previousSsh.username !== currentSsh.username ||
+    previousSsh.privateKeyPath !== currentSsh.privateKeyPath
+  );
+}
+
 export function validateConnectionForm(
   draft: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
   original: ConnectionProfile | null,
+  sshPassphraseMode: PasswordMode = "forget",
+  sshPassphraseValue: string = "",
 ): string {
   if (!draft.name.trim()) return "Name is required";
   if (!draft.host.trim()) return "Host is required";
@@ -87,6 +110,31 @@ export function validateConnectionForm(
     Number(draft.queryTimeoutSeconds) > 3600
   )
     return "Query timeout must be between 1 and 3600 seconds";
+
+  if (draft.ssh) {
+    if (!draft.ssh.host.trim()) return "SSH host is required";
+    if (
+      !Number.isInteger(Number(draft.ssh.port)) ||
+      Number(draft.ssh.port) < 1 ||
+      Number(draft.ssh.port) > 65535
+    )
+      return "SSH port must be between 1 and 65535";
+    if (!draft.ssh.username.trim()) return "SSH username is required";
+    if (!draft.ssh.privateKeyPath.trim()) return "SSH private key path is required";
+
+    if (
+      original?.hasSshPassphrase &&
+      connectionSshTargetChanged(draft, original) &&
+      sshPassphraseMode === "keep"
+    ) {
+      return "Replace or forget the saved SSH key passphrase after changing SSH settings";
+    }
+    if (sshPassphraseMode === "replace" && !sshPassphraseValue)
+      return "Enter a replacement SSH passphrase";
+  } else if (original?.hasSshPassphrase && sshPassphraseMode !== "forget") {
+    return "Forget or replace the saved SSH key passphrase before disabling SSH";
+  }
+
   if (passwordMode === "keep" && connectionTargetChanged(draft, original))
     return "Replace or forget the saved password after changing the connection target";
   if (passwordMode === "replace" && !passwordValue)
@@ -98,10 +146,27 @@ export function connectionPayload(
   draft: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
-): { draft: ConnectionDraft; password: PasswordChange } {
+  sshPassphraseMode: PasswordMode = "forget",
+  sshPassphraseValue: string = "",
+): {
+  draft: ConnectionDraft;
+  password: PasswordChange;
+  sshPassphrase: PasswordChange;
+} {
+  const ssh = draft.ssh
+    ? ({
+        ...draft.ssh,
+        port: Number(draft.ssh.port),
+        host: draft.ssh.host.trim(),
+        username: draft.ssh.username.trim(),
+        privateKeyPath: draft.ssh.privateKeyPath.trim(),
+      } as SshSettings)
+    : null;
+
   return {
     draft: {
       ...draft,
+      ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,
       connectTimeoutSeconds: Number(draft.connectTimeoutSeconds),
@@ -111,5 +176,9 @@ export function connectionPayload(
       passwordMode === "replace"
         ? { action: "replace", value: passwordValue }
         : { action: passwordMode },
+    sshPassphrase:
+      sshPassphraseMode === "replace"
+        ? { action: "replace", value: sshPassphraseValue }
+        : { action: sshPassphraseMode },
   };
 }

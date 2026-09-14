@@ -1,6 +1,13 @@
 export type Engine = "postgresql" | "clickhouse";
 export type TlsMode = "verify-full" | "disable";
 
+export interface SshSettings {
+  host: string;
+  port: number;
+  username: string;
+  privateKeyPath: string;
+}
+
 export interface ConnectionDraft {
   id: string | null;
   name: string;
@@ -13,11 +20,13 @@ export interface ConnectionDraft {
   caCertificatePem: string | null;
   connectTimeoutSeconds: number;
   queryTimeoutSeconds: number;
+  ssh: SshSettings | null;
 }
 
 export interface ConnectionProfile extends ConnectionDraft {
   id: string;
   hasPassword: boolean;
+  hasSshPassphrase?: boolean;
 }
 
 export type PasswordChange =

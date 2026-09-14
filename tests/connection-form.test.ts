@@ -27,9 +27,9 @@ describe("connection form rules", () => {
     expect(original.name).toBe("Warehouse");
     expect(draft).not.toHaveProperty("hasPassword");
     expect(validateConnectionForm(draft, "keep", "", original)).toBe("");
-    expect(connectionPayload(draft, "keep", "unused").password).toEqual({
-      action: "keep",
-    });
+  expect(connectionPayload(draft, "keep", "unused").password).toEqual({
+    action: "keep",
+  });
     expect(connectionPayload(draft, "forget", "unused").password).toEqual({
       action: "forget",
     });
@@ -37,6 +37,114 @@ describe("connection form rules", () => {
       action: "replace",
       value: "new-secret",
     });
+    expect(connectionPayload(draft, "keep", "").sshPassphrase).toEqual({
+      action: "forget",
+    });
+    expect(
+      connectionPayload(draft, "replace", "new-secret", "replace", "new-pass")
+        .sshPassphrase,
+    ).toEqual({
+      action: "replace",
+      value: "new-pass",
+    });
+  });
+
+  it("keeps saved SSH passphrase and rejects missing SSH target fields", () => {
+    const withPassphrase: ConnectionProfile = {
+      ...emptyDraft("postgresql"),
+      id: "profile-2",
+      name: "Tunnel profile",
+      host: "db.internal.test",
+      database: "analytics",
+      username: "me",
+      port: 5432,
+      hasPassword: false,
+      hasSshPassphrase: true,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+    const edited = draftFromProfile(withPassphrase);
+    expect(
+      validateConnectionForm(edited, "keep", "", withPassphrase, "keep", ""),
+    ).toBe("");
+    expect(
+      validateConnectionForm(edited, "keep", "", withPassphrase, "replace", ""),
+    ).toBe("Enter a replacement SSH passphrase");
+
+    edited.ssh = {
+      host: "",
+      port: 22,
+      username: "",
+      privateKeyPath: "",
+    };
+    expect(
+      validateConnectionForm(edited, "keep", "", withPassphrase, "forget", ""),
+    ).toBe("SSH host is required");
+  });
+
+  it("requires passphrase action when SSH settings are disabled or changed", () => {
+    const withPassphrase: ConnectionProfile = {
+      ...emptyDraft("postgresql"),
+      id: "profile-3",
+      name: "Tunnel profile",
+      host: "db.internal.test",
+      database: "analytics",
+      username: "me",
+      port: 5432,
+      hasPassword: false,
+      hasSshPassphrase: true,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+
+    const disabled = {
+      ...draftFromProfile(withPassphrase),
+      ssh: null,
+    };
+    expect(
+      validateConnectionForm(disabled, "keep", "", withPassphrase, "keep", ""),
+    ).toBe("Forget or replace the saved SSH key passphrase before disabling SSH");
+    expect(
+      validateConnectionForm(disabled, "keep", "", withPassphrase, "forget", ""),
+    ).toBe("");
+
+    const changed = {
+      ...draftFromProfile(withPassphrase),
+      ssh: {
+        ...withPassphrase.ssh,
+        host: "other-bastion.example.com",
+      },
+    };
+    expect(
+      validateConnectionForm(
+        changed,
+        "keep",
+        "",
+        withPassphrase,
+        "keep",
+        "",
+      ),
+    ).toBe(
+      "Replace or forget the saved SSH key passphrase after changing SSH settings",
+    );
+    expect(
+      validateConnectionForm(
+        changed,
+        "keep",
+        "",
+        withPassphrase,
+        "replace",
+        "new-ssh",
+      ),
+    ).toBe("");
   });
 
   it.each<Partial<ConnectionDraft>>([

@@ -13,6 +13,29 @@ const profile = {
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
   hasPassword: true,
+  hasSshPassphrase: false,
+};
+
+const tunnelProfile = {
+  id: "profile-ssh",
+  name: "SSH Profile",
+  engine: "postgresql",
+  host: "db.example.test",
+  port: 5432,
+  database: "analytics",
+  username: "analyst",
+  tlsMode: "verify-full",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  hasPassword: true,
+  hasSshPassphrase: true,
+  ssh: {
+    host: "bastion.example.test",
+    port: 22,
+    username: "tunnel",
+    privateKeyPath: "/Users/me/.ssh/id_ed25519",
+  },
 };
 
 async function native(page: Page, initial: (typeof profile)[] = []) {
@@ -26,7 +49,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
     Object.assign(window, { __connectionTest: state });
     Object.assign(window, { isTauri: true });
     Object.assign(window, {
-      __TAURI_INTERNALS__: {
+        __TAURI_INTERNALS__: {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
           if (command === "list_connections") return state.profiles;
           if (command === "save_connection") {
@@ -34,6 +57,10 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
               await new Promise((resolve) => setTimeout(resolve, 500));
             const draft = args.draft as typeof profile;
             const password = args.password as { action: string };
+            const sshPassphrase = args.sshPassphrase as
+              | { action: string }
+              | undefined;
+            const oldProfile = state.profiles.find((item) => item.id === draft.id);
             const saved = {
               ...draft,
               id: draft.id ?? `profile-${state.profiles.length + 1}`,
@@ -43,6 +70,14 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
                   state.profiles.some(
                     (item) => item.id === draft.id && item.hasPassword,
                   )),
+              hasSshPassphrase:
+                sshPassphrase?.action === "replace"
+                  ? true
+                  : sshPassphrase?.action === "forget"
+                    ? false
+                    : Boolean(
+                        oldProfile?.hasSshPassphrase && Boolean(draft.ssh),
+                      ),
             };
             state.profiles = [
               ...state.profiles.filter((item) => item.id !== saved.id),
@@ -119,6 +154,89 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   ).toBeVisible();
   await page.getByRole("button", { name: "Delete profile" }).click();
   await expect(page.getByText("No connections yet")).toBeVisible();
+});
+
+test("enabling SSH shows tunnel fields and requires them before save", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("SSH Direct");
+  await page.getByRole("textbox", { name: "Host", exact: true }).fill("localhost");
+  await page.getByRole("textbox", { name: "Database", exact: true }).fill("app");
+  await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.getByText("SSH host is required")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: /SSH host/i })
+    .fill("bastion.example.internal");
+  await page
+    .getByRole("spinbutton", { name: /SSH port/i })
+    .fill("22");
+  await page
+    .getByRole("textbox", { name: /SSH username/i })
+    .fill("tunnel");
+  await page
+    .getByRole("textbox", { name: /SSH private key path/i })
+    .fill("/Users/me/.ssh/id_ed25519");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.locator(".connection-list").getByText("SSH Direct", { exact: true }),
+  ).toBeVisible();
+});
+
+test("saved SSH passphrase is shown as kept and can be replaced or forgotten", async ({
+  page,
+}) => {
+  await native(page, [tunnelProfile]);
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
+  await page.getByLabel("Saved SSH passphrase").selectOption("forget");
+  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("forget");
+  await page.getByLabel("Saved SSH passphrase").selectOption("keep");
+  await page.getByLabel("Use SSH tunnel").uncheck();
+  await expect(
+    page.getByText(/Forget the saved SSH passphrase before disabling SSH/i),
+  ).toBeVisible();
+});
+
+test("test failure message identifies the failing hop", async ({ page }) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page.getByLabel("Use SSH tunnel").check();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("SSH Direct");
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("localhost");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("app");
+  await page
+    .getByRole("textbox", { name: "Username", exact: true })
+    .fill("me");
+  await page
+    .getByRole("textbox", { name: "SSH host", exact: true })
+    .fill("bastion.internal.example");
+  await page
+    .getByRole("spinbutton", { name: /SSH port/i })
+    .fill("22");
+  await page
+    .getByRole("textbox", { name: /SSH username/i })
+    .fill("tunnel");
+  await page
+    .getByRole("textbox", { name: /SSH private key path/i })
+    .fill("/Users/me/.ssh/id_ed25519");
+  await page.evaluate(() => {
+    (window as any).__connectionTest.testFailure =
+      "SSH hop failed: unable to authenticate through bastion";
+  });
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(
+    page.getByText("SSH hop failed: unable to authenticate through bastion"),
+  ).toBeVisible();
 });
 
 test("saved password can be kept only for the unchanged target or explicitly forgotten", async ({

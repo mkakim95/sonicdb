@@ -734,9 +734,25 @@ p {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+.connection-inline-input {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.connection-inline-input input {
+  flex: 1;
+  min-width: 0;
+}
+.connection-inline-input .secondary-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .connection-fields textarea:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.connection-hidden-input {
+  display: none;
 }
 .connection-transport-note {
   margin: -4px 0 0 !important;

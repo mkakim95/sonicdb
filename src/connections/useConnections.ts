@@ -41,9 +41,13 @@ export function useConnections() {
     }
   }
 
-  function save(draft: ConnectionDraft, password: PasswordChange) {
+  function save(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
     return run(async () => {
-      const result = await saveConnection(draft, password);
+      const result = await saveConnection(draft, password, sshPassphrase);
       profiles.value = [
         ...profiles.value.filter((item) => item.id !== result.profile.id),
         result.profile,
@@ -54,8 +58,12 @@ export function useConnections() {
     });
   }
 
-  function test(draft: ConnectionDraft, password: PasswordChange) {
-    return run(() => testConnection(draft, password));
+  function test(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
+    return run(() => testConnection(draft, password, sshPassphrase));
   }
 
   async function remove(id: string) {
