@@ -1,6 +1,6 @@
 # M2.2 — SSH tunnel
 
-Status: In progress. Tasks 1, 2 and 3 are delivered: 1 and 2 verified against a real bastion, 3 through unit and WebKit tests, with the four defects found reviewing it corrected in [the M2 tracker's Task 3 entries](../tasks/M2.md). Task 4 is delivered except the native acceptance run and the roadmap updates that wait on it. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
+Status: **Delivered**, 2026-09-14. All four tasks are done: the tunnel is configurable from the UI, both engines were driven through a real bastion in the built application, and the latency it costs is measured. One defect the native run found — WebKit auto-capitalizing identity fields — is recorded in [the tracker](../tasks/M2.md) and not yet fixed. M2 itself stays open: M2.3 and M2.4 remain. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
 
 **Goal:** Reach PostgreSQL and ClickHouse that are only routable through a bastion, with a cancellation path that keeps working through the tunnel, and without weakening any credential or verification guarantee M1 delivered.
 
@@ -101,9 +101,9 @@ Files: `src/connections/types.ts`, `src/components/ConnectionForm.vue`, `tests/c
 
 - [x] Review for secret leakage, for a session or listener left behind on every failure path, and for any place a tunnel weakens TLS verification. Self-review by the implementing session, recorded with its own caveat in [the tracker](../tasks/M2.md).
 - [x] Run `npm run check:all`, Clippy with warnings denied, both formatters and the desktop build.
-- [ ] Exercise both engines natively through the bastion: browse the tree, run a query, cancel one, and confirm the tunnel closes when the profile is disconnected. The 46 live tests do this through Rust; the application itself has not been driven.
+- [x] Exercise both engines natively through the bastion: browse the tree, run a query, cancel one, and confirm the tunnel closes when the profile is disconnected. Driven by hand through the built application, with the socket evidence and the one defect it found recorded in [the tracker](../tasks/M2.md).
 - [x] Measure and record connect latency added by the tunnel and query latency through it against the direct numbers, in `docs/benchmarks/`. See [the SSH latency reference](../benchmarks/2026-09-14-m2-ssh.md).
-- [ ] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md`. M2 stays open: M2.3 and M2.4 remain. The tracker is updated; the rest waits on the native run.
+- [x] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md`. M2 stays open: M2.3 and M2.4 remain.
 
 ## Sources to check during implementation
 

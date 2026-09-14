@@ -2,7 +2,7 @@
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
-**Current delivery: M0 editor, the M1.1–M1.4 query workbench and the M2.1 schema explorer.** CodeMirror SQL tabs, resizable panels, a dark workbench, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. Objects are browsed lazily from the sidebar and searched on the server. SQL text is not persisted between launches.
+**Current delivery: M0 editor, the M1.1–M1.4 query workbench, the M2.1 schema explorer and the M2.2 SSH tunnel.** CodeMirror SQL tabs, resizable panels, a dark workbench, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. Objects are browsed lazily from the sidebar and searched on the server. A profile can reach a database that is only routable through a bastion, over SSH. SQL text is not persisted between launches.
 
 ## Progress
 
@@ -15,14 +15,28 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [M1.4 result UI implementation plan](docs/plans/M1-result-ui.md)
 - [M2 progress and verification evidence](docs/tasks/M2.md)
 - [M2.1 schema explorer implementation plan](docs/plans/M2-schema-explorer.md)
+- [M2.2 SSH tunnel implementation plan](docs/plans/M2-ssh-tunnel.md)
 - [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
 - [Benchmark method](docs/benchmarks/README.md)
 - [macOS measurements and outstanding limits](docs/benchmarks/2026-09-11-macos.md)
 - [M2.1 metadata on large schemas](docs/benchmarks/2026-09-14-m2-metadata.md)
+- [M2.2 what the SSH tunnel costs](docs/benchmarks/2026-09-14-m2-ssh.md)
 
 A task is complete only after its acceptance checks pass. macOS is the only validated platform: M0 was narrowed to macOS on 2026-09-11, and a Windows build should be treated as unvalidated.
+
+## SSH tunnel (M2.2)
+
+A profile can reach a database that is only routable through a bastion. The SSH section of the connection form takes the bastion's host, port, user and private key — chosen through a native panel or typed as a full path — plus an optional key passphrase, which gets its own Keychain entry beside the database password.
+
+One authenticated session is opened per profile and shared by everything that profile does: the editor tabs, the object browser and Test Connection each open their own channel on it, so a bastion sees one login rather than one per tab. PostgreSQL consumes a forwarded channel as its stream, so no local port exists for another process to reach; ClickHouse, whose transport is HTTP, is served by an authenticated loopback SOCKS5h listener locked to that one target. Cancelling a query opens a second channel on the same session, never a second login and never the channel the query is using.
+
+The route changes; who is verified does not. TLS still terminates against the database's own hostname on both engines, and the bastion's host key is checked against `~/.ssh/known_hosts`, including hashed entries, with no trust-on-first-use: an unknown or changed key refuses the connection and names the fingerprint. A key file readable by anyone but its owner is refused, as OpenSSH does, and only its path is ever stored. The SSH target joins the connection's identity, so moving a profile to another bastion requires an explicit decision about the saved password and discards the cached tree.
+
+A session closes when its last consumer drops it and five idle minutes pass, and on profile edit, delete, disconnect and application close. A dead session is never re-established underneath a live connection: the connections on it fail and report lost session state, and the next connect builds a fresh tunnel.
+
+What it costs is measured in [the SSH latency reference](docs/benchmarks/2026-09-14-m2-ssh.md): the bastion login is about 45 ms and a profile pays it once, after which a tunnelled connection is indistinguishable from a direct one, and per query the tunnel adds nothing measurable on loopback. Known limits: identity fields are auto-capitalized by WebKit, so a typed `tunnel` can be saved as `Tunnel` and refused by the bastion; authentication is by key only, with no `ssh-agent` support; and there is no tunnel status indicator, which is M2.4's deliverable.
 
 ## Develop
 
@@ -112,4 +126,4 @@ Listings stop at 1,000 children per node and search at 200 hits, both reported r
 
 Visibility follows what the role can actually read, per column: a table granted only some of its columns is listed with only those columns, because that role can still query it. Metadata connections are capped at eight, close after five idle minutes and are dropped when a profile is saved, deleted or disconnected.
 
-Expansion on schemas well past the cap is measured in [the large-schema reference](docs/benchmarks/2026-09-14-m2-metadata.md). Known limits: a schema change made inside a procedure, or by a statement whose leading keyword is `WITH`, is not detected, so the 15-minute TTL is what bounds staleness there; indexes and constraints are not browsable yet; and the tree has not been exercised against a database behind a bastion, which M2 still requires.
+Expansion on schemas well past the cap is measured in [the large-schema reference](docs/benchmarks/2026-09-14-m2-metadata.md). Known limits: a schema change made inside a procedure, or by a statement whose leading keyword is `WITH`, is not detected, so the 15-minute TTL is what bounds staleness there; and indexes and constraints are not browsable yet. The tree has now been browsed against a database reachable only through a bastion, in the built application.

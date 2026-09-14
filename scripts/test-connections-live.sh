@@ -145,5 +145,27 @@ export NIMBLEDB_TEST_TLS_KEY="$task_dir/server.key"
 NIMBLEDB_TEST_PG_PORT=$(docker port "$pg_id" 5432/tcp | sed 's/.*://')
 NIMBLEDB_TEST_CH_PORT=$(docker port "$ch_id" 8123/tcp | sed 's/.*://')
 
+# Native acceptance needs this topology to outlive a test run: the application
+# is driven by hand against it. Writing the details out and waiting keeps one
+# definition of the bastion instead of a second, drifting copy, and the cleanup
+# trap above still removes every container when this exits.
+if [ -n "${NIMBLEDB_LIVE_HOLD:-}" ]; then
+  {
+    echo "NIMBLEDB_TEST_PG_PORT=$NIMBLEDB_TEST_PG_PORT"
+    echo "NIMBLEDB_TEST_CH_PORT=$NIMBLEDB_TEST_CH_PORT"
+    echo "NIMBLEDB_TEST_CH_IP=$NIMBLEDB_TEST_CH_IP"
+    echo "NIMBLEDB_TEST_SSH_PORT=$NIMBLEDB_TEST_SSH_PORT"
+    echo "NIMBLEDB_TEST_SSH_USER=$NIMBLEDB_TEST_SSH_USER"
+    echo "NIMBLEDB_TEST_SSH_KEY=$NIMBLEDB_TEST_SSH_KEY"
+    echo "NIMBLEDB_TEST_SSH_KEY_ENCRYPTED=$NIMBLEDB_TEST_SSH_KEY_ENCRYPTED"
+    echo "NIMBLEDB_TEST_SSH_PASSPHRASE=$NIMBLEDB_TEST_SSH_PASSPHRASE"
+    echo "NIMBLEDB_TEST_SSH_KNOWN_HOSTS=$NIMBLEDB_TEST_SSH_KNOWN_HOSTS"
+    echo "NIMBLEDB_TEST_CA=$NIMBLEDB_TEST_CA"
+  } > "$NIMBLEDB_LIVE_HOLD"
+  echo "The disposable bastion and databases are up; details in $NIMBLEDB_LIVE_HOLD."
+  echo "Everything is removed when this process exits."
+  while :; do sleep 5; done
+fi
+
 # macOS Keychain check creates/reads/deletes one random NimbleDB entry.
 cargo test --manifest-path src-tauri/Cargo.toml --locked "${1:-live_}" -- --ignored --test-threads=1
