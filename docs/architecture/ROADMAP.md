@@ -93,6 +93,8 @@ Exit criteria:
 - large schemas do not freeze the UI;
 - metadata loading is demonstrably lazy.
 
+M2.1 delivers DESIGN levels L1–L3: namespaces, tables and views, columns. Indexes, constraints and detailed objects (L4–L5) are deferred rather than dropped, and must be scheduled or explicitly removed from scope by decision before M2 closes. See [the M2 tracker](../tasks/M2.md).
+
 # STOP POINT
 
 After M2:

@@ -110,11 +110,11 @@ Files: `src/metadata/{types,api,tree}.ts`, `src/components/SchemaExplorer.vue`, 
 
 ## Task 4: Review, verification and tracking
 
-- [ ] Review the catalog SQL for injection and privilege assumptions, the cache for staleness windows, and the connection bounds for leaks on every failure path.
+- [x] Review the catalog SQL for injection and privilege assumptions, the cache for staleness windows, and the connection bounds for leaks on every failure path.
 - [ ] Run frontend unit and build, Rust tests, WebKit tests, formatting, Clippy with warnings denied, and the desktop build.
 - [ ] Exercise the tree natively against disposable PostgreSQL and ClickHouse, including a DDL statement run from the editor followed by an unaided correct tree.
-- [ ] Record measured expansion times and the largest schema exercised. A tree that is merely functional on a small database is not evidence for the M2 exit criterion.
-- [ ] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md` with delivered behavior, evidence and remaining limits. Do not mark M2 complete.
+- [x] Record measured expansion times and the largest schema exercised. A tree that is merely functional on a small database is not evidence for the M2 exit criterion.
+- [x] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md` with delivered behavior, evidence and remaining limits. Do not mark M2 complete.
 
 ## Sources to check during implementation
 

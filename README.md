@@ -2,7 +2,7 @@
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
-**Current delivery: M0 editor and M1.1–M1.4 query workbench.** CodeMirror SQL tabs, resizable panels, system light/dark theme, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. SQL text is not persisted between launches.
+**Current delivery: M0 editor, the M1.1–M1.4 query workbench and the M2.1 schema explorer.** CodeMirror SQL tabs, resizable panels, a dark workbench, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. Objects are browsed lazily from the sidebar and searched on the server. SQL text is not persisted between launches.
 
 ## Progress
 
@@ -13,11 +13,14 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [M1.2 query sessions implementation plan](docs/plans/M1-query-sessions.md)
 - [M1.3 typed results implementation plan](docs/plans/M1-typed-results.md)
 - [M1.4 result UI implementation plan](docs/plans/M1-result-ui.md)
+- [M2 progress and verification evidence](docs/tasks/M2.md)
+- [M2.1 schema explorer implementation plan](docs/plans/M2-schema-explorer.md)
 - [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
 - [Benchmark method](docs/benchmarks/README.md)
 - [macOS measurements and outstanding limits](docs/benchmarks/2026-09-11-macos.md)
+- [M2.1 metadata on large schemas](docs/benchmarks/2026-09-14-m2-metadata.md)
 
 A task is complete only after its acceptance checks pass. macOS is the only validated platform: M0 was narrowed to macOS on 2026-09-11, and a Windows build should be treated as unvalidated.
 
@@ -98,3 +101,15 @@ Messages show bounded PostgreSQL notices, command completions, errors and SQLSTA
 **Export retained rows to CSV** opens macOS Save and streams the selected stored set from Rust without rerunning SQL. Truncated, cancelled or failed results are explicitly incomplete. CSV uses quoted UTF-8 values and headers, CRLF record separators, unquoted `\N` for NULL, `""` for empty text and `\x` plus hex for native binary. Quotes and embedded line breaks are preserved. Closing or replacing a result during export aborts the unfinished file; an existing destination is replaced only after successful writing. Native CSV export on other operating systems is not implemented.
 
 M1.5 adds generated live PostgreSQL/ClickHouse acceptance, deterministic frontend bounds, a macOS process-group memory sampler and a CI workflow that is committed but has never executed, since no remote is configured. See the [method](docs/benchmarks/M1-results.md) and [reference evidence](docs/benchmarks/2026-09-12-m1-results.md). Sampled memory peaks are not continuous peak or direct JS-heap measurements.
+
+## Schema explorer (M2.1)
+
+The sidebar browses the connection selected for the active SQL tab, three lazy levels deep: schemas or ClickHouse databases, then tables and views, then columns with their native types. Opening a node reads that node alone; nothing loads a level the user has not opened. A node that fails reports on itself and retries alone, leaving the rest of the tree working.
+
+Objects are read over a connection of their own, never an editor session, so browsing cannot run inside a user's open transaction. The cost is that **uncommitted DDL is invisible until it commits**, which the panel states. A schema-changing statement run from the editor discards the cached tree and reloads what is open, at the moment the change actually becomes visible rather than when the statement text was submitted.
+
+Listings stop at 1,000 children per node and search at 200 hits, both reported rather than silently cut; search runs on the server, needs two characters, and reveals a hit by opening its ancestors. Cached objects live 15 minutes, and the whole tree can be refreshed by hand. The cache is a separate discardable `metadata.sqlite3` keyed by the connection's target, so changing a profile's host, database, role or TLS settings drops what an earlier role could see. It stores object names and type text only — no values, no SQL, no credentials.
+
+Visibility follows what the role can actually read, per column: a table granted only some of its columns is listed with only those columns, because that role can still query it. Metadata connections are capped at eight, close after five idle minutes and are dropped when a profile is saved, deleted or disconnected.
+
+Expansion on schemas well past the cap is measured in [the large-schema reference](docs/benchmarks/2026-09-14-m2-metadata.md). Known limits: a schema change made inside a procedure, or by a statement whose leading keyword is `WITH`, is not detected, so the 15-minute TTL is what bounds staleness there; indexes and constraints are not browsable yet; and the tree has not been exercised against a database behind a bastion, which M2 still requires.
