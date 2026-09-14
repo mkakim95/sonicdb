@@ -684,3 +684,126 @@ async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
         outcome.message
     );
 }
+
+// The harness publishes ClickHouse's plaintext port and keeps HTTPS reachable
+// only through the bastion, so the like-for-like pair is HTTP on both routes:
+// that isolates the tunnel from TLS. The verified HTTPS route is measured too,
+// because it is the one a user would actually configure.
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_tunnel_latency_against_direct() {
+    use crate::ssh::live_tests as bastion;
+    let Some(rounds) = bastion::latency_rounds() else {
+        return;
+    };
+    let direct = live_draft();
+    let mut tunnelled = live_draft();
+    tunnelled.host = "ch".into();
+    tunnelled.port = 8123;
+    tunnelled.ssh = Some(bastion::settings());
+    let mut secured = tunnelled.clone();
+    secured.port = 8443;
+    secured.tls_mode = TlsMode::VerifyFull;
+    secured.ca_certificate_pem =
+        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+
+    let mut connect_direct = Vec::new();
+    let mut connect_cold = Vec::new();
+    let mut connect_warm = Vec::new();
+    let mut connect_secured = Vec::new();
+    let warm = bastion::manager();
+    let profile = uuid::Uuid::new_v4().to_string();
+    drop(bastion::lease_on(&warm, &profile).await);
+    for _ in 0..rounds {
+        let (session, elapsed) =
+            bastion::timed(ClickHouseSession::connect(&direct, "nimbledb-test-only")).await;
+        drop(session.unwrap());
+        connect_direct.push(elapsed);
+
+        let cold = bastion::manager();
+        let cold_profile = uuid::Uuid::new_v4().to_string();
+        let (session, elapsed) = bastion::timed(async {
+            let lease = bastion::lease_on(&cold, &cold_profile).await;
+            ClickHouseSession::connect_with_tunnel(&tunnelled, "nimbledb-test-only", Some(lease))
+                .await
+        })
+        .await;
+        drop(session.unwrap());
+        connect_cold.push(elapsed);
+
+        for (draft, samples) in [
+            (&tunnelled, &mut connect_warm),
+            (&secured, &mut connect_secured),
+        ] {
+            let (session, elapsed) = bastion::timed(async {
+                let lease = bastion::lease_on(&warm, &profile).await;
+                ClickHouseSession::connect_with_tunnel(draft, "nimbledb-test-only", Some(lease))
+                    .await
+            })
+            .await;
+            drop(session.unwrap());
+            samples.push(elapsed);
+        }
+    }
+
+    let mut query_direct = Vec::new();
+    let mut query_tunnel = Vec::new();
+    let mut query_secured = Vec::new();
+    let mut session = ClickHouseSession::connect(&direct, "nimbledb-test-only")
+        .await
+        .unwrap();
+    for _ in 0..rounds {
+        let (result, elapsed) = bastion::timed(session.execute(
+            "SELECT 1",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        ))
+        .await;
+        assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+        query_direct.push(elapsed);
+    }
+    for (draft, samples) in [
+        (&tunnelled, &mut query_tunnel),
+        (&secured, &mut query_secured),
+    ] {
+        let lease = bastion::lease_on(&warm, &profile).await;
+        let mut session =
+            ClickHouseSession::connect_with_tunnel(draft, "nimbledb-test-only", Some(lease))
+                .await
+                .unwrap();
+        for _ in 0..rounds {
+            let (result, elapsed) = bastion::timed(session.execute(
+                "SELECT 1",
+                &uuid::Uuid::new_v4().to_string(),
+                control(),
+            ))
+            .await;
+            assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+            samples.push(elapsed);
+        }
+    }
+
+    bastion::report(
+        "clickhouse",
+        serde_json::json!({
+            "engine": "clickhouse",
+            "rounds": rounds,
+            "route": {
+                "direct": "127.0.0.1:published, plaintext",
+                "tunnel": "ch:8123 through the bastion, plaintext",
+                "tunnel_tls": "ch:8443 through the bastion, TLS verify-full",
+            },
+            "connect_ms": {
+                "direct": bastion::timings(&mut connect_direct),
+                "tunnel_cold": bastion::timings(&mut connect_cold),
+                "tunnel_warm": bastion::timings(&mut connect_warm),
+                "tunnel_warm_tls": bastion::timings(&mut connect_secured),
+            },
+            "query_ms": {
+                "direct": bastion::timings(&mut query_direct),
+                "tunnel": bastion::timings(&mut query_tunnel),
+                "tunnel_tls": bastion::timings(&mut query_secured),
+            },
+        }),
+    );
+}

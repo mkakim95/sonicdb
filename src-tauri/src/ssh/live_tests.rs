@@ -33,6 +33,57 @@ pub(crate) async fn lease() -> SshLease {
         .unwrap()
 }
 
+// What the tunnel costs is the question a user asks before turning it on, so
+// the measurement below compares the same database on both routes, in one
+// process. It is part of the live suite and returns immediately unless
+// NIMBLEDB_TUNNEL_LATENCY asks for it: an ordinary live run does not pay for it.
+pub(crate) fn latency_rounds() -> Option<usize> {
+    std::env::var("NIMBLEDB_TUNNEL_LATENCY")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .filter(|rounds| *rounds > 0)
+}
+
+pub(crate) fn manager() -> SshManager {
+    SshManager::with_known_hosts(known_hosts())
+}
+
+/// A lease on one manager's session for one profile: the first call pays the
+/// bastion login, every later call opens a channel on the session it left.
+pub(crate) async fn lease_on(manager: &SshManager, profile: &str) -> SshLease {
+    manager
+        .session(profile, &settings(), None, Duration::from_secs(10))
+        .await
+        .unwrap()
+}
+
+/// Time one asynchronous operation, in milliseconds.
+pub(crate) async fn timed<T, F: std::future::Future<Output = T>>(work: F) -> (T, f64) {
+    let started = std::time::Instant::now();
+    let value = work.await;
+    (value, started.elapsed().as_secs_f64() * 1000.0)
+}
+
+pub(crate) fn timings(samples: &mut [f64]) -> serde_json::Value {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    serde_json::json!({
+        "p50": (samples[samples.len() / 2] * 100.0).round() / 100.0,
+        "max": (samples[samples.len() - 1] * 100.0).round() / 100.0,
+    })
+}
+
+pub(crate) fn report(engine: &str, body: serde_json::Value) {
+    if let Ok(directory) = std::env::var("NIMBLEDB_TUNNEL_OUTPUT") {
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            std::path::Path::new(&directory).join(format!("{engine}.json")),
+            serde_json::to_vec_pretty(&body).unwrap(),
+        )
+        .unwrap();
+    }
+    println!("NIMBLEDB_TUNNEL {}", serde_json::to_string(&body).unwrap());
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
 async fn live_ssh_forwards_to_a_database_this_host_cannot_reach_on_its_own() {

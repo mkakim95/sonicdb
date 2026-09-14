@@ -392,3 +392,102 @@ async fn live_postgres_sessions_sharing_one_bastion_login_stay_independent() {
     succeeds(&mut second, "SELECT 1").await;
     assert!(!shared.is_closed());
 }
+
+// Both routes reach the same PostgreSQL with TLS verified against the
+// database's own name, so the difference between them is the tunnel and
+// nothing else. A cold tunnelled connect pays the bastion login; a warm one
+// opens a channel on the session the profile already holds, which is what
+// every tab after the first does.
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_tunnel_latency_against_direct() {
+    use crate::ssh::live_tests as bastion;
+    let Some(rounds) = bastion::latency_rounds() else {
+        return;
+    };
+    let ca = std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap();
+    let mut direct = draft();
+    direct.host = "localhost".into();
+    direct.tls_mode = TlsMode::VerifyFull;
+    direct.ca_certificate_pem = Some(ca.clone());
+    let mut tunnelled = tunnelled_draft();
+    tunnelled.tls_mode = TlsMode::VerifyFull;
+    tunnelled.ca_certificate_pem = Some(ca);
+
+    let mut connect_direct = Vec::new();
+    let mut connect_cold = Vec::new();
+    let mut connect_warm = Vec::new();
+    let warm = bastion::manager();
+    let profile = uuid::Uuid::new_v4().to_string();
+    // The first lease opens the shared session, so it is not a warm sample.
+    drop(bastion::lease_on(&warm, &profile).await);
+    for _ in 0..rounds {
+        let (session, elapsed) = bastion::timed(PostgresSession::connect(
+            &direct,
+            "nimbledb-test-only",
+            None,
+        ))
+        .await;
+        drop(session.unwrap());
+        connect_direct.push(elapsed);
+
+        let cold = bastion::manager();
+        let cold_profile = uuid::Uuid::new_v4().to_string();
+        let (session, elapsed) = bastion::timed(async {
+            let lease = bastion::lease_on(&cold, &cold_profile).await;
+            PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease)).await
+        })
+        .await;
+        drop(session.unwrap());
+        connect_cold.push(elapsed);
+
+        let (session, elapsed) = bastion::timed(async {
+            let lease = bastion::lease_on(&warm, &profile).await;
+            PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease)).await
+        })
+        .await;
+        drop(session.unwrap());
+        connect_warm.push(elapsed);
+    }
+
+    let mut query_direct = Vec::new();
+    let mut query_tunnel = Vec::new();
+    let mut session = PostgresSession::connect(&direct, "nimbledb-test-only", None)
+        .await
+        .unwrap();
+    for _ in 0..rounds {
+        let (result, elapsed) = bastion::timed(session.execute("SELECT 1", control())).await;
+        assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+        query_direct.push(elapsed);
+    }
+    let lease = bastion::lease_on(&warm, &profile).await;
+    let mut session = PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease))
+        .await
+        .unwrap();
+    for _ in 0..rounds {
+        let (result, elapsed) = bastion::timed(session.execute("SELECT 1", control())).await;
+        assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+        query_tunnel.push(elapsed);
+    }
+
+    bastion::report(
+        "postgresql",
+        serde_json::json!({
+            "engine": "postgresql",
+            "rounds": rounds,
+            "route": {
+                "direct": "localhost:published, TLS verify-full",
+                "tunnel": "pg:5432 through the bastion, TLS verify-full",
+            },
+            "connect_ms": {
+                "direct": bastion::timings(&mut connect_direct),
+                "tunnel_cold": bastion::timings(&mut connect_cold),
+                "tunnel_warm": bastion::timings(&mut connect_warm),
+            },
+            "query_ms": {
+                "direct": bastion::timings(&mut query_direct),
+                "tunnel": bastion::timings(&mut query_tunnel),
+            },
+        }),
+    );
+}
