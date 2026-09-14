@@ -1,6 +1,8 @@
 //! Query history: every submission the session manager accepted, kept in the
 //! application-private data directory and disabled per connection.
 
+#[cfg(test)]
+mod live_tests;
 mod store;
 #[cfg(test)]
 mod wiring_tests;

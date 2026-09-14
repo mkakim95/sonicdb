@@ -161,6 +161,7 @@ if [ -n "${NIMBLEDB_LIVE_HOLD:-}" ]; then
     echo "NIMBLEDB_TEST_SSH_PASSPHRASE=$NIMBLEDB_TEST_SSH_PASSPHRASE"
     echo "NIMBLEDB_TEST_SSH_KNOWN_HOSTS=$NIMBLEDB_TEST_SSH_KNOWN_HOSTS"
     echo "NIMBLEDB_TEST_CA=$NIMBLEDB_TEST_CA"
+    echo "NIMBLEDB_TEST_TLS_KEY=$NIMBLEDB_TEST_TLS_KEY"
   } > "$NIMBLEDB_LIVE_HOLD"
   echo "The disposable bastion and databases are up; details in $NIMBLEDB_LIVE_HOLD."
   echo "Everything is removed when this process exits."

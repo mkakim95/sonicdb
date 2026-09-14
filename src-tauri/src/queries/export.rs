@@ -520,6 +520,54 @@ mod failure_and_paging_tests {
 }
 
 #[cfg(test)]
+/// Read back this project's own CSV dialect: `\N` unquoted is SQL NULL,
+/// everything else is a quoted field with `""` for a quote.
+pub(crate) fn csv_cells(text: &str) -> Vec<Vec<Option<String>>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut null = false;
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if quoted {
+            if character == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field.push(character);
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            ',' => {
+                row.push((!null).then(|| std::mem::take(&mut field)));
+                field.clear();
+                null = false;
+            }
+            '\r' if chars.peek() == Some(&'\n') => {
+                chars.next();
+                row.push((!null).then(|| std::mem::take(&mut field)));
+                field.clear();
+                null = false;
+                rows.push(std::mem::take(&mut row));
+            }
+            '\\' if chars.peek() == Some(&'N') => {
+                chars.next();
+                null = true;
+            }
+            other => field.push(other),
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
 mod json_tests {
     use super::*;
     use crate::queries::results::{Cell, ColumnDescriptor, ResultStore};
@@ -670,53 +718,6 @@ mod json_tests {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
-    /// Read back this project's own CSV dialect: `\N` unquoted is SQL NULL,
-    /// everything else is a quoted field with `""` for a quote.
-    fn csv_cells(text: &str) -> Vec<Vec<Option<String>>> {
-        let mut rows = Vec::new();
-        let mut row = Vec::new();
-        let mut field = String::new();
-        let mut quoted = false;
-        let mut null = false;
-        let mut chars = text.chars().peekable();
-        while let Some(character) = chars.next() {
-            if quoted {
-                if character == '"' {
-                    if chars.peek() == Some(&'"') {
-                        chars.next();
-                        field.push('"');
-                    } else {
-                        quoted = false;
-                    }
-                } else {
-                    field.push(character);
-                }
-                continue;
-            }
-            match character {
-                '"' => quoted = true,
-                ',' => {
-                    row.push((!null).then(|| std::mem::take(&mut field)));
-                    field.clear();
-                    null = false;
-                }
-                '\r' if chars.peek() == Some(&'\n') => {
-                    chars.next();
-                    row.push((!null).then(|| std::mem::take(&mut field)));
-                    field.clear();
-                    null = false;
-                    rows.push(std::mem::take(&mut row));
-                }
-                '\\' if chars.peek() == Some(&'N') => {
-                    chars.next();
-                    null = true;
-                }
-                other => field.push(other),
-            }
-        }
-        rows
-    }
-
     #[test]
     fn json_and_csv_never_disagree_about_a_cell() {
         let source = store(
@@ -746,7 +747,7 @@ mod json_tests {
         let mut json = Vec::new();
         stream_json(&source, &plan, &keys, &mut json).unwrap();
 
-        let from_csv = csv_cells(&String::from_utf8(csv).unwrap());
+        let from_csv = super::csv_cells(&String::from_utf8(csv).unwrap());
         let from_json: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert_eq!(from_csv.len(), plan.rows + 1, "header row plus the data");
         assert_eq!(

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod acceptance_tests;
 mod clickhouse;
-mod export;
+pub mod export;
 pub mod model;
 mod postgres;
 pub mod results;
@@ -51,6 +51,12 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    /// The store a live test exports from. Production reaches it through the
+    /// export commands, which need the native Save panel.
+    #[cfg(test)]
+    pub(crate) fn result_store(&self) -> Arc<Mutex<results::ResultStore>> {
+        self.results.clone()
+    }
     fn reserve(
         &self,
         tab: &str,
