@@ -227,7 +227,10 @@ impl MetadataCache {
             return Ok(None);
         };
         let loaded_at_ms = loaded_at_ms.max(0) as u64;
-        if now_ms.saturating_sub(loaded_at_ms) >= TTL.as_millis() as u64 {
+        // A record stamped ahead of the reader comes from a clock that has since
+        // moved backwards. Its age would be zero for as long as the skew lasts,
+        // so the TTL would never expire it; treat it as a miss instead.
+        if loaded_at_ms > now_ms || now_ms - loaded_at_ms >= TTL.as_millis() as u64 {
             return Ok(None);
         }
         let nodes = match expansion {
@@ -616,6 +619,33 @@ mod tests {
             .children(PROFILE, &relations(), NOW + ttl)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_record_dated_in_the_future_is_a_miss_rather_than_permanently_fresh() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        cache
+            .store(
+                PROFILE,
+                &relations(),
+                &[node("orders", MetadataKind::Table, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        // A clock moved backwards leaves entries stamped ahead of the reader.
+        // Age would then be zero forever, so the TTL would never expire them.
+        assert!(cache
+            .children(PROFILE, &relations(), NOW - 1)
+            .unwrap()
+            .is_none());
+        assert!(cache
+            .children(PROFILE, &relations(), NOW)
+            .unwrap()
+            .is_some());
     }
 
     #[test]

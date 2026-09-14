@@ -10,6 +10,10 @@ pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 // Every statement is a fixed string. Schema, relation and search text are bound
 // as parameters, so no identifier is ever formatted into SQL. Names beginning
 // with pg_ are reserved by PostgreSQL for system schemas.
+//
+// Visibility follows what the role can actually read, which is per column:
+// a table granted only some of its columns is still queryable, so a table-wide
+// privilege test would hide an object the user can select from.
 pub const NAMESPACES_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
@@ -18,7 +22,7 @@ ORDER BY n.nspname LIMIT $1";
 pub const RELATIONS_SQL: &str = "SELECT c.relname, c.relkind::text \
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relkind IN ('r','p','v','m','f') \
-AND pg_catalog.has_table_privilege(c.oid,'SELECT') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
 ORDER BY c.relname LIMIT $2";
 pub const COLUMNS_SQL: &str = "SELECT a.attname, \
 pg_catalog.format_type(a.atttypid, a.atttypmod) \
@@ -26,7 +30,7 @@ FROM pg_catalog.pg_attribute a \
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
-AND pg_catalog.has_table_privilege(c.oid,'SELECT') \
+AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT') \
 ORDER BY a.attnum LIMIT $3";
 pub const SEARCH_SQL: &str = "SELECT namespace, object, field, kind FROM (\
 SELECT n.nspname AS namespace, c.relname AS object, NULL::text AS field, \
@@ -35,7 +39,7 @@ FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamesp
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
 AND c.relkind IN ('r','p','v','m','f') \
-AND pg_catalog.has_table_privilege(c.oid,'SELECT') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
 AND c.relname ILIKE $1 ESCAPE '\\' \
 UNION ALL \
 SELECT n.nspname, c.relname, a.attname, c.relkind::text \
@@ -46,7 +50,7 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
 AND c.relkind IN ('r','p','v','m','f') \
 AND a.attnum > 0 AND NOT a.attisdropped \
-AND pg_catalog.has_table_privilege(c.oid,'SELECT') \
+AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT') \
 AND a.attname ILIKE $1 ESCAPE '\\'\
 ) hits ORDER BY namespace, object, field NULLS FIRST LIMIT $2";
 
@@ -262,7 +266,8 @@ mod tests {
     const VISIBLE_SCHEMA: &str = "n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%'";
     const BROWSABLE: &str = "c.relkind IN ('r','p','v','m','f') \
-AND pg_catalog.has_table_privilege(c.oid,'SELECT')";
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
+    const READABLE_COLUMN: &str = "pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')";
 
     #[test]
     fn statements_are_fixed_text_that_binds_every_variable_part() {
@@ -271,12 +276,17 @@ AND pg_catalog.has_table_privilege(c.oid,'SELECT')";
             assert!(!sql.contains('{') && !sql.contains('}'), "{sql}");
             assert!(sql.contains("LIMIT $"), "{sql}");
             assert!(sql.contains("pg_catalog."), "{sql}");
+            // A table-wide test hides a table whose columns are granted one by
+            // one, which the role can still query. Visibility is per column.
+            assert!(!sql.contains("has_table_privilege"), "{sql}");
         }
         // The unused composition constants document the shared predicates; keep
         // them identical to what the statements actually contain.
         assert!(SEARCH_SQL.contains(VISIBLE_SCHEMA));
         assert!(SEARCH_SQL.contains(BROWSABLE));
         assert!(RELATIONS_SQL.contains(BROWSABLE));
+        assert!(COLUMNS_SQL.contains(READABLE_COLUMN));
+        assert!(SEARCH_SQL.contains(READABLE_COLUMN));
         // Every level that takes an identifier binds it rather than embedding it.
         assert!(RELATIONS_SQL.contains("n.nspname = $1"));
         assert!(COLUMNS_SQL.contains("n.nspname = $1") && COLUMNS_SQL.contains("c.relname = $2"));
@@ -385,6 +395,259 @@ AND pg_catalog.has_table_privilege(c.oid,'SELECT')";
         catalog
             .client
             .batch_execute("DROP SCHEMA meta_probe CASCADE;")
+            .await
+            .unwrap();
+    }
+
+    /// Fixture DDL runs on its own connection: the catalog connection caps every
+    /// statement at the metadata budget, which building and dropping thousands
+    /// of tables exceeds, and it is meant to read rather than write anyway.
+    async fn fixture_client(draft: &ConnectionDraft) -> (Client, ConnectionTask) {
+        let mut config = Config::new();
+        config
+            .host(&draft.host)
+            .port(draft.port)
+            .user(&draft.username)
+            .password("nimbledb-test-only")
+            .dbname(&draft.database)
+            .application_name("NimbleDB metadata fixture")
+            .ssl_mode(SslMode::Disable);
+        let (client, connection) = config.connect(tokio_postgres::NoTls).await.unwrap();
+        (client, ConnectionTask(tokio::spawn(connection)))
+    }
+
+    /// Timings are evidence, not a UI latency gate: they come from a debug test
+    /// process. What is asserted is that every level stays bounded no matter how
+    /// large the schema is, which is what keeps the tree usable.
+    fn report(engine: &str, body: serde_json::Value) {
+        if let Ok(directory) = std::env::var("NIMBLEDB_METADATA_OUTPUT") {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                std::path::Path::new(&directory).join(format!("{engine}.json")),
+                serde_json::to_vec_pretty(&body).unwrap(),
+            )
+            .unwrap();
+        }
+        println!(
+            "NIMBLEDB_METADATA {}",
+            serde_json::to_string(&body).unwrap()
+        );
+    }
+
+    /// Milliseconds for five repetitions, as median and worst case.
+    fn timings(samples: &mut [f64]) -> serde_json::Value {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let max = samples[samples.len() - 1];
+        assert!(max < 5_000.0, "an expansion took {max} ms");
+        serde_json::json!({ "p50": samples[samples.len() / 2], "max": max })
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    async fn live_large_schema_expansion_stays_bounded() {
+        let Ok(scale) = std::env::var("NIMBLEDB_METADATA_SCALE") else {
+            return;
+        };
+        let tables: usize = scale.parse().unwrap_or(4_000);
+        const CHUNK: usize = 500;
+        let draft = live_draft();
+        let catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        // Building the fixture is not measured; only reading it is.
+        let (fixture, _task) = fixture_client(&draft).await;
+        fixture
+            .batch_execute("DROP SCHEMA IF EXISTS scale_probe CASCADE; CREATE SCHEMA scale_probe;")
+            .await
+            .unwrap();
+        // In chunks, because one transaction touching every table exhausts the
+        // lock table long before the catalog notices. That is a property of the
+        // fixture, not of reading it.
+        for start in (1..=tables).step_by(CHUNK) {
+            let end = (start + CHUNK - 1).min(tables);
+            fixture
+                .batch_execute(&format!(
+                    "DO $$ BEGIN FOR i IN {start}..{end} LOOP EXECUTE format(\
+                     'CREATE TABLE scale_probe.t_%s (id bigint, label text, amount numeric, \
+                     created_at timestamptz)', i); END LOOP; END $$;"
+                ))
+                .await
+                .unwrap();
+        }
+        fixture
+            .batch_execute(
+                "DO $$ DECLARE cols text; BEGIN \
+                 SELECT string_agg(format('c_%s integer', g), ', ') INTO cols \
+                 FROM generate_series(1, 1500) g; \
+                 EXECUTE format('CREATE TABLE scale_probe.wide (%s)', cols); END $$;",
+            )
+            .await
+            .unwrap();
+        fixture
+            .batch_execute(
+                "DO $$ BEGIN FOR i IN 1..40 LOOP \
+                 EXECUTE format('DROP SCHEMA IF EXISTS scale_ns_%s CASCADE', i); \
+                 EXECUTE format('CREATE SCHEMA scale_ns_%s', i); END LOOP; END $$;",
+            )
+            .await
+            .unwrap();
+
+        let mut namespaces = Vec::new();
+        let mut relations = Vec::new();
+        let mut columns = Vec::new();
+        let mut search = Vec::new();
+        let mut namespace_count = 0;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+            namespaces.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(!truncated);
+            namespace_count = nodes.len();
+
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog
+                .children(&Expansion::Relations {
+                    namespace: "scale_probe".into(),
+                })
+                .await
+                .unwrap();
+            relations.push(start.elapsed().as_secs_f64() * 1000.0);
+            // The cap is what bounds the tree, not the size of the schema.
+            assert_eq!(nodes.len(), MAX_CHILDREN);
+            assert!(truncated);
+
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog
+                .children(&Expansion::Columns {
+                    namespace: "scale_probe".into(),
+                    relation: "wide".into(),
+                })
+                .await
+                .unwrap();
+            columns.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(nodes.len(), MAX_CHILDREN);
+            assert!(truncated);
+
+            let start = std::time::Instant::now();
+            let found = catalog.search("c_1").await.unwrap();
+            search.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(found.hits.len(), MAX_SEARCH_HITS);
+            assert!(found.truncated);
+        }
+        // Expanding the root reads namespaces alone: thousands of tables exist,
+        // and none of them is in the reply.
+        assert!((41..MAX_CHILDREN).contains(&namespace_count));
+
+        report(
+            "postgres",
+            serde_json::json!({
+                "engine": "postgresql",
+                "namespaces": namespace_count,
+                "tablesInLargestNamespace": tables + 1,
+                "columnsInWidestTable": 1500,
+                "perNodeCap": MAX_CHILDREN,
+                "searchHitCap": MAX_SEARCH_HITS,
+                "namespacesMs": timings(&mut namespaces),
+                "relationsMs": timings(&mut relations),
+                "columnsMs": timings(&mut columns),
+                "searchMs": timings(&mut search),
+            }),
+        );
+
+        for start in (1..=tables).step_by(CHUNK) {
+            let end = (start + CHUNK - 1).min(tables);
+            fixture
+                .batch_execute(&format!(
+                    "DO $$ BEGIN FOR i IN {start}..{end} LOOP \
+                     EXECUTE format('DROP TABLE scale_probe.t_%s', i); END LOOP; END $$;"
+                ))
+                .await
+                .unwrap();
+        }
+        fixture
+            .batch_execute(
+                "DROP SCHEMA scale_probe CASCADE; \
+                 DO $$ BEGIN FOR i IN 1..40 LOOP \
+                 EXECUTE format('DROP SCHEMA scale_ns_%s CASCADE', i); END LOOP; END $$;",
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() {
+        let admin = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+            .await
+            .unwrap();
+        admin
+            .client
+            .batch_execute(
+                "DROP SCHEMA IF EXISTS grant_probe CASCADE; \
+                 DROP ROLE IF EXISTS nimbledb_column_reader; \
+                 CREATE SCHEMA grant_probe; \
+                 CREATE TABLE grant_probe.payroll (id bigint, salary numeric, note text); \
+                 CREATE TABLE grant_probe.ungranted (id bigint); \
+                 CREATE ROLE nimbledb_column_reader LOGIN PASSWORD 'nimbledb-test-only'; \
+                 GRANT USAGE ON SCHEMA grant_probe TO nimbledb_column_reader; \
+                 GRANT SELECT (id, salary) ON grant_probe.payroll TO nimbledb_column_reader;",
+            )
+            .await
+            .unwrap();
+
+        let mut draft = live_draft();
+        draft.username = "nimbledb_column_reader".into();
+        let reader = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+
+        // A column grant makes the table readable, so hiding it would hide an
+        // object this role can query.
+        let (relations, _) = reader
+            .children(&Expansion::Relations {
+                namespace: "grant_probe".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            relations
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["payroll"],
+            "a table granted by column must be listed, and one granted nothing must not"
+        );
+
+        // The columns it cannot read stay hidden.
+        let (columns, _) = reader
+            .children(&Expansion::Columns {
+                namespace: "grant_probe".into(),
+                relation: "payroll".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            columns
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "salary"]
+        );
+
+        let found = reader.search("payroll").await.unwrap();
+        assert!(found.hits.iter().any(|hit| hit.object == "payroll"));
+        let hidden = reader.search("ungranted").await.unwrap();
+        assert!(hidden.hits.is_empty());
+        let note = reader.search("note").await.unwrap();
+        assert!(note
+            .hits
+            .iter()
+            .all(|hit| hit.column.as_deref() != Some("note")));
+
+        drop(reader);
+        admin
+            .client
+            .batch_execute("DROP SCHEMA grant_probe CASCADE; DROP ROLE nimbledb_column_reader;")
             .await
             .unwrap();
     }

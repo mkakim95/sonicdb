@@ -596,6 +596,158 @@ mod tests {
         execute(&draft, "DROP DATABASE meta_probe").await;
     }
 
+    /// One keep-alive client for the fixture: ClickHouse runs one statement per
+    /// request, so seeding thousands of tables needs a reused connection.
+    async fn seed(draft: &ConnectionDraft, statements: impl Iterator<Item = String>) {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for sql in statements {
+            let response = client
+                .post(format!("http://127.0.0.1:{}/", draft.port))
+                .header("X-ClickHouse-User", &draft.username)
+                .header("X-ClickHouse-Key", "nimbledb-test-only")
+                .body(sql.clone())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            assert!(
+                status.is_success(),
+                "{sql}: {}",
+                response.text().await.unwrap()
+            );
+        }
+    }
+
+    fn report(engine: &str, body: serde_json::Value) {
+        if let Ok(directory) = std::env::var("NIMBLEDB_METADATA_OUTPUT") {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                std::path::Path::new(&directory).join(format!("{engine}.json")),
+                serde_json::to_vec_pretty(&body).unwrap(),
+            )
+            .unwrap();
+        }
+        println!(
+            "NIMBLEDB_METADATA {}",
+            serde_json::to_string(&body).unwrap()
+        );
+    }
+
+    fn timings(samples: &mut [f64]) -> serde_json::Value {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let max = samples[samples.len() - 1];
+        assert!(max < 5_000.0, "an expansion took {max} ms");
+        serde_json::json!({ "p50": samples[samples.len() / 2], "max": max })
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    async fn live_large_schema_expansion_stays_bounded() {
+        let Ok(scale) = std::env::var("NIMBLEDB_METADATA_SCALE") else {
+            return;
+        };
+        // ClickHouse creates each table in its own request, so its fixture is
+        // smaller than PostgreSQL's. It still exceeds the per-node cap, which is
+        // what the measurement is about.
+        let tables: usize = scale.parse().unwrap_or(4_000).min(1_200);
+        let draft = live_draft();
+        seed(
+            &draft,
+            [
+                "DROP DATABASE IF EXISTS scale_probe".to_string(),
+                "CREATE DATABASE scale_probe".to_string(),
+            ]
+            .into_iter()
+            .chain((1..=tables).map(|i| {
+                format!("CREATE TABLE scale_probe.t_{i} (id UInt64, label String) ENGINE = Memory")
+            }))
+            .chain(std::iter::once(format!(
+                "CREATE TABLE scale_probe.wide ({}) ENGINE = Memory",
+                (1..=1500)
+                    .map(|c| format!("c_{c} Int32"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )))
+            .chain((1..=40).flat_map(|i| {
+                [
+                    format!("DROP DATABASE IF EXISTS scale_ns_{i}"),
+                    format!("CREATE DATABASE scale_ns_{i}"),
+                ]
+            })),
+        )
+        .await;
+
+        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        let mut namespaces = Vec::new();
+        let mut relations = Vec::new();
+        let mut columns = Vec::new();
+        let mut search = Vec::new();
+        let mut namespace_count = 0;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+            namespaces.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(!truncated);
+            namespace_count = nodes.len();
+
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog
+                .children(&Expansion::Relations {
+                    namespace: "scale_probe".into(),
+                })
+                .await
+                .unwrap();
+            relations.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(nodes.len(), MAX_CHILDREN);
+            assert!(truncated);
+
+            let start = std::time::Instant::now();
+            let (nodes, truncated) = catalog
+                .children(&Expansion::Columns {
+                    namespace: "scale_probe".into(),
+                    relation: "wide".into(),
+                })
+                .await
+                .unwrap();
+            columns.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(nodes.len(), MAX_CHILDREN);
+            assert!(truncated);
+
+            let start = std::time::Instant::now();
+            let found = catalog.search("c_1").await.unwrap();
+            search.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(found.hits.len(), MAX_SEARCH_HITS);
+            assert!(found.truncated);
+        }
+        // Expanding the root reads databases alone, with none of their tables.
+        assert!((41..MAX_CHILDREN).contains(&namespace_count));
+
+        report(
+            "clickhouse",
+            serde_json::json!({
+                "engine": "clickhouse",
+                "namespaces": namespace_count,
+                "tablesInLargestNamespace": tables + 1,
+                "columnsInWidestTable": 1500,
+                "perNodeCap": MAX_CHILDREN,
+                "searchHitCap": MAX_SEARCH_HITS,
+                "namespacesMs": timings(&mut namespaces),
+                "relationsMs": timings(&mut relations),
+                "columnsMs": timings(&mut columns),
+                "searchMs": timings(&mut search),
+            }),
+        );
+
+        seed(
+            &draft,
+            std::iter::once("DROP DATABASE scale_probe".to_string())
+                .chain((1..=40).map(|i| format!("DROP DATABASE scale_ns_{i}"))),
+        )
+        .await;
+    }
+
     #[tokio::test]
     #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
     async fn live_clickhouse_search_matches_objects_and_columns() {
