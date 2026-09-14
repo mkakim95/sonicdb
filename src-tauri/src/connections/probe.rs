@@ -8,16 +8,37 @@ pub struct ConnectionTestResult {
     pub message: String,
 }
 
+#[cfg(test)]
 pub async fn test(
     draft: ConnectionDraft,
     password: String,
 ) -> Result<ConnectionTestResult, String> {
+    test_with_tunnel(draft, password, None).await
+}
+
+pub async fn test_with_tunnel(
+    draft: ConnectionDraft,
+    password: String,
+    request: Option<crate::ssh::TunnelRequest>,
+) -> Result<ConnectionTestResult, String> {
     draft.validate()?;
-    draft.require_direct_route()?;
+    if draft.ssh.is_some() && request.is_none() {
+        return Err("The SSH tunnel was not opened.".into());
+    }
     let started = std::time::Instant::now();
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(draft.connect_timeout_seconds);
+    let tunnel = match &request {
+        Some(request) => Some(
+            tokio::time::timeout_at(deadline, request.open())
+                .await
+                .map_err(|_| "The SSH connection timed out.")??,
+        ),
+        None => None,
+    };
     match draft.engine {
-        Engine::PostgreSql => postgres(&draft, &password).await?,
-        Engine::ClickHouse => clickhouse(&draft, &password).await?,
+        Engine::PostgreSql => postgres(&draft, &password, tunnel.as_ref(), deadline).await?,
+        Engine::ClickHouse => clickhouse(&draft, &password, tunnel, deadline).await?,
     }
     Ok(ConnectionTestResult {
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -34,7 +55,12 @@ impl Drop for ConnectionTask {
     }
 }
 
-async fn postgres(draft: &ConnectionDraft, password: &str) -> Result<(), String> {
+async fn postgres(
+    draft: &ConnectionDraft,
+    password: &str,
+    tunnel: Option<&crate::ssh::SshLease>,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
     use std::time::Duration;
     use tokio_postgres::{config::SslMode, Config};
     let mut config = Config::new();
@@ -51,6 +77,10 @@ async fn postgres(draft: &ConnectionDraft, password: &str) -> Result<(), String>
             draft.query_timeout_seconds * 1000
         ));
     let connect = async {
+        if let Some(tunnel) = tunnel {
+            let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
+            return Ok((client, ConnectionTask(task)));
+        }
         if draft.tls_mode == TlsMode::Disable {
             config.ssl_mode(SslMode::Disable);
             let (client, connection) = config
@@ -77,10 +107,9 @@ async fn postgres(draft: &ConnectionDraft, password: &str) -> Result<(), String>
             Ok((client, ConnectionTask(tokio::spawn(connection))))
         }
     };
-    let (client, task) =
-        tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds), connect)
-            .await
-            .map_err(|_| "Connection timed out. Check the host, port and network.")??;
+    let (client, task) = tokio::time::timeout_at(deadline, connect)
+        .await
+        .map_err(|_| "Connection timed out. Check the host, port and network.")??;
     let row = tokio::time::timeout(
         Duration::from_secs(draft.query_timeout_seconds),
         client.query_one("SELECT 1", &[]),
@@ -108,8 +137,30 @@ fn pg_error(error: tokio_postgres::Error) -> String {
     }.into()
 }
 
-async fn clickhouse(draft: &ConnectionDraft, password: &str) -> Result<(), String> {
+async fn clickhouse(
+    draft: &ConnectionDraft,
+    password: &str,
+    tunnel: Option<crate::ssh::SshLease>,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
     use std::time::Duration;
+    let forwarder = match tunnel {
+        Some(tunnel) => Some(
+            tokio::time::timeout_at(
+                deadline,
+                crate::ssh::forward::Forwarder::open(
+                    tunnel,
+                    &draft.host,
+                    draft.port,
+                    deadline.saturating_duration_since(tokio::time::Instant::now()),
+                ),
+            )
+            .await
+            .map_err(|_| "The SSH connection timed out.")??,
+        ),
+        None => None,
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     let secure = draft.tls_mode == TlsMode::VerifyFull;
     let mut url = reqwest::Url::parse(if secure {
         "https://localhost/"
@@ -141,16 +192,17 @@ async fn clickhouse(draft: &ConnectionDraft, password: &str) -> Result<(), Strin
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
-        .timeout(Duration::from_secs(
-            draft.connect_timeout_seconds + draft.query_timeout_seconds,
-        ))
+        .connect_timeout(remaining)
+        .timeout(remaining + Duration::from_secs(draft.query_timeout_seconds))
         .pool_max_idle_per_host(0);
     if let Some(pem) = &draft.ca_certificate_pem {
         builder = builder.add_root_certificate(
             reqwest::Certificate::from_pem(pem.as_bytes())
                 .map_err(|_| "Invalid CA certificate.")?,
         );
+    }
+    if let Some(forwarder) = &forwarder {
+        builder = forwarder.configure(builder)?;
     }
     let client = builder
         .build()
@@ -162,7 +214,12 @@ async fn clickhouse(draft: &ConnectionDraft, password: &str) -> Result<(), Strin
         .body("SELECT 1 FORMAT TabSeparated");
     // The probe is deliberately bounded in wall time, including headers and body.
     let operation = async {
-        let mut response = request.send().await.map_err(http_error)?;
+        let mut response = request.send().await.map_err(|error| {
+            forwarder
+                .as_ref()
+                .and_then(|f| f.error())
+                .unwrap_or_else(|| http_error(error))
+        })?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             || response.status() == reqwest::StatusCode::FORBIDDEN
         {
@@ -196,7 +253,7 @@ async fn clickhouse(draft: &ConnectionDraft, password: &str) -> Result<(), Strin
     // Connect timeout limits establishment; the complete short probe gets the
     // query budget as well, so a slow stream can never run indefinitely.
     tokio::time::timeout(
-        Duration::from_secs(draft.connect_timeout_seconds + draft.query_timeout_seconds),
+        remaining + Duration::from_secs(draft.query_timeout_seconds),
         operation,
     )
     .await

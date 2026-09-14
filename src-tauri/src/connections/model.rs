@@ -94,15 +94,6 @@ impl ConnectionDraft {
         Ok(())
     }
 
-    /// Until a caller supports SSH forwarding it must refuse an SSH profile,
-    /// before building a direct transport or sending database credentials.
-    pub fn require_direct_route(&self) -> Result<(), String> {
-        if self.ssh.is_some() {
-            return Err("SSH forwarding is not yet supported for this operation. No direct connection was attempted.".into());
-        }
-        Ok(())
-    }
-
     pub fn same_target(&self, other: &Self) -> bool {
         self.engine == other.engine
             && self.host == other.host
@@ -127,6 +118,7 @@ pub struct ConnectionProfile {
     #[serde(flatten)]
     pub draft: ConnectionDraft,
     pub has_password: bool,
+    pub has_ssh_passphrase: bool,
 }
 
 // Deliberately no Debug/Serialize: secrets only enter Rust through this type.

@@ -30,6 +30,7 @@ AND positionCaseInsensitive(name, {term:String}) > 0\
 
 pub struct ClickHouseCatalog {
     client: reqwest::Client,
+    forwarder: Option<crate::ssh::forward::Forwarder>,
     draft: ConnectionDraft,
     password: String,
 }
@@ -50,9 +51,32 @@ fn relation_kind(engine: &str) -> MetadataKind {
 }
 
 impl ClickHouseCatalog {
+    #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+        Self::connect_with_tunnel(draft, password, None).await
+    }
+
+    pub async fn connect_with_tunnel(
+        draft: &ConnectionDraft,
+        password: &str,
+        tunnel: Option<crate::ssh::SshLease>,
+    ) -> Result<Self, String> {
         draft.validate()?;
-        draft.require_direct_route()?;
+        if draft.ssh.is_some() && tunnel.is_none() {
+            return Err("The SSH tunnel was not opened.".into());
+        }
+        let forwarder = match tunnel {
+            Some(tunnel) => Some(
+                crate::ssh::forward::Forwarder::open(
+                    tunnel,
+                    &draft.host,
+                    draft.port,
+                    Duration::from_secs(draft.connect_timeout_seconds),
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -65,7 +89,11 @@ impl ClickHouseCatalog {
                     .map_err(|_| "Invalid CA certificate.")?,
             );
         }
+        if let Some(forwarder) = &forwarder {
+            builder = forwarder.configure(builder)?;
+        }
         Ok(Self {
+            forwarder,
             client: builder
                 .build()
                 .map_err(|_| "Could not initialize verified HTTP transport.")?,
@@ -122,7 +150,12 @@ impl ClickHouseCatalog {
             .header("X-ClickHouse-Key", &self.password)
             .body(sql.to_string());
         let operation = async {
-            let mut response = request.send().await.map_err(http_error)?;
+            let mut response = request.send().await.map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })?;
             let status = response.status();
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
@@ -149,7 +182,12 @@ impl ClickHouseCatalog {
                 return Err("ClickHouse reported an exception while reading metadata.".into());
             }
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })? {
                 if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
                     return Err(
                         "ClickHouse returned more metadata than NimbleDB reads at once.".into(),
@@ -791,7 +829,7 @@ mod ssh_guard_tests {
         let error = ClickHouseCatalog::connect(&draft, "secret")
             .await
             .err()
-            .expect("SSH must be refused until forwarding is implemented");
+            .expect("An SSH profile without its tunnel must be refused");
         assert!(error.contains("SSH"), "{error}");
     }
 }

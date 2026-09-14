@@ -66,6 +66,7 @@ impl Drop for ConnectionTask {
 pub struct PostgresCatalog {
     client: Client,
     _task: ConnectionTask,
+    _tunnel: Option<crate::ssh::SshLease>,
 }
 
 fn relation_kind(relkind: &str) -> MetadataKind {
@@ -91,9 +92,20 @@ fn pg_error(error: tokio_postgres::Error) -> String {
 }
 
 impl PostgresCatalog {
+    #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+        Self::connect_with_tunnel(draft, password, None).await
+    }
+
+    pub async fn connect_with_tunnel(
+        draft: &ConnectionDraft,
+        password: &str,
+        tunnel: Option<crate::ssh::SshLease>,
+    ) -> Result<Self, String> {
         draft.validate()?;
-        draft.require_direct_route()?;
+        if draft.ssh.is_some() && tunnel.is_none() {
+            return Err("The SSH tunnel was not opened.".into());
+        }
         let mut config = Config::new();
         config
             .host(&draft.host)
@@ -110,6 +122,10 @@ impl PostgresCatalog {
                 QUERY_TIMEOUT.as_millis()
             ));
         let connect = async {
+            if let Some(tunnel) = &tunnel {
+                let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
+                return Ok((client, ConnectionTask(task)));
+            }
             if draft.tls_mode == TlsMode::Disable {
                 config.ssl_mode(SslMode::Disable);
                 let (client, connection) = config
@@ -143,6 +159,7 @@ impl PostgresCatalog {
         Ok(Self {
             client,
             _task: task,
+            _tunnel: tunnel,
         })
     }
 
@@ -741,7 +758,7 @@ mod ssh_guard_tests {
         let error = PostgresCatalog::connect(&draft, "secret")
             .await
             .err()
-            .expect("SSH must be refused until forwarding is implemented");
+            .expect("An SSH profile without its tunnel must be refused");
         assert!(error.contains("SSH"), "{error}");
     }
 }

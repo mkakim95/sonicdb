@@ -8,9 +8,15 @@ const STORAGE_ERROR: &str =
 struct StoredProfile {
     draft: ConnectionDraft,
     credential_ref: Option<String>,
+    ssh_credential_ref: Option<String>,
 }
 impl StoredProfile {
-    fn decode(id: &str, json: &str, credential_ref: Option<String>) -> Result<Self, String> {
+    fn decode(
+        id: &str,
+        json: &str,
+        credential_ref: Option<String>,
+        ssh_credential_ref: Option<String>,
+    ) -> Result<Self, String> {
         validate_id(id)?;
         let draft: ConnectionDraft = serde_json::from_str(json).map_err(|_| STORAGE_ERROR)?;
         draft.validate()?;
@@ -20,15 +26,23 @@ impl StoredProfile {
         if let Some(reference) = &credential_ref {
             validate_id(reference)?;
         }
+        if let Some(reference) = &ssh_credential_ref {
+            validate_id(reference)?;
+            if draft.ssh.is_none() {
+                return Err(STORAGE_ERROR.into());
+            }
+        }
         Ok(Self {
             draft,
             credential_ref,
+            ssh_credential_ref,
         })
     }
 
     fn public(self) -> ConnectionProfile {
         ConnectionProfile {
             has_password: self.credential_ref.is_some(),
+            has_ssh_passphrase: self.ssh_credential_ref.is_some(),
             draft: self.draft,
         }
     }
@@ -65,30 +79,38 @@ impl ProfileStore {
         let db = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
         db.busy_timeout(Duration::from_secs(3))
             .map_err(|_| STORAGE_ERROR)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS connection_profiles (id TEXT PRIMARY KEY NOT NULL, config TEXT NOT NULL, credential_ref TEXT); PRAGMA user_version = 1;").map_err(|_| STORAGE_ERROR)?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| STORAGE_ERROR)?;
+        match version {
+            0 => db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE connection_profiles (id TEXT PRIMARY KEY NOT NULL, config TEXT NOT NULL, credential_ref TEXT, ssh_credential_ref TEXT); PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?,
+            1 => db.execute_batch("BEGIN IMMEDIATE; ALTER TABLE connection_profiles ADD COLUMN ssh_credential_ref TEXT; PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?,
+            2 => (),
+            _ => return Err(STORAGE_ERROR.into()),
+        }
         Ok(Self { db, vault })
     }
 
     fn get(&self, id: &str) -> Result<StoredProfile, String> {
         validate_id(id)?;
-        let row: Option<(String, Option<String>)> = self
+        let row: Option<(String, Option<String>, Option<String>)> = self
             .db
             .query_row(
-                "SELECT config, credential_ref FROM connection_profiles WHERE id = ?1",
+                "SELECT config, credential_ref, ssh_credential_ref FROM connection_profiles WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|_| STORAGE_ERROR)?;
-        let (json, credential_ref) =
+        let (json, credential_ref, ssh_credential_ref) =
             row.ok_or("This connection no longer exists. Reload the connection list.")?;
-        StoredProfile::decode(id, &json, credential_ref)
+        StoredProfile::decode(id, &json, credential_ref, ssh_credential_ref)
     }
 
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db
-            .prepare("SELECT id, config, credential_ref FROM connection_profiles ORDER BY rowid")
+            .prepare("SELECT id, config, credential_ref, ssh_credential_ref FROM connection_profiles ORDER BY rowid")
             .map_err(|_| STORAGE_ERROR)?;
         let rows = statement
             .query_map([], |row| {
@@ -96,69 +118,113 @@ impl ProfileStore {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(|_| STORAGE_ERROR)?;
         rows.map(|row| {
-            let (id, json, credential_ref) = row.map_err(|_| STORAGE_ERROR)?;
-            StoredProfile::decode(&id, &json, credential_ref).map(StoredProfile::public)
+            let (id, json, credential_ref, ssh_credential_ref) = row.map_err(|_| STORAGE_ERROR)?;
+            StoredProfile::decode(&id, &json, credential_ref, ssh_credential_ref)
+                .map(StoredProfile::public)
         })
         .collect()
     }
 
+    #[cfg(test)]
     pub fn save(
+        &self,
+        draft: ConnectionDraft,
+        password: PasswordChange,
+    ) -> Result<SaveConnectionResult, String> {
+        self.save_with_ssh(draft, password, PasswordChange::Forget)
+    }
+
+    pub fn save_with_ssh(
         &self,
         mut draft: ConnectionDraft,
         password: PasswordChange,
+        ssh_passphrase: PasswordChange,
     ) -> Result<SaveConnectionResult, String> {
         draft.validate()?;
         // Serialize cross-instance edits before reading old credential references.
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(|_| STORAGE_ERROR)?;
         let old = draft.id.as_ref().map(|id| self.get(id)).transpose()?;
-        let old_ref = old.as_ref().and_then(|old| old.credential_ref.clone());
-        let new_ref = match password {
+        let old_ref = old
+            .as_ref()
+            .and_then(|profile| profile.credential_ref.clone());
+        let old_ssh_ref = old
+            .as_ref()
+            .and_then(|profile| profile.ssh_credential_ref.clone());
+        let (new_ref, password_write) = match password {
             PasswordChange::Keep => {
                 if let Some(old) = &old {
                     check_same_target(&draft, old)?;
                 }
-                old_ref.clone()
+                (old_ref.clone(), None)
             }
-            PasswordChange::Forget => None,
+            PasswordChange::Forget => (None, None),
             PasswordChange::Replace { value } => {
                 validate_password(&value)?;
                 let reference = uuid::Uuid::new_v4().to_string();
-                self.vault.set(&reference, &value)?;
-                Some(reference)
+                (Some(reference.clone()), Some((reference, value)))
             }
         };
+        let (new_ssh_ref, ssh_write) = match ssh_passphrase {
+            PasswordChange::Keep => {
+                if old_ssh_ref.is_some() {
+                    check_same_ssh_identity(&draft, old.as_ref().unwrap())?;
+                }
+                (old_ssh_ref.clone(), None)
+            }
+            PasswordChange::Forget => (None, None),
+            PasswordChange::Replace { value } => {
+                if draft.ssh.is_none() {
+                    return Err("Enable SSH before saving a key passphrase.".into());
+                }
+                validate_password(&value)?;
+                let reference = uuid::Uuid::new_v4().to_string();
+                (Some(reference.clone()), Some((reference, value)))
+            }
+        };
+        let mut fresh_refs = Vec::new();
+        for (reference, value) in [password_write.as_ref(), ssh_write.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            fresh_refs.push(reference.clone());
+            if let Err(error) = self.vault.set(reference, value) {
+                return Err(self.rollback_fresh(&fresh_refs, error));
+            }
+        }
         if draft.id.is_none() {
             draft.id = Some(uuid::Uuid::new_v4().to_string());
         }
-        let json = serde_json::to_string(&draft).map_err(|_| STORAGE_ERROR)?;
-        let persisted = transaction.execute(
-            "INSERT INTO connection_profiles (id, config, credential_ref) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET config=excluded.config, credential_ref=excluded.credential_ref",
-            params![draft.id, json, new_ref],
-        ).and_then(|_| transaction.commit());
+        let persisted = serde_json::to_string(&draft)
+            .map_err(|_| STORAGE_ERROR)
+            .and_then(|json| {
+                transaction.execute(
+                    "INSERT INTO connection_profiles (id, config, credential_ref, ssh_credential_ref) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET config=excluded.config, credential_ref=excluded.credential_ref, ssh_credential_ref=excluded.ssh_credential_ref",
+                    params![draft.id.as_deref(), json, new_ref.as_deref(), new_ssh_ref.as_deref()],
+                ).and_then(|_| transaction.commit()).map_err(|_| STORAGE_ERROR)
+            });
         if persisted.is_err() {
-            if new_ref != old_ref {
-                if let Some(reference) = &new_ref {
-                    if self.vault.delete(reference).is_err() {
-                        return Err("Profile was not saved. A new password entry could not be removed from Keychain.".into());
-                    }
-                }
-            }
-            return Err(STORAGE_ERROR.into());
+            return Err(self.rollback_fresh(&fresh_refs, STORAGE_ERROR.into()));
         }
-        let warning = if new_ref != old_ref {
-            self.cleanup(old_ref)
-        } else {
-            None
-        };
+        let obsolete = [
+            if new_ref != old_ref { old_ref } else { None },
+            if new_ssh_ref != old_ssh_ref {
+                old_ssh_ref
+            } else {
+                None
+            },
+        ];
+        let warning = self.cleanup_many(obsolete.into_iter().flatten());
         Ok(SaveConnectionResult {
             profile: ConnectionProfile {
                 draft,
                 has_password: new_ref.is_some(),
+                has_ssh_passphrase: new_ssh_ref.is_some(),
             },
             warning,
         })
@@ -173,13 +239,29 @@ impl ProfileStore {
             .map_err(|_| STORAGE_ERROR)?;
         transaction.commit().map_err(|_| STORAGE_ERROR)?;
         Ok(DeleteConnectionResult {
-            warning: self.cleanup(old.credential_ref),
+            warning: self.cleanup_many(
+                [old.credential_ref, old.ssh_credential_ref]
+                    .into_iter()
+                    .flatten(),
+            ),
         })
     }
 
-    fn cleanup(&self, reference: Option<String>) -> Option<String> {
-        reference.filter(|reference| self.vault.delete(reference).is_err())
-            .map(|_| "The profile change was saved, but an old password entry could not be removed from Keychain.".into())
+    fn cleanup_many(&self, references: impl Iterator<Item = String>) -> Option<String> {
+        let mut failed = false;
+        for reference in references {
+            failed |= self.vault.delete(&reference).is_err();
+        }
+        failed.then(|| "The profile change was saved, but an old credential entry could not be removed from Keychain.".into())
+    }
+
+    fn rollback_fresh(&self, references: &[String], error: String) -> String {
+        if self.cleanup_many(references.iter().cloned()).is_some() {
+            "Profile was not saved. A new credential entry could not be removed from Keychain."
+                .into()
+        } else {
+            error
+        }
     }
 
     pub fn resolve_password(
@@ -207,6 +289,36 @@ impl ProfileStore {
             }
         }
     }
+
+    pub fn resolve_ssh_passphrase(
+        &self,
+        draft: &ConnectionDraft,
+        passphrase: PasswordChange,
+    ) -> Result<Option<String>, String> {
+        draft.validate()?;
+        match passphrase {
+            PasswordChange::Replace { value } => {
+                if draft.ssh.is_none() {
+                    return Err("Enable SSH before entering a key passphrase.".into());
+                }
+                validate_password(&value)?;
+                Ok(Some(value))
+            }
+            PasswordChange::Forget => Ok(None),
+            PasswordChange::Keep => {
+                let Some(id) = &draft.id else {
+                    return Ok(None);
+                };
+                let old = self.get(id)?;
+                if old.ssh_credential_ref.is_some() {
+                    check_same_ssh_identity(draft, &old)?;
+                }
+                old.ssh_credential_ref
+                    .map(|reference| self.vault.get(&reference))
+                    .transpose()
+            }
+        }
+    }
 }
 
 fn validate_password(password: &str) -> Result<(), String> {
@@ -225,6 +337,16 @@ fn check_same_target(draft: &ConnectionDraft, old: &StoredProfile) -> Result<(),
     }
 }
 
+fn check_same_ssh_identity(draft: &ConnectionDraft, old: &StoredProfile) -> Result<(), String> {
+    if draft.ssh.is_none() {
+        return Err("Remove the saved SSH passphrase before disabling SSH.".into());
+    }
+    if draft.ssh != old.draft.ssh {
+        return Err("SSH identity changed. Enter the key passphrase again or choose to remove the saved passphrase.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +357,10 @@ mod tests {
         secrets: Mutex<HashMap<String, String>>,
         fail_set: Mutex<bool>,
         fail_delete: Mutex<bool>,
+        fail_delete_on_call: Mutex<Option<usize>>,
+        fail_set_on_call: Mutex<Option<usize>>,
+        set_calls: Mutex<usize>,
+        delete_calls: Mutex<usize>,
     }
     impl CredentialStore for TestVault {
         fn get(&self, key: &str) -> Result<String, String> {
@@ -246,6 +372,11 @@ mod tests {
                 .ok_or("Keychain entry unavailable".into())
         }
         fn set(&self, key: &str, value: &str) -> Result<(), String> {
+            let mut calls = self.set_calls.lock().unwrap();
+            *calls += 1;
+            if self.fail_set_on_call.lock().unwrap().as_ref() == Some(&*calls) {
+                return Err("Keychain locked".into());
+            }
             if *self.fail_set.lock().unwrap() {
                 return Err("Keychain locked".into());
             }
@@ -256,6 +387,11 @@ mod tests {
             Ok(())
         }
         fn delete(&self, key: &str) -> Result<(), String> {
+            let mut calls = self.delete_calls.lock().unwrap();
+            *calls += 1;
+            if self.fail_delete_on_call.lock().unwrap().as_ref() == Some(&*calls) {
+                return Err("Keychain locked".into());
+            }
             if *self.fail_delete.lock().unwrap() {
                 return Err("Keychain locked".into());
             }
@@ -267,6 +403,216 @@ mod tests {
         PasswordChange::Replace {
             value: value.into(),
         }
+    }
+
+    fn ssh_draft() -> ConnectionDraft {
+        let mut draft = example();
+        draft.ssh = Some(crate::ssh::model::example());
+        draft
+    }
+
+    #[test]
+    fn v1_profile_migrates_without_losing_its_database_credential() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profiles.sqlite3");
+        let id = uuid::Uuid::new_v4().to_string();
+        let reference = uuid::Uuid::new_v4().to_string();
+        let mut draft = example();
+        draft.id = Some(id.clone());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE connection_profiles (id TEXT PRIMARY KEY NOT NULL, config TEXT NOT NULL, credential_ref TEXT); PRAGMA user_version = 1;").unwrap();
+        db.execute(
+            "INSERT INTO connection_profiles (id, config, credential_ref) VALUES (?1, ?2, ?3)",
+            params![id, serde_json::to_string(&draft).unwrap(), reference],
+        )
+        .unwrap();
+        drop(db);
+        let vault = Arc::new(TestVault::default());
+        vault.set(&reference, "legacy-secret").unwrap();
+        let store = ProfileStore::open(directory.path(), vault).unwrap();
+        let version: i64 = store
+            .db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let profile = store.list().unwrap().pop().unwrap();
+        assert!(profile.has_password);
+        assert!(!profile.has_ssh_passphrase);
+        assert_eq!(
+            store
+                .resolve_password(&profile.draft, PasswordChange::Keep)
+                .unwrap(),
+            "legacy-secret"
+        );
+    }
+
+    #[test]
+    fn database_password_and_ssh_passphrase_are_independent_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        let saved = store
+            .save_with_ssh(
+                ssh_draft(),
+                replace("db-distinctive-747"),
+                replace("ssh-distinctive-927"),
+            )
+            .unwrap()
+            .profile;
+        assert!(saved.has_password);
+        assert!(saved.has_ssh_passphrase);
+        assert_eq!(vault.secrets.lock().unwrap().len(), 2);
+        assert_eq!(
+            store
+                .resolve_password(&saved.draft, PasswordChange::Keep)
+                .unwrap(),
+            "db-distinctive-747"
+        );
+        assert_eq!(
+            store
+                .resolve_ssh_passphrase(&saved.draft, PasswordChange::Keep)
+                .unwrap(),
+            Some("ssh-distinctive-927".into())
+        );
+        let json = serde_json::to_string(&saved).unwrap();
+        let bytes = std::fs::read(directory.path().join("profiles.sqlite3")).unwrap();
+        for secret in ["db-distinctive-747", "ssh-distinctive-927"] {
+            assert!(!json.contains(secret));
+            assert!(!bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes()));
+        }
+        let saved = store
+            .save_with_ssh(saved.draft, PasswordChange::Forget, PasswordChange::Keep)
+            .unwrap()
+            .profile;
+        assert!(!saved.has_password);
+        assert!(saved.has_ssh_passphrase);
+        assert_eq!(vault.secrets.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn disabling_ssh_requires_explicit_passphrase_forget_and_deletion_removes_both() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        let saved = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .unwrap()
+            .profile;
+        let mut disabled = saved.draft.clone();
+        disabled.ssh = None;
+        assert!(store
+            .save_with_ssh(disabled, replace("db2"), PasswordChange::Keep)
+            .is_err());
+        assert_eq!(vault.secrets.lock().unwrap().len(), 2);
+        store.delete(saved.draft.id.as_ref().unwrap()).unwrap();
+        assert!(vault.secrets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn disabling_ssh_with_forget_removes_only_the_passphrase() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        let saved = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .unwrap()
+            .profile;
+        let mut disabled = saved.draft;
+        disabled.ssh = None;
+        let saved = store
+            .save_with_ssh(disabled, replace("new-db"), PasswordChange::Forget)
+            .unwrap()
+            .profile;
+        assert!(saved.has_password);
+        assert!(!saved.has_ssh_passphrase);
+        assert_eq!(vault.secrets.lock().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .resolve_ssh_passphrase(&saved.draft, PasswordChange::Keep)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn deletion_attempts_both_credential_entries_even_if_one_cleanup_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        let saved = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .unwrap()
+            .profile;
+        *vault.fail_delete_on_call.lock().unwrap() = Some(1);
+        assert!(store
+            .delete(saved.draft.id.as_ref().unwrap())
+            .unwrap()
+            .warning
+            .is_some());
+        assert!(store.list().unwrap().is_empty());
+        assert_eq!(*vault.delete_calls.lock().unwrap(), 2);
+        assert_eq!(vault.secrets.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn changed_ssh_identity_cannot_keep_passphrase_but_changed_db_can() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault).unwrap();
+        let saved = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .unwrap()
+            .profile;
+        let mut db_changed = saved.draft.clone();
+        db_changed.host = "new-db.example.com".into();
+        let saved = store
+            .save_with_ssh(db_changed, replace("new-db"), PasswordChange::Keep)
+            .unwrap()
+            .profile;
+        assert_eq!(
+            store
+                .resolve_ssh_passphrase(&saved.draft, PasswordChange::Keep)
+                .unwrap(),
+            Some("ssh".into())
+        );
+        let mut ssh_changed = saved.draft.clone();
+        ssh_changed.ssh.as_mut().unwrap().username = "another-user".into();
+        assert!(store
+            .resolve_ssh_passphrase(&ssh_changed, PasswordChange::Keep)
+            .is_err());
+        assert!(store
+            .save_with_ssh(ssh_changed, replace("db-again"), PasswordChange::Keep)
+            .is_err());
+    }
+
+    #[test]
+    fn second_vault_write_failure_rolls_back_first_fresh_secret() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        *vault.fail_set_on_call.lock().unwrap() = Some(2);
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        assert!(store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .is_err());
+        assert!(store.list().unwrap().is_empty());
+        assert!(vault.secrets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persistence_failure_rolls_back_both_fresh_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        store.db.execute_batch("CREATE TRIGGER deny_insert BEFORE INSERT ON connection_profiles BEGIN SELECT RAISE(ABORT, 'sensitive-storage-error'); END;").unwrap();
+        let error = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("ssh"))
+            .err()
+            .unwrap();
+        assert!(!error.contains("sensitive-storage-error"));
+        assert!(store.list().unwrap().is_empty());
+        assert!(vault.secrets.lock().unwrap().is_empty());
     }
 
     #[test]

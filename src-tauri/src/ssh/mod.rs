@@ -1,6 +1,8 @@
+pub mod forward;
 #[cfg(test)]
 pub(crate) mod live_tests;
 pub mod model;
+pub mod postgres;
 pub mod session;
 
 use model::SshSettings;

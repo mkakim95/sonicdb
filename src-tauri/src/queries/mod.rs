@@ -190,9 +190,6 @@ impl SessionManager {
                     }
                 }
                 let connect = async {
-                    if draft.engine == Engine::ClickHouse {
-                        draft.require_direct_route()?;
-                    }
                     // Opened inside the connect budget, not beside it: a
                     // tunnelled connection waits as long as the user configured
                     // for reaching the database, not twice as long.
@@ -206,11 +203,11 @@ impl SessionManager {
                                 .await
                                 .map(|session| Adapter::Postgres(Box::new(session)))
                         }
-                        Engine::ClickHouse => {
-                            clickhouse::ClickHouseSession::connect(&draft, &password)
-                                .await
-                                .map(|session| Adapter::ClickHouse(Box::new(session)))
-                        }
+                        Engine::ClickHouse => clickhouse::ClickHouseSession::connect_with_tunnel(
+                            &draft, &password, tunnel,
+                        )
+                        .await
+                        .map(|session| Adapter::ClickHouse(Box::new(session))),
                     }
                 };
                 let connection = tokio::select! {
@@ -412,28 +409,10 @@ pub async fn execute_query<R: tauri::Runtime>(
     let host = app.clone();
     // The worker owns cleanup even if the IPC caller disappears.
     let outcome = tauri::async_runtime::spawn(async move {
-        let ssh = app.state::<crate::ssh::SshManager>().inner().clone();
         let credentials = async move {
             let connection_state = app.state::<connections::ConnectionsState>();
-            let (draft, password) = connections::session_credentials(
-                app.clone(),
-                connection_state.inner(),
-                profile_id.clone(),
-            )
-            .await?;
-            let tunnel = draft
-                .ssh
-                .as_ref()
-                .map(|settings| crate::ssh::TunnelRequest {
-                    manager: ssh,
-                    profile: profile_id,
-                    settings: settings.clone(),
-                    // The passphrase has no storage until M2.2 Task 2, so only a
-                    // key that needs none can be used from the application yet.
-                    passphrase: None,
-                    budget: Duration::from_secs(draft.connect_timeout_seconds),
-                });
-            Ok((draft, password, tunnel))
+            connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                .await
         };
         manager.run(slot, control, query_id, sql, credentials).await
     })

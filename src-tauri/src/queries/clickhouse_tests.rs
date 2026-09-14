@@ -548,3 +548,136 @@ async fn readiness_fence_checks_same_existing_session_and_rejects_missing_locked
         assert!(request.ends_with("SELECT 1 FORMAT Null"));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_ssh_cancel_timeout_and_reuse() {
+    let mut draft = live_draft();
+    draft.host = "ch".into();
+    draft.port = 8443;
+    draft.tls_mode = TlsMode::VerifyFull;
+    draft.ca_certificate_pem =
+        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+    draft.ssh = Some(crate::ssh::live_tests::settings());
+    let mut session = ClickHouseSession::connect_with_tunnel(
+        &draft,
+        "nimbledb-test-only",
+        Some(crate::ssh::live_tests::lease().await),
+    )
+    .await
+    .unwrap();
+    let initial = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(initial.status, QueryStatus::Completed, "{initial:?}");
+    let cancel = control();
+    let signal = cancel.clone();
+    let task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        signal.cancel();
+    });
+    let result = session
+        .execute(
+            "SELECT sleepEachRow(0.1) FROM numbers(100) SETTINGS max_block_size=1",
+            &uuid::Uuid::new_v4().to_string(),
+            cancel,
+        )
+        .await;
+    task.await.unwrap();
+    assert_eq!(result.status, QueryStatus::Cancelled, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    let result = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    draft.query_timeout_seconds = 1;
+    let mut session = ClickHouseSession::connect_with_tunnel(
+        &draft,
+        "nimbledb-test-only",
+        Some(crate::ssh::live_tests::lease().await),
+    )
+    .await
+    .unwrap();
+    let result = session
+        .execute(
+            "SELECT sleepEachRow(0.1) FROM numbers(100) SETTINGS max_block_size=1",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        )
+        .await;
+    assert!(
+        matches!(result.status, QueryStatus::TimedOut | QueryStatus::Failed),
+        "{result:?}"
+    );
+    assert!(result.message.len() < 1024);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable bastion"]
+async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
+    use tokio::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let mut settings = crate::ssh::live_tests::settings();
+    let bastion_port = settings.port;
+    settings.port = proxy_port;
+    let proxy = tokio::spawn(async move {
+        let (mut downstream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let mut upstream = TcpStream::connect(("127.0.0.1", bastion_port))
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await;
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let known_hosts = temp.path().join("known_hosts");
+    let recorded =
+        std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_SSH_KNOWN_HOSTS").unwrap()).unwrap();
+    std::fs::write(
+        &known_hosts,
+        recorded.replace(
+            &format!("[127.0.0.1]:{bastion_port}"),
+            &format!("[127.0.0.1]:{proxy_port}"),
+        ),
+    )
+    .unwrap();
+    let mut draft = live_draft();
+    // An unused address on the harness-owned /24: SYN cannot complete, so the
+    // first remote channel consumes whatever remains after SSH authentication.
+    let address = std::env::var("NIMBLEDB_TEST_CH_IP").unwrap();
+    draft.host = format!("{}.254", address.rsplit_once('.').unwrap().0);
+    draft.port = 8123;
+    draft.connect_timeout_seconds = 2;
+    draft.query_timeout_seconds = 5;
+    draft.ssh = Some(settings.clone());
+    let profile = uuid::Uuid::new_v4().to_string();
+    let request = crate::ssh::TunnelRequest {
+        manager: crate::ssh::SshManager::with_known_hosts(known_hosts),
+        profile: profile.clone(),
+        settings,
+        passphrase: None,
+        budget: Duration::from_secs(2),
+    };
+    let manager = crate::queries::SessionManager::default();
+    let query = uuid::Uuid::new_v4().to_string();
+    let (slot, control, _) = manager
+        .reserve("deadline", &profile, &query, "SELECT 1")
+        .unwrap();
+    let started = std::time::Instant::now();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(8),
+        manager.run(slot, control, query, "SELECT 1".into(), async {
+            Ok((draft, "nimbledb-test-only".into(), Some(request)))
+        }),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    proxy.abort();
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.status, QueryStatus::Failed, "{}", outcome.message);
+    assert!(
+        elapsed < Duration::from_millis(2800),
+        "SSH auth plus first channel exceeded the one 2s budget: {elapsed:?}; {}",
+        outcome.message
+    );
+}

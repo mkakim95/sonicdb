@@ -1,6 +1,6 @@
 # M2.2 — SSH tunnel
 
-Status: In progress. Task 1 is delivered and verified against a real bastion; Tasks 2-4 are open. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
+Status: In progress. Tasks 1 and 2 are delivered and verified against a real bastion; Tasks 3 and 4 are open. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
 
 **Goal:** Reach PostgreSQL and ClickHouse that are only routable through a bastion, with a cancellation path that keeps working through the tunnel, and without weakening any credential or verification guarantee M1 delivered.
 
@@ -16,8 +16,8 @@ Status: In progress. Task 1 is delivered and verified against a real bastion; Ta
 |---|---|---|
 | SSH library | `russh` 0.63 with `default-features = false, features = ["ring", "flate2", "rsa"]` | Pure Rust on tokio: a forwarded channel is an `AsyncRead + AsyncWrite` stream, which `tokio_postgres::Config::connect_raw` already accepts, so PostgreSQL needs no new transport. Keepalive and known-hosts parsing ship with it. The `ring` backend was chosen over the default `aws-lc-rs` because the latter needs a C/cmake toolchain the build does not otherwise require. Rejected: `ssh2`/libssh2 — a C dependency with a blocking API that would need a thread per connection and does not fit `connect_raw`; shelling out to `ssh -L` — a child process holding credentials, with no error surface and no bound this application can enforce |
 | RSA support | Keep the `rsa` feature, which currently pulls `rsa 0.10.0-rc` | RSA bastion host keys and RSA user keys are ordinary in the environments M2 targets, and a host key we cannot verify is a connection we must refuse. The release-candidate transitive is recorded here deliberately so it is a known cost, not a surprise; it is pinned by `Cargo.lock` and revisited when `rsa` releases |
-| Forwarding shape | PostgreSQL sessions consume the SSH channel stream directly. ClickHouse gets a forwarder bound to an ephemeral `127.0.0.1` port, with `reqwest`'s `.resolve()` mapping the profile's hostname to it | `connect_raw` takes any stream, so the PostgreSQL path opens no local port and nothing else on the machine can reach the tunnel. `reqwest` can only be pointed at a socket address, so ClickHouse needs one; `.resolve()` keeps SNI, the `Host` header and certificate verification on the real hostname, so TLS is still verified end to end. Rejected: a loopback listener for both engines — it would expose a port any local process could use, for no gain on PostgreSQL; rebuilding the ClickHouse transport on raw hyper — a large change to a delivered M1 transport, for a first SSH delivery |
-| Session sharing | One SSH session per profile, reference-counted. Editor sessions, the metadata connection and the connection test each open their own channel on it | A bastion sees one login per profile instead of one per tab, and the key and passphrase are read once. Rejected: a session per database connection — repeated logins, repeated Keychain reads, and bastion rate limits; one process-wide session — profiles may use different bastions and identities |
+| Forwarding shape | PostgreSQL consumes a direct SSH channel. ClickHouse uses an authenticated SOCKS5h listener on an ephemeral `127.0.0.1` port; each authenticated connection opens a channel to the one configured database target | `reqwest.resolve()` cannot redirect IP literals and its address port is overridden by an explicit URL port. SOCKS5h preserves the original URL, SNI, certificate identity and Host for DNS and IP targets, resolves private DNS on the bastion, and adds no dependency (`reqwest`'s existing `socks` feature). Environment/external proxies and redirects remain disabled. Random per-listener credentials and exact target validation prevent unrelated local processes from using the listener; it is capped at 64 workers |
+| Session sharing | One SSH session per profile, reference-counted. Editor sessions, the metadata connection and the connection test each open their own channel on it | A bastion sees one login per profile instead of one per tab, and reusing the session avoids repeating key decryption and authentication. Passphrases are resolved through the existing serialized credential boundary when a consumer connects. Rejected: a session per database connection — repeated logins, repeated Keychain reads, and bastion rate limits; one process-wide session — profiles may use different bastions and identities |
 | Session lifetime | Closed when the last consumer drops it and a 5-minute idle window passes, found by the existing 30-second sweep; also on profile edit, delete, explicit disconnect and application close | Matches the metadata connection bounds delivered in M2.1, for the same reason: a bastion session left open is production connection use nobody asked for |
 | Cancellation path | PostgreSQL `CancelRequest` opens a **second** direct-tcpip channel on the same session, never the query's channel, and keeps the existing rule of waiting for the server's EOF before fencing the main connection | DESIGN section 12 requires an independent path, and a channel is independent within one session without paying for a login while a query is running. ClickHouse `KILL QUERY` is already a separate HTTP request, which the forwarder serves as a new channel. Rejected: a second SSH session for cancellation — a login at the worst possible moment, with its own failure modes |
 | Host key policy | Strict check against `~/.ssh/known_hosts`, OpenSSH format including hashed entries. An unknown or changed key refuses the connection; the message names the server's fingerprint and how to add it | DESIGN section 11 forbids silently disabling verification, and that rule is about the bastion as much as about TLS: accepting an unknown key is how a tunnel is intercepted. Rejected: trust on first use — it needs trust storage and a modal this block does not have; accept-any — it would make every other guarantee here decorative |
@@ -47,15 +47,19 @@ interface SshSettings {
   port: number;            // 1..65535, default 22
   username: string;
   privateKeyPath: string;  // absolute path, read at connect time, never copied
-  hasPassphrase: boolean;  // profile-side only; the value itself never leaves the Keychain
 }
 interface ConnectionDraft {
   /* unchanged fields */
   ssh: SshSettings | null; // absent in profiles stored before this block; treated as null
 }
+interface ConnectionProfile extends ConnectionDraft {
+  hasPassword: boolean;
+  hasSshPassphrase: boolean; // derived from the separate Keychain reference
+}
 // save_connection({draft, password, sshPassphrase}) and
 // test_connection({draft, password, sshPassphrase}) take a second
 // PasswordChange-shaped argument: keep | replace | forget.
+// Omitted sshPassphrase defaults to keep for existing direct-connection callers.
 // Errors reject with a safe user-readable string; no banner, key blob or driver text.
 ```
 
@@ -77,12 +81,12 @@ Files: `src-tauri/Cargo.toml`, `src-tauri/src/ssh/{mod,model,session,forward}.rs
 
 Files: `src-tauri/src/ssh/forward.rs`, `src-tauri/src/queries/clickhouse.rs`, `src-tauri/src/metadata/{mod,cache}.rs`, `src-tauri/src/connections/{model,store,probe,credentials}.rs`.
 
-- [ ] Write failing tests for the loopback forwarder: it binds `127.0.0.1` only, it opens one channel per accepted connection, a non-loopback peer is refused, and the listener closes with its session.
-- [ ] Implement the forwarder and point the ClickHouse client at it with `.resolve()`, leaving SNI, the `Host` header, the CA and redirect/proxy rules exactly as delivered.
-- [ ] Verify `KILL QUERY` reaches the server on its own channel while a query occupies another, which is the ClickHouse half of the cancellation path.
-- [ ] Migrate `profiles.sqlite3` to `user_version = 2` with `ssh_credential_ref`, and write the failing test first: an existing profile survives the migration, and deleting a profile removes both Keychain entries.
+- [x] Write failing tests for the loopback forwarder: it binds `127.0.0.1` only, it opens one channel per accepted connection, a non-loopback peer is refused, and the listener closes with its session.
+- [x] Implement the authenticated fixed-target SOCKS5h forwarder and route the ClickHouse client through it, preserving SNI, `Host`, CA verification and refusal of redirects/external proxies.
+- [x] Verify `KILL QUERY` reaches the server on its own channel while a query occupies another, which is the ClickHouse half of the cancellation path.
+- [x] Migrate `profiles.sqlite3` to `user_version = 2` with `ssh_credential_ref`, and write the failing test first: an existing profile survives the migration, and deleting a profile removes both Keychain entries.
 - [x] Add the SSH target to `same_target` and to the metadata cache fingerprint, with a test that a changed bastion discards the cached tree and refuses to keep a saved password.
-- [ ] Route the metadata connection and `test_connection` through the same manager, and report a bastion failure distinguishably from a database failure.
+- [x] Route the metadata connection and `test_connection` through the same manager, and report a bastion failure distinguishably from a database failure.
 
 ## Task 3: Connection form
 
@@ -106,5 +110,6 @@ Files: `src/connections/types.ts`, `src/components/ConnectionForm.vue`, `tests/c
 - [russh client API](https://docs.rs/russh/latest/russh/client/index.html)
 - [RFC 4254 section 7 — TCP/IP forwarding](https://www.rfc-editor.org/rfc/rfc4254#section-7)
 - [PostgreSQL protocol — CancelRequest](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS)
-- [reqwest `ClientBuilder::resolve`](https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html#method.resolve)
+- [reqwest proxy configuration](https://docs.rs/reqwest/latest/reqwest/struct.Proxy.html)
+- [SOCKS5 protocol](https://www.rfc-editor.org/rfc/rfc1928)
 - [OpenSSH known_hosts format](https://man.openbsd.org/sshd.8#SSH_KNOWN_HOSTS_FILE_FORMAT)

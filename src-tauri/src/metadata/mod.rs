@@ -205,17 +205,30 @@ impl MetadataManager {
             return Ok(());
         }
         let connections = app.state::<ConnectionsState>();
-        let (draft, password) =
+        let (draft, password, request) =
             crate::connections::session_credentials(app.clone(), &connections, profile.to_string())
                 .await?;
-        *catalog = Some(match draft.engine {
-            Engine::PostgreSql => Catalog::Postgres(Box::new(
-                postgres::PostgresCatalog::connect(&draft, &password).await?,
-            )),
-            Engine::ClickHouse => Catalog::ClickHouse(Box::new(
-                clickhouse::ClickHouseCatalog::connect(&draft, &password).await?,
-            )),
-        });
+        let opening = async {
+            let tunnel = match &request {
+                Some(request) => Some(request.open().await?),
+                None => None,
+            };
+            Ok::<_, String>(match draft.engine {
+                Engine::PostgreSql => Catalog::Postgres(Box::new(
+                    postgres::PostgresCatalog::connect_with_tunnel(&draft, &password, tunnel)
+                        .await?,
+                )),
+                Engine::ClickHouse => Catalog::ClickHouse(Box::new(
+                    clickhouse::ClickHouseCatalog::connect_with_tunnel(&draft, &password, tunnel)
+                        .await?,
+                )),
+            })
+        };
+        *catalog = Some(
+            tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds), opening)
+                .await
+                .map_err(|_| "Connecting to read object metadata timed out.")??,
+        );
         Ok(())
     }
 

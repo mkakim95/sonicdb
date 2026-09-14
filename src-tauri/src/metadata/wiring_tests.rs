@@ -28,6 +28,9 @@ impl Drop for MockApp {
 }
 
 fn mock_app() -> MockApp {
+    mock_app_with_ssh(crate::ssh::SshManager::default())
+}
+fn mock_app_with_ssh(ssh: crate::ssh::SshManager) -> MockApp {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     // The identifier is what `app_data_dir` is built from. A unique one per run
     // keeps this test out of every other directory, the real app's included.
@@ -36,7 +39,7 @@ fn mock_app() -> MockApp {
         .manage(crate::connections::ConnectionsState::default())
         .manage(SessionManager::default())
         .manage(MetadataManager::default())
-        .manage(crate::ssh::SshManager::default())
+        .manage(ssh)
         .build(context)
         .unwrap();
     let directory = app.handle().path().app_data_dir().unwrap();
@@ -80,6 +83,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         PasswordChange::Replace {
             value: "nimbledb-test-only".into(),
         },
+        None,
     )
     .await
     .unwrap();
@@ -219,4 +223,117 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     crate::connections::delete_connection(app.clone(), app.state(), profile)
         .await
         .unwrap();
+}
+
+async fn ssh_wiring(engine: Engine) {
+    let manager = crate::ssh::SshManager::with_known_hosts(
+        std::env::var("NIMBLEDB_TEST_SSH_KNOWN_HOSTS")
+            .unwrap()
+            .into(),
+    );
+    let mock = mock_app_with_ssh(manager);
+    let app = mock.app.as_ref().unwrap().handle().clone();
+    let mut draft = live_draft();
+    draft.engine = engine.clone();
+    draft.host = if engine == Engine::PostgreSql {
+        "pg"
+    } else {
+        "ch"
+    }
+    .into();
+    draft.port = if engine == Engine::PostgreSql {
+        5432
+    } else {
+        8443
+    };
+    draft.tls_mode = TlsMode::VerifyFull;
+    draft.ca_certificate_pem =
+        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+    draft.database = if engine == Engine::PostgreSql {
+        "nimbledb"
+    } else {
+        "default"
+    }
+    .into();
+    let mut ssh = crate::ssh::live_tests::settings();
+    ssh.private_key_path = std::env::var("NIMBLEDB_TEST_SSH_KEY_ENCRYPTED").unwrap();
+    draft.ssh = Some(ssh);
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Replace {
+            value: "nimbledb-test-only".into(),
+        },
+        Some(PasswordChange::Replace {
+            value: std::env::var("NIMBLEDB_TEST_SSH_PASSPHRASE").unwrap(),
+        }),
+    )
+    .await
+    .unwrap()
+    .profile;
+    assert!(saved.has_ssh_passphrase);
+    let profile = saved.draft.id.clone().unwrap();
+    let tested = crate::connections::test_connection(
+        app.clone(),
+        app.state(),
+        saved.draft.clone(),
+        PasswordChange::Keep,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(tested.message.contains("successful"));
+    let listed = super::metadata_children(app.clone(), app.state(), profile.clone(), None, true)
+        .await
+        .unwrap();
+    assert_eq!(listed.source, "server");
+    assert!(!listed.nodes.is_empty());
+    // A replaced passphrase must not be bypassed by the SSH login already
+    // cached by Test or metadata. The persisted passphrase stays untouched.
+    let rejected = crate::connections::test_connection(
+        app.clone(),
+        app.state(),
+        saved.draft,
+        PasswordChange::Keep,
+        Some(PasswordChange::Replace {
+            value: "wrong-passphrase".into(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(rejected.contains("passphrase"), "{rejected}");
+    let outcome = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "ssh-wiring".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "SELECT 1".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.status,
+        crate::queries::model::QueryStatus::Completed,
+        "{}",
+        outcome.message
+    );
+    crate::queries::close_all_sessions(app.state(), app.state(), app.state())
+        .await
+        .unwrap();
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable bastion"]
+async fn live_ssh_postgres_test_and_metadata_use_saved_profile() {
+    ssh_wiring(Engine::PostgreSql).await;
+}
+#[tokio::test]
+#[ignore = "requires disposable bastion"]
+async fn live_ssh_clickhouse_test_and_metadata_use_saved_profile() {
+    ssh_wiring(Engine::ClickHouse).await;
 }

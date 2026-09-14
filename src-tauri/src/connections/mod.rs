@@ -52,10 +52,15 @@ pub async fn save_connection<R: tauri::Runtime>(
     state: tauri::State<'_, ConnectionsState>,
     draft: ConnectionDraft,
     password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
 ) -> Result<SaveConnectionResult, String> {
     let edited = draft.id.clone();
     let saved = with_store(app.clone(), state.0.clone(), move |store| {
-        store.save(draft, password)
+        store.save_with_ssh(
+            draft,
+            password,
+            ssh_passphrase.unwrap_or(PasswordChange::Keep),
+        )
     })
     .await?;
     // The saved target may authenticate as a different role, so the metadata
@@ -89,13 +94,48 @@ pub async fn test_connection<R: tauri::Runtime>(
     state: tauri::State<'_, ConnectionsState>,
     draft: ConnectionDraft,
     password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
 ) -> Result<ConnectionTestResult, String> {
-    let (draft, secret) = with_store(app, state.0.clone(), move |store| {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+    let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
+    // Replacing/forgetting a passphrase must prove that credential, not borrow
+    // an already authenticated session from an editor.
+    let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
+    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
         let secret = store.resolve_password(&draft, password)?;
-        Ok((draft, secret))
+        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
+        Ok((draft, secret, passphrase))
     })
     .await?;
-    probe::test(draft, secret).await
+    let test_id = if fresh {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        draft.id.clone().unwrap()
+    };
+    let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
+    let result = probe::test_with_tunnel(draft, secret, request).await;
+    if fresh {
+        manager.forget(&test_id);
+    }
+    result
+}
+
+fn tunnel_request(
+    manager: crate::ssh::SshManager,
+    draft: &ConnectionDraft,
+    passphrase: Option<String>,
+    profile: String,
+) -> Option<crate::ssh::TunnelRequest> {
+    draft
+        .ssh
+        .as_ref()
+        .map(|settings| crate::ssh::TunnelRequest {
+            manager,
+            profile,
+            settings: settings.clone(),
+            passphrase,
+            budget: std::time::Duration::from_secs(draft.connect_timeout_seconds),
+        })
 }
 
 /// Resolve a saved profile's target without touching its secret. Serving a
@@ -121,7 +161,8 @@ pub(crate) async fn session_credentials<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &ConnectionsState,
     id: String,
-) -> Result<(ConnectionDraft, String), String> {
+) -> Result<(ConnectionDraft, String, Option<crate::ssh::TunnelRequest>), String> {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
     with_store(app, state.0.clone(), move |store| {
         let profile = store
             .list()?
@@ -129,7 +170,9 @@ pub(crate) async fn session_credentials<R: tauri::Runtime>(
             .find(|profile| profile.draft.id.as_deref() == Some(&id))
             .ok_or("Connection profile no longer exists. Select another profile.")?;
         let password = store.resolve_password(&profile.draft, PasswordChange::Keep)?;
-        Ok((profile.draft, password))
+        let passphrase = store.resolve_ssh_passphrase(&profile.draft, PasswordChange::Keep)?;
+        let tunnel = tunnel_request(manager, &profile.draft, passphrase, id);
+        Ok((profile.draft, password, tunnel))
     })
     .await
 }

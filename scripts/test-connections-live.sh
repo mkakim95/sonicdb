@@ -22,7 +22,7 @@ docker info >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout "$task_dir/server.key" -out "$task_dir/server.crt" \
   -days 1 -subj '/CN=localhost' \
-  -addext 'subjectAltName=DNS:localhost,DNS:pg' \
+  -addext 'subjectAltName=DNS:localhost,DNS:pg,DNS:ch' \
   -addext 'basicConstraints=critical,CA:TRUE' \
   -addext 'extendedKeyUsage=serverAuth' 2>"$task_dir/openssl.log"
 chmod 600 "$task_dir/server.key"
@@ -64,6 +64,30 @@ if [ -z "$net_id" ]; then
 fi
 docker network connect "$net_id" "$pg_id" --alias pg
 docker network connect "$net_id" "$ch_id" --alias ch
+export NIMBLEDB_TEST_CH_IP
+NIMBLEDB_TEST_CH_IP=$(docker inspect "$ch_id" --format '{{range .NetworkSettings.Networks}}{{if .Aliases}}{{.IPAddress}}{{end}}{{end}}')
+# HTTPS is only reachable through the bastion. The certificate names ch, not
+# the loopback hop or the IP, so tests prove end-to-end hostname verification.
+docker cp "$task_dir/server.crt" "$ch_id:/tmp/server.crt"
+docker cp "$task_dir/server.key" "$ch_id:/tmp/server.key"
+docker exec "$ch_id" chown clickhouse:clickhouse /tmp/server.crt /tmp/server.key
+cat > "$task_dir/clickhouse-ssl.xml" <<'XML'
+<clickhouse><https_port>8443</https_port><openSSL><server><certificateFile>/tmp/server.crt</certificateFile><privateKeyFile>/tmp/server.key</privateKeyFile><verificationMode>none</verificationMode><cacheSessions>true</cacheSessions></server></openSSL></clickhouse>
+XML
+docker cp "$task_dir/clickhouse-ssl.xml" "$ch_id:/etc/clickhouse-server/config.d/test-ssl.xml"
+docker restart "$ch_id" >/dev/null
+ready=false
+for ((attempt=0; attempt<60; attempt++)); do
+  if docker exec "$ch_id" clickhouse-client --user nimbledb --password nimbledb-test-only --query 'SELECT 1' >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+if [ "$ready" != true ]; then
+  echo "Temporary HTTPS ClickHouse did not become ready within 60 seconds." >&2
+  exit 1
+fi
 
 ssh-keygen -q -t ed25519 -N '' -f "$task_dir/tunnel_key" -C nimbledb-test
 ssh-keygen -q -t ed25519 -N 'nimbledb-test-only-passphrase' \
@@ -122,4 +146,4 @@ NIMBLEDB_TEST_PG_PORT=$(docker port "$pg_id" 5432/tcp | sed 's/.*://')
 NIMBLEDB_TEST_CH_PORT=$(docker port "$ch_id" 8123/tcp | sed 's/.*://')
 
 # macOS Keychain check creates/reads/deletes one random NimbleDB entry.
-cargo test --manifest-path src-tauri/Cargo.toml --locked live_ -- --ignored --test-threads=1
+cargo test --manifest-path src-tauri/Cargo.toml --locked "${1:-live_}" -- --ignored --test-threads=1

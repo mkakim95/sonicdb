@@ -26,15 +26,39 @@ impl From<&str> for RequestFailure {
 
 pub struct ClickHouseSession {
     client: reqwest::Client,
+    forwarder: Option<crate::ssh::forward::Forwarder>,
     draft: ConnectionDraft,
     password: String,
     session_id: String,
     established: bool,
 }
 impl ClickHouseSession {
+    #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+        Self::connect_with_tunnel(draft, password, None).await
+    }
+
+    pub async fn connect_with_tunnel(
+        draft: &ConnectionDraft,
+        password: &str,
+        tunnel: Option<crate::ssh::SshLease>,
+    ) -> Result<Self, String> {
         draft.validate()?;
-        draft.require_direct_route()?;
+        if draft.ssh.is_some() && tunnel.is_none() {
+            return Err("The SSH tunnel was not opened.".into());
+        }
+        let forwarder = match tunnel {
+            Some(tunnel) => Some(
+                crate::ssh::forward::Forwarder::open(
+                    tunnel,
+                    &draft.host,
+                    draft.port,
+                    Duration::from_secs(draft.connect_timeout_seconds),
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -46,7 +70,11 @@ impl ClickHouseSession {
                     .map_err(|_| "Invalid CA certificate.")?,
             );
         }
+        if let Some(forwarder) = &forwarder {
+            builder = forwarder.configure(builder)?;
+        }
         Ok(Self {
+            forwarder,
             client: builder
                 .build()
                 .map_err(|_| "Could not initialize verified HTTP transport.")?,
@@ -145,7 +173,12 @@ impl ClickHouseSession {
             .body(sql.to_owned())
             .send()
             .await
-            .map_err(http_error)?;
+            .map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })?;
         if response
             .headers()
             .get("X-ClickHouse-Query-Id")
@@ -165,7 +198,12 @@ impl ClickHouseSession {
             // Prove that this request finished; incomplete bodies never free a logical session.
             // Discard exception detail instead of reflecting SQL, values or secrets to the UI.
             let mut received = 0;
-            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })? {
                 received += chunk.len();
                 if received > 8192 {
                     return Err("ClickHouse error response exceeded the safety limit. Session completion is unverified.".into());
@@ -210,7 +248,12 @@ impl ClickHouseSession {
             }
             let mut scanner = Some(ExceptionScanner::new(tag));
             let mut decoder = binary::Decoder::default();
-            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })? {
                 if chunk.is_empty() {
                     continue;
                 }
@@ -257,7 +300,12 @@ impl ClickHouseSession {
             Ok(decoder.rows)
         } else {
             // Dedicated cancellation control requests explicitly use FORMAT Null.
-            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                self.forwarder
+                    .as_ref()
+                    .and_then(|forwarder| forwarder.error())
+                    .map_or_else(|| http_error(error), Into::into)
+            })? {
                 if !chunk.is_empty() {
                     return Err(
                         "Unexpected cancellation response or late ClickHouse exception.".into(),
@@ -500,7 +548,7 @@ mod ssh_guard_tests {
         let error = ClickHouseSession::connect(&draft, "secret")
             .await
             .err()
-            .expect("SSH must be refused until forwarding is implemented");
+            .expect("An SSH profile without its tunnel must be refused");
         assert!(error.contains("SSH"), "{error}");
     }
 }
