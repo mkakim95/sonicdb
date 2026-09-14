@@ -37,12 +37,10 @@ const {
   sshEnabled,
   keepSshPassphrase,
   sshPassphraseSectionVisible,
-  sshKeyInput,
   changeEngine,
   changeTlsMode,
   enableSsh,
   openSshKeyPicker,
-  setSshKeyPath,
   open,
   closeForm,
   save,
@@ -54,7 +52,6 @@ const {
   testProfile: props.testProfile,
 });
 void formDialog;
-void sshKeyInput;
 
 defineExpose({ open });
 </script>
@@ -116,8 +113,8 @@ defineExpose({ open });
             spellcheck="false"
             placeholder="Optional PEM certificate"
             :disabled="draft.tlsMode === 'disable'"
-          ></textarea
-        ></label>
+          ></textarea>
+        </label>
         <p
           v-if="draft.tlsMode === 'disable'"
           class="connection-wide connection-transport-note"
@@ -156,8 +153,7 @@ defineExpose({ open });
             type="password"
             autocomplete="new-password"
             @input="passwordMode = passwordValue ? 'replace' : 'forget'"
-        /></label
-        >
+        /></label>
 
         <label class="connection-wide">
           Use SSH tunnel
@@ -165,7 +161,9 @@ defineExpose({ open });
             type="checkbox"
             :checked="sshEnabled"
             @change="
-              enableSsh(($event.target as HTMLInputElement | null)?.checked ?? false)
+              enableSsh(
+                ($event.target as HTMLInputElement | null)?.checked ?? false,
+              )
             "
           />
         </label>
@@ -190,7 +188,8 @@ defineExpose({ open });
             autocomplete="off"
         /></label>
         <label class="connection-wide" v-if="sshEnabled"
-          >SSH private key path<div class="connection-inline-input">
+          >SSH private key path
+          <div class="connection-inline-input">
             <input
               v-model="draft.ssh!.privateKeyPath"
               name="ssh-key-path"
@@ -207,16 +206,7 @@ defineExpose({ open });
             </button>
           </div></label
         >
-        <input
-          ref="sshKeyInput"
-          type="file"
-          class="connection-hidden-input"
-          accept="*"
-          @change="setSshKeyPath"
-        />
-        <label
-          v-if="sshPassphraseSectionVisible"
-          class="connection-wide"
+        <label v-if="sshPassphraseSectionVisible" class="connection-wide"
           >Saved SSH passphrase<select v-model="sshPassphraseMode">
             <option v-if="keepSshPassphrase" value="keep">
               Keep saved SSH passphrase
@@ -224,7 +214,9 @@ defineExpose({ open });
             <option v-if="sshEnabled" value="replace">
               Replace SSH passphrase
             </option>
-            <option value="forget">Forget SSH passphrase / no passphrase</option>
+            <option value="forget">
+              Forget SSH passphrase / no passphrase
+            </option>
           </select></label
         >
         <label

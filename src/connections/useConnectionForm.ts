@@ -1,4 +1,5 @@
 import { computed, nextTick, type Ref, ref, watch } from "vue";
+import { chooseSshPrivateKey } from "./api";
 import { errorText } from "../connections/errors";
 import {
   connectionPayload,
@@ -56,7 +57,6 @@ export function useConnectionForm(options: {
   const sshPassphraseSectionVisible = computed(
     () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
   );
-  const sshKeyInput = ref<HTMLInputElement | null>(null);
 
   watch(
     [
@@ -126,17 +126,18 @@ export function useConnectionForm(options: {
     }
   }
 
-  function openSshKeyPicker() {
-    sshKeyInput.value?.click();
-  }
-
-  function setSshKeyPath(event: Event) {
-    const target = event.target as HTMLInputElement;
-    const file = target.files?.[0];
-    if (!draft.value.ssh || !file) return;
-    const filePath = (file as { path?: string }).path ?? file.name;
-    draft.value.ssh.privateKeyPath = filePath;
-    target.value = "";
+  // Rust reads the key by its full path, so the path has to come from the
+  // native panel. A cancelled panel reports nothing and must leave a key the
+  // user already chose exactly where it was.
+  async function openSshKeyPicker() {
+    if (options.busy.value || !options.desktop.value || !draft.value.ssh)
+      return;
+    try {
+      const chosen = await chooseSshPrivateKey();
+      if (chosen && draft.value.ssh) draft.value.ssh.privateKeyPath = chosen;
+    } catch (error) {
+      formError.value = errorText(error);
+    }
   }
 
   async function open(profile?: ConnectionProfile) {
@@ -236,12 +237,10 @@ export function useConnectionForm(options: {
     sshEnabled,
     keepSshPassphrase,
     sshPassphraseSectionVisible,
-    sshKeyInput,
     changeEngine,
     changeTlsMode,
     enableSsh,
     openSshKeyPicker,
-    setSshKeyPath,
     open,
     closeForm,
     validate,

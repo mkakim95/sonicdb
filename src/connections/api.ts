@@ -30,6 +30,12 @@ export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
   if (!isTauri()) return desktopOnly();
   return invoke("delete_connection", { id });
 }
+// The private key is named by its path, and only the native panel can report
+// one: a web file input hands over a name and bytes, never a location.
+export function chooseSshPrivateKey(): Promise<string | null> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("choose_ssh_private_key");
+}
 export function testConnection(
   draft: ConnectionDraft,
   password: PasswordChange,

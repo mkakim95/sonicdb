@@ -180,6 +180,7 @@ pub fn run_with_native_main_start(
             connections::save_connection,
             connections::delete_connection,
             connections::test_connection,
+            connections::choose_ssh_private_key,
             queries::execute_query,
             queries::result_descriptor,
             queries::result_viewport,

@@ -45,11 +45,13 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
       testFailure: "",
       pendingTest: false,
       pendingSave: false,
+      chosenKeyPath: null as string | null,
+      keyPickerFailure: "",
     };
     Object.assign(window, { __connectionTest: state });
     Object.assign(window, { isTauri: true });
     Object.assign(window, {
-        __TAURI_INTERNALS__: {
+      __TAURI_INTERNALS__: {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
           if (command === "list_connections") return state.profiles;
           if (command === "save_connection") {
@@ -58,9 +60,10 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             const draft = args.draft as typeof profile;
             const password = args.password as { action: string };
             const sshPassphrase = args.sshPassphrase as
-              | { action: string }
-              | undefined;
-            const oldProfile = state.profiles.find((item) => item.id === draft.id);
+              { action: string } | undefined;
+            const oldProfile = state.profiles.find(
+              (item) => item.id === draft.id,
+            );
             const saved = {
               ...draft,
               id: draft.id ?? `profile-${state.profiles.length + 1}`,
@@ -90,6 +93,10 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
               (item) => item.id !== args.id,
             );
             return { warning: null };
+          }
+          if (command === "choose_ssh_private_key") {
+            if (state.keyPickerFailure) throw state.keyPickerFailure;
+            return state.chosenKeyPath;
           }
           if (command === "test_connection") {
             if (state.pendingTest)
@@ -162,21 +169,23 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByLabel("Use SSH tunnel").check();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("SSH Direct");
-  await page.getByRole("textbox", { name: "Host", exact: true }).fill("localhost");
-  await page.getByRole("textbox", { name: "Database", exact: true }).fill("app");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("SSH Direct");
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("localhost");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("app");
   await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.getByText("SSH host is required")).toBeVisible();
   await page
     .getByRole("textbox", { name: /SSH host/i })
     .fill("bastion.example.internal");
-  await page
-    .getByRole("spinbutton", { name: /SSH port/i })
-    .fill("22");
-  await page
-    .getByRole("textbox", { name: /SSH username/i })
-    .fill("tunnel");
+  await page.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
+  await page.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
   await page
     .getByRole("textbox", { name: /SSH private key path/i })
     .fill("/Users/me/.ssh/id_ed25519");
@@ -201,6 +210,66 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
   ).toBeVisible();
 });
 
+test("the native key chooser fills the path, and cancelling leaves it alone", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page.getByLabel("Use SSH tunnel").check();
+  const keyPath = page.getByRole("textbox", { name: /SSH private key path/i });
+
+  await page.evaluate(() => {
+    (window as any).__connectionTest.chosenKeyPath =
+      "/Users/me/.ssh/id_ed25519";
+  });
+  await page.getByRole("button", { name: "Browse file" }).click();
+  await expect(keyPath).toHaveValue("/Users/me/.ssh/id_ed25519");
+
+  // A cancelled panel reports nothing, which must not erase a chosen key.
+  await page.evaluate(() => {
+    (window as any).__connectionTest.chosenKeyPath = null;
+  });
+  await page.getByRole("button", { name: "Browse file" }).click();
+  await expect(keyPath).toHaveValue("/Users/me/.ssh/id_ed25519");
+
+  await page.evaluate(() => {
+    (window as any).__connectionTest.keyPickerFailure =
+      "Could not open the native file chooser.";
+  });
+  await page.getByRole("button", { name: "Browse file" }).click();
+  await expect(
+    page.getByText("Could not open the native file chooser."),
+  ).toBeVisible();
+  await expect(keyPath).toHaveValue("/Users/me/.ssh/id_ed25519");
+});
+
+// The store keeps a password against the route, so the form must not offer to
+// keep one across a bastion change: the save would be refused, and the refusal
+// would talk about a target the user did not touch.
+test("a saved database password cannot be kept across a bastion change", async ({
+  page,
+}) => {
+  await native(page, [{ ...tunnelProfile, hasSshPassphrase: false }]);
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
+  await page
+    .getByRole("textbox", { name: "SSH host", exact: true })
+    .fill("other-bastion.example.test");
+  await expect(
+    page.getByText(
+      /Replace or forget the saved password after changing the connection target/i,
+    ),
+  ).toBeVisible();
+  await expect(page.getByLabel("Saved password")).not.toHaveValue("keep");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.locator(".connection-form-error")).toContainText(
+    "Replace or forget the saved password after changing the connection target",
+  );
+  await page.getByLabel("Saved password").selectOption("forget");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.locator("dialog.connection-dialog")).toBeHidden();
+});
+
 test("test failure message identifies the failing hop", async ({ page }) => {
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
@@ -214,18 +283,12 @@ test("test failure message identifies the failing hop", async ({ page }) => {
   await page
     .getByRole("textbox", { name: "Database", exact: true })
     .fill("app");
-  await page
-    .getByRole("textbox", { name: "Username", exact: true })
-    .fill("me");
+  await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
   await page
     .getByRole("textbox", { name: "SSH host", exact: true })
     .fill("bastion.internal.example");
-  await page
-    .getByRole("spinbutton", { name: /SSH port/i })
-    .fill("22");
-  await page
-    .getByRole("textbox", { name: /SSH username/i })
-    .fill("tunnel");
+  await page.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
+  await page.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
   await page
     .getByRole("textbox", { name: /SSH private key path/i })
     .fill("/Users/me/.ssh/id_ed25519");

@@ -1,4 +1,7 @@
 use super::*;
+// The production path no longer names TlsMode, so the fixtures that point at a
+// plaintext listener import it here rather than through `super::*`.
+use crate::connections::model::TlsMode;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,

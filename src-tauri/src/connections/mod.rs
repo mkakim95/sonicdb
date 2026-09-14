@@ -1,5 +1,6 @@
 pub mod clickhouse_transport;
 mod credentials;
+mod key_picker;
 pub mod model;
 mod probe;
 mod store;
@@ -87,6 +88,13 @@ pub async fn delete_connection<R: tauri::Runtime>(
         .forget(&forgotten);
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
     Ok(deleted)
+}
+
+/// The form asks for the key by its path, and only a native panel can report
+/// one. Cancelling returns `None`, which the form leaves the field alone for.
+#[tauri::command]
+pub async fn choose_ssh_private_key(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    key_picker::choose_private_key(&app).await
 }
 
 #[tauri::command]

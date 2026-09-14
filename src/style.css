@@ -751,9 +751,6 @@ p {
   opacity: 0.55;
   cursor: default;
 }
-.connection-hidden-input {
-  display: none;
-}
 .connection-transport-note {
   margin: -4px 0 0 !important;
   color: var(--secondary);

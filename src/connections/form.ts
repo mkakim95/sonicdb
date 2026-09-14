@@ -39,27 +39,37 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         caCertificatePem: profile.caCertificatePem,
         connectTimeoutSeconds: profile.connectTimeoutSeconds,
         queryTimeoutSeconds: profile.queryTimeoutSeconds,
-        ssh: profile.ssh ?? null,
+        // A copy, not the profile's own object: the form edits the draft in
+        // place, and a shared object would edit the saved profile with it.
+        ssh: profile.ssh ? { ...profile.ssh } : null,
       }
     : emptyDraft("postgresql");
 }
 
+// The store keeps a saved password against the whole route, not only the
+// address: `same_target` in Rust compares the SSH settings too, because
+// `db:5432` reached through one bastion and through another can be two
+// different servers. The form has to draw the same line, or it would offer to
+// keep a password the store will refuse to keep.
 export function connectionTargetChanged(
   draft: ConnectionDraft,
   previous: ConnectionProfile | null,
 ): boolean {
   if (!previous) return false;
   return (
-    [
-      "engine",
-      "host",
-      "port",
-      "database",
-      "username",
-      "tlsMode",
-      "caCertificatePem",
-    ] as const
-  ).some((key) => draft[key] !== previous[key]);
+    (
+      [
+        "engine",
+        "host",
+        "port",
+        "database",
+        "username",
+        "tlsMode",
+        "caCertificatePem",
+      ] as const
+    ).some((key) => draft[key] !== previous[key]) ||
+    connectionSshTargetChanged(draft, previous)
+  );
 }
 
 export function connectionSshTargetChanged(
@@ -120,7 +130,12 @@ export function validateConnectionForm(
     )
       return "SSH port must be between 1 and 65535";
     if (!draft.ssh.username.trim()) return "SSH username is required";
-    if (!draft.ssh.privateKeyPath.trim()) return "SSH private key path is required";
+    if (!draft.ssh.privateKeyPath.trim())
+      return "SSH private key path is required";
+    // Rust reads the key by its path alone and refuses anything relative,
+    // `~` included, so the form refuses it in the same words.
+    if (!draft.ssh.privateKeyPath.trim().startsWith("/"))
+      return "Choose the SSH private key by its full path";
 
     if (
       original?.hasSshPassphrase &&
@@ -135,7 +150,13 @@ export function validateConnectionForm(
     return "Forget or replace the saved SSH key passphrase before disabling SSH";
   }
 
-  if (passwordMode === "keep" && connectionTargetChanged(draft, original))
+  // Only a password that actually exists has to be decided about: the store
+  // checks the target exactly when the profile carries a credential.
+  if (
+    passwordMode === "keep" &&
+    original?.hasPassword &&
+    connectionTargetChanged(draft, original)
+  )
     return "Replace or forget the saved password after changing the connection target";
   if (passwordMode === "replace" && !passwordValue)
     return "Enter a replacement password";

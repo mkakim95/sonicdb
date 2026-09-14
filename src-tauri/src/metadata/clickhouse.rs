@@ -309,7 +309,9 @@ fn http_error(error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connections::model::example;
+    // The production path no longer names TlsMode, so the fixtures that point
+    // at a plaintext listener import it here rather than through `super::*`.
+    use crate::connections::model::{example, TlsMode};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,

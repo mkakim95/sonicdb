@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   connectionPayload,
+  connectionSshTargetChanged,
+  connectionTargetChanged,
   draftFromProfile,
   emptyDraft,
   validateConnectionForm,
@@ -27,9 +29,9 @@ describe("connection form rules", () => {
     expect(original.name).toBe("Warehouse");
     expect(draft).not.toHaveProperty("hasPassword");
     expect(validateConnectionForm(draft, "keep", "", original)).toBe("");
-  expect(connectionPayload(draft, "keep", "unused").password).toEqual({
-    action: "keep",
-  });
+    expect(connectionPayload(draft, "keep", "unused").password).toEqual({
+      action: "keep",
+    });
     expect(connectionPayload(draft, "forget", "unused").password).toEqual({
       action: "forget",
     });
@@ -111,9 +113,18 @@ describe("connection form rules", () => {
     };
     expect(
       validateConnectionForm(disabled, "keep", "", withPassphrase, "keep", ""),
-    ).toBe("Forget or replace the saved SSH key passphrase before disabling SSH");
+    ).toBe(
+      "Forget or replace the saved SSH key passphrase before disabling SSH",
+    );
     expect(
-      validateConnectionForm(disabled, "keep", "", withPassphrase, "forget", ""),
+      validateConnectionForm(
+        disabled,
+        "keep",
+        "",
+        withPassphrase,
+        "forget",
+        "",
+      ),
     ).toBe("");
 
     const changed = {
@@ -124,14 +135,7 @@ describe("connection form rules", () => {
       },
     };
     expect(
-      validateConnectionForm(
-        changed,
-        "keep",
-        "",
-        withPassphrase,
-        "keep",
-        "",
-      ),
+      validateConnectionForm(changed, "keep", "", withPassphrase, "keep", ""),
     ).toBe(
       "Replace or forget the saved SSH key passphrase after changing SSH settings",
     );
@@ -147,6 +151,27 @@ describe("connection form rules", () => {
     ).toBe("");
   });
 
+  // The draft is edited in place by the form while the profile it came from
+  // stays in the list. Sharing the nested SSH object would mutate the profile
+  // as the user types, and every "did the route change?" comparison would then
+  // compare a value with itself.
+  it("does not share the SSH settings with the profile it was copied from", () => {
+    const tunnelled: ConnectionProfile = {
+      ...original,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+    const draft = draftFromProfile(tunnelled);
+    draft.ssh!.host = "other-bastion.example.com";
+    expect(tunnelled.ssh!.host).toBe("bastion.example.com");
+    expect(connectionSshTargetChanged(draft, tunnelled)).toBe(true);
+    expect(connectionTargetChanged(draft, tunnelled)).toBe(true);
+  });
+
   it.each<Partial<ConnectionDraft>>([
     { engine: "clickhouse" },
     { host: "other-host" },
@@ -155,6 +180,14 @@ describe("connection form rules", () => {
     { username: "other-user" },
     { tlsMode: "disable" },
     { caCertificatePem: "new-cert" },
+    {
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    },
   ])(
     "requires an explicit password decision when target changes: %j",
     (change) => {
@@ -166,6 +199,124 @@ describe("connection form rules", () => {
         validateConnectionForm(draft, "replace", "new-secret", original),
       ).toBe("");
       expect(validateConnectionForm(draft, "forget", "", original)).toBe("");
+    },
+  );
+
+  // The database password is stored against the route as well as the target:
+  // `same_target` in Rust includes the SSH settings, so a form that let the
+  // password be kept across a bastion change would send it to a host the user
+  // never authorized for it and be refused by the store.
+  it.each<[string, Partial<ConnectionDraft>]>([
+    [
+      "a different bastion",
+      {
+        ssh: {
+          host: "other-bastion.example.com",
+          port: 22,
+          username: "tunnel",
+          privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        },
+      },
+    ],
+    [
+      "a different bastion port",
+      {
+        ssh: {
+          host: "bastion.example.com",
+          port: 2222,
+          username: "tunnel",
+          privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        },
+      },
+    ],
+    [
+      "a different bastion user",
+      {
+        ssh: {
+          host: "bastion.example.com",
+          port: 22,
+          username: "other",
+          privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        },
+      },
+    ],
+    [
+      "a different key",
+      {
+        ssh: {
+          host: "bastion.example.com",
+          port: 22,
+          username: "tunnel",
+          privateKeyPath: "/Users/me/.ssh/other_key",
+        },
+      },
+    ],
+    ["no tunnel at all", { ssh: null }],
+  ])(
+    "requires an explicit password decision when the route changes to %s",
+    (_label, change) => {
+      const tunnelled: ConnectionProfile = {
+        ...original,
+        ssh: {
+          host: "bastion.example.com",
+          port: 22,
+          username: "tunnel",
+          privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        },
+      };
+      const draft = { ...draftFromProfile(tunnelled), ...change };
+      expect(connectionTargetChanged(draft, tunnelled)).toBe(true);
+      expect(
+        validateConnectionForm(draft, "keep", "", tunnelled, "forget", ""),
+      ).toMatch(/Replace or forget/);
+      expect(
+        validateConnectionForm(
+          draft,
+          "replace",
+          "new-secret",
+          tunnelled,
+          "forget",
+          "",
+        ),
+      ).toBe("");
+    },
+  );
+
+  it("keeps the password when only the profile name changes on a tunnelled profile", () => {
+    const tunnelled: ConnectionProfile = {
+      ...original,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+    const draft = { ...draftFromProfile(tunnelled), name: "Renamed" };
+    expect(connectionTargetChanged(draft, tunnelled)).toBe(false);
+    expect(
+      validateConnectionForm(draft, "keep", "", tunnelled, "keep", ""),
+    ).toBe("");
+  });
+
+  // The key is read by its path alone, and Rust refuses anything but an
+  // absolute one. Catching it in the form keeps a typed `~` from becoming a
+  // save-time refusal.
+  it.each(["~/.ssh/id_ed25519", ".ssh/id_ed25519", "id_ed25519"])(
+    "refuses the relative SSH key path %s",
+    (privateKeyPath) => {
+      const draft = {
+        ...draftFromProfile(original),
+        ssh: {
+          host: "bastion.example.com",
+          port: 22,
+          username: "tunnel",
+          privateKeyPath,
+        },
+      };
+      expect(
+        validateConnectionForm(draft, "forget", "", original, "forget", ""),
+      ).toBe("Choose the SSH private key by its full path");
     },
   );
 
