@@ -670,6 +670,111 @@ mod json_tests {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
+    /// Read back this project's own CSV dialect: `\N` unquoted is SQL NULL,
+    /// everything else is a quoted field with `""` for a quote.
+    fn csv_cells(text: &str) -> Vec<Vec<Option<String>>> {
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut field = String::new();
+        let mut quoted = false;
+        let mut null = false;
+        let mut chars = text.chars().peekable();
+        while let Some(character) = chars.next() {
+            if quoted {
+                if character == '"' {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        field.push('"');
+                    } else {
+                        quoted = false;
+                    }
+                } else {
+                    field.push(character);
+                }
+                continue;
+            }
+            match character {
+                '"' => quoted = true,
+                ',' => {
+                    row.push((!null).then(|| std::mem::take(&mut field)));
+                    field.clear();
+                    null = false;
+                }
+                '\r' if chars.peek() == Some(&'\n') => {
+                    chars.next();
+                    row.push((!null).then(|| std::mem::take(&mut field)));
+                    field.clear();
+                    null = false;
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\\' if chars.peek() == Some(&'N') => {
+                    chars.next();
+                    null = true;
+                }
+                other => field.push(other),
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn json_and_csv_never_disagree_about_a_cell() {
+        let source = store(
+            &["id", "note", "blob", "empty"],
+            vec![
+                vec![
+                    Cell::Text("18446744073709551615".into()),
+                    Cell::Text("a,\"b\r\n\t🙂 Ä".into()),
+                    Cell::Binary(vec![0, 255, 16]),
+                    Cell::Null,
+                ],
+                vec![
+                    Cell::Null,
+                    // The CSV NULL marker as ordinary text, which is the one
+                    // cell the two formats could be read differently.
+                    Cell::Text("\\N".into()),
+                    Cell::Text(String::new()),
+                    Cell::Text("🙂\"\n".repeat(20_000)),
+                ],
+            ],
+            "completed",
+        );
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let mut csv = Vec::new();
+        stream_csv(&source, &plan, &mut csv).unwrap();
+        let (keys, _) = json_keys(&plan.headers);
+        let mut json = Vec::new();
+        stream_json(&source, &plan, &keys, &mut json).unwrap();
+
+        let from_csv = csv_cells(&String::from_utf8(csv).unwrap());
+        let from_json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(from_csv.len(), plan.rows + 1, "header row plus the data");
+        assert_eq!(
+            from_csv[0],
+            keys.iter().map(|key| Some(key.clone())).collect::<Vec<_>>(),
+            "the CSV header names the same columns the JSON keys do"
+        );
+        for row in 0..plan.rows {
+            for (column, key) in keys.iter().enumerate() {
+                let csv_cell = &from_csv[row + 1][column];
+                let json_cell = &from_json[row][key];
+                match csv_cell {
+                    None => assert!(json_cell.is_null(), "row {row} column {column}"),
+                    Some(text) => assert_eq!(
+                        json_cell.as_str(),
+                        Some(text.as_str()),
+                        "row {row} column {column}"
+                    ),
+                }
+            }
+        }
+        // And the one place they legitimately differ is which of them can be
+        // read back without a convention: CSV writes a NULL and the text
+        // \N identically once the quotes are dropped.
+        assert!(from_json[1]["note"].as_str() == Some("\\N"));
+        assert!(from_json[0]["empty"].is_null());
+    }
+
     #[test]
     fn a_saved_file_is_the_document_and_reports_what_it_renamed() {
         let source = store(
@@ -687,5 +792,117 @@ mod json_tests {
         assert!(parsed[0]["a_2"].is_null());
         let outcome = plan.outcome(true, 1);
         assert_eq!(serde_json::to_value(&outcome).unwrap()["renamedKeys"], 1);
+    }
+}
+
+/// Measurements, not assertions: `cargo test --lib export_cost -- --ignored
+/// --nocapture` prints one JSON line for `docs/benchmarks/`.
+#[cfg(test)]
+mod export_cost {
+    use super::*;
+    use crate::queries::results::{Cell, ColumnDescriptor, ResultStore};
+    use std::time::Instant;
+
+    const ROWS: usize = 100_000;
+    const ROUNDS: usize = 5;
+
+    fn large_result() -> Arc<Mutex<ResultStore>> {
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        let column = |name: &str| ColumnDescriptor {
+            name: name.into(),
+            native_type: "text".into(),
+            native_type_id: None,
+            type_modifier: None,
+            nullable: None,
+            representation: "textOrBinary".into(),
+        };
+        store.columns(
+            "q",
+            ["id", "name", "amount", "note", "when", "flag"]
+                .iter()
+                .map(|name| column(name))
+                .collect(),
+        );
+        for row in 0..ROWS {
+            store.row(
+                "q",
+                vec![
+                    Cell::Text(format!("{}", 9_000_000_000_000_000_000u64 + row as u64)),
+                    Cell::Text(format!("customer \"{row}\" Ä")),
+                    Cell::Text(format!("{row}.{:02}", row % 100)),
+                    if row % 7 == 0 {
+                        Cell::Null
+                    } else {
+                        Cell::Text("a note with a comma, a quote \" and a 🙂".into())
+                    },
+                    Cell::Text("2026-09-14 22:31:02.123456+05".into()),
+                    Cell::Binary(vec![0, 255]),
+                ],
+            );
+        }
+        store.finish("q", "completed");
+        Arc::new(Mutex::new(store))
+    }
+    fn timings(samples: &mut [f64]) -> serde_json::Value {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        serde_json::json!({
+            "p50": (samples[samples.len() / 2] * 100.0).round() / 100.0,
+            "max": (samples[samples.len() - 1] * 100.0).round() / 100.0,
+        })
+    }
+
+    #[test]
+    #[ignore = "measurement; run with --ignored --nocapture"]
+    fn what_each_export_format_costs() {
+        let store = large_result();
+        let plan = ExportPlan::new(&store, "q", 0).unwrap();
+        let (keys, _) = json_keys(&plan.headers);
+        let directory = tempfile::tempdir().unwrap();
+
+        let mut csv_memory = Vec::new();
+        let mut json_memory = Vec::new();
+        let mut csv_disk = Vec::new();
+        let mut json_disk = Vec::new();
+        let (mut csv_bytes, mut json_bytes) = (0, 0);
+        for _ in 0..ROUNDS {
+            let mut sink = Vec::new();
+            let started = Instant::now();
+            stream_csv(&store, &plan, &mut sink).unwrap();
+            csv_memory.push(started.elapsed().as_secs_f64() * 1000.0);
+            csv_bytes = sink.len();
+
+            let mut sink = Vec::new();
+            let started = Instant::now();
+            stream_json(&store, &plan, &keys, &mut sink).unwrap();
+            json_memory.push(started.elapsed().as_secs_f64() * 1000.0);
+            json_bytes = sink.len();
+
+            let path = directory.path().join("result.csv");
+            let started = Instant::now();
+            save_csv(&store, &plan, &path).unwrap();
+            csv_disk.push(started.elapsed().as_secs_f64() * 1000.0);
+
+            let path = directory.path().join("result.json");
+            let started = Instant::now();
+            save_json(&store, &plan, &path).unwrap();
+            json_disk.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let report = serde_json::json!({
+            "rows": ROWS,
+            "columns": plan.headers.len(),
+            "rounds": ROUNDS,
+            "csv": {
+                "bytes": csv_bytes,
+                "stream_ms": timings(&mut csv_memory),
+                "save_ms": timings(&mut csv_disk),
+            },
+            "json": {
+                "bytes": json_bytes,
+                "stream_ms": timings(&mut json_memory),
+                "save_ms": timings(&mut json_disk),
+            },
+        });
+        println!("NIMBLEDB_EXPORT_COST {report}");
     }
 }

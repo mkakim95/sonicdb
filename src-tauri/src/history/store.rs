@@ -139,6 +139,11 @@ impl HistoryStore {
         let db = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
         db.busy_timeout(Duration::from_secs(3))
             .map_err(|_| STORAGE_ERROR)?;
+        // Deleting a row ordinarily leaves its bytes in a free page until
+        // something else overwrites them. This file is nothing but the SQL a
+        // user asked to be rid of, so deletion overwrites it.
+        db.pragma_update(None, "secure_delete", "ON")
+            .map_err(|_| STORAGE_ERROR)?;
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| STORAGE_ERROR)?;
@@ -613,6 +618,30 @@ mod tests {
     }
 
     #[test]
+    fn clearing_takes_the_statement_out_of_the_file_itself() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let secure: i64 = store
+            .db
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(secure, 1, "deleted rows must not be left in free pages");
+        let marker = "SELECT 'zx81-marker-not-to-survive-deletion'";
+        store.append(entry(PROFILE, marker)).unwrap();
+        let path = directory.path().join("history.sqlite3");
+        assert!(
+            String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(marker),
+            "the statement should be in the file before it is cleared"
+        );
+        store.clear(Some(PROFILE)).unwrap();
+        drop(store);
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(marker),
+            "a cleared statement must not stay readable in the file"
+        );
+    }
+
+    #[test]
     #[cfg(unix)]
     fn the_file_holding_a_user_s_sql_is_private_to_them() {
         use std::os::unix::fs::PermissionsExt;
@@ -638,5 +667,133 @@ mod tests {
         assert_eq!(limits.entries, 2_000);
         assert_eq!(limits.sql_bytes, 16 * 1024 * 1024);
         assert_eq!(RETENTION.as_secs(), 90 * 24 * 60 * 60);
+    }
+}
+
+/// Measurements, not assertions: `cargo test --lib history_cost -- --ignored
+/// --nocapture` prints one JSON line for `docs/benchmarks/`.
+#[cfg(test)]
+mod history_cost {
+    use super::*;
+    use std::time::Instant;
+
+    const ROUNDS: usize = 10;
+
+    fn timings(samples: &mut [f64]) -> serde_json::Value {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        serde_json::json!({
+            "p50": (samples[samples.len() / 2] * 100.0).round() / 100.0,
+            "max": (samples[samples.len() - 1] * 100.0).round() / 100.0,
+        })
+    }
+
+    #[test]
+    #[ignore = "measurement; run with --ignored --nocapture"]
+    fn what_a_full_history_costs() {
+        let profile = "11111111-1111-4111-8111-111111111111";
+        let other = "22222222-2222-4222-8222-222222222222";
+        let now = 1_757_000_000_000;
+        let directory = tempfile::tempdir().unwrap();
+        let store = HistoryStore::open(directory.path(), now).unwrap();
+        let limits = Limits::default();
+
+        let statement = |index: usize| {
+            format!(
+                "SELECT o.id, o.total, c.name FROM orders o JOIN customers c ON c.id = o.customer_id \
+                 WHERE o.placed_at > now() - interval '{index} days' AND c.segment = 'retail' \
+                 ORDER BY o.total DESC LIMIT 500"
+            )
+        };
+        let mut fill = Vec::new();
+        for index in 0..limits.entries + ROUNDS {
+            let entry = NewEntry {
+                profile: profile.into(),
+                database: "analytics".into(),
+                sql: statement(index),
+                started_at_ms: now,
+                duration_ms: 12,
+                status: "completed",
+                rows_seen: 500,
+                error_summary: None,
+            };
+            let started = Instant::now();
+            store.append(entry).unwrap();
+            // Only the appends made at the cap pay for eviction.
+            if index >= limits.entries {
+                fill.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        // A second profile, so every read has rows it must not return.
+        for index in 0..100 {
+            store
+                .append(NewEntry {
+                    profile: other.into(),
+                    database: "other".into(),
+                    sql: statement(index),
+                    started_at_ms: now,
+                    duration_ms: 12,
+                    status: "completed",
+                    rows_seen: 1,
+                    error_summary: None,
+                })
+                .unwrap();
+        }
+
+        let mut first = Vec::new();
+        let mut older = Vec::new();
+        let mut hit = Vec::new();
+        let mut miss = Vec::new();
+        let mut everything = Vec::new();
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            let page = store.page(Some(profile), "", None).unwrap();
+            first.push(started.elapsed().as_secs_f64() * 1000.0);
+
+            let cursor = page.next_cursor;
+            let started = Instant::now();
+            store.page(Some(profile), "", cursor).unwrap();
+            older.push(started.elapsed().as_secs_f64() * 1000.0);
+
+            let started = Instant::now();
+            store.page(Some(profile), "segment", None).unwrap();
+            hit.push(started.elapsed().as_secs_f64() * 1000.0);
+
+            // The worst case: every stored statement folded and scanned.
+            let started = Instant::now();
+            let empty = store.page(Some(profile), "ÄPFEL-NOWHERE", None).unwrap();
+            miss.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert!(empty.entries.is_empty());
+
+            let started = Instant::now();
+            store.page(None, "", None).unwrap();
+            everything.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        // Every operation opens the store, so an open is part of what a
+        // submission and a page each pay.
+        let mut opens = Vec::new();
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            let reopened = HistoryStore::open(directory.path(), now).unwrap();
+            opens.push(started.elapsed().as_secs_f64() * 1000.0);
+            drop(reopened);
+        }
+        let bytes = std::fs::metadata(directory.path().join("history.sqlite3"))
+            .unwrap()
+            .len();
+        let report = serde_json::json!({
+            "entries_per_profile": limits.entries,
+            "profiles": 2,
+            "page_size": PAGE,
+            "rounds": ROUNDS,
+            "file_bytes": bytes,
+            "open_ms": timings(&mut opens),
+            "append_at_cap_ms": timings(&mut fill),
+            "first_page_ms": timings(&mut first),
+            "older_page_ms": timings(&mut older),
+            "filter_hit_ms": timings(&mut hit),
+            "filter_no_match_ms": timings(&mut miss),
+            "all_connections_page_ms": timings(&mut everything),
+        });
+        println!("NIMBLEDB_HISTORY_COST {report}");
     }
 }

@@ -1,6 +1,6 @@
 # M2.3 — Query history and JSON export
 
-Status: **In progress**, 2026-09-14. Tasks 1, 2 and 3 are delivered, one live check inside Task 3 excepted; Task 4 is open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
+Status: **In progress**, 2026-09-14. Tasks 1, 2 and 3 are delivered; Task 4's review, mechanical verification and measurements are done, and its live runs and native pass are open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
 
 **Goal:** Every submission a user makes is recoverable afterwards — what was run, against which connection, when, for how long and how it ended — and a retained result set can leave NimbleDB as JSON with the same exactness the CSV export already guarantees.
 
@@ -112,10 +112,10 @@ Files: `src-tauri/src/queries/{export,mod}.rs`, `src/queries/results.ts`, `src/c
 
 ## Task 4: Review, verification, measurements and tracking
 
-- [ ] Review for what this block can leak: history holding anything beyond SQL, a preview crossing the IPC boundary unbounded, an entry written for a disabled profile, and a JSON export that differs from the CSV of the same result in any cell.
-- [ ] Run `npm run check:all`, Clippy with `--all-targets` and warnings denied, both formatters and the desktop build.
+- [x] Review for what this block can leak: history holding anything beyond SQL, a preview crossing the IPC boundary unbounded, an entry written for a disabled profile, and a JSON export that differs from the CSV of the same result in any cell.
+- [x] Run `npm run check:all`, Clippy with `--all-targets` and warnings denied, both formatters and the desktop build.
 - [ ] Exercise both engines live: record history against real PostgreSQL and ClickHouse through the existing harness, export the same result set to CSV and JSON and compare them cell by cell, and confirm a deleted profile takes its entries with it.
-- [ ] Measure JSON export throughput against CSV on the same large result, and the history page latency with a profile at its entry cap, in `docs/benchmarks/`.
+- [x] Measure JSON export throughput against CSV on the same large result, and the history page latency with a profile at its entry cap, in `docs/benchmarks/`. See [what history and JSON export cost](../benchmarks/2026-09-14-m2-history-export.md).
 - [ ] Drive the built application by hand: record submissions, recall one into a new tab, clear one profile's history, and export a real result to JSON.
 - [ ] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md`. M2 stays open until M2.4 lands.
 
