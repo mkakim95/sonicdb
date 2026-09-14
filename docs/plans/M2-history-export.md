@@ -1,6 +1,6 @@
 # M2.3 — Query history and JSON export
 
-Status: **In progress**, 2026-09-14. Tasks 1 and 2 are delivered; Tasks 3 and 4 are open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
+Status: **In progress**, 2026-09-14. Tasks 1, 2 and 3 are delivered, one live check inside Task 3 excepted; Task 4 is open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
 
 **Goal:** Every submission a user makes is recoverable afterwards — what was run, against which connection, when, for how long and how it ended — and a retained result set can leave NimbleDB as JSON with the same exactness the CSV export already guarantees.
 
@@ -100,15 +100,15 @@ Files: `src/queries/history.ts`, `src/components/QueryHistory.vue`, `src/compone
 - [x] Implement both in the existing visual language, usable at the 420 px minimum, with the toolbar entry point beside the session controls.
 - [x] Verify with unit tests, WebKit tests at the IPC boundary, TypeScript and the production build.
 
-## Task 3: JSON export
+## Task 3: JSON export — delivered 2026-09-14
 
 Files: `src-tauri/src/queries/{export,mod}.rs`, `src/queries/results.ts`, `src/components/ResultOutput.vue`, `tests/ui/results.spec.ts`.
 
-- [ ] Confirm live what each engine does with duplicate output column names, and record it; PostgreSQL permits them, ClickHouse was not verified at planning time.
-- [ ] Write failing tests for the writer: `NULL` is `null` and an empty string is `""`, quotes, backslashes and control characters escape as RFC 8259 requires, binary is hex with the CSV path's prefix, a multi-page Unicode cell escapes identically to a single-page one, an empty result set writes `[]`, and duplicate and empty column names are renamed by the stated rule with the count reported.
-- [ ] Write failing tests for the shared machinery: a result released mid-export aborts, a failed write leaves the destination and the directory untouched, and disk IO never holds the result mutex — the CSV suite's three guarantees, asserted again for JSON rather than assumed to carry over.
-- [ ] Implement `save_json` and `export_result_json`, sharing `ExportPlan`, the guard and the Save panel, and make the guard's message format-neutral.
-- [ ] Add the second button, keep the status line and the existing CSV behaviour unchanged, and prove a real exported file parses — `json.load` on the bytes, not an assertion about them.
+- [ ] Confirm live what each engine does with duplicate output column names, and record it; PostgreSQL permits them, ClickHouse was not verified at planning time. **Open**: the Docker daemon this host runs the harness on was not running, so it moves into Task 4's live runs. The writer does not depend on the answer — it renames whatever it is handed.
+- [x] Write failing tests for the writer: `NULL` is `null` and an empty string is `""`, quotes, backslashes and control characters escape as RFC 8259 requires, binary is hex with the CSV path's prefix, a multi-page Unicode cell escapes identically to a single-page one, an empty result set writes `[]`, and duplicate and empty column names are renamed by the stated rule with the count reported.
+- [x] Write failing tests for the shared machinery: a result released mid-export aborts, a failed write leaves the destination and the directory untouched, and disk IO never holds the result mutex — the CSV suite's three guarantees, asserted again for JSON rather than assumed to carry over.
+- [x] Implement `save_json` and `export_result_json`, sharing `ExportPlan`, the guard and the Save panel, and make the guard's message format-neutral.
+- [x] Add the second button, keep the status line and the existing CSV behaviour unchanged, and prove a real exported file parses — `json.load` on the bytes, not an assertion about them.
 
 ## Task 4: Review, verification, measurements and tracking
 

@@ -131,12 +131,17 @@ async function fixture(page: Page) {
               nextOffset: args.offset === 0 ? 65536 : 70000,
               totalBytes: 70000,
             };
-          if (command === "export_result_csv")
+          if (
+            command === "export_result_csv" ||
+            command === "export_result_json"
+          )
             return {
               status: "saved",
               rowsExported: 100000,
               incomplete: false,
               resultStatus: "completed",
+              // Only the JSON document has keys that can collide.
+              renamedKeys: command === "export_result_json" ? 2 : 0,
             };
           if (command === "session_snapshot") return session;
           return null;
@@ -204,10 +209,23 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     expect(c.rowCount).toBeLessThanOrEqual(200);
     expect(c.columnCount).toBeLessThanOrEqual(64);
   }
-  await page
-    .getByRole("button", { name: "Export retained rows to CSV" })
-    .click();
+  await page.getByRole("button", { name: "Export CSV" }).click();
   await expect(page.getByText("Exported 100000 retained rows.")).toBeVisible();
+  // The same status line, and the renaming a JSON document had to do is
+  // stated rather than left for the reader to discover in the file.
+  await page.getByRole("button", { name: "Export JSON" }).click();
+  await expect(
+    page.getByText(
+      "Exported 100000 retained rows. 2 duplicate or empty column names were renamed.",
+    ),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls
+        .filter((c: any) => String(c.command).startsWith("export_result"))
+        .map((c: any) => c.command),
+    ),
+  ).toEqual(["export_result_csv", "export_result_json"]);
   await page.getByLabel("Result set", { exact: true }).selectOption("1");
   await expect(page.getByText("0 rows returned · 1 columns")).toBeVisible();
   await grid.focus();

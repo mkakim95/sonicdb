@@ -572,15 +572,38 @@ pub async fn export_result_csv(
 ) -> Result<export::ExportOutcome, String> {
     let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
     let plan = export::ExportPlan::new(&state.results, &result_id, set)?;
-    let Some(path) = export::choose_destination(&app).await? else {
-        return Ok(plan.outcome(false));
+    let Some(path) = export::choose_destination(&app, "result.csv").await? else {
+        return Ok(plan.outcome(false, 0));
     };
     let store = state.results.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         export::save_csv(&store, &plan, &path)?;
-        Ok(plan.outcome(true))
+        Ok(plan.outcome(true, 0))
     })
     .await
     .map_err(|_| "CSV export task could not finish.".to_string())?
+}
+#[tauri::command]
+pub async fn export_result_json(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+) -> Result<export::ExportOutcome, String> {
+    // One guard for both formats: the native panel is modal and a single
+    // streaming write at a time is what the result store is bounded for.
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let plan = export::ExportPlan::new(&state.results, &result_id, set)?;
+    let Some(path) = export::choose_destination(&app, "result.json").await? else {
+        return Ok(plan.outcome(false, 0));
+    };
+    let store = state.results.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let renamed = export::save_json(&store, &plan, &path)?;
+        Ok(plan.outcome(true, renamed))
+    })
+    .await
+    .map_err(|_| "JSON export task could not finish.".to_string())?
 }

@@ -191,6 +191,7 @@ pub fn run_with_native_main_start(
             queries::result_cell,
             queries::result_copy_cell,
             queries::export_result_csv,
+            queries::export_result_json,
             queries::set_result_active,
             queries::release_result,
             queries::set_result_limits,

@@ -35,7 +35,7 @@ const hasData = computed(
 const incomplete = computed(
   () => !!props.outcome && props.outcome.status !== "completed",
 );
-async function exportCsv() {
+async function exportResult(format: "csv" | "json") {
   if (!result.value || exporting.value) return;
   const token = generation;
   const id = result.value.resultId;
@@ -43,12 +43,19 @@ async function exportCsv() {
   exporting.value = true;
   exportMessage.value = "";
   try {
-    const outcome = await resultApi.exportCsv(id, set);
+    const outcome =
+      format === "csv"
+        ? await resultApi.exportCsv(id, set)
+        : await resultApi.exportJson(id, set);
     if (token === generation)
       exportMessage.value =
         outcome.status === "cancelled"
           ? "Export cancelled."
-          : `Exported ${outcome.rowsExported} retained rows${outcome.incomplete ? " (incomplete query result)" : ""}.`;
+          : `Exported ${outcome.rowsExported} retained rows${outcome.incomplete ? " (incomplete query result)" : ""}.${
+              outcome.renamedKeys
+                ? ` ${outcome.renamedKeys} duplicate or empty column names were renamed.`
+                : ""
+            }`;
   } catch (e) {
     if (token === generation)
       exportMessage.value =
@@ -129,9 +136,15 @@ async function exportCsv() {
           <button
             class="secondary-button"
             :disabled="exporting"
-            @click="exportCsv"
+            @click="exportResult('csv')"
           >
-            {{ exporting ? "Exporting…" : "Export retained rows to CSV" }}
+            {{ exporting ? "Exporting…" : "Export CSV" }}</button
+          ><button
+            class="secondary-button"
+            :disabled="exporting"
+            @click="exportResult('json')"
+          >
+            {{ exporting ? "Exporting…" : "Export JSON" }}
           </button>
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
         </div>

@@ -51,15 +51,19 @@ export interface ExactCellChunk {
 }
 // Read requests are bounded and validated in Rust. No automatic full-result
 // download or cache is created here; M1.4 owns the viewport cache and grid.
-export interface CsvExportOutcome {
+export interface ExportOutcome {
   status: "saved" | "cancelled";
   rowsExported: number;
   incomplete: boolean;
   resultStatus: string;
+  /** JSON only: column names the document had to rename to stay readable. */
+  renamedKeys: number;
 }
 export const resultApi = {
   exportCsv: (resultId: string, set: number) =>
-    invoke<CsvExportOutcome>("export_result_csv", { resultId, set }),
+    invoke<ExportOutcome>("export_result_csv", { resultId, set }),
+  exportJson: (resultId: string, set: number) =>
+    invoke<ExportOutcome>("export_result_json", { resultId, set }),
   copyCell: (resultId: string, set: number, row: number, column: number) =>
     invoke<ExactCellChunk>("result_copy_cell", { resultId, set, row, column }),
   setLimits: (limits: ResultLimits) =>

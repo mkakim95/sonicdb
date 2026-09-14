@@ -33,12 +33,13 @@ impl ExportPlan {
             result_status: descriptor.status,
         })
     }
-    pub fn outcome(&self, saved: bool) -> ExportOutcome {
+    pub fn outcome(&self, saved: bool, renamed_keys: usize) -> ExportOutcome {
         ExportOutcome {
             status: if saved { "saved" } else { "cancelled" },
             rows_exported: if saved { self.rows } else { 0 },
             incomplete: self.incomplete,
             result_status: self.result_status.clone(),
+            renamed_keys,
         }
     }
 }
@@ -49,6 +50,9 @@ pub struct ExportOutcome {
     rows_exported: usize,
     incomplete: bool,
     result_status: String,
+    /// JSON only: how many column names the document had to rename. Always 0
+    /// for CSV, which has no keys to collide.
+    renamed_keys: usize,
 }
 fn quoted_body(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
     // Split borrowed strings, avoiding a second escaped copy even for quotes.
@@ -120,46 +124,201 @@ fn stream_csv(
         .check_export(&plan.id, plan.generation)?;
     Ok(())
 }
-pub fn save_csv(
+/// Write through a sibling temporary file and rename it into place, so a
+/// failure anywhere above leaves the destination the user chose untouched.
+/// `label` keeps each format's messages in its own words.
+fn save_atomically(
     store: &Arc<Mutex<ResultStore>>,
     plan: &ExportPlan,
     path: &Path,
+    label: &str,
+    stream: impl FnOnce(&mut dyn Write) -> Result<(), String>,
 ) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid CSV destination.")?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid {label} destination."))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|_| "Cannot create CSV at the selected destination.")?;
+        .map_err(|_| format!("Cannot create {label} at the selected destination."))?;
     {
         let mut writer = BufWriter::with_capacity(65536, temporary.as_file_mut());
-        stream_csv(store, plan, &mut writer)?;
+        stream(&mut writer)?;
         writer
             .flush()
-            .map_err(|_| "Could not finish writing CSV.")?;
+            .map_err(|_| format!("Could not finish writing {label}."))?;
     }
     temporary
         .as_file()
         .sync_all()
-        .map_err(|_| "Could not sync CSV output.")?;
+        .map_err(|_| format!("Could not sync {label} output."))?;
     store
         .lock()
         .unwrap()
         .check_export(&plan.id, plan.generation)?;
     temporary
         .persist(path)
-        .map_err(|_| "Could not replace the selected CSV destination.")?;
+        .map_err(|_| format!("Could not replace the selected {label} destination."))?;
     Ok(())
+}
+pub fn save_csv(
+    store: &Arc<Mutex<ResultStore>>,
+    plan: &ExportPlan,
+    path: &Path,
+) -> Result<(), String> {
+    // `&mut writer` rather than `writer`: the streaming functions take a
+    // sized writer, and `&mut dyn Write` is one.
+    save_atomically(store, plan, path, "CSV", |mut writer| {
+        stream_csv(store, plan, &mut writer)
+    })
+}
+/// The keys one row object carries. JSON permits a duplicate name but every
+/// mainstream parser keeps only one of the pair, so a collision is renamed by
+/// the column's own position rather than losing a value silently. Returns the
+/// keys and how many had to change.
+pub fn json_keys(headers: &[String]) -> (Vec<String>, usize) {
+    // Every column's own name is reserved before any are handed out, so a
+    // renamed duplicate can never take the name a later column really has.
+    let original: std::collections::HashSet<&String> =
+        headers.iter().filter(|name| !name.is_empty()).collect();
+    let mut taken = std::collections::HashSet::with_capacity(headers.len());
+    let mut keys = Vec::with_capacity(headers.len());
+    let mut renamed = 0;
+    for (index, header) in headers.iter().enumerate() {
+        let mut key = header.clone();
+        if key.is_empty() || taken.contains(&key) {
+            key = format!("{header}_{}", index + 1);
+            while taken.contains(&key) || original.contains(&key) {
+                key.push('_');
+            }
+            renamed += 1;
+        }
+        taken.insert(key.clone());
+        keys.push(key);
+    }
+    (keys, renamed)
+}
+/// RFC 8259 section 7. Only ASCII needs escaping, and every byte of a
+/// multi-byte character is >= 0x80, so a page boundary inside a character
+/// cannot land inside an escape — which is what lets a cell stream in pages.
+fn escaped_body(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        let escape: &[u8] = match byte {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            0x08 => b"\\b",
+            0x09 => b"\\t",
+            0x0a => b"\\n",
+            0x0c => b"\\f",
+            0x0d => b"\\r",
+            0x00..=0x1f => b"",
+            _ => continue,
+        };
+        writer.write_all(&bytes[start..index])?;
+        if escape.is_empty() {
+            write!(writer, "\\u{byte:04x}")?;
+        } else {
+            writer.write_all(escape)?;
+        }
+        start = index + 1;
+    }
+    writer.write_all(&bytes[start..])
+}
+fn json_string(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
+    writer.write_all(b"\"")?;
+    escaped_body(writer, text)?;
+    writer.write_all(b"\"")
+}
+fn stream_json(
+    store: &Arc<Mutex<ResultStore>>,
+    plan: &ExportPlan,
+    keys: &[String],
+    writer: &mut impl Write,
+) -> Result<(), String> {
+    let io_error = |_| {
+        "JSON output could not be written. Check destination access and free space.".to_string()
+    };
+    store
+        .lock()
+        .unwrap()
+        .check_export(&plan.id, plan.generation)?;
+    writer.write_all(b"[").map_err(io_error)?;
+    for row in 0..plan.rows {
+        writer
+            .write_all(if row == 0 { b"\n{" } else { b",\n{" })
+            .map_err(io_error)?;
+        for (column, key) in keys.iter().enumerate() {
+            if column > 0 {
+                writer.write_all(b", ").map_err(io_error)?;
+            }
+            json_string(writer, key).map_err(io_error)?;
+            writer.write_all(b": ").map_err(io_error)?;
+            let mut offset = 0;
+            loop {
+                let cell = {
+                    let mut store = store.lock().unwrap();
+                    store.check_export(&plan.id, plan.generation)?;
+                    store.cell(&plan.id, plan.set, row, column, offset, 65536)?
+                };
+                // A SQL NULL is the one value that is not a string, so it can
+                // never be confused with the text of an empty cell.
+                if cell.is_null {
+                    writer.write_all(b"null").map_err(io_error)?;
+                    break;
+                }
+                if offset == 0 {
+                    writer.write_all(b"\"").map_err(io_error)?;
+                    // The CSV export's convention, escaped for JSON: the value
+                    // a reader gets back is \x followed by hex.
+                    if cell.encoding == "hex" {
+                        writer.write_all(b"\\\\x").map_err(io_error)?;
+                    }
+                }
+                escaped_body(writer, &cell.data).map_err(io_error)?;
+                if cell.next_offset == cell.total_bytes {
+                    writer.write_all(b"\"").map_err(io_error)?;
+                    break;
+                }
+                offset = cell.next_offset;
+            }
+        }
+        writer.write_all(b"}").map_err(io_error)?;
+    }
+    writer
+        .write_all(if plan.rows == 0 { b"]\n" } else { b"\n]\n" })
+        .map_err(io_error)?;
+    store
+        .lock()
+        .unwrap()
+        .check_export(&plan.id, plan.generation)?;
+    Ok(())
+}
+/// Returns how many keys had to be renamed, for the outcome to report.
+pub fn save_json(
+    store: &Arc<Mutex<ResultStore>>,
+    plan: &ExportPlan,
+    path: &Path,
+) -> Result<usize, String> {
+    let (keys, renamed) = json_keys(&plan.headers);
+    save_atomically(store, plan, path, "JSON", |mut writer| {
+        stream_json(store, plan, &keys, &mut writer)
+    })?;
+    Ok(renamed)
 }
 
 #[cfg(target_os = "macos")]
 pub async fn choose_destination(
     app: &tauri::AppHandle,
+    suggested_name: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
+    let suggested_name = suggested_name.to_string();
     app.run_on_main_thread(move || {
         use objc2_app_kit::NSSavePanel;
         use objc2_foundation::NSString;
         let path = objc2::MainThreadMarker::new().and_then(|main| {
             let panel = NSSavePanel::savePanel(main);
-            panel.setNameFieldStringValue(&NSString::from_str("result.csv"));
+            panel.setNameFieldStringValue(&NSString::from_str(&suggested_name));
             // AppKit's OK response is 1. The panel handles replacement confirmation.
             if panel.runModal() != 1 {
                 return None;
@@ -179,8 +338,9 @@ pub async fn choose_destination(
 #[cfg(not(target_os = "macos"))]
 pub async fn choose_destination(
     _app: &tauri::AppHandle,
+    _suggested_name: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    Err("Native CSV Save is currently available on macOS.".into())
+    Err("Native Save is currently available on macOS.".into())
 }
 
 #[cfg(test)]
@@ -280,7 +440,7 @@ impl ExportGuard {
     pub fn acquire(busy: Arc<std::sync::atomic::AtomicBool>) -> Result<Self, String> {
         use std::sync::atomic::Ordering;
         busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "Another CSV export is already open or writing.")?;
+            .map_err(|_| "Another export is already open or writing.")?;
         Ok(Self(busy))
     }
 }
@@ -356,5 +516,176 @@ mod failure_and_paging_tests {
         assert!(save_csv(&store, &plan, &target).is_err());
         assert!(target.is_dir());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+    use crate::queries::results::{Cell, ColumnDescriptor, ResultStore};
+
+    fn column(name: &str) -> ColumnDescriptor {
+        ColumnDescriptor {
+            name: name.into(),
+            native_type: "text".into(),
+            native_type_id: None,
+            type_modifier: None,
+            nullable: None,
+            representation: "textOrBinary".into(),
+        }
+    }
+    fn store(columns: &[&str], rows: Vec<Vec<Cell>>, status: &str) -> Arc<Mutex<ResultStore>> {
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        store.columns("q", columns.iter().map(|name| column(name)).collect());
+        for row in rows {
+            store.row("q", row);
+        }
+        store.finish("q", status);
+        Arc::new(Mutex::new(store))
+    }
+    fn written(store: &Arc<Mutex<ResultStore>>, plan: &ExportPlan) -> (String, usize) {
+        let (keys, renamed) = json_keys(&plan.headers);
+        let mut bytes = Vec::new();
+        stream_json(store, plan, &keys, &mut bytes).unwrap();
+        // Parsed by a parser this code did not write, before anything is
+        // claimed about the text.
+        serde_json::from_slice::<serde_json::Value>(&bytes).expect("valid JSON");
+        (String::from_utf8(bytes).unwrap(), renamed)
+    }
+
+    #[test]
+    fn a_null_is_not_an_empty_string_and_every_value_stays_a_string() {
+        let source = store(
+            &["exact\"header"],
+            vec![
+                vec![Cell::Null],
+                vec![Cell::Text(String::new())],
+                vec![Cell::Text("a,\"b\r\n\t\u{1}🙂".into())],
+                vec![Cell::Binary(vec![0, 255])],
+                // A number keeps every digit: JSON's number type is a double
+                // in the parsers that would read this file.
+                vec![Cell::Text("18446744073709551615".into())],
+            ],
+            "truncated",
+        );
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let (text, renamed) = written(&source, &plan);
+        assert_eq!(renamed, 0);
+        assert_eq!(
+            text,
+            "[\n\
+             {\"exact\\\"header\": null},\n\
+             {\"exact\\\"header\": \"\"},\n\
+             {\"exact\\\"header\": \"a,\\\"b\\r\\n\\t\\u0001🙂\"},\n\
+             {\"exact\\\"header\": \"\\\\x00ff\"},\n\
+             {\"exact\\\"header\": \"18446744073709551615\"}\n\
+             ]\n"
+        );
+        // What a reader gets back, not what the bytes look like.
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed[0]["exact\"header"].is_null());
+        assert_eq!(parsed[1]["exact\"header"], "");
+        assert_eq!(parsed[2]["exact\"header"], "a,\"b\r\n\t\u{1}🙂");
+        assert_eq!(parsed[3]["exact\"header"], "\\x00ff");
+        assert_eq!(parsed[4]["exact\"header"], "18446744073709551615");
+    }
+
+    #[test]
+    fn duplicate_and_empty_column_names_are_renamed_by_index_and_counted() {
+        let source = store(
+            &["total", "total", "", "total_2"],
+            vec![vec![
+                Cell::Text("1".into()),
+                Cell::Text("2".into()),
+                Cell::Text("3".into()),
+                Cell::Text("4".into()),
+            ]],
+            "completed",
+        );
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let (text, renamed) = written(&source, &plan);
+        assert_eq!(renamed, 2);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        // Every value survives with a key of its own; nothing is dropped the
+        // way a duplicate key would be when the file is read back.
+        assert_eq!(parsed[0]["total"], "1");
+        assert_eq!(parsed[0]["total_2_"], "2");
+        assert_eq!(parsed[0]["_3"], "3");
+        assert_eq!(parsed[0]["total_2"], "4");
+        assert_eq!(parsed[0].as_object().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_result_set_without_rows_writes_an_empty_array() {
+        let source = store(&["id"], vec![], "completed");
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        assert_eq!(written(&source, &plan).0, "[]\n");
+    }
+
+    #[test]
+    fn a_cell_larger_than_one_page_escapes_exactly_as_a_short_one_would() {
+        // Four-byte characters and quotes across the 64 KiB page boundary.
+        let value = "🙂\"\n".repeat(20_000);
+        let source = store(&["v"], vec![vec![Cell::Text(value.clone())]], "completed");
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let (text, _) = written(&source, &plan);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed[0]["v"], value);
+    }
+
+    #[test]
+    fn json_keeps_the_csv_guarantees_about_results_that_move_under_it() {
+        let source = store(&["v"], vec![vec![Cell::Text("kept".into())]], "completed");
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let (keys, _) = json_keys(&plan.headers);
+
+        // Disk IO must not hold the lock every query result shares, and a
+        // result released while writing aborts the export.
+        struct ReleasingWriter(Arc<Mutex<ResultStore>>);
+        impl std::io::Write for ReleasingWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .try_lock()
+                    .expect("disk IO must not hold global result lock")
+                    .release("q")
+                    .unwrap();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(stream_json(&source, &plan, &keys, &mut ReleasingWriter(source.clone())).is_err());
+
+        // A failed write leaves the chosen destination and its directory alone.
+        let source = store(&["v"], vec![vec![Cell::Text("kept".into())]], "completed");
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("result.json");
+        std::fs::write(&path, b"original").unwrap();
+        source.lock().unwrap().release("q").unwrap();
+        assert!(save_json(&source, &plan, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_saved_file_is_the_document_and_reports_what_it_renamed() {
+        let source = store(
+            &["a", "a"],
+            vec![vec![Cell::Text("1".into()), Cell::Null]],
+            "completed",
+        );
+        let plan = ExportPlan::new(&source, "q", 0).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("result.json");
+        assert_eq!(save_json(&source, &plan, &path).unwrap(), 1);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(parsed[0]["a"], "1");
+        assert!(parsed[0]["a_2"].is_null());
+        let outcome = plan.outcome(true, 1);
+        assert_eq!(serde_json::to_value(&outcome).unwrap()["renamedKeys"], 1);
     }
 }
