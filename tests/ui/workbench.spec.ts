@@ -140,9 +140,10 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`system ${colorScheme} theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
     await expect(page.locator(".workbench")).toBeVisible();
+    // Dark is the only theme, so the system preference must not change it.
     await expect(page.locator(".workbench")).toHaveCSS(
       "background-color",
-      colorScheme === "dark" ? "rgb(22, 27, 29)" : "rgb(247, 249, 248)",
+      "rgb(22, 27, 29)",
     );
     await page.screenshot({ path: `artifacts/workbench-${colorScheme}.png` });
   });
