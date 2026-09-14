@@ -1,6 +1,6 @@
 # M2.1 — Schema explorer and metadata cache
 
-Status: Not started. User authorized `начинай план M2.1` on 2026-09-12 and delegated the open parameter choices to this plan.
+Status: In progress. Tasks 1 and 2 are delivered; Task 3 opened on 2026-09-14 with its failing UI tests and the tree model. User authorized `начинай план M2.1` on 2026-09-12 and delegated the open parameter choices to this plan.
 
 **Goal:** Browse PostgreSQL and ClickHouse objects lazily from the sidebar, find them by server-side search, and keep the result usable on schemas far too large to load eagerly.
 
@@ -100,8 +100,8 @@ Files: `src-tauri/src/metadata/cache.rs`, `src-tauri/src/queries/mod.rs`.
 
 Files: `src/metadata/{types,api,tree}.ts`, `src/components/SchemaExplorer.vue`, `src/App.vue`, UI tests.
 
-- [ ] Add failing WebKit tests: expanding a node loads only its children, collapsing keeps state, truncation is visible, search shows hits and reveals the object, refresh reloads, and an unreachable server shows an actionable error on the node.
-- [ ] Implement the pure tree model — expansion state, node insertion, truncation, stale-response rejection — outside the component, with unit tests, following the `useConnections` and `WindowCache` separation.
+- [x] Add failing WebKit tests: expanding a node loads only its children, collapsing keeps state, truncation is visible, search shows hits and reveals the object, refresh reloads, and an unreachable server shows an actionable error on the node.
+- [x] Implement the pure tree model — expansion state, node insertion, truncation, stale-response rejection — outside the component, with unit tests, following the `useConnections` and `WindowCache` separation.
 - [ ] Implement the sidebar component below the existing profile list in the current visual language: lazy disclosure, per-node loading and error states, engine-appropriate namespace label, column type text, manual refresh, and a debounced search field.
 - [ ] Discard superseded expansions and searches by generation, exactly as the result viewport does; a late reply must never populate the wrong node.
 - [ ] Keep the sidebar usable at the existing minimum width and preserve all editor and result behavior. Verify against the dark palette, which is now the only theme.
