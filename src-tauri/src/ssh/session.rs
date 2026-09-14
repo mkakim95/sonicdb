@@ -16,6 +16,21 @@ pub fn approve_host_key(
     known_hosts: &Path,
 ) -> Result<(), String> {
     let fingerprint = key.fingerprint(ssh_key::HashAlg::Sha256);
+    // russh's lookup ignores markers. Treat a key explicitly revoked anywhere
+    // in this trust file as untrusted, including wildcard and hashed records.
+    // A trusted duplicate must never override a revocation.
+    let entries = ssh_key::known_hosts::KnownHosts::read_file(known_hosts).map_err(|_| {
+        format!(
+            "The SSH host key for {host} could not be checked against known_hosts ({fingerprint})."
+        )
+    })?;
+    if entries.iter().any(|entry| {
+        entry.marker() == Some(&ssh_key::known_hosts::Marker::Revoked)
+            && entry.public_key().key_data() == key.key_data()
+    }) {
+        return Err(format!("The SSH host key for {host} is revoked ({fingerprint}). Verify the server's replacement key before connecting."));
+    }
+
     match russh::keys::known_hosts::check_known_hosts_path(host, port, key, known_hosts) {
         Ok(true) => Ok(()),
         // A host with no entry and a host whose file does not exist are the
@@ -224,6 +239,42 @@ mod host_key_tests {
         let path = directory.path().join("known_hosts");
         std::fs::write(&path, contents).unwrap();
         (directory, path)
+    }
+
+    #[test]
+    fn revocation_ignores_the_public_key_comment() {
+        let (_keep, path) = file(&format!(
+            "bastion.example.com {RECORDED}\n@revoked * {RECORDED} stolen-key-2026\n"
+        ));
+        let error = approve_host_key("bastion.example.com", 22, &key(RECORDED), &path).unwrap_err();
+        assert!(error.contains("revoked"), "{error}");
+    }
+
+    #[test]
+    fn revoked_keys_override_trusted_entries() {
+        for host in [
+            "bastion.example.com",
+            "*",
+            "|1|USUhqOSzHNLzw2pjjAtaYkq+9Nw=|n3u7G4b6erq10x7EAnGY6eh14NA=",
+        ] {
+            for revoked_first in [true, false] {
+                let trusted = format!("bastion.example.com {RECORDED}\n");
+                let revoked = format!("@revoked {host} {RECORDED}\n");
+                let contents = if revoked_first {
+                    format!("{revoked}{trusted}")
+                } else {
+                    format!("{trusted}{revoked}")
+                };
+                let (_keep, path) = file(&contents);
+                let error =
+                    approve_host_key("bastion.example.com", 22, &key(RECORDED), &path).unwrap_err();
+                assert!(error.contains("revoked"), "{error}");
+            }
+        }
+        let (_keep, path) = file(&format!(
+            "bastion.example.com {RECORDED}\n@revoked * {OTHER}\n"
+        ));
+        approve_host_key("bastion.example.com", 22, &key(RECORDED), &path).unwrap();
     }
 
     #[test]

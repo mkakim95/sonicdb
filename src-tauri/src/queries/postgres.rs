@@ -21,7 +21,7 @@ enum Route {
     // cannot land on a different host behind the same name.
     Direct(SocketAddr),
     Tunnel {
-        session: Arc<crate::ssh::session::SshSession>,
+        session: crate::ssh::SshLease,
         host: String,
         port: u16,
     },
@@ -64,7 +64,7 @@ impl PostgresSession {
     pub async fn connect(
         draft: &ConnectionDraft,
         password: &str,
-        tunnel: Option<Arc<crate::ssh::session::SshSession>>,
+        tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
         draft.validate()?;
         if draft.ssh.is_some() && tunnel.is_none() {

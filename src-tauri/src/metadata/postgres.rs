@@ -93,6 +93,7 @@ fn pg_error(error: tokio_postgres::Error) -> String {
 impl PostgresCatalog {
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
         draft.validate()?;
+        draft.require_direct_route()?;
         let mut config = Config::new();
         config
             .host(&draft.host)
@@ -725,5 +726,22 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .batch_execute("DROP SCHEMA meta_wide CASCADE;")
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ssh_guard_tests {
+    use super::*;
+    #[tokio::test]
+    async fn ssh_connections_cannot_fall_back_to_direct_transport() {
+        let mut draft = crate::connections::model::example();
+        draft.ssh = Some(crate::ssh::model::example());
+        draft.host = "127.0.0.1".into();
+        draft.port = 1;
+        let error = PostgresCatalog::connect(&draft, "secret")
+            .await
+            .err()
+            .expect("SSH must be refused until forwarding is implemented");
+        assert!(error.contains("SSH"), "{error}");
     }
 }

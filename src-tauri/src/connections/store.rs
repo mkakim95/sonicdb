@@ -270,6 +270,39 @@ mod tests {
     }
 
     #[test]
+    fn ssh_target_changes_cannot_keep_or_resolve_saved_passwords() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(directory.path(), Arc::new(TestVault::default())).unwrap();
+        let mut original = example();
+        original.ssh = Some(crate::ssh::model::example());
+        let saved = store
+            .save(original, replace("saved-secret"))
+            .unwrap()
+            .profile
+            .draft;
+        for change in [
+            (|d: &mut ConnectionDraft| d.ssh = None) as fn(&mut ConnectionDraft),
+            |d| d.ssh.as_mut().unwrap().host = "other-bastion".into(),
+            |d| d.ssh.as_mut().unwrap().port = 2222,
+            |d| d.ssh.as_mut().unwrap().username = "other-user".into(),
+            |d| d.ssh.as_mut().unwrap().private_key_path = "/tmp/other-key".into(),
+        ] {
+            let mut changed = saved.clone();
+            change(&mut changed);
+            assert!(store
+                .resolve_password(&changed, PasswordChange::Keep)
+                .is_err());
+            assert!(store.save(changed, PasswordChange::Keep).is_err());
+        }
+        assert_eq!(
+            store
+                .resolve_password(&saved, PasswordChange::Keep)
+                .unwrap(),
+            "saved-secret"
+        );
+    }
+
+    #[test]
     fn list_preserves_insertion_order_and_reads_updated_profiles() {
         let directory = tempfile::tempdir().unwrap();
         let vault = Arc::new(TestVault::default());

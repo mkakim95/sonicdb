@@ -81,7 +81,7 @@ Files: `src-tauri/src/ssh/forward.rs`, `src-tauri/src/queries/clickhouse.rs`, `s
 - [ ] Implement the forwarder and point the ClickHouse client at it with `.resolve()`, leaving SNI, the `Host` header, the CA and redirect/proxy rules exactly as delivered.
 - [ ] Verify `KILL QUERY` reaches the server on its own channel while a query occupies another, which is the ClickHouse half of the cancellation path.
 - [ ] Migrate `profiles.sqlite3` to `user_version = 2` with `ssh_credential_ref`, and write the failing test first: an existing profile survives the migration, and deleting a profile removes both Keychain entries.
-- [ ] Add the SSH target to `same_target` and to the metadata cache fingerprint, with a test that a changed bastion discards the cached tree and refuses to keep a saved password.
+- [x] Add the SSH target to `same_target` and to the metadata cache fingerprint, with a test that a changed bastion discards the cached tree and refuses to keep a saved password.
 - [ ] Route the metadata connection and `test_connection` through the same manager, and report a bastion failure distinguishably from a database failure.
 
 ## Task 3: Connection form

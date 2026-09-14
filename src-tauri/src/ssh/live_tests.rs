@@ -21,6 +21,18 @@ pub(crate) async fn session() -> SshSession {
         .unwrap()
 }
 
+pub(crate) async fn lease() -> SshLease {
+    SshManager::with_known_hosts(known_hosts())
+        .session(
+            &uuid::Uuid::new_v4().to_string(),
+            &settings(),
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
 async fn live_ssh_forwards_to_a_database_this_host_cannot_reach_on_its_own() {
@@ -113,7 +125,7 @@ async fn live_ssh_manager_shares_one_login_per_profile_and_releases_it() {
         .await
         .unwrap();
     assert!(
-        Arc::ptr_eq(&first, &second),
+        Arc::ptr_eq(&first.session, &second.session),
         "one profile must not open two bastion logins"
     );
     let other = uuid::Uuid::new_v4().to_string();
@@ -121,7 +133,7 @@ async fn live_ssh_manager_shares_one_login_per_profile_and_releases_it() {
         .session(&other, &settings(), None, budget)
         .await
         .unwrap();
-    assert!(!Arc::ptr_eq(&first, &separate));
+    assert!(!Arc::ptr_eq(&first.session, &separate.session));
 
     manager.forget(&profile);
     // A connection already holding the session keeps working; the manager just
@@ -131,7 +143,7 @@ async fn live_ssh_manager_shares_one_login_per_profile_and_releases_it() {
         .session(&profile, &settings(), None, budget)
         .await
         .unwrap();
-    assert!(!Arc::ptr_eq(&first, &reopened));
+    assert!(!Arc::ptr_eq(&first.session, &reopened.session));
     manager.close_all();
     assert!(manager.slots.lock().unwrap().is_empty());
 }
@@ -150,4 +162,32 @@ async fn live_ssh_reports_a_forwarding_target_the_bastion_refuses() {
     // the login.
     assert!(!session.is_closed());
     assert!(session.open("pg", 5432).await.is_ok());
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_ssh_idle_window_starts_when_the_last_consumer_releases() {
+    let manager = SshManager::with_known_hosts(known_hosts());
+    let profile = uuid::Uuid::new_v4().to_string();
+    let first = manager
+        .session(&profile, &settings(), None, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let second = first.clone();
+    let slot = manager.slots.lock().unwrap()[&profile].clone();
+    *slot.last_used.lock().unwrap() = Instant::now() - IDLE_TIMEOUT - Duration::from_secs(60);
+    assert_eq!(manager.sweep(Instant::now()), 0);
+    drop(first);
+    assert_eq!(manager.sweep(Instant::now() + IDLE_TIMEOUT), 0);
+    drop(second);
+    let released = Instant::now();
+    assert_eq!(manager.sweep(released), 0);
+    assert_eq!(
+        manager.sweep(released + IDLE_TIMEOUT - Duration::from_secs(1)),
+        0
+    );
+    assert_eq!(
+        manager.sweep(released + IDLE_TIMEOUT + Duration::from_secs(1)),
+        1
+    );
 }

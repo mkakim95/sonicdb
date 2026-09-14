@@ -13,6 +13,7 @@ pub async fn test(
     password: String,
 ) -> Result<ConnectionTestResult, String> {
     draft.validate()?;
+    draft.require_direct_route()?;
     let started = std::time::Instant::now();
     match draft.engine {
         Engine::PostgreSql => postgres(&draft, &password).await?,
@@ -434,6 +435,23 @@ mod tests {
                 "trust={trust}, host={host}"
             );
             server.join().unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod ssh_guard_tests {
+    use super::*;
+    #[tokio::test]
+    async fn ssh_test_connection_never_uses_the_direct_route() {
+        for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+            let mut draft = example();
+            draft.engine = engine;
+            draft.ssh = Some(crate::ssh::model::example());
+            draft.host = "127.0.0.1".into();
+            draft.port = 1;
+            let error = test(draft, "secret".into()).await.unwrap_err();
+            assert!(error.contains("SSH"), "{error}");
         }
     }
 }

@@ -94,6 +94,15 @@ impl ConnectionDraft {
         Ok(())
     }
 
+    /// Until a caller supports SSH forwarding it must refuse an SSH profile,
+    /// before building a direct transport or sending database credentials.
+    pub fn require_direct_route(&self) -> Result<(), String> {
+        if self.ssh.is_some() {
+            return Err("SSH forwarding is not yet supported for this operation. No direct connection was attempted.".into());
+        }
+        Ok(())
+    }
+
     pub fn same_target(&self, other: &Self) -> bool {
         self.engine == other.engine
             && self.host == other.host
@@ -102,6 +111,7 @@ impl ConnectionDraft {
             && self.username == other.username
             && self.tls_mode == other.tls_mode
             && self.ca_certificate_pem == other.ca_certificate_pem
+            && self.ssh == other.ssh
     }
 }
 

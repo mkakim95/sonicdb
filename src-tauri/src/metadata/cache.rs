@@ -68,17 +68,28 @@ pub fn fingerprint(draft: &ConnectionDraft) -> String {
         TlsMode::VerifyFull => "verify-full",
         TlsMode::Disable => "disable",
     };
+    let route = match &draft.ssh {
+        None => "direct".to_string(),
+        Some(ssh) => format!(
+            "ssh|{}|{}|{}|{}",
+            part(&ssh.host),
+            ssh.port,
+            part(&ssh.username),
+            part(&ssh.private_key_path)
+        ),
+    };
     // The leading number is the fingerprint format itself: changing how a
     // target is described has to invalidate every entry written before it.
     format!(
-        "1|{}|{}|{}|{}|{}|{}|{:016x}",
+        "2|{}|{}|{}|{}|{}|{}|{:016x}|{}",
         part(engine),
         part(&draft.host),
         part(&draft.port.to_string()),
         part(&draft.database),
         part(&draft.username),
         part(tls),
-        digest(draft.ca_certificate_pem.as_deref().unwrap_or_default())
+        digest(draft.ca_certificate_pem.as_deref().unwrap_or_default()),
+        route
     )
 }
 
@@ -473,6 +484,41 @@ mod tests {
         Expansion::Columns {
             namespace: "public".into(),
             relation: "or ders".into(),
+        }
+    }
+
+    #[test]
+    fn ssh_target_changes_discard_cached_metadata() {
+        let mut original = example();
+        original.ssh = Some(crate::ssh::model::example());
+        for change in [
+            (|d: &mut ConnectionDraft| d.ssh = None) as fn(&mut ConnectionDraft),
+            |d| d.ssh.as_mut().unwrap().host = "other-bastion".into(),
+            |d| d.ssh.as_mut().unwrap().port = 2222,
+            |d| d.ssh.as_mut().unwrap().username = "other-user".into(),
+            |d| d.ssh.as_mut().unwrap().private_key_path = "/tmp/other-key".into(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut cache = cache(&directory);
+            let target = fingerprint(&original);
+            cache.align(PROFILE, &target).unwrap();
+            cache
+                .store(
+                    PROFILE,
+                    &namespaces(),
+                    &[node("public", MetadataKind::Namespace, "")],
+                    false,
+                    NOW,
+                    &target,
+                )
+                .unwrap();
+            let mut changed = original.clone();
+            change(&mut changed);
+            assert!(cache.align(PROFILE, &fingerprint(&changed)).unwrap());
+            assert!(cache
+                .children(PROFILE, &namespaces(), NOW)
+                .unwrap()
+                .is_none());
         }
     }
 

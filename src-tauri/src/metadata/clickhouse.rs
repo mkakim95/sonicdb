@@ -52,6 +52,7 @@ fn relation_kind(engine: &str) -> MetadataKind {
 impl ClickHouseCatalog {
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
         draft.validate()?;
+        draft.require_direct_route()?;
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -775,5 +776,22 @@ mod tests {
         assert!(objects.hits.iter().all(|hit| hit.namespace != "system"));
 
         execute(&draft, "DROP DATABASE meta_search").await;
+    }
+}
+
+#[cfg(test)]
+mod ssh_guard_tests {
+    use super::*;
+    #[tokio::test]
+    async fn ssh_connections_cannot_fall_back_to_direct_transport() {
+        let mut draft = crate::connections::model::example();
+        draft.ssh = Some(crate::ssh::model::example());
+        draft.host = "127.0.0.1".into();
+        draft.port = 1;
+        let error = ClickHouseCatalog::connect(&draft, "secret")
+            .await
+            .err()
+            .expect("SSH must be refused until forwarding is implemented");
+        assert!(error.contains("SSH"), "{error}");
     }
 }

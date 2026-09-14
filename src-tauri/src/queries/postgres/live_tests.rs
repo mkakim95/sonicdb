@@ -270,8 +270,8 @@ fn tunnelled_draft() -> ConnectionDraft {
     draft.ssh = Some(crate::ssh::live_tests::settings());
     draft
 }
-async fn tunnel() -> Arc<crate::ssh::session::SshSession> {
-    Arc::new(crate::ssh::live_tests::session().await)
+async fn tunnel() -> crate::ssh::SshLease {
+    crate::ssh::live_tests::lease().await
 }
 
 #[tokio::test]

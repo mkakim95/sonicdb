@@ -20,22 +20,21 @@ struct Slot {
     // Held only while a session is being opened: two tabs connecting at once
     // must share one bastion login, not race to make two.
     session: Arc<tokio::sync::Mutex<Option<Arc<SshSession>>>>,
-    last_used: Mutex<Instant>,
+    last_used: Arc<Mutex<Instant>>,
 }
 
 impl Slot {
     fn new(now: Instant) -> Self {
         Self {
             session: Arc::new(tokio::sync::Mutex::new(None)),
-            last_used: Mutex::new(now),
+            last_used: Arc::new(Mutex::new(now)),
         }
     }
     fn idle_since(&self) -> Instant {
         *self.last_used.lock().unwrap()
     }
-    /// Whether anything still holds this session. Every consumer keeps its own
-    /// `Arc` for as long as its database connection lives, so the reference
-    /// count is the reference counting the plan calls for.
+    /// Whether anything still holds this session. Every consumer keeps a lease
+    /// holding an `Arc` for as long as its database connection lives.
     fn in_use(&self) -> bool {
         match self.session.try_lock() {
             Ok(held) => held
@@ -52,12 +51,34 @@ impl Slot {
 fn retire_idle(slots: &mut HashMap<String, Arc<Slot>>, now: Instant, retired: &mut Vec<Arc<Slot>>) {
     slots.retain(|_, slot| {
         let expired =
-            now.saturating_duration_since(slot.idle_since()) >= IDLE_TIMEOUT && !slot.in_use();
+            !slot.in_use() && now.saturating_duration_since(slot.idle_since()) >= IDLE_TIMEOUT;
         if expired {
             retired.push(slot.clone());
         }
         !expired
     });
+}
+
+/// One consumer's reference to a session. Reset the idle clock before releasing
+/// the reference, so a sweep cannot observe an unused session with an old clock.
+/// Clones are consumers too; the manager itself holds only the underlying Arc.
+#[derive(Clone)]
+pub struct SshLease {
+    session: Arc<SshSession>,
+    last_used: Arc<Mutex<Instant>>,
+}
+
+impl std::ops::Deref for SshLease {
+    type Target = SshSession;
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl Drop for SshLease {
+    fn drop(&mut self) {
+        *self.last_used.lock().unwrap() = Instant::now();
+    }
 }
 
 #[derive(Default, Clone)]
@@ -85,7 +106,7 @@ impl SshManager {
         settings: &SshSettings,
         passphrase: Option<&str>,
         budget: Duration,
-    ) -> Result<Arc<SshSession>, String> {
+    ) -> Result<SshLease, String> {
         crate::connections::model::validate_id(profile)?;
         let now = Instant::now();
         let slot = {
@@ -108,7 +129,10 @@ impl SshManager {
             // on, is replaced rather than handed out: a channel on it would
             // fail anyway, and less clearly.
             if !session.is_closed() && session.settings() == settings {
-                return Ok(session.clone());
+                return Ok(SshLease {
+                    session: session.clone(),
+                    last_used: slot.last_used.clone(),
+                });
             }
             *held = None;
         }
@@ -120,7 +144,10 @@ impl SshManager {
             Arc::new(SshSession::connect(settings, passphrase, &known_hosts, budget).await?);
         *held = Some(session.clone());
         *slot.last_used.lock().unwrap() = Instant::now();
-        Ok(session)
+        Ok(SshLease {
+            session,
+            last_used: slot.last_used.clone(),
+        })
     }
 
     /// Close every session idle and unreferenced for longer than the timeout.
@@ -171,7 +198,7 @@ pub struct TunnelRequest {
 }
 
 impl TunnelRequest {
-    pub async fn open(&self) -> Result<Arc<SshSession>, String> {
+    pub async fn open(&self) -> Result<SshLease, String> {
         self.manager
             .session(
                 &self.profile,

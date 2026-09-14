@@ -190,6 +190,9 @@ impl SessionManager {
                     }
                 }
                 let connect = async {
+                    if draft.engine == Engine::ClickHouse {
+                        draft.require_direct_route()?;
+                    }
                     // Opened inside the connect budget, not beside it: a
                     // tunnelled connection waits as long as the user configured
                     // for reaching the database, not twice as long.
