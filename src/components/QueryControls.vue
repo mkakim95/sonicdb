@@ -13,6 +13,7 @@ const emit = defineEmits<{
   run: [];
   cancel: [];
   disconnect: [];
+  history: [];
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const now = ref(Date.now());
@@ -105,6 +106,7 @@ const manualTransactions = computed(() =>
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
       >
+      <button class="secondary-button" @click="emit('history')">History</button>
       <button
         v-if="session.bound"
         class="secondary-button"

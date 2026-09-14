@@ -5,7 +5,9 @@ import { history, undo } from "@codemirror/commands";
 import { useWorkspace } from "../src/editor/useWorkspace";
 
 const make = () =>
-  useWorkspace(() => EditorState.create({ extensions: [history()] }));
+  useWorkspace((doc = "") =>
+    EditorState.create({ doc, extensions: [history()] }),
+  );
 
 describe("workspace presentation state", () => {
   it("updates cursor and dirty indicators without a separate refresh call", () => {
@@ -50,5 +52,24 @@ describe("workspace presentation state", () => {
     ws.close(second);
     expect(ws.tabs.value).toHaveLength(1);
     expect(ws.activeId.value).not.toBe(second);
+  });
+
+  // Recall from query history opens a statement the user did not type. It must
+  // never edit the document they are in the middle of writing.
+  it("opens recalled text in a new tab and leaves the active document alone", () => {
+    const ws = make();
+    const first = ws.activeId.value;
+    ws.update(
+      ws.activeTab.value.state.update({
+        changes: { from: 0, insert: "half-written query" },
+      }).state,
+    );
+
+    const recalled = ws.add("SELECT * FROM ÄPFEL");
+    expect(ws.activeId.value).toBe(recalled.id);
+    expect(ws.activeTab.value.state.doc.toString()).toBe("SELECT * FROM ÄPFEL");
+    expect(ws.tabs.value).toHaveLength(2);
+    ws.activate(first);
+    expect(ws.activeTab.value.state.doc.toString()).toBe("half-written query");
   });
 });

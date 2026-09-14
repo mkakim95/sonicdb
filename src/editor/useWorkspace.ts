@@ -9,7 +9,7 @@ export interface TabSummary {
 }
 
 /** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
-export function useWorkspace(createState: () => EditorState) {
+export function useWorkspace(createState: (doc?: string) => EditorState) {
   const model = shallowRef(new Workspace(createState));
   const tabs = computed<TabSummary[]>(() =>
     model.value.tabs.map((tab) => ({
@@ -42,7 +42,7 @@ export function useWorkspace(createState: () => EditorState) {
     activeId,
     hasText,
     cursor,
-    add: () => mutate((workspace) => workspace.add()),
+    add: (doc?: string) => mutate((workspace) => workspace.add(doc)),
     activate: (id: string) => mutate((workspace) => workspace.activate(id)),
     close: (id: string, discard = false) =>
       mutate((workspace) => workspace.close(id, discard)),

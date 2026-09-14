@@ -1277,3 +1277,153 @@ p {
   font-size: 11px;
   color: var(--accent);
 }
+
+/* Query history. The dialog is wider than the connection form because a
+   statement is the content, and it stays inside the narrowest window the
+   workbench supports by wrapping its controls rather than scrolling sideways. */
+.history-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(90vh, 850px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px;
+  background: var(--editor);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+/* Only the entries scroll, so the search controls and Close stay put however
+   long the history is. A closed dialog keeps the UA's `display: none`. */
+.history-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.history-dialog::backdrop {
+  background: #07171491;
+}
+.history-dialog h2 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+.history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.history-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.history-search {
+  flex: 1;
+  min-width: 160px;
+}
+.history-controls input,
+.history-controls select {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 9px;
+  font: inherit;
+  font-size: 12px;
+}
+.history-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 10px;
+  border: 1px solid #b45151;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.history-confirm span {
+  flex: 1;
+  min-width: 140px;
+}
+.history-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.history-entry {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.history-status {
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.history-status.status-failed,
+.history-status.status-timedOut {
+  color: #e08a8a;
+}
+.history-status.status-cancelled,
+.history-status.status-truncated {
+  color: var(--syntax-number);
+}
+.history-sql {
+  margin: 8px 0 0;
+  max-height: 104px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.history-entry small {
+  display: block;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.history-error {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: #e08a8a;
+  overflow-wrap: anywhere;
+}
+.history-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.history-empty {
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.history-more {
+  margin-top: 10px;
+}
+.history-dialog .dialog-actions {
+  margin-top: 16px;
+}

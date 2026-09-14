@@ -22,6 +22,7 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     connectTimeoutSeconds: 10,
     queryTimeoutSeconds: 30,
     ssh: null,
+    historyEnabled: true,
   };
 }
 
@@ -42,6 +43,9 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         // A copy, not the profile's own object: the form edits the draft in
         // place, and a shared object would edit the saved profile with it.
         ssh: profile.ssh ? { ...profile.ssh } : null,
+        // A profile saved before the switch existed was recording, and the
+        // form must not quietly turn that off by sending a missing field.
+        historyEnabled: profile.historyEnabled ?? true,
       }
     : emptyDraft("postgresql");
 }

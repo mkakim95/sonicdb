@@ -37,9 +37,12 @@ const {
   sshEnabled,
   keepSshPassphrase,
   sshPassphraseSectionVisible,
+  clearHistoryOffered,
+  clearHistoryOnSave,
   changeEngine,
   changeTlsMode,
   enableSsh,
+  enableHistory,
   openSshKeyPicker,
   open,
   closeForm,
@@ -230,6 +233,26 @@ defineExpose({ open });
               sshPassphraseMode = sshPassphraseValue ? 'replace' : 'forget'
             "
         /></label>
+
+        <label class="connection-wide connection-checkbox">
+          <input
+            type="checkbox"
+            :checked="draft.historyEnabled"
+            @change="
+              enableHistory(
+                ($event.target as HTMLInputElement | null)?.checked ?? false,
+              )
+            "
+          />
+          Record query history for this connection
+        </label>
+        <label
+          v-if="clearHistoryOffered"
+          class="connection-wide connection-checkbox"
+        >
+          <input type="checkbox" v-model="clearHistoryOnSave" />
+          Also delete the statements already recorded for it
+        </label>
       </fieldset>
       <p v-if="original && !original.hasPassword" class="connection-help">
         No saved password

@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 import * as api from "../src/connections/api";
+import * as history from "../src/queries/history";
 import { emptyDraft } from "../src/connections/form";
 import { useConnectionForm } from "../src/connections/useConnectionForm";
 import type { ConnectionProfile, SshSettings } from "../src/connections/types";
 
 vi.mock("../src/connections/api", () => ({
   chooseSshPrivateKey: vi.fn(),
+}));
+vi.mock("../src/queries/history", () => ({
+  historyApi: { page: vi.fn(), sql: vi.fn(), clear: vi.fn() },
+  profileHasHistory: vi.fn(),
 }));
 
 const settings: SshSettings = {
@@ -130,5 +135,100 @@ describe("the SSH section of the connection form", () => {
     expect(view.draft.value.ssh?.privateKeyPath).toBe(
       "/Users/me/.ssh/id_ed25519",
     );
+  });
+});
+
+describe("the query history switch", () => {
+  // A profile saved before the switch existed carries no field at all. The
+  // form must show it as recording, not silently offer to turn it off.
+  it("shows a profile saved before the switch existed as recording", async () => {
+    const legacy = { ...tunnelled } as Partial<ConnectionProfile>;
+    delete legacy.historyEnabled;
+    const view = form();
+    await view.open(legacy as ConnectionProfile);
+    expect(view.draft.value.historyEnabled).toBe(true);
+    expect(view.clearHistoryOffered.value).toBe(false);
+  });
+
+  it("offers to delete what was recorded, and only when there is something", async () => {
+    const view = form();
+    vi.mocked(history.profileHasHistory).mockResolvedValue(true);
+    await view.open(tunnelled);
+    await view.enableHistory(false);
+    expect(history.profileHasHistory).toHaveBeenCalledWith(
+      history.historyApi,
+      "profile-1",
+    );
+    expect(view.clearHistoryOffered.value).toBe(true);
+
+    // Turning it back on is not a decision about stored statements.
+    await view.enableHistory(true);
+    expect(view.clearHistoryOffered.value).toBe(false);
+
+    vi.mocked(history.profileHasHistory).mockResolvedValue(false);
+    await view.enableHistory(false);
+    expect(view.clearHistoryOffered.value).toBe(false);
+  });
+
+  it("makes no offer for a profile that has never been saved", async () => {
+    const view = form();
+    await view.open();
+    await view.enableHistory(false);
+    expect(history.profileHasHistory).not.toHaveBeenCalled();
+    expect(view.clearHistoryOffered.value).toBe(false);
+  });
+
+  it("deletes the statements only after the switch itself is saved", async () => {
+    const saveProfile = vi.fn().mockResolvedValue({
+      profile: { ...tunnelled, historyEnabled: false },
+      warning: null,
+    });
+    const view = useConnectionForm({
+      desktop: ref(true),
+      busy: ref(false),
+      saveProfile,
+      testProfile: vi.fn(),
+    });
+    vi.mocked(history.profileHasHistory).mockResolvedValue(true);
+    await view.open(tunnelled);
+    view.sshPassphraseMode.value = "forget";
+    await view.enableHistory(false);
+
+    // Declining leaves the statements where they are.
+    await view.save();
+    expect(history.historyApi.clear).not.toHaveBeenCalled();
+
+    await view.open(tunnelled);
+    view.sshPassphraseMode.value = "forget";
+    await view.enableHistory(false);
+    view.clearHistoryOnSave.value = true;
+    await view.save();
+    expect(saveProfile).toHaveBeenCalled();
+    expect(history.historyApi.clear).toHaveBeenCalledWith("profile-1");
+  });
+
+  it("keeps the form open and says so when the statements cannot be deleted", async () => {
+    const saveProfile = vi.fn().mockResolvedValue({
+      profile: { ...tunnelled, historyEnabled: false },
+      warning: null,
+    });
+    const view = useConnectionForm({
+      desktop: ref(true),
+      busy: ref(false),
+      saveProfile,
+      testProfile: vi.fn(),
+    });
+    vi.mocked(history.profileHasHistory).mockResolvedValue(true);
+    vi.mocked(history.historyApi.clear).mockRejectedValue(
+      "Query history is unavailable.",
+    );
+    await view.open(tunnelled);
+    view.sshPassphraseMode.value = "forget";
+    await view.enableHistory(false);
+    view.clearHistoryOnSave.value = true;
+    await view.save();
+    expect(view.formError.value).toBe("Query history is unavailable.");
+    // The profile itself is saved, so the request must not repeat by default.
+    expect(view.clearHistoryOnSave.value).toBe(false);
   });
 });

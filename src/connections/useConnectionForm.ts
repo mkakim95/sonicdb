@@ -1,5 +1,6 @@
 import { computed, nextTick, type Ref, ref, watch } from "vue";
 import { chooseSshPrivateKey } from "./api";
+import { historyApi, profileHasHistory } from "../queries/history";
 import { errorText } from "../connections/errors";
 import {
   connectionPayload,
@@ -57,6 +58,13 @@ export function useConnectionForm(options: {
   );
   const sshPassphraseSectionVisible = computed(
     () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
+  );
+  // Turning recording off says nothing about what was already recorded, so the
+  // form asks — but only when this profile has something to forget.
+  const historyRecorded = ref(false);
+  const clearHistoryOnSave = ref(false);
+  const clearHistoryOffered = computed(
+    () => !draft.value.historyEnabled && historyRecorded.value,
   );
   // Unticking the box is how a user looks at the form without the tunnel, not
   // a decision to retype the bastion, so the settings wait here while it is
@@ -134,6 +142,24 @@ export function useConnectionForm(options: {
     }
   }
 
+  async function enableHistory(enabled: boolean) {
+    draft.value.historyEnabled = enabled;
+    if (enabled) {
+      historyRecorded.value = false;
+      clearHistoryOnSave.value = false;
+      return;
+    }
+    const id = original.value?.id;
+    if (!id || !options.desktop.value) return;
+    try {
+      historyRecorded.value = await profileHasHistory(historyApi, id);
+    } catch {
+      // The offer is a convenience; an unreadable store is reported by the
+      // history dialog itself rather than by a form that saves fine without it.
+      historyRecorded.value = false;
+    }
+  }
+
   // Rust reads the key by its full path, so the path has to come from the
   // native panel. A cancelled panel reports nothing and must leave a key the
   // user already chose exactly where it was.
@@ -157,6 +183,8 @@ export function useConnectionForm(options: {
     sshPassphraseMode.value = profile?.hasSshPassphrase ? "keep" : "forget";
     passwordValue.value = "";
     sshPassphraseValue.value = "";
+    historyRecorded.value = false;
+    clearHistoryOnSave.value = false;
     formError.value = "";
     tested.value = "";
     await nextTick();
@@ -204,7 +232,22 @@ export function useConnectionForm(options: {
         request.password,
         request.sshPassphrase,
       );
-      if (result) resetForm();
+      if (!result) return;
+      // After the save, never before it: a save that fails must not have
+      // deleted the history of a profile still set to record.
+      const id = result.profile.id;
+      if (clearHistoryOnSave.value && id) {
+        try {
+          await historyApi.clear(id);
+        } catch (error) {
+          // The profile is saved; say what is left undone and let the user
+          // try again rather than closing over a half-done request.
+          clearHistoryOnSave.value = false;
+          formError.value = errorText(error);
+          return;
+        }
+      }
+      resetForm();
     } catch (error) {
       formError.value = errorText(error);
     }
@@ -247,9 +290,12 @@ export function useConnectionForm(options: {
     sshEnabled,
     keepSshPassphrase,
     sshPassphraseSectionVisible,
+    clearHistoryOffered,
+    clearHistoryOnSave,
     changeEngine,
     changeTlsMode,
     enableSsh,
+    enableHistory,
     openSshKeyPicker,
     open,
     closeForm,

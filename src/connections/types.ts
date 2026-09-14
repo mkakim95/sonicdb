@@ -21,6 +21,8 @@ export interface ConnectionDraft {
   connectTimeoutSeconds: number;
   queryTimeoutSeconds: number;
   ssh: SshSettings | null;
+  /** Absent in profiles saved before M2.3, which recorded history. */
+  historyEnabled: boolean;
 }
 
 export interface ConnectionProfile extends ConnectionDraft {

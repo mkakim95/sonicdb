@@ -13,6 +13,7 @@ import type { ConnectionProfile } from "./connections/types";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
+import QueryHistory from "./components/QueryHistory.vue";
 import SchemaExplorer from "./components/SchemaExplorer.vue";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState } from "./editor/config";
@@ -41,6 +42,8 @@ const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
+const historyDialog =
+  useTemplateRef<InstanceType<typeof QueryHistory>>("history");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
 const showDiagnostics = ref(false);
 const profiles = ref<ConnectionProfile[]>([]);
@@ -62,6 +65,14 @@ const {
 function addTab() {
   editor.value?.captureScroll();
   add();
+}
+// A recalled statement opens beside the work in progress, never inside it,
+// and carries the connection it ran on when that profile still exists.
+function recallIntoNewTab(sql: string, profileId: string) {
+  editor.value?.captureScroll();
+  const tab = add(sql);
+  if (profiles.value.some((profile) => profile.id === profileId))
+    sessions.select(tab.id, profileId);
 }
 function activateTab(id: string) {
   if (id === activeId.value) return;
@@ -215,6 +226,7 @@ watch(
           @run="runQuery"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
+          @history="historyDialog?.open()"
         />
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
@@ -270,6 +282,12 @@ watch(
       :is="DiagnosticsPanel"
       v-if="DiagnosticsPanel && showDiagnostics"
       :tab-count="tabs.length"
+    />
+    <QueryHistory
+      ref="history"
+      :profiles="profiles"
+      :profile-id="session.profileId"
+      @recall="recallIntoNewTab"
     />
     <dialog
       ref="discardDialog"

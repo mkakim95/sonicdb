@@ -14,7 +14,7 @@ export class Workspace {
   private nextId = 1;
   private activeId = "";
 
-  constructor(private readonly createState: () => EditorState) {
+  constructor(private readonly createState: (doc?: string) => EditorState) {
     this.add();
   }
   get active(): SqlTab {
@@ -24,12 +24,14 @@ export class Workspace {
     return this.tabs.some((tab) => tab.state.doc.length > 0);
   }
 
-  add(): SqlTab {
+  /** `doc` opens the tab on text the user did not type, such as a recalled
+   *  statement. It is a new document, never an edit of the active one. */
+  add(doc = ""): SqlTab {
     const number = this.nextId++;
     const tab: SqlTab = {
       id: `sql-${number}`,
       title: `Query ${number}`,
-      state: this.createState(),
+      state: this.createState(doc),
     };
     this.tabs.push(tab);
     this.activeId = tab.id;

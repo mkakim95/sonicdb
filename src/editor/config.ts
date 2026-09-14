@@ -83,8 +83,9 @@ const highlight = HighlightStyle.define([
   { tag: [tags.operator, tags.punctuation], color: "var(--secondary)" },
 ]);
 
-export function createSqlState(): EditorState {
+export function createSqlState(doc = ""): EditorState {
   return EditorState.create({
+    doc,
     extensions: [
       queryErrorField,
       lineNumbers(),

@@ -1,6 +1,6 @@
 # M2.3 — Query history and JSON export
 
-Status: **In progress**, 2026-09-14. Task 1 is delivered; Tasks 2, 3 and 4 are open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
+Status: **In progress**, 2026-09-14. Tasks 1 and 2 are delivered; Tasks 3 and 4 are open. User authorized `start M2.3 (история запросов и JSON-экспорт)` on 2026-09-14, after [M2.2](M2-ssh-tunnel.md) closed; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md) and M2.2.
 
 **Goal:** Every submission a user makes is recoverable afterwards — what was run, against which connection, when, for how long and how it ended — and a retained result set can leave NimbleDB as JSON with the same exactness the CSV export already guarantees.
 
@@ -91,14 +91,14 @@ Files: `src-tauri/src/history/{mod,store}.rs`, `src-tauri/src/queries/mod.rs`, `
 - [x] Add `historyEnabled` to `ConnectionDraft` with a test that a profile stored before this block decodes as enabled, and delete a profile's history in the same operation that removes its Keychain entries.
 - [x] Record from `execute_query`: read the database and the switch from the profile store, append, and assert by test that a failing store returns the query outcome unchanged.
 
-## Task 2: History UI
+## Task 2: History UI — delivered 2026-09-14
 
 Files: `src/queries/history.ts`, `src/components/QueryHistory.vue`, `src/components/QueryControls.vue`, `src/components/ConnectionForm.vue`, `src/connections/{types,form,useConnectionForm}.ts`, `tests/query-history.test.ts`, `tests/ui/history.spec.ts`.
 
-- [ ] Add failing tests: the dialog lists newest first, filters, pages on demand, recalls into a new tab without touching the active document, copies, clears after a confirmation, and reports a storage error instead of an empty list.
-- [ ] Add failing tests for the form: the switch shows on for a profile saved before this block, turning it off offers to clear that profile's entries, and the offer is not made when there is nothing to clear.
-- [ ] Implement both in the existing visual language, usable at the 420 px minimum, with the toolbar entry point beside the session controls.
-- [ ] Verify with unit tests, WebKit tests at the IPC boundary, TypeScript and the production build.
+- [x] Add failing tests: the dialog lists newest first, filters, pages on demand, recalls into a new tab without touching the active document, copies, clears after a confirmation, and reports a storage error instead of an empty list.
+- [x] Add failing tests for the form: the switch shows on for a profile saved before this block, turning it off offers to clear that profile's entries, and the offer is not made when there is nothing to clear.
+- [x] Implement both in the existing visual language, usable at the 420 px minimum, with the toolbar entry point beside the session controls.
+- [x] Verify with unit tests, WebKit tests at the IPC boundary, TypeScript and the production build.
 
 ## Task 3: JSON export
 
