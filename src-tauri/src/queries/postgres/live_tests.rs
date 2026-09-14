@@ -27,7 +27,7 @@ fn draft() -> ConnectionDraft {
     draft
 }
 async fn session() -> PostgresSession {
-    PostgresSession::connect(&draft(), "nimbledb-test-only")
+    PostgresSession::connect(&draft(), "nimbledb-test-only", None)
         .await
         .unwrap()
 }
@@ -170,12 +170,12 @@ async fn live_postgres_session_verified_tls_and_cancel() {
     let mut draft = draft();
     draft.host = "localhost".into();
     draft.tls_mode = TlsMode::VerifyFull;
-    assert!(PostgresSession::connect(&draft, "nimbledb-test-only")
+    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
         .await
         .is_err());
     draft.ca_certificate_pem =
         Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
-    let mut session = PostgresSession::connect(&draft, "nimbledb-test-only")
+    let mut session = PostgresSession::connect(&draft, "nimbledb-test-only", None)
         .await
         .unwrap();
     succeeds(&mut session, "BEGIN").await;
@@ -185,7 +185,7 @@ async fn live_postgres_session_verified_tls_and_cancel() {
     assert!(result.reusable, "{result:?}");
     succeeds(&mut session, "ROLLBACK; SELECT 1").await;
     draft.host = "127.0.0.1".into();
-    assert!(PostgresSession::connect(&draft, "nimbledb-test-only")
+    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
         .await
         .is_err());
 }
@@ -259,4 +259,136 @@ async fn live_postgres_messages_positions_and_retained_csv() {
     let error = messages.items.iter().find(|m| m.kind == "error").unwrap();
     assert_eq!(error.sql_state.as_deref(), Some("42703"));
     assert_eq!(error.position, Some(expected));
+}
+
+// The bastion tests reach PostgreSQL under a name only the bastion's private
+// network resolves, so a connection that works has proved its route.
+fn tunnelled_draft() -> ConnectionDraft {
+    let mut draft = draft();
+    draft.host = "pg".into();
+    draft.port = 5432;
+    draft.ssh = Some(crate::ssh::live_tests::settings());
+    draft
+}
+async fn tunnel() -> Arc<crate::ssh::session::SshSession> {
+    Arc::new(crate::ssh::live_tests::session().await)
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_postgres_through_a_bastion_still_verifies_tls_against_the_database_name() {
+    let mut draft = tunnelled_draft();
+    draft.tls_mode = TlsMode::VerifyFull;
+    // Without the CA the tunnel changes nothing: the certificate is still the
+    // database's own, and still unverifiable.
+    assert!(
+        PostgresSession::connect(&draft, "nimbledb-test-only", Some(tunnel().await))
+            .await
+            .is_err()
+    );
+    draft.ca_certificate_pem =
+        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+    let mut session = PostgresSession::connect(&draft, "nimbledb-test-only", Some(tunnel().await))
+        .await
+        .unwrap();
+    succeeds(&mut session, "SELECT 1").await;
+    // A profile that asks for a tunnel must never fall back to a direct route.
+    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_postgres_cancellation_travels_its_own_channel_through_the_bastion() {
+    let mut session = PostgresSession::connect(
+        &tunnelled_draft(),
+        "nimbledb-test-only",
+        Some(tunnel().await),
+    )
+    .await
+    .unwrap();
+    succeeds(&mut session, "SELECT 1").await;
+    let control = control();
+    let stop = control.clone();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.cancel();
+    });
+    let started = std::time::Instant::now();
+    let result = session
+        .execute("SELECT pg_sleep(30)", control.clone())
+        .await;
+    canceller.await.unwrap();
+    assert_eq!(result.status, QueryStatus::Cancelled, "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{result:?}");
+    // Only a CancelRequest the server actually received produces this, and it
+    // can only have arrived on a second channel: the first was carrying the
+    // query it cancelled.
+    assert!(
+        control
+            .messages
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .any(|message| message
+                .text
+                .contains("canceling statement due to user request")),
+        "{:?}",
+        control.messages.lock().unwrap().items
+    );
+    // The session survived the cancellation, which means the drain fence that
+    // follows it completed over the tunnel as well.
+    assert!(result.reusable, "{result:?}");
+    succeeds(&mut session, "SELECT 1").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_postgres_timeout_through_a_bastion_leaves_a_reusable_session() {
+    let mut session = PostgresSession::connect(
+        &tunnelled_draft(),
+        "nimbledb-test-only",
+        Some(tunnel().await),
+    )
+    .await
+    .unwrap();
+    succeeds(&mut session, "BEGIN").await;
+    session.timeout = Duration::from_millis(150);
+    let result = session.execute("SELECT pg_sleep(30)", control()).await;
+    assert_eq!(result.status, QueryStatus::TimedOut, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    session.timeout = Duration::from_secs(30);
+    succeeds(&mut session, "ROLLBACK; SELECT 1").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_postgres_sessions_sharing_one_bastion_login_stay_independent() {
+    let shared = tunnel().await;
+    let mut first = PostgresSession::connect(
+        &tunnelled_draft(),
+        "nimbledb-test-only",
+        Some(shared.clone()),
+    )
+    .await
+    .unwrap();
+    let mut second = PostgresSession::connect(
+        &tunnelled_draft(),
+        "nimbledb-test-only",
+        Some(shared.clone()),
+    )
+    .await
+    .unwrap();
+    succeeds(
+        &mut first,
+        "SET application_name = 'tunnel-one'; CREATE TEMP TABLE tunnel_test (value integer)",
+    )
+    .await;
+    succeeds(&mut second, "DO $$ BEGIN IF current_setting('application_name') = 'tunnel-one' OR to_regclass('pg_temp.tunnel_test') IS NOT NULL THEN RAISE EXCEPTION 'session leaked'; END IF; END $$").await;
+    // Dropping one connection closes its channel, never the shared login.
+    drop(first);
+    succeeds(&mut second, "SELECT 1").await;
+    assert!(!shared.is_closed());
 }

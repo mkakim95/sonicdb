@@ -28,6 +28,34 @@ pub struct ConnectionDraft {
     pub ca_certificate_pem: Option<String>,
     pub connect_timeout_seconds: u64,
     pub query_timeout_seconds: u64,
+    /// Absent in every profile stored before M2.2, which is a direct connection.
+    #[serde(default)]
+    pub ssh: Option<crate::ssh::model::SshSettings>,
+}
+
+/// One rule for every address a connection can name. A bastion is validated
+/// exactly like a database host: neither may carry a scheme, port or path.
+pub fn validate_host(host: &str) -> Result<(), String> {
+    let ip = host.parse::<std::net::IpAddr>().is_ok();
+    let dns = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        && host.bytes().any(|c| c.is_ascii_alphanumeric());
+    if !ip && !dns {
+        return Err("Enter a hostname or IP address without a scheme, port or path.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_identity(name: &str, value: &str, limit: usize) -> Result<(), String> {
+    if value.trim().is_empty() || value.len() > limit || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{name} is required and must contain at most {limit} bytes without control characters."
+        ));
+    }
+    Ok(())
 }
 
 impl ConnectionDraft {
@@ -37,22 +65,9 @@ impl ConnectionDraft {
             ("Database", &self.database, 256),
             ("Username", &self.username, 256),
         ] {
-            if value.trim().is_empty() || value.len() > limit || value.chars().any(char::is_control)
-            {
-                return Err(format!("{name} is required and must contain at most {limit} bytes without control characters."));
-            }
+            validate_identity(name, value, limit)?;
         }
-        let ip = self.host.parse::<std::net::IpAddr>().is_ok();
-        let dns = !self.host.is_empty()
-            && self.host.len() <= 253
-            && self
-                .host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
-            && self.host.bytes().any(|c| c.is_ascii_alphanumeric());
-        if !ip && !dns {
-            return Err("Enter a hostname or IP address without a scheme, port or path.".into());
-        }
+        validate_host(&self.host)?;
         if self.port == 0 {
             return Err("Port must be between 1 and 65535.".into());
         }
@@ -64,6 +79,9 @@ impl ConnectionDraft {
         }
         if let Some(id) = &self.id {
             validate_id(id)?;
+        }
+        if let Some(ssh) = &self.ssh {
+            ssh.validate()?;
         }
         if let Some(pem) = &self.ca_certificate_pem {
             if self.tls_mode == TlsMode::Disable {
@@ -136,6 +154,7 @@ pub(crate) fn example() -> ConnectionDraft {
         ca_certificate_pem: None,
         connect_timeout_seconds: 5,
         query_timeout_seconds: 30,
+        ssh: None,
     }
 }
 

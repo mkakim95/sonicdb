@@ -219,17 +219,60 @@ pub(super) struct ObservedTls {
     pub connector: postgres_native_tls::TlsConnector,
     pub observer: Arc<Mutex<Observer>>,
 }
-impl TlsConnect<tokio::net::TcpStream> for ObservedTls {
-    type Stream = Observed<postgres_native_tls::TlsStream<tokio::net::TcpStream>>;
+// Generic over the stream, because the same driver call carries either a socket
+// or a forwarded SSH channel. TLS is still terminated against the database's
+// own hostname either way: a tunnel changes the route, never who is verified.
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for ObservedTls {
+    type Stream = Observed<postgres_native_tls::TlsStream<S>>;
     type Error = native_tls::Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
-    fn connect(self, stream: tokio::net::TcpStream) -> Self::Future {
+    fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move {
             Ok(Observed {
                 inner: self.connector.connect(stream).await?,
                 observer: self.observer,
             })
         })
+    }
+}
+
+/// The two routes a PostgreSQL connection can take. Tunnelled sessions consume
+/// the SSH channel itself, so the tunnel opens no local port that another
+/// process on this machine could reach.
+pub(super) enum Stream {
+    Tcp(tokio::net::TcpStream),
+    Tunnel(russh::ChannelStream<russh::client::Msg>),
+}
+macro_rules! route {
+    ($self:ident, $inner:ident, $call:expr) => {
+        match &mut *$self {
+            Stream::Tcp($inner) => $call,
+            Stream::Tunnel($inner) => $call,
+        }
+    };
+}
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        route!(self, inner, Pin::new(inner).poll_read(cx, buf))
+    }
+}
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        route!(self, inner, Pin::new(inner).poll_write(cx, buf))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        route!(self, inner, Pin::new(inner).poll_flush(cx))
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        route!(self, inner, Pin::new(inner).poll_shutdown(cx))
     }
 }
 
@@ -278,11 +321,11 @@ impl<S: TlsStream + Unpin> TlsStream for CancelStream<S> {
     }
 }
 pub(super) struct CancelTls(pub postgres_native_tls::TlsConnector);
-impl TlsConnect<tokio::net::TcpStream> for CancelTls {
-    type Stream = CancelStream<postgres_native_tls::TlsStream<tokio::net::TcpStream>>;
+impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for CancelTls {
+    type Stream = CancelStream<postgres_native_tls::TlsStream<S>>;
     type Error = native_tls::Error;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
-    fn connect(self, stream: tokio::net::TcpStream) -> Self::Future {
+    fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move { Ok(CancelStream(self.0.connect(stream).await?)) })
     }
 }

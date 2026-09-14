@@ -36,6 +36,7 @@ fn mock_app() -> MockApp {
         .manage(crate::connections::ConnectionsState::default())
         .manage(SessionManager::default())
         .manage(MetadataManager::default())
+        .manage(crate::ssh::SshManager::default())
         .build(context)
         .unwrap();
     let directory = app.handle().path().app_data_dir().unwrap();
@@ -211,7 +212,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     )
     .await
     .unwrap();
-    crate::queries::close_all_sessions(app.state(), app.state())
+    crate::queries::close_all_sessions(app.state(), app.state(), app.state())
         .await
         .ok();
     // Deleting the profile takes its stored password with it.

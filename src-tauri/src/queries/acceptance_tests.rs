@@ -35,7 +35,7 @@ async fn execute(manager: &SessionManager, draft: &ConnectionDraft, sql: &str) -
         .unwrap();
     manager
         .run(slot, control, id, sql.into(), async {
-            Ok((draft.clone(), "nimbledb-test-only".into()))
+            Ok((draft.clone(), "nimbledb-test-only".into(), None))
         })
         .await
 }
@@ -252,7 +252,7 @@ async fn cancellation(manager: &SessionManager, draft: &ConnectionDraft) -> Valu
     let worker = tokio::spawn(async move {
         worker_manager
             .run(slot, control, worker_id, sql, async {
-                Ok((worker_draft, "nimbledb-test-only".into()))
+                Ok((worker_draft, "nimbledb-test-only".into(), None))
             })
             .await
     });

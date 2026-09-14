@@ -500,8 +500,15 @@ pub async fn metadata_search<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn metadata_disconnect(state: tauri::State<'_, MetadataManager>, profile_id: String) {
+pub fn metadata_disconnect(
+    state: tauri::State<'_, MetadataManager>,
+    ssh: tauri::State<'_, crate::ssh::SshManager>,
+    profile_id: String,
+) {
     state.forget(&profile_id);
+    // Disconnecting a profile releases its bastion session too; a connection
+    // still holding one keeps it until it closes.
+    ssh.forget(&profile_id);
 }
 
 #[cfg(test)]

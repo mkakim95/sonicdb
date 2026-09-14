@@ -24,6 +24,10 @@ use std::{
 use tauri::{Emitter, Manager};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
+/// What a session needs before it can connect: the profile, its secret, and the
+/// tunnel to open when the profile is reached through a bastion.
+type Credentials = (ConnectionDraft, String, Option<crate::ssh::TunnelRequest>);
+
 enum Adapter {
     Postgres(Box<postgres::PostgresSession>),
     ClickHouse(Box<clickhouse::ClickHouseSession>),
@@ -160,7 +164,7 @@ impl SessionManager {
         load: F,
     ) -> QueryOutcome
     where
-        F: std::future::Future<Output = Result<(ConnectionDraft, String), String>>,
+        F: std::future::Future<Output = Result<Credentials, String>>,
     {
         let started = Instant::now();
         let mut adapter = slot.adapter.lock().await;
@@ -173,7 +177,7 @@ impl SessionManager {
                     result=load=>result,
                     _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled before connection.",false),
                 };
-                let (draft, password) = match credentials {
+                let (draft, password, tunnel) = match credentials {
                     Ok(value) => value,
                     Err(error) => return summary(QueryStatus::Failed, &error, false),
                 };
@@ -186,10 +190,19 @@ impl SessionManager {
                     }
                 }
                 let connect = async {
+                    // Opened inside the connect budget, not beside it: a
+                    // tunnelled connection waits as long as the user configured
+                    // for reaching the database, not twice as long.
+                    let tunnel = match &tunnel {
+                        Some(request) => Some(request.open().await?),
+                        None => None,
+                    };
                     match draft.engine {
-                        Engine::PostgreSql => postgres::PostgresSession::connect(&draft, &password)
-                            .await
-                            .map(|session| Adapter::Postgres(Box::new(session))),
+                        Engine::PostgreSql => {
+                            postgres::PostgresSession::connect(&draft, &password, tunnel)
+                                .await
+                                .map(|session| Adapter::Postgres(Box::new(session)))
+                        }
                         Engine::ClickHouse => {
                             clickhouse::ClickHouseSession::connect(&draft, &password)
                                 .await
@@ -396,9 +409,29 @@ pub async fn execute_query<R: tauri::Runtime>(
     let host = app.clone();
     // The worker owns cleanup even if the IPC caller disappears.
     let outcome = tauri::async_runtime::spawn(async move {
-        let connection_state = app.state::<connections::ConnectionsState>();
-        let credentials =
-            connections::session_credentials(app.clone(), connection_state.inner(), profile_id);
+        let ssh = app.state::<crate::ssh::SshManager>().inner().clone();
+        let credentials = async move {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            let (draft, password) = connections::session_credentials(
+                app.clone(),
+                connection_state.inner(),
+                profile_id.clone(),
+            )
+            .await?;
+            let tunnel = draft
+                .ssh
+                .as_ref()
+                .map(|settings| crate::ssh::TunnelRequest {
+                    manager: ssh,
+                    profile: profile_id,
+                    settings: settings.clone(),
+                    // The passphrase has no storage until M2.2 Task 2, so only a
+                    // key that needs none can be used from the application yet.
+                    passphrase: None,
+                    budget: Duration::from_secs(draft.connect_timeout_seconds),
+                });
+            Ok((draft, password, tunnel))
+        };
         manager.run(slot, control, query_id, sql, credentials).await
     })
     .await
@@ -452,8 +485,12 @@ pub async fn close_session(
 pub async fn close_all_sessions(
     state: tauri::State<'_, SessionManager>,
     metadata: tauri::State<'_, crate::metadata::MetadataManager>,
+    ssh: tauri::State<'_, crate::ssh::SshManager>,
 ) -> Result<(), String> {
     metadata.close_all();
+    // Sessions are closed after the registry is emptied, so a bastion login
+    // cannot outlive the connections it was opened for.
+    ssh.close_all();
     state.close_all().await
 }
 

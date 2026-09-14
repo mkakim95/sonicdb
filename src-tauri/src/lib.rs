@@ -3,6 +3,7 @@ mod diagnostics;
 mod lifecycle;
 mod metadata;
 mod queries;
+mod ssh;
 
 trait StartupWindow {
     type Error;
@@ -166,6 +167,7 @@ pub fn run_with_native_main_start(
         .manage(connections::ConnectionsState::default())
         .manage(queries::SessionManager::default())
         .manage(metadata::MetadataManager::default())
+        .manage(ssh::SshManager::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
@@ -201,6 +203,12 @@ pub fn run_with_native_main_start(
             // Browsing connections expire on their own, so a closed panel stops
             // holding one open rather than waiting for the next expansion.
             app.state::<metadata::MetadataManager>()
+                .inner()
+                .clone()
+                .start_idle_sweeper();
+            // A bastion session nobody is using expires the same way, so a
+            // closed tab stops holding a login open.
+            app.state::<ssh::SshManager>()
                 .inner()
                 .clone()
                 .start_idle_sweeper();

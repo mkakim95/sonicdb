@@ -8,18 +8,49 @@ use std::{
 };
 use tokio_postgres::{Client, Config, SimpleQueryMessage};
 mod transport;
-use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer};
+use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer, Stream};
 #[cfg(test)]
 const MAX_ROWS: u64 = 100_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
+
+/// How a second connection to the same server is reached. Cancellation needs
+/// one, and it must not depend on anything the query's own connection holds.
+enum Route {
+    // The address the first connection actually resolved to, so a cancellation
+    // cannot land on a different host behind the same name.
+    Direct(SocketAddr),
+    Tunnel {
+        session: Arc<crate::ssh::session::SshSession>,
+        host: String,
+        port: u16,
+    },
+}
+impl Route {
+    async fn open(&self) -> Result<Stream, String> {
+        match self {
+            Route::Direct(peer) => tokio::net::TcpStream::connect(peer)
+                .await
+                .map(Stream::Tcp)
+                .map_err(|_| "Could not connect to PostgreSQL.".into()),
+            // A second channel on the session that is already open: independent
+            // of the query's channel, and without a bastion login at the worst
+            // possible moment.
+            Route::Tunnel {
+                session,
+                host,
+                port,
+            } => session.open(host, *port).await.map(Stream::Tunnel),
+        }
+    }
+}
 
 pub struct PostgresSession {
     client: Client,
     task: tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
     observer: Arc<Mutex<Observer>>,
     token: tokio_postgres::CancelToken,
-    peer: SocketAddr,
+    route: Route,
     host: String,
     tls: Option<native_tls::TlsConnector>,
     timeout: Duration,
@@ -30,8 +61,15 @@ impl Drop for PostgresSession {
     }
 }
 impl PostgresSession {
-    pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
+    pub async fn connect(
+        draft: &ConnectionDraft,
+        password: &str,
+        tunnel: Option<Arc<crate::ssh::session::SshSession>>,
+    ) -> Result<Self, String> {
         draft.validate()?;
+        if draft.ssh.is_some() && tunnel.is_none() {
+            return Err("This connection requires an SSH tunnel that was not opened.".into());
+        }
         let mut config = Config::new();
         config
             .user(&draft.username)
@@ -62,12 +100,25 @@ impl PostgresSession {
             None
         };
         let operation = async {
-            let socket = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))
-                .await
-                .map_err(|_| "Could not connect to PostgreSQL.")?;
-            let peer = socket
-                .peer_addr()
-                .map_err(|_| "Could not identify PostgreSQL connection.")?;
+            let (socket, route) = match &tunnel {
+                Some(session) => (
+                    Stream::Tunnel(session.open(&draft.host, draft.port).await?),
+                    Route::Tunnel {
+                        session: session.clone(),
+                        host: draft.host.clone(),
+                        port: draft.port,
+                    },
+                ),
+                None => {
+                    let socket = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))
+                        .await
+                        .map_err(|_| "Could not connect to PostgreSQL.")?;
+                    let peer = socket
+                        .peer_addr()
+                        .map_err(|_| "Could not identify PostgreSQL connection.")?;
+                    (Stream::Tcp(socket), Route::Direct(peer))
+                }
+            };
             let (client, task) = if let Some(tls) = tls.clone() {
                 let connector = ObservedTls {
                     connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
@@ -120,7 +171,7 @@ impl PostgresSession {
                 client,
                 task,
                 observer,
-                peer,
+                route,
                 host: draft.host.clone(),
                 tls,
                 timeout: Duration::from_secs(draft.query_timeout_seconds),
@@ -135,7 +186,9 @@ impl PostgresSession {
     }
 
     async fn cancel(&self) -> Result<(), String> {
-        let socket = tokio::net::TcpStream::connect(self.peer)
+        let socket = self
+            .route
+            .open()
             .await
             .map_err(|_| "Cancellation connection failed.")?;
         if let Some(tls) = self.tls.clone() {

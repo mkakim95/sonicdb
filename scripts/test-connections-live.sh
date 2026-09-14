@@ -5,9 +5,13 @@ cd "$(dirname "$0")/.."
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/nimbledb-connections.XXXXXX")
 pg_id=""
 ch_id=""
+ssh_id=""
+net_id=""
 cleanup() {
   if [ -n "$pg_id" ]; then docker rm -f "$pg_id" >/dev/null 2>&1 || true; fi
   if [ -n "$ch_id" ]; then docker rm -f "$ch_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$ssh_id" ]; then docker rm -f "$ssh_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$net_id" ]; then docker network rm "$net_id" >/dev/null 2>&1 || true; fi
   rm -rf "$task_dir"
 }
 trap cleanup EXIT
@@ -18,7 +22,7 @@ docker info >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout "$task_dir/server.key" -out "$task_dir/server.crt" \
   -days 1 -subj '/CN=localhost' \
-  -addext 'subjectAltName=DNS:localhost' \
+  -addext 'subjectAltName=DNS:localhost,DNS:pg' \
   -addext 'basicConstraints=critical,CA:TRUE' \
   -addext 'extendedKeyUsage=serverAuth' 2>"$task_dir/openssl.log"
 chmod 600 "$task_dir/server.key"
@@ -45,6 +49,59 @@ if [ "$ready" != true ]; then
   echo "Temporary PostgreSQL/ClickHouse did not become ready within 60 seconds." >&2
   exit 1
 fi
+
+# A bastion, and a private network the databases answer on under names this
+# host cannot resolve. A tunnelled test that connects to `pg` has therefore
+# proved it went through the bastion; there is no other route to that name.
+for octet in 77 78 79 80 81 82; do
+  if net_id=$(docker network create --subnet "10.199.$octet.0/24" \
+    "nimbledb-test-$$-$octet" 2>/dev/null); then break; fi
+  net_id=""
+done
+if [ -z "$net_id" ]; then
+  echo "Could not create a private docker network for the bastion." >&2
+  exit 1
+fi
+docker network connect "$net_id" "$pg_id" --alias pg
+docker network connect "$net_id" "$ch_id" --alias ch
+
+ssh-keygen -q -t ed25519 -N '' -f "$task_dir/tunnel_key" -C nimbledb-test
+ssh-keygen -q -t ed25519 -N 'nimbledb-test-only-passphrase' \
+  -f "$task_dir/tunnel_key_encrypted" -C nimbledb-test
+chmod 600 "$task_dir/tunnel_key" "$task_dir/tunnel_key_encrypted"
+ssh_id=$(docker run -d --rm --label nimbledb.test=connections \
+  --network "$net_id" -p 127.0.0.1::22 \
+  -e PUBKEYS="$(cat "$task_dir/tunnel_key.pub" "$task_dir/tunnel_key_encrypted.pub")" \
+  alpine:3 sh -c 'apk add --no-cache openssh >/dev/null && ssh-keygen -A \
+    && adduser -D -s /sbin/nologin tunnel \
+    `# a passwordless account is locked, and sshd refuses a locked account` \
+    && sed -i "s/^tunnel:!/tunnel:*/" /etc/shadow \
+    && mkdir -p /home/tunnel/.ssh \
+    && echo "$PUBKEYS" > /home/tunnel/.ssh/authorized_keys \
+    && chown -R tunnel:tunnel /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh \
+    && chmod 600 /home/tunnel/.ssh/authorized_keys \
+    `# alpine ships AllowTcpForwarding no; a bastion turns it on deliberately` \
+    && exec /usr/sbin/sshd -D -e -o AllowTcpForwarding=yes')
+NIMBLEDB_TEST_SSH_PORT=$(docker port "$ssh_id" 22/tcp | sed 's/.*://')
+ready=false
+for ((attempt=0; attempt<60; attempt++)); do
+  if ssh-keyscan -p "$NIMBLEDB_TEST_SSH_PORT" -t ed25519 127.0.0.1 \
+    > "$task_dir/known_hosts" 2>/dev/null && [ -s "$task_dir/known_hosts" ]; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+if [ "$ready" != true ]; then
+  echo "The temporary SSH bastion did not become ready within 60 seconds." >&2
+  exit 1
+fi
+export NIMBLEDB_TEST_SSH_PORT
+export NIMBLEDB_TEST_SSH_USER=tunnel
+export NIMBLEDB_TEST_SSH_KEY="$task_dir/tunnel_key"
+export NIMBLEDB_TEST_SSH_KEY_ENCRYPTED="$task_dir/tunnel_key_encrypted"
+export NIMBLEDB_TEST_SSH_PASSPHRASE=nimbledb-test-only-passphrase
+export NIMBLEDB_TEST_SSH_KNOWN_HOSTS="$task_dir/known_hosts"
 
 docker cp "$task_dir/server.crt" "$pg_id:/tmp/server.crt"
 docker cp "$task_dir/server.key" "$pg_id:/tmp/server.key"

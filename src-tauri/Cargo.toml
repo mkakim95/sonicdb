@@ -33,6 +33,11 @@ postgres-native-tls = "0.5"
 native-tls = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+# SSH tunnelling. The `ring` backend is deliberate: the default `aws-lc-rs`
+# needs a cmake/C toolchain this build otherwise does not. `rsa` is kept
+# because an RSA bastion host key we cannot verify is a connection we must
+# refuse; it currently pulls a release-candidate `rsa`, pinned by Cargo.lock.
+russh = { version = "0.63", default-features = false, features = ["ring", "flate2", "rsa"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 

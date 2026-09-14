@@ -62,6 +62,9 @@ pub async fn save_connection<R: tauri::Runtime>(
     // connection opened for the old configuration must not be reused.
     if let Some(id) = edited {
         app.state::<crate::metadata::MetadataManager>().forget(&id);
+        // The saved profile may reach a different bastion, or reach the same
+        // one as a different user, so its tunnel must not be reused either.
+        app.state::<crate::ssh::SshManager>().forget(&id);
     }
     Ok(saved)
 }
@@ -76,6 +79,7 @@ pub async fn delete_connection<R: tauri::Runtime>(
     let deleted = with_store(app.clone(), state.0.clone(), move |store| store.delete(&id)).await?;
     app.state::<crate::metadata::MetadataManager>()
         .forget(&forgotten);
+    app.state::<crate::ssh::SshManager>().forget(&forgotten);
     Ok(deleted)
 }
 
