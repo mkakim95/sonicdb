@@ -1,6 +1,6 @@
 # M2.1 — Schema explorer and metadata cache
 
-Status: In progress. Tasks 1, 2 and 3 are delivered; Task 4 (review, native verification and measurements) remains. User authorized `начинай план M2.1` on 2026-09-12 and delegated the open parameter choices to this plan.
+Status: Delivered. All four tasks are closed; M2 itself stays open on its remaining blocks. User authorized `начинай план M2.1` on 2026-09-12 and delegated the open parameter choices to this plan.
 
 **Goal:** Browse PostgreSQL and ClickHouse objects lazily from the sidebar, find them by server-side search, and keep the result usable on schemas far too large to load eagerly.
 
@@ -112,7 +112,7 @@ Files: `src/metadata/{types,api,tree}.ts`, `src/components/SchemaExplorer.vue`, 
 
 - [x] Review the catalog SQL for injection and privilege assumptions, the cache for staleness windows, and the connection bounds for leaks on every failure path.
 - [x] Run frontend unit and build, Rust tests, WebKit tests, formatting, Clippy with warnings denied, and the desktop build.
-- [ ] Exercise the tree natively against disposable PostgreSQL and ClickHouse, including a DDL statement run from the editor followed by an unaided correct tree.
+- [x] Exercise the tree natively against disposable PostgreSQL and ClickHouse, including a DDL statement run from the editor followed by an unaided correct tree.
 - [x] Record measured expansion times and the largest schema exercised. A tree that is merely functional on a small database is not evidence for the M2 exit criterion.
 - [x] Update `ROADMAP.md`, `docs/architecture/ROADMAP.md`, `docs/tasks/M2.md` and `README.md` with delivered behavior, evidence and remaining limits. Do not mark M2 complete.
 
