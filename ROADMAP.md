@@ -4,7 +4,7 @@
 |---|---|---|
 | M0 | **Complete for macOS.** Every budget and check is met, with the idle-memory target restated from RSS to footprint on evidence | [Tasks](docs/tasks/M0.md), [macOS baseline](docs/benchmarks/2026-09-11-macos.md) |
 | M1 | **Complete for macOS acceptance scope.** Profiles, sessions, exact bounded results, grid/inspector/CSV; live million-candidate, cancellation, cleanup and sampled memory verified | [M1 tracker](docs/tasks/M1.md), [M1 acceptance evidence](docs/benchmarks/2026-09-12-m1-results.md), [connection plan](docs/plans/M1-connections.md), [session plan](docs/plans/M1-query-sessions.md), [result plan](docs/plans/M1-typed-results.md), [result UI plan](docs/plans/M1-result-ui.md) |
-| M2 | **M2.1 delivered; the stage is open.** The lazy schema explorer, server-side search, the SQLite cache and its invalidation work against real PostgreSQL and ClickHouse, with expansion measured on schemas well past the per-node cap. M2.2 SSH is planned and unstarted, M2.3 history and JSON export and M2.4 status indicators are not planned, so no exit criterion is met yet — nothing has run behind a bastion | [M2 tracker](docs/tasks/M2.md), [M2.1 plan](docs/plans/M2-schema-explorer.md), [M2.2 plan](docs/plans/M2-ssh-tunnel.md), [large-schema measurements](docs/benchmarks/2026-09-14-m2-metadata.md) |
+| M2 | **M2.1 delivered; the stage is open.** The lazy schema explorer, server-side search, the SQLite cache and its invalidation work against real PostgreSQL and ClickHouse, with expansion measured on schemas well past the per-node cap. M2.2 Task 1 carries PostgreSQL to a bastion-only database over SSH, verified against a real bastion, but no profile can be configured to use one from the UI yet; M2.3 history and JSON export and M2.4 status indicators are not planned, so no exit criterion is met yet | [M2 tracker](docs/tasks/M2.md), [M2.1 plan](docs/plans/M2-schema-explorer.md), [M2.2 plan](docs/plans/M2-ssh-tunnel.md), [large-schema measurements](docs/benchmarks/2026-09-14-m2-metadata.md) |
 
 M0 covers macOS only. Windows was removed from its scope on 2026-09-11 by decision, not by evidence: a Windows build is unvalidated, its WebView2 helpers have no memory attribution, and the footprint metric the memory target now uses is macOS-only. [Scope](docs/tasks/M0.md#scope-macos-only) lists what would have to be established before Windows numbers mean anything.
 
@@ -105,7 +105,7 @@ Exit criteria:
 
 M2.1 delivers DESIGN levels L1–L3: namespaces, tables and views, columns. Indexes, constraints and detailed objects (L4–L5) are deferred rather than dropped, and must be scheduled or explicitly removed from scope by decision before M2 closes. See [the M2 tracker](docs/tasks/M2.md).
 
-M2.2 is planned in [the SSH tunnel plan](docs/plans/M2-ssh-tunnel.md): a bastion session per profile, PostgreSQL carried on the forwarded channel itself, ClickHouse on a loopback forwarder, and cancellation on a second channel. It adds the project's first new dependency since M1.
+M2.2 is specified by [the SSH tunnel plan](docs/plans/M2-ssh-tunnel.md): a bastion session per profile, PostgreSQL carried on the forwarded channel itself, ClickHouse on a loopback forwarder, and cancellation on a second channel. Task 1 is delivered — PostgreSQL, its cancellation path and the host key policy are live-tested against a real bastion. ClickHouse, the passphrase's storage and the connection form remain open, so the tunnel is not yet reachable from the UI.
 
 # STOP POINT
 

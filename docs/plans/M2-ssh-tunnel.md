@@ -1,6 +1,6 @@
 # M2.2 — SSH tunnel
 
-Status: Planned. No task started. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
+Status: In progress. Task 1 is delivered and verified against a real bastion; Tasks 2-4 are open. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
 
 **Goal:** Reach PostgreSQL and ClickHouse that are only routable through a bastion, with a cancellation path that keeps working through the tunnel, and without weakening any credential or verification guarantee M1 delivered.
 
@@ -65,13 +65,13 @@ interface ConnectionDraft {
 
 Files: `src-tauri/Cargo.toml`, `src-tauri/src/ssh/{mod,model,session,forward}.rs`, `src-tauri/src/connections/model.rs`, `src-tauri/src/queries/postgres.rs`, `src-tauri/src/lib.rs`, `scripts/test-connections-live.sh`.
 
-- [ ] Extend the live harness with an OpenSSH bastion container and move PostgreSQL and ClickHouse onto a docker network that publishes **no** port to the host, so the only route to them is the bastion. Without that, nothing below is evidence.
-- [ ] Write failing tests for `SshSettings` validation: host rules identical to the database host, port range, an absolute key path, a key file with group or world permissions refused, and a draft that enables SSH with nothing filled in.
-- [ ] Write failing tests for host key policy: an unknown key is refused, a mismatched key is refused, a hashed `known_hosts` entry matches, and a missing file is a refusal rather than an accept.
-- [ ] Implement the session: connect, verify the host key, authenticate with key and optional passphrase, keepalive at 30 seconds with 3 unanswered, and the whole opening bounded by the profile's connect timeout.
-- [ ] Implement `SshManager`: one session per profile, reference-counted, the 5-minute idle close on the existing sweep, and close on profile edit, delete, disconnect and application close.
-- [ ] Route `PostgresSession::connect` through a forwarded channel when the profile has SSH, keeping TLS verification against the database hostname, and open a second channel for `CancelRequest`.
-- [ ] Run the Rust suite; exercise PostgreSQL through the bastion live, including a cancelled long query and a timeout, and assert the session stays reusable afterwards.
+- [x] Extend the live harness with an OpenSSH bastion container and move PostgreSQL and ClickHouse onto a docker network that publishes **no** port to the host, so the only route to them is the bastion. Without that, nothing below is evidence.
+- [x] Write failing tests for `SshSettings` validation: host rules identical to the database host, port range, an absolute key path, a key file with group or world permissions refused, and a draft that enables SSH with nothing filled in.
+- [x] Write failing tests for host key policy: an unknown key is refused, a mismatched key is refused, a hashed `known_hosts` entry matches, and a missing file is a refusal rather than an accept.
+- [x] Implement the session: connect, verify the host key, authenticate with key and optional passphrase, keepalive at 30 seconds with 3 unanswered, and the whole opening bounded by the profile's connect timeout.
+- [x] Implement `SshManager`: one session per profile, reference-counted, the 5-minute idle close on the existing sweep, and close on profile edit, delete, disconnect and application close.
+- [x] Route `PostgresSession::connect` through a forwarded channel when the profile has SSH, keeping TLS verification against the database hostname, and open a second channel for `CancelRequest`.
+- [x] Run the Rust suite; exercise PostgreSQL through the bastion live, including a cancelled long query and a timeout, and assert the session stays reusable afterwards.
 
 ## Task 2: ClickHouse, metadata and the connection test through the tunnel
 

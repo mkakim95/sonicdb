@@ -95,7 +95,7 @@ Exit criteria:
 
 M2.1 delivers DESIGN levels L1–L3: namespaces, tables and views, columns. Indexes, constraints and detailed objects (L4–L5) are deferred rather than dropped, and must be scheduled or explicitly removed from scope by decision before M2 closes. See [the M2 tracker](../tasks/M2.md).
 
-M2.2 is planned in [the SSH tunnel plan](../plans/M2-ssh-tunnel.md): a bastion session per profile, PostgreSQL carried on the forwarded channel itself, ClickHouse on a loopback forwarder, and cancellation on a second channel. It adds the project's first new dependency since M1.
+M2.2 is specified by [the SSH tunnel plan](../plans/M2-ssh-tunnel.md): a bastion session per profile, PostgreSQL carried on the forwarded channel itself, ClickHouse on a loopback forwarder, and cancellation on a second channel. Task 1 is delivered — PostgreSQL, its cancellation path and the host key policy are live-tested against a real bastion. ClickHouse, the passphrase's storage and the connection form remain open, so the tunnel is not yet reachable from the UI.
 
 # STOP POINT
 
