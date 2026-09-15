@@ -382,6 +382,14 @@ fn cache_verdict(
     // A lost session takes its transaction with it, so nothing stays open on
     // it. ClickHouse never reports a transaction, and so always settles at once.
     let open = session.transaction != Transaction::None && session.connected;
+    // A statement the server refused is not proof that the submission's change
+    // is gone. An error does not undo what ran before it, it only poisons the
+    // transaction, and `ROLLBACK TO SAVEPOINT` recovers that transaction to a
+    // point the change is still in — which the next `COMMIT` then persists.
+    // So a change refused with a transaction left open is owed rather than
+    // dropped; it is invisible to the metadata connection until that
+    // transaction ends, so nothing is discarded now.
+    let rescuable = may_change_schema && open && !changed;
     // The change this submission owed is no longer owed once the transaction
     // holding it ended, either by committing or by leaving nothing open.
     let settled = pending && (committed || !open);
@@ -393,7 +401,7 @@ fn cache_verdict(
         // A change made in this submission is owed whenever a transaction is
         // still open, even next to a commit: nothing here says whether it came
         // before that commit or after it.
-        pending: open && (changed || (pending && !committed)),
+        pending: open && (changed || rescuable || (pending && !committed)),
     }
 }
 

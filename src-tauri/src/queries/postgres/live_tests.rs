@@ -118,6 +118,74 @@ async fn live_postgres_uncommitted_ddl_reaches_the_cache_only_at_commit() {
 }
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_postgres_ddl_a_savepoint_rescues_from_an_error_reaches_the_cache() {
+    use crate::queries::cache_verdict;
+    let mut editor = session().await;
+    // Objects are browsed over a connection of their own, so this second
+    // session is what the metadata connection would see.
+    let mut browser = session().await;
+    let editing = control();
+    let absent = "DO $$ BEGIN IF to_regclass('public.live_savepoint_test') IS NOT NULL THEN RAISE EXCEPTION 'visible before commit'; END IF; END $$";
+    let present = "DO $$ BEGIN IF to_regclass('public.live_savepoint_test') IS NULL THEN RAISE EXCEPTION 'missing after commit'; END IF; END $$";
+
+    // A run that failed part-way leaves the table behind, and every step here
+    // is written against a database that does not have it yet.
+    succeeds(&mut editor, "DROP TABLE IF EXISTS live_savepoint_test").await;
+
+    let mut pending = false;
+    for (sql, status, transaction, visible, invalidate, owed) in [
+        // The submission is refused, but the error only poisons the
+        // transaction: the table it created before the savepoint is still in
+        // there, so the change is owed rather than forgotten.
+        (
+            "BEGIN; CREATE TABLE live_savepoint_test (x int); SAVEPOINT recover; SELECT 1/0",
+            QueryStatus::Failed,
+            Transaction::Failed,
+            false,
+            false,
+            true,
+        ),
+        // The rollback undoes the failed statement and nothing else, and its
+        // ROLLBACK command tag is not a commit.
+        (
+            "ROLLBACK TO SAVEPOINT recover",
+            QueryStatus::Completed,
+            Transaction::Active,
+            false,
+            false,
+            true,
+        ),
+        (
+            "COMMIT",
+            QueryStatus::Completed,
+            Transaction::None,
+            true,
+            true,
+            false,
+        ),
+    ] {
+        let result = editor.execute(sql, editing.clone()).await;
+        assert_eq!(result.status, status, "{sql:?} {result:?}");
+        assert!(result.reusable, "{sql:?} {result:?}");
+        let state = editing.state.lock().unwrap().clone();
+        assert_eq!(state.transaction, transaction, "{sql:?}");
+        // What the other session can see is what the cache may hold.
+        succeeds(&mut browser, if visible { present } else { absent }).await;
+        let verdict = cache_verdict(
+            crate::metadata::touches_schema(sql),
+            result.status,
+            &state,
+            result.committed,
+            pending,
+        );
+        assert_eq!(verdict.invalidate, invalidate, "{sql:?}");
+        assert_eq!(verdict.pending, owed, "{sql:?}");
+        pending = verdict.pending;
+    }
+    succeeds(&mut editor, "DROP TABLE live_savepoint_test").await;
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
 async fn live_postgres_cancel_drain_and_timeout() {
     let mut session = session().await;
     let signal = control();

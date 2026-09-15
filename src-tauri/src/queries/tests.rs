@@ -349,3 +349,98 @@ fn a_commit_that_opens_another_transaction_still_settles_the_change() {
         }
     );
 }
+
+#[test]
+fn a_change_a_savepoint_rescues_from_a_failed_statement_is_still_owed() {
+    // BEGIN; CREATE TABLE t (x int); SAVEPOINT sp; SELECT 1/0 — one submission
+    // the server refused. The error does not undo what ran before it: the
+    // table is still in the transaction, waiting behind the savepoint.
+    let refused = cache_verdict(
+        true,
+        QueryStatus::Failed,
+        &left(Transaction::Failed, true),
+        false,
+        false,
+    );
+    assert_eq!(
+        refused,
+        CacheVerdict {
+            // Nothing is visible to the metadata connection while the
+            // transaction is open, so nothing needs discarding yet.
+            invalidate: false,
+            pending: true
+        }
+    );
+
+    // ROLLBACK TO SAVEPOINT sp recovers the transaction to a point that still
+    // has the table, and ends nothing.
+    let recovered = cache_verdict(
+        false,
+        QueryStatus::Completed,
+        &left(Transaction::Active, true),
+        false,
+        refused.pending,
+    );
+    assert_eq!(
+        recovered,
+        CacheVerdict {
+            invalidate: false,
+            pending: true
+        }
+    );
+
+    // COMMIT persists the table, so the tree that does not have it is stale.
+    assert_eq!(
+        cache_verdict(
+            false,
+            QueryStatus::Completed,
+            &left(Transaction::None, true),
+            true,
+            recovered.pending
+        ),
+        CacheVerdict {
+            invalidate: true,
+            pending: false
+        },
+        "a table that survived the error and committed never reached the tree"
+    );
+
+    // A cancellation and a timeout abort the statement the same way, and a
+    // savepoint rescues the change from them the same way.
+    for status in [QueryStatus::Cancelled, QueryStatus::TimedOut] {
+        assert!(
+            cache_verdict(true, status, &left(Transaction::Failed, true), false, false).pending,
+            "a change {status:?} left behind a savepoint was forgotten"
+        );
+    }
+
+    // A refusal outside a transaction still changed nothing: there is no
+    // savepoint to rescue it and nothing left open to commit it.
+    assert_eq!(
+        cache_verdict(
+            true,
+            QueryStatus::Failed,
+            &left(Transaction::None, true),
+            false,
+            false
+        ),
+        CacheVerdict {
+            invalidate: false,
+            pending: false
+        }
+    );
+    // A refusal that took the session with it rolled the transaction back.
+    assert_eq!(
+        cache_verdict(
+            true,
+            QueryStatus::Failed,
+            &left(Transaction::Active, false),
+            false,
+            false
+        ),
+        CacheVerdict {
+            invalidate: false,
+            pending: false
+        }
+    );
+}
