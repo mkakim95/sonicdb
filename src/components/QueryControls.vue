@@ -3,6 +3,15 @@ import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { QueryTab } from "../queries/sessions";
+import {
+  DEFAULT_WARN_AFTER_SECONDS,
+  sessionLabel,
+  sessionState,
+  transactionStatus,
+  warnAfterSeconds,
+} from "../queries/status";
+
+const WARN_AFTER_KEY = "transaction-warning-seconds";
 const props = defineProps<{
   session: QueryTab;
   profiles: ConnectionProfile[];
@@ -21,29 +30,25 @@ const now = ref(Date.now());
 // WebKit can cache missing inherited theme variables when a native select
 // is created in a detached subtree. Insert it once the workbench is mounted.
 const mounted = ref(false);
-const warning = ref(60);
+const warning = ref(DEFAULT_WARN_AFTER_SECONDS);
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
   mounted.value = true;
-  const saved = Number(localStorage.getItem("transaction-warning-seconds"));
-  if (saved > 0 && Number.isFinite(saved)) warning.value = saved;
-  timer = setInterval(() => (now.value = Date.now()), 1000);
+  warning.value = warnAfterSeconds(localStorage.getItem(WARN_AFTER_KEY));
+  // Only a transaction has a clock to advance. Reading `now` during render
+  // makes it a dependency of this component, so ticking it with no block open
+  // re-renders the toolbar once a second to draw the same text.
+  timer = setInterval(() => {
+    if (props.session.snapshot?.transactionStartedAt) now.value = Date.now();
+  }, 1000);
 });
 onBeforeUnmount(() => clearInterval(timer));
-const duration = computed(() =>
-  Math.max(
-    0,
-    Math.floor(
-      (now.value -
-        (props.session.snapshot?.transactionStartedAt ?? now.value)) /
-        1000,
-    ),
-  ),
+const transaction = computed(() =>
+  transactionStatus(props.session, now.value, warning.value),
 );
 function saveWarning(event: Event) {
-  const value = Number((event.target as HTMLInputElement).value);
-  warning.value = Number.isFinite(value) && value >= 1 ? value : 60;
-  localStorage.setItem("transaction-warning-seconds", String(warning.value));
+  warning.value = warnAfterSeconds((event.target as HTMLInputElement).value);
+  localStorage.setItem(WARN_AFTER_KEY, String(warning.value));
 }
 // Connecting reservations carry no capabilities yet; their engine is a placeholder.
 const established = computed(
@@ -90,19 +95,7 @@ const manualTransactions = computed(() =>
           ? "ClickHouse"
           : "SQL"
     }}</span>
-    <span role="status">{{
-      session.closing
-        ? "Disconnecting"
-        : session.busy
-          ? session.snapshot?.queryId === session.queryId
-            ? session.snapshot.activity
-            : session.cancelling
-              ? "Cancelling"
-              : "connecting"
-          : session.snapshot?.connected
-            ? "idle"
-            : "Disconnected"
-    }}</span>
+    <span role="status">{{ sessionLabel(sessionState(session)) }}</span>
     <div class="toolbar-right">
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
@@ -153,15 +146,17 @@ const manualTransactions = computed(() =>
     >
     <span>Disconnect to apply profile edits or choose another connection.</span>
     <template v-if="manualTransactions">
-      <span
-        :class="{
-          'transaction-warning':
-            session.snapshot?.transaction !== 'none' && duration >= warning,
-        }"
-        >Transaction: {{ session.snapshot?.transaction ?? "none"
-        }}<template v-if="session.snapshot?.transactionStartedAt">
-          · {{ duration }}s</template
+      <span :class="{ 'transaction-warning': transaction.warn }"
+        >Transaction: {{ transaction.label
+        }}<template v-if="transaction.elapsed">
+          · {{ transaction.elapsed }}</template
         ></span
+      >
+      <!-- The ticking duration above is not a live region: it would be read
+           out every second. This says the one thing worth announcing, and
+           says it only when it becomes true. -->
+      <span v-if="transaction.warn" class="transaction-warning" role="status"
+        >idle too long</span
       >
       <label
         >Warn after

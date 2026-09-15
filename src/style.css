@@ -21,6 +21,7 @@
   --syntax-string: #8dcfa5;
   --syntax-number: #e2b085;
   --shadow: 0 18px 64px #0007;
+  --danger: #e08a8a;
 }
 * {
   box-sizing: border-box;
@@ -126,6 +127,26 @@ button:not(:disabled):hover {
   background: var(--muted);
   opacity: 0.65;
   flex-shrink: 0;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+/* Colour repeats what the label beside it already says; it never states
+   anything on its own. The workbench is dark-only, so this is the palette. */
+.status-dot[data-state="connected"] {
+  background: var(--accent);
+  opacity: 1;
+}
+.status-dot[data-state="busy"] {
+  background: var(--syntax-keyword);
+  opacity: 1;
+}
+.status-dot[data-state="connecting"] {
+  background: var(--syntax-number);
+  opacity: 1;
+}
+.status-dot[data-state="lost"] {
+  background: var(--danger);
+  opacity: 1;
 }
 .workspace-body {
   display: flex;
@@ -845,6 +866,14 @@ p {
 .query-error {
   color: var(--syntax-number);
 }
+/* The separator is drawn rather than written, so the live region announces
+   the warning and not the punctuation joining it to the duration. */
+.session-details [role="status"].transaction-warning {
+  margin-left: -8px;
+}
+.session-details [role="status"].transaction-warning::before {
+  content: "· ";
+}
 .query-error {
   margin: 4px 14px;
 }
@@ -1299,7 +1328,13 @@ p {
   flex-direction: column;
 }
 .history-scroll {
-  flex: 1;
+  /* `flex: 1` would set the basis to 0%, and a percentage basis against this
+     dialog's indefinite height is resolved differently by different WebKits:
+     the one Playwright ships treats it as the content size, an older one
+     collapses the area to nothing and the entries vanish while the dialog
+     still reports them. `auto` is the content size on every engine, and the
+     shrink factor still lets the dialog's max-height cap it into a scroll. */
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }

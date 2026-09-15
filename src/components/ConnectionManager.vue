@@ -3,7 +3,12 @@ import { nextTick, onMounted, ref, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
 import { useConnections } from "../connections/useConnections";
 import type { ConnectionProfile } from "../connections/types";
+import { connectionLabel, type ConnectionState } from "../queries/status";
 
+// The sessions belong to the workbench, not to this list; the state of each
+// profile is handed down already derived.
+const props = defineProps<{ states: Record<string, ConnectionState> }>();
+const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
 const { desktop, profiles, listError, notice, busy, load, save, test, remove } =
   useConnections();
 const emit = defineEmits<{ profiles: [profiles: ConnectionProfile[]] }>();
@@ -74,13 +79,20 @@ onMounted(load);
       <p>Add a PostgreSQL or ClickHouse profile to get started.</p>
     </div>
     <ul v-else class="connection-list">
-      <li v-for="profile in profiles" :key="profile.id" class="connection-item">
+      <li
+        v-for="profile in profiles"
+        :key="profile.id"
+        class="connection-item"
+        data-status-row
+      >
         <div class="connection-item-main">
           <strong>{{ profile.name }}</strong
           ><small
-            >{{
-              profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse"
+            ><span class="status-dot" :data-state="stateOf(profile.id)" />{{
+              connectionLabel(stateOf(profile.id))
             }}
+            ·
+            {{ profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse" }}
             · {{ profile.host }}</small
           >
         </div>

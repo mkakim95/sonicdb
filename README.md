@@ -2,7 +2,7 @@
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
-**Current delivery: M0 editor, the M1.1–M1.4 query workbench, the M2.1 schema explorer and the M2.2 SSH tunnel.** CodeMirror SQL tabs, resizable panels, a dark workbench, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. Objects are browsed lazily from the sidebar and searched on the server. A profile can reach a database that is only routable through a bastion, over SSH. SQL text is not persisted between launches.
+**Current delivery: M0 editor, the M1.1–M1.4 query workbench, and all four M2 blocks — the schema explorer, the SSH tunnel, query history with JSON export, and the status indicators.** CodeMirror SQL tabs, resizable panels, a dark workbench, PostgreSQL/ClickHouse profile management and real connection tests. Profiles persist locally and passwords use macOS Keychain. Per-tab PostgreSQL/ClickHouse sessions execute SQL with timeouts, cancellation and exact bounded results held in Rust. The virtualized grid, exact-value inspector, database messages and native CSV export are available. Objects are browsed lazily from the sidebar and searched on the server. A profile can reach a database that is only routable through a bastion, over SSH. Every submission is recorded in a durable per-connection history that can be searched, recalled into a new tab and cleared, and a retained result set exports as CSV or JSON. Each connection in the sidebar shows whether it holds a live session and what that session is doing, the header aggregates them, and a PostgreSQL transaction left open shows its age and warns once the session has been idle inside it past a configurable threshold. SQL text is not persisted between launches.
 
 ## Progress
 
@@ -16,6 +16,8 @@ A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 - [M2 progress and verification evidence](docs/tasks/M2.md)
 - [M2.1 schema explorer implementation plan](docs/plans/M2-schema-explorer.md)
 - [M2.2 SSH tunnel implementation plan](docs/plans/M2-ssh-tunnel.md)
+- [M2.3 query history and JSON export implementation plan](docs/plans/M2-history-export.md)
+- [M2.4 status indicators implementation plan](docs/plans/M2-status-indicators.md)
 - [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
 - [Architecture decisions](docs/architecture/README.md)
 - [M0 implementation plan](docs/plans/M0.md)
@@ -36,7 +38,7 @@ The route changes; who is verified does not. TLS still terminates against the da
 
 A session closes when its last consumer drops it and five idle minutes pass, and on profile edit, delete, disconnect and application close. A dead session is never re-established underneath a live connection: the connections on it fail and report lost session state, and the next connect builds a fresh tunnel.
 
-What it costs is measured in [the SSH latency reference](docs/benchmarks/2026-09-14-m2-ssh.md): the bastion login is about 45 ms and a profile pays it once, after which a tunnelled connection is indistinguishable from a direct one, and per query the tunnel adds nothing measurable on loopback. Known limits: identity fields are auto-capitalized by WebKit, so a typed `tunnel` can be saved as `Tunnel` and refused by the bastion; authentication is by key only, with no `ssh-agent` support; and there is no tunnel status indicator, which is M2.4's deliverable.
+What it costs is measured in [the SSH latency reference](docs/benchmarks/2026-09-14-m2-ssh.md): the bastion login is about 45 ms and a profile pays it once, after which a tunnelled connection is indistinguishable from a direct one, and per query the tunnel adds nothing measurable on loopback. Known limits: authentication is by key only, with no `ssh-agent` support, and the tunnel has no indicator of its own — a tunnelled session shows the same connection state as a direct one, because its health is only observable through the session it carries and "the bastion is up but the database is not" asks for the same reconnect either way.
 
 ## Develop
 
@@ -94,7 +96,7 @@ The runner starts disposable PostgreSQL/ClickHouse containers on random loopback
 
 ## Query sessions (M1.2)
 
-PostgreSQL uses a dedicated connection per active editor session. `SET`, temporary tables and explicit SQL transactions persist across Run operations. The UI displays transaction state from PostgreSQL's protocol, including failed transactions requiring `ROLLBACK`, plus elapsed time and a configurable warning threshold (60 seconds by default). There is no automatic idle rollback or reconnect. After cancellation the connection remains unavailable until protocol recovery completes; failed recovery closes it.
+PostgreSQL uses a dedicated connection per active editor session. `SET`, temporary tables and explicit SQL transactions persist across Run operations. The UI displays transaction state from PostgreSQL's protocol — `Open` or `Failed`, the second requiring `ROLLBACK` — with the block's age as `mm:ss` and a configurable threshold, 60 seconds by default. Past the threshold it warns in words, `idle too long`, and only while the session is **idle** inside the block: a transaction whose statement is still running shows its age and nothing else. There is no automatic idle rollback or reconnect. After cancellation the connection remains unavailable until protocol recovery completes; failed recovery closes it.
 
 ClickHouse uses a unique logical HTTP session and query IDs. Cancellation uses a separate authenticated `KILL QUERY` request without the occupied session ID. Server sessions expire after 60 idle seconds; a missing established session is reported as lost and is never silently recreated. Disconnect drops the local HTTP client; server-side temporary state expires with the session timeout. Manual ClickHouse transaction controls are not supported.
 

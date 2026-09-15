@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "./features";
 import {
+  computed,
   defineAsyncComponent,
   nextTick,
   ref,
@@ -11,6 +12,12 @@ import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import type { ConnectionProfile } from "./connections/types";
+import {
+  connectionLabel,
+  connectionState,
+  worstConnectionState,
+  type ConnectionState,
+} from "./queries/status";
 import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
@@ -61,6 +68,30 @@ const {
   activeId,
   activeTab,
   revealActiveError: () => editor.value?.revealError(),
+});
+
+// One derivation feeds the sidebar and the header, so the two can never
+// disagree about a connection. Neither view holds state of its own.
+const connectionStates = computed<Record<string, ConnectionState>>(() => {
+  const tabs = Object.values(sessions.states);
+  return Object.fromEntries(
+    profiles.value.map((profile) => [
+      profile.id,
+      connectionState(tabs, profile.id),
+    ]),
+  );
+});
+const workspaceStatus = computed(() => {
+  const states = Object.values(connectionStates.value);
+  const live = states.filter((state) => state !== "none").length;
+  const state = worstConnectionState(states);
+  // The header speaks for the workspace, never for whichever tab is in front.
+  return {
+    state,
+    label: live
+      ? `${connectionLabel(state)} · ${live} connection${live === 1 ? "" : "s"}`
+      : "No active connections",
+  };
 });
 
 function addTab() {
@@ -154,15 +185,18 @@ watch(
       <div class="workspace-label">
         Workspace <span class="tag">LOCAL</span>
       </div>
-      <div class="header-right">
-        <span class="status-dot" />{{
-          session.snapshot?.connected ? "Connected" : "No active connection"
+      <div class="header-right" data-status-row>
+        <span class="status-dot" :data-state="workspaceStatus.state" />{{
+          workspaceStatus.label
         }}
       </div>
     </header>
     <div class="workspace-body">
       <aside class="sidebar" aria-label="Connections and objects">
-        <ConnectionManager @profiles="profiles = $event" />
+        <ConnectionManager
+          :states="connectionStates"
+          @profiles="profiles = $event"
+        />
         <SchemaExplorer :profile-id="session.profileId" :profiles="profiles" />
       </aside>
       <ResizeHandle

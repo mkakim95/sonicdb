@@ -226,3 +226,28 @@ test("stays inside the narrowest window the workbench supports", async ({
   }));
   expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
 });
+
+// The built application drew this dialog with no entries in it while its Clear
+// button was live — so the entries were loaded and not rendered. The cause was
+// the scroll area's flex basis; this asserts both the height the entries need
+// and the basis they needed it from, at the window size the defect was found
+// in rather than the config's 1200x800.
+test("the entries are drawn, not collapsed, in a window the size of the app's own", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 940, height: 630 });
+  await native(page);
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(dialog(page).getByText("SELECT * FROM orders")).toBeVisible();
+  const scroll = dialog(page).locator(".history-scroll");
+  const box = await scroll.evaluate((element) => ({
+    height: element.getBoundingClientRect().height,
+    basis: getComputedStyle(element).flexBasis,
+  }));
+  expect(box.height).toBeGreaterThan(40);
+  // The defect was a percentage flex basis resolved against a dialog with no
+  // definite height: this engine calls that the content size, an older one
+  // called it zero and drew an empty dialog over a full store. A basis that
+  // does not depend on that resolution is the fix, and this is what regresses.
+  expect(box.basis).not.toMatch(/%/);
+});

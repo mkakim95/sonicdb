@@ -491,3 +491,87 @@ async fn live_tunnel_latency_against_direct() {
         }),
     );
 }
+// M2.4 states a boundary rather than engineering around it: the status
+// indicators report the last state NimbleDB observed, and a backend the server
+// itself ends while the session sits idle is not observed until the next
+// statement. This measures both halves against a real server — that what the
+// snapshot says agrees with `pg_stat_activity` while the session is alive, and
+// exactly what survives in the snapshot once the server has killed it.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_postgres_idle_in_transaction_agrees_with_the_server_until_it_ends_the_backend() {
+    let mut editor = session().await;
+    // A second connection, because a session cannot observe its own death.
+    let mut observer = session().await;
+    let control = control();
+    let tag = format!("nimbledb-idle-{}", uuid::Uuid::new_v4());
+    let backend_state = |expected: &str| {
+        format!(
+            "DO $$ BEGIN \
+               IF (SELECT state FROM pg_stat_activity WHERE application_name = '{tag}') \
+                  IS DISTINCT FROM '{expected}' \
+               THEN RAISE EXCEPTION 'state was %', \
+                 (SELECT coalesce(state, '<gone>') FROM pg_stat_activity \
+                  WHERE application_name = '{tag}'); \
+               END IF; END $$"
+        )
+    };
+
+    // Set outside the block, so it is a session setting and not something the
+    // transaction could roll back.
+    succeeds(
+        &mut editor,
+        &format!(
+            "SET application_name = '{tag}'; \
+             SET idle_in_transaction_session_timeout = '1s'"
+        ),
+    )
+    .await;
+
+    let result = editor.execute("BEGIN", control.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    let opened = {
+        let state = control.state.lock().unwrap();
+        assert_eq!(state.transaction, Transaction::Active);
+        state.transaction_started_at.expect("a stamped start")
+    };
+
+    // The server and NimbleDB agree while the session is alive: this backend
+    // is inside a transaction and is executing nothing.
+    succeeds(&mut observer, &backend_state("idle in transaction")).await;
+
+    // Long enough for the server's own timeout to act on it.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    succeeds(
+        &mut observer,
+        &format!(
+            "DO $$ BEGIN \
+               IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = '{tag}') \
+               THEN RAISE EXCEPTION 'the backend outlived its timeout'; END IF; END $$"
+        ),
+    )
+    .await;
+
+    // The boundary, measured: the backend is gone and the snapshot has not
+    // changed, so the indicators still draw an open transaction on a live
+    // connection. Nothing observes this until the session is used again.
+    {
+        let state = control.state.lock().unwrap();
+        assert_eq!(state.transaction, Transaction::Active);
+        assert_eq!(state.transaction_started_at, Some(opened));
+        assert!(state.connected);
+    }
+
+    // The next statement is what observes it. `reusable` false is what the
+    // session manager turns into `connected: false`, which is the frontend's
+    // `Lost` — and `Lost` is never warned about, however old its transaction.
+    let result = editor.execute("SELECT 1", control.clone()).await;
+    assert_eq!(result.status, QueryStatus::Failed, "{result:?}");
+    assert!(!result.reusable, "{result:?}");
+    assert_eq!(
+        control.state.lock().unwrap().transaction,
+        Transaction::Active,
+        "a dead connection reports no ReadyForQuery, so the block's state is \
+         the last one observed; `connected` is what changes"
+    );
+}
