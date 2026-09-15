@@ -77,7 +77,16 @@ async fn query_transport_is_bounded_authenticated_and_session_checked() {
         .unwrap();
     let request = server.await.unwrap();
     let first = request.lines().next().unwrap();
-    assert!(first.contains("database=db+%26+query%3Dbad"));
+    let target = first.split_whitespace().nth(1).unwrap();
+    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+    let pairs = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    // The database is never re-sent per request: the server would apply it to
+    // this one query and undo whatever `USE` left in the session. It travels
+    // only as the name `USE` substitutes when the session is opened.
+    assert!(!pairs.contains_key("database"));
+    assert_eq!(pairs["param_nimbledb_database"], "db & query=bad");
     assert!(first.contains("session_id="));
     assert!(first.contains("session_check=1"));
     assert!(first.contains("default_format=Null"));
@@ -178,6 +187,91 @@ async fn live_clickhouse_session_state_and_expiration_detection() {
     assert_eq!(result.status, QueryStatus::Failed);
     assert!(!result.reusable);
 }
+#[test]
+fn only_a_use_statement_is_read_as_a_database_change() {
+    for sql in [
+        "USE system",
+        "use system",
+        " ;\nUSE\t`a b`",
+        "SELECT 1; USE x",
+    ] {
+        assert!(may_change_database(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT user_id FROM t",
+        "SELECT * FROM house",
+        "SELECT used",
+        "SELECT 1",
+    ] {
+        assert!(!may_change_database(sql), "{sql}");
+    }
+}
+
+/// The defect this regresses: every request re-sent the profile's database, so
+/// `USE` held for exactly one statement and the next one silently ran somewhere
+/// else. The session, not the URL, owns the database now.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_use_survives_the_next_submission() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    let opened = session
+        .execute(
+            "SELECT throwIf(currentDatabase() != 'default')",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        )
+        .await;
+    assert_eq!(opened.status, QueryStatus::Completed, "{opened:?}");
+    assert_eq!(session.ran_in(), Some("default".into()));
+
+    let moved = session
+        .execute("USE system", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(moved.status, QueryStatus::Completed, "{moved:?}");
+    // History has to name where a statement ran: this one ran in the database
+    // it was leaving, and it left the session somewhere else.
+    assert_eq!(session.ran_in(), Some("default".into()));
+    assert_eq!(session.database, Some("system".into()));
+
+    // A separate submission, and the readiness fence that may run between two
+    // of them, both stay where the user put the session.
+    assert!(session.confirm_existing_session().await);
+    let after = session
+        .execute(
+            "SELECT throwIf(currentDatabase() != 'system')",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        )
+        .await;
+    assert_eq!(after.status, QueryStatus::Completed, "{after:?}");
+    assert_eq!(session.ran_in(), Some("system".into()));
+}
+
+/// A profile pointing at a database that is not there fails when the session is
+/// opened, before a statement can run against some other one by default.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_missing_profile_database_refuses_the_session() {
+    let mut draft = live_draft();
+    draft.database = "no_such_database_here".into();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    let result = session
+        .execute(
+            "SELECT currentDatabase()",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::Failed, "{result:?}");
+    assert!(!result.reusable);
+    assert_eq!(session.ran_in(), None);
+}
+
 #[tokio::test]
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_cancel_timeout_and_reuse() {
@@ -278,7 +372,7 @@ async fn typed_stream_rejects_complete_http_late_exception_and_missing_tag() {
         let (draft, server) = fixture(response(body, &headers)).await;
         let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
         assert!(adapter
-            .request_data("SELECT 1", "fixture", true, false, Some(&control()))
+            .request_data("SELECT 1", "fixture", true, false, Reply::Rows(&control()))
             .await
             .is_err());
         server.await.unwrap();
@@ -347,7 +441,7 @@ async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
 #[tokio::test]
 async fn empty_typed_response_requires_tag_and_cannot_hide_explicit_format_or_missing_header() {
     for headers in ["", "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\nX-ClickHouse-Format: Null\r\n", "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\nX-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n"] {
-  let(draft,server)=fixture(response("",headers)).await;let adapter=ClickHouseSession::connect(&draft,"").await.unwrap();assert!(adapter.request_data("SELECT 1","fixture",true,false,Some(&control())).await.is_err());server.await.unwrap();
+  let(draft,server)=fixture(response("",headers)).await;let adapter=ClickHouseSession::connect(&draft,"").await.unwrap();assert!(adapter.request_data("SELECT 1","fixture",true,false,Reply::Rows(&control())).await.is_err());server.await.unwrap();
  }
 }
 
@@ -391,7 +485,7 @@ async fn late_cancel_requires_verified_tag_and_complete_http_body_for_reuse() {
         let (draft, server) = fixture(response(&body, headers)).await;
         let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
         let failure = adapter
-            .request_data("SELECT 1", "fixture", true, true, Some(&control()))
+            .request_data("SELECT 1", "fixture", true, true, Reply::Rows(&control()))
             .await
             .unwrap_err();
         assert_eq!(failure.status, expected_status);
@@ -407,7 +501,7 @@ async fn late_cancel_requires_verified_tag_and_complete_http_body_for_reuse() {
     let (draft, server) = fixture(incomplete).await;
     let adapter = ClickHouseSession::connect(&draft, "").await.unwrap();
     let failure = adapter
-        .request_data("SELECT 1", "fixture", true, true, Some(&control()))
+        .request_data("SELECT 1", "fixture", true, true, Reply::Rows(&control()))
         .await
         .unwrap_err();
     assert!(!failure.session_confirmed);

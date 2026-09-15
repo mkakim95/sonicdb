@@ -30,7 +30,10 @@ const profile = {
  * this asserts is the dialog: what it asks for, what it shows, and what it
  * does to the workbench around it.
  */
-async function native(page: Page, options: { failing?: boolean } = {}) {
+async function native(
+  page: Page,
+  options: { failing?: boolean; profileDatabase?: string } = {},
+) {
   await page.addInitScript(
     ([only, failing]) => {
       const entry = (id: number, sql: string, extra: object = {}) => ({
@@ -95,7 +98,10 @@ async function native(page: Page, options: { failing?: boolean } = {}) {
         },
       });
     },
-    [profile, Boolean(options.failing)] as const,
+    [
+      { ...profile, database: options.profileDatabase ?? profile.database },
+      Boolean(options.failing),
+    ] as const,
   );
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption(profile.id);
@@ -173,6 +179,39 @@ test("recalls a statement into a new tab without touching the open document", as
   await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
   await page.getByRole("tab", { name: /Query 1/ }).click();
   await expect(page.locator(".cm-content")).toHaveText("half-written query");
+});
+
+// The entry names the database the statement ran on; the saved profile has
+// been pointed somewhere else since. Carrying the connection across anyway
+// would leave Run armed and aimed at another database.
+test("refuses to carry a connection that no longer reaches the recorded database", async ({
+  page,
+}) => {
+  await native(page, { profileDatabase: "other_database" });
+  await page.getByRole("button", { name: "History" }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Open in new tab" })
+    .first()
+    .click();
+
+  await expect(page.locator(".cm-content")).toHaveText(
+    "SELECT * FROM the whole statement 30",
+  );
+  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+  await expect(
+    page.getByText(
+      "This statement ran on analytics, and Warehouse now connects to other_database.",
+      { exact: false },
+    ),
+  ).toBeVisible();
+
+  // Choosing one is the user's decision to make, and it answers the notice.
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
+  await expect(
+    page.getByText("now connects to other_database", { exact: false }),
+  ).toHaveCount(0);
 });
 
 test("clears only after a confirmation, and for the scope on screen", async ({

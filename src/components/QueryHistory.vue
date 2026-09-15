@@ -13,7 +13,7 @@ const props = defineProps<{
   profiles: ConnectionProfile[];
   profileId: string;
 }>();
-const emit = defineEmits<{ recall: [sql: string, profileId: string] }>();
+const emit = defineEmits<{ recall: [sql: string, entry: HistoryEntry] }>();
 
 const desktop = historyAvailable();
 const history = new QueryHistory(historyApi);
@@ -60,9 +60,10 @@ async function recall(entry: HistoryEntry) {
   notice.value = "";
   try {
     // The preview is cut to keep a page small; a recalled statement is the
-    // one that ran, read back in full. Its connection comes with it: a
-    // statement recalled against the wrong database is a trap.
-    emit("recall", await history.sql(entry.id), entry.profileId);
+    // one that ran, read back in full. The whole entry travels with it: a
+    // statement recalled against the wrong database is a trap, and the
+    // connection cannot be checked against the entry from its id alone.
+    emit("recall", await history.sql(entry.id), entry);
     close();
   } catch (error) {
     notice.value = errorText(error);

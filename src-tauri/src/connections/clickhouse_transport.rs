@@ -27,9 +27,14 @@ pub(crate) fn clickhouse_url(
         .map_err(|_| "Invalid ClickHouse port.")?;
     {
         let mut pairs = url.query_pairs_mut();
-        pairs
-            .append_pair("database", database)
-            .append_pair("query_id", query_id);
+        // An empty name asks for no `database` parameter at all: it applies to
+        // the one query it arrives with and never reaches a session, so a
+        // caller that keeps its database in the session must be able to leave
+        // it out rather than re-send it with every request.
+        if !database.is_empty() {
+            pairs.append_pair("database", database);
+        }
+        pairs.append_pair("query_id", query_id);
     }
     Ok(url)
 }

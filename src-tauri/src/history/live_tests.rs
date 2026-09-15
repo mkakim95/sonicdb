@@ -376,3 +376,39 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
         .await
         .unwrap();
 }
+
+/// History has to name the database a statement ran in, and a ClickHouse
+/// session can be moved by `USE` long after it was opened. The entry for the
+/// statement that followed the move names where it really went, not the
+/// database the profile still points at.
+#[tokio::test]
+#[ignore = "requires the disposable databases from scripts/test-connections-live.sh"]
+async fn live_history_follows_a_clickhouse_session_moved_by_use() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = connect(&mock, Engine::ClickHouse).await;
+    let tab = "history-live-ch-use";
+    for sql in ["USE system", "SELECT count() FROM one"] {
+        let (_, outcome) = run(&mock, &profile, tab, sql).await;
+        assert_eq!(
+            outcome.status,
+            QueryStatus::Completed,
+            "{}",
+            outcome.message
+        );
+    }
+    let page = super::query_history_page(app.clone(), app.state(), Some(profile), None, None)
+        .await
+        .unwrap();
+    let databases: Vec<&str> = page
+        .entries
+        .iter()
+        .map(|entry| entry.database.as_str())
+        .collect();
+    // Newest first: the statement after the move, then the move itself, which
+    // ran in the database it was leaving.
+    assert_eq!(databases, ["system", "default"]);
+    crate::queries::close_session(app.state(), tab.into())
+        .await
+        .unwrap();
+}

@@ -171,6 +171,9 @@ const manualTransactions = computed(() =>
       >
     </template>
   </div>
+  <p v-if="session.notice" class="query-notice" role="status">
+    {{ session.notice }}
+  </p>
   <p v-if="session.error" class="query-error" role="alert">
     {{ session.error }}
   </p>

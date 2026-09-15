@@ -27,6 +27,17 @@ impl From<&str> for RequestFailure {
     }
 }
 
+/// What a request is allowed to send back, which decides both the output
+/// format asked for and how the body is consumed.
+enum Reply<'a> {
+    /// Nothing at all: cancellation control and readiness checks.
+    Empty,
+    /// Typed rows, decoded into the result store as they stream in.
+    Rows(&'a Arc<QueryControl>),
+    /// One short value this session reads for its own bookkeeping.
+    Scalar(&'a mut String),
+}
+
 pub struct ClickHouseSession {
     client: reqwest::Client,
     forwarder: Option<crate::ssh::forward::Forwarder>,
@@ -34,6 +45,14 @@ pub struct ClickHouseSession {
     password: String,
     session_id: String,
     established: bool,
+    /// Where the server-side session is, as far as this side knows: the
+    /// profile's database once the session has been opened, and whatever a
+    /// `USE` moved it to afterwards. `None` before the session exists, and
+    /// again after a move that could not be read back.
+    database: Option<String>,
+    /// Where the last statement was submitted, which is where it ran even if
+    /// it was the `USE` that moved the session somewhere else.
+    ran_in: Option<String>,
 }
 impl ClickHouseSession {
     #[cfg(test)]
@@ -76,13 +95,24 @@ impl ClickHouseSession {
             password: password.into(),
             session_id: uuid::Uuid::new_v4().to_string(),
             established: false,
+            database: None,
+            ran_in: None,
         })
     }
     fn url(&self, query_id: &str, session: bool, check: bool) -> Result<reqwest::Url, String> {
-        let mut url = clickhouse_url(&self.draft, &self.draft.database, query_id)?;
+        // No `database` parameter. ClickHouse applies it to the single query it
+        // arrives with and leaves the session where it was, so re-sending it on
+        // every request would quietly undo a `USE` the user ran and point the
+        // next statement at another database. `open_session` puts the session
+        // on the profile's database once, and the server owns it from then on.
+        // The name travels as a query parameter for that one statement to
+        // substitute; the prefix keeps it from colliding with a parameter of
+        // the user's own, and every other statement ignores it.
+        let mut url = clickhouse_url(&self.draft, "", query_id)?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs
+                .append_pair("param_nimbledb_database", &self.draft.database)
                 .append_pair("default_format", "Null")
                 .append_pair("wait_end_of_query", "1")
                 .append_pair("buffer_size", "65536")
@@ -110,7 +140,8 @@ impl ClickHouseSession {
         session: bool,
         check: bool,
     ) -> Result<u64, RequestFailure> {
-        self.request_data(sql, query_id, session, check, None).await
+        self.request_data(sql, query_id, session, check, Reply::Empty)
+            .await
     }
     async fn request_data(
         &self,
@@ -118,30 +149,30 @@ impl ClickHouseSession {
         query_id: &str,
         session: bool,
         check: bool,
-        control: Option<&Arc<QueryControl>>,
+        reply: Reply<'_>,
     ) -> Result<u64, RequestFailure> {
         let mut url = self.url(query_id, session, check)?;
-        if control.is_some() {
-            let pairs = url
-                .query_pairs()
-                .filter(|(key, _)| {
-                    ![
-                        "default_format",
-                        "wait_end_of_query",
-                        "max_result_rows",
-                        "max_result_bytes",
-                    ]
-                    .contains(&key.as_ref())
-                })
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect::<Vec<_>>();
-            url.set_query(None);
-            url.query_pairs_mut()
-                .extend_pairs(pairs)
-                .append_pair("default_format", "RowBinaryWithNamesAndTypes")
-                .append_pair("wait_end_of_query", "0")
-                .append_pair("max_result_rows", "1000000")
-                .append_pair("max_result_bytes", "268435456");
+        // The base URL is built to suppress output; a reply that carries
+        // content replaces the parameters that suppress it.
+        match &reply {
+            Reply::Empty => {}
+            Reply::Rows(_) => replace_params(
+                &mut url,
+                &[
+                    ("default_format", "RowBinaryWithNamesAndTypes"),
+                    ("wait_end_of_query", "0"),
+                    ("max_result_rows", "1000000"),
+                    ("max_result_bytes", "268435456"),
+                ],
+            ),
+            Reply::Scalar(_) => replace_params(
+                &mut url,
+                &[
+                    ("default_format", "TabSeparatedRaw"),
+                    ("max_result_rows", "1"),
+                    ("max_result_bytes", &SCALAR_LIMIT.to_string()),
+                ],
+            ),
         }
         let mut response = self
             .client
@@ -205,6 +236,27 @@ impl ClickHouseSession {
             });
         }
 
+        let control = match reply {
+            Reply::Rows(control) => Some(control),
+            Reply::Scalar(text) => {
+                let mut received = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|error| {
+                    self.forwarder
+                        .as_ref()
+                        .and_then(|forwarder| forwarder.error())
+                        .map_or_else(|| http_error(error), Into::into)
+                })? {
+                    if received.len().saturating_add(chunk.len()) > SCALAR_LIMIT {
+                        return Err("ClickHouse returned more than this session asked for.".into());
+                    }
+                    received.extend_from_slice(&chunk);
+                }
+                *text = String::from_utf8(received)
+                    .map_err(|_| "ClickHouse returned a value this session could not read.")?;
+                return Ok(0);
+            }
+            Reply::Empty => None,
+        };
         if let Some(control) = control {
             let tag = response
                 .headers()
@@ -312,6 +364,53 @@ impl ClickHouseSession {
         .map_err(|error| error.message)?;
         Ok(())
     }
+    /// Put the session on the profile's database. This is what a `database`
+    /// URL parameter cannot do: the server applies that to one query and keeps
+    /// the session where it was, so the database has to be selected inside the
+    /// session for the server to remember it — and for a later `USE` by the
+    /// user to survive the next request. Runs once, before the first statement.
+    async fn open_session(&self) -> Result<(), RequestFailure> {
+        let id = uuid::Uuid::new_v4().to_string();
+        // session_check is off: this request is what creates the session.
+        self.request("USE {nimbledb_database:Identifier}", &id, true, false)
+            .await?;
+        Ok(())
+    }
+    /// What the server says the session's current database is. A `USE` leaves
+    /// no trace in the response of the statement that ran it, and history has
+    /// to name where a statement actually ran. Hex keeps a database name that
+    /// contains a tab or a newline from being read as the format's framing.
+    async fn read_database(&self) -> Option<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut hex = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.request_data(
+                "SELECT hex(currentDatabase())",
+                &id,
+                true,
+                true,
+                Reply::Scalar(&mut hex),
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let hex = hex.trim();
+        if hex.is_empty() || !hex.len().is_multiple_of(2) {
+            return None;
+        }
+        let bytes = (0..hex.len() / 2)
+            .map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).ok())
+            .collect::<Option<Vec<u8>>>()?;
+        String::from_utf8(bytes).ok()
+    }
+    /// The database the last statement ran in, for its history entry. `None`
+    /// while no session has been opened, and after a move this side could not
+    /// read back.
+    pub fn ran_in(&self) -> Option<String> {
+        self.ran_in.clone()
+    }
     async fn confirm_existing_session(&self) -> bool {
         let id = uuid::Uuid::new_v4().to_string();
         matches!(
@@ -330,9 +429,30 @@ impl ClickHouseSession {
         control: Arc<QueryControl>,
     ) -> ExecutionSummary {
         control.state.lock().unwrap().affinity = Affinity::Unknown;
+        if !self.established {
+            let opened = tokio::select! {
+                result=tokio::time::timeout(Duration::from_secs(self.draft.connect_timeout_seconds),self.open_session())=>result,
+                _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled before execution.",false),
+            };
+            match opened {
+                Ok(Ok(())) => {
+                    self.established = true;
+                    self.database = Some(self.draft.database.clone());
+                }
+                Ok(Err(error)) => return summary(error.status, &error.message, false),
+                Err(_) => {
+                    return summary(
+                        QueryStatus::Failed,
+                        "Opening the ClickHouse session timed out. Check host, network and the profile's database.",
+                        false,
+                    )
+                }
+            }
+        }
+        self.ran_in = self.database.clone();
         let mut needs_session_fence = false;
         let mut result = {
-            let request = self.request_data(sql, query_id, true, self.established, Some(&control));
+            let request = self.request_data(sql, query_id, true, true, Reply::Rows(&control));
             tokio::pin!(request);
             let deadline =
                 tokio::time::sleep(Duration::from_secs(self.draft.query_timeout_seconds));
@@ -357,11 +477,7 @@ impl ClickHouseSession {
                         // ClickHouse has no transaction to commit here.
                         committed: false,
                     },
-                    Err(error) => summary(
-                        error.status,
-                        &error.message,
-                        self.established && error.session_confirmed,
-                    ),
+                    Err(error) => summary(error.status, &error.message, error.session_confirmed),
                 }
             } else {
                 let stop = initial.unwrap_err();
@@ -382,8 +498,7 @@ impl ClickHouseSession {
                     Err(_) => false,
                 };
                 needs_session_fence = killed && !confirmed;
-                let reusable =
-                    killed && confirmed && (self.established || stop == QueryStatus::Truncated);
+                let reusable = killed && confirmed;
                 let message = if !reusable {
                     "Query stopped locally; server cancellation or session state could not be confirmed. The session was closed. Disconnect before retrying."
                 } else if stop == QueryStatus::Truncated {
@@ -417,8 +532,11 @@ impl ClickHouseSession {
                 .descriptor(&control.result_id)
                 .map_or(0, |d| d.rows_retained as u64);
         }
-        if result.reusable {
-            self.established = true;
+        // `USE` moves the session and says nothing about it in the response of
+        // the statement that ran it. Ask, so history names the database the
+        // statement actually ran in rather than the one the session opened on.
+        if result.reusable && may_change_database(sql) {
+            self.database = self.read_database().await;
         }
         result
     }
@@ -506,6 +624,36 @@ impl ExceptionScanner {
         Ok(self.tail.drain(..emit).collect())
     }
 }
+/// A database name is at most 255 bytes and hex doubles it; nothing this
+/// session reads back for itself comes close to this.
+const SCALAR_LIMIT: usize = 4096;
+
+/// Replace named query parameters, keeping the rest and their order. Appending
+/// a second copy instead would leave the server to choose which one wins.
+fn replace_params(url: &mut reqwest::Url, replacements: &[(&str, &str)]) {
+    let kept = url
+        .query_pairs()
+        .filter(|(key, _)| !replacements.iter().any(|(name, _)| *name == key.as_ref()))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect::<Vec<_>>();
+    url.set_query(None);
+    url.query_pairs_mut()
+        .extend_pairs(kept)
+        .extend_pairs(replacements.iter().copied());
+}
+
+/// Whether a submission could have moved the session to another database. Only
+/// `USE` does; a false positive costs one short read-back and nothing else.
+fn may_change_database(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    bytes.windows(3).enumerate().any(|(at, word)| {
+        word.eq_ignore_ascii_case(b"use")
+            && (at == 0 || !part(bytes[at - 1]))
+            && bytes.get(at + 3).is_none_or(|byte| !part(*byte))
+    })
+}
+
 fn http_error(error: reqwest::Error) -> String {
     if error.is_timeout(){"ClickHouse request timed out. Completion is unverified."}
     else {"ClickHouse transport failed. Check host, network and verified TLS settings. Completion is unverified."}.into()

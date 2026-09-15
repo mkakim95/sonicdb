@@ -245,7 +245,15 @@ impl SessionManager {
             control.activity(Activity::Running);
             match adapter.as_mut().unwrap() {
                 Adapter::Postgres(pg) => pg.execute(&sql, control.clone()).await,
-                Adapter::ClickHouse(ch) => ch.execute(&sql, &query, control.clone()).await,
+                Adapter::ClickHouse(ch) => {
+                    // A ClickHouse session can be moved by `USE`, so where a
+                    // statement ran is the adapter's answer and not the database
+                    // the session was opened on. A statement that does the
+                    // moving is recorded where it ran, not where it landed.
+                    let result = ch.execute(&sql, &query, control.clone()).await;
+                    *slot.database.lock().unwrap() = ch.ran_in();
+                    result
+                }
             }
         };
         // Keep terminal cleanup even if an adapter unexpectedly panics; no detached busy slot.

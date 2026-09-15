@@ -12,6 +12,7 @@ import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import type { ConnectionProfile } from "./connections/types";
+import type { HistoryEntry } from "./queries/history";
 import {
   connectionLabel,
   connectionState,
@@ -98,13 +99,28 @@ function addTab() {
   editor.value?.captureScroll();
   add();
 }
-// A recalled statement opens beside the work in progress, never inside it,
-// and carries the connection it ran on when that profile still exists.
-function recallIntoNewTab(sql: string, profileId: string) {
+// A recalled statement opens beside the work in progress, never inside it. Its
+// connection comes with it only when that connection still points where the
+// statement ran: a profile edited since then reaches another database under the
+// same name, and binding to it silently would send the statement there on the
+// first Run. A profile moved to another server while keeping the database name
+// is not visible here — telling those apart needs the target, or its version,
+// recorded beside the statement.
+function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
   const tab = add(sql);
-  if (profiles.value.some((profile) => profile.id === profileId))
-    sessions.select(tab.id, profileId);
+  const profile = profiles.value.find(({ id }) => id === entry.profileId);
+  if (!profile)
+    return sessions.note(
+      tab.id,
+      "The connection this statement ran on has been removed. Choose one before running it.",
+    );
+  if (entry.database && profile.database !== entry.database)
+    return sessions.note(
+      tab.id,
+      `This statement ran on ${entry.database}, and ${profile.name} now connects to ${profile.database}. Choose a connection before running it.`,
+    );
+  sessions.select(tab.id, entry.profileId);
 }
 function activateTab(id: string) {
   if (id === activeId.value) return;

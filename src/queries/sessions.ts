@@ -55,6 +55,9 @@ export interface QueryTab {
   snapshot: SessionSnapshot | null;
   outcome: QueryOutcome | null;
   error: string;
+  /** Why this tab has no connection chosen for it, when something chose not
+   *  to choose one. Cleared as soon as the user picks one. */
+  notice: string;
 }
 export function selectedSql(state: EditorState): string {
   const { from, to } = state.selection.main;
@@ -130,12 +133,20 @@ export class QuerySessions {
         snapshot: null,
         outcome: null,
         error: "",
+        notice: "",
       })
     );
   }
   select(id: string, profileId: string) {
     const s = this.get(id);
-    if (!s.bound && !s.closing) s.profileId = profileId;
+    if (s.bound || s.closing) return;
+    s.profileId = profileId;
+    // Choosing answers whatever the tab was left unbound for.
+    s.notice = "";
+  }
+  /** Leave a tab unbound and say why, for the toolbar to show. */
+  note(id: string, text: string) {
+    this.get(id).notice = text;
   }
   needsProtection(id: string) {
     const s = this.states[id];
