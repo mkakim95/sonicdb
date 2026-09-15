@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { QUERY_HISTORY_VISIBLE } from "./features";
 import {
   defineAsyncComponent,
   nextTick,
@@ -284,6 +285,7 @@ watch(
       :tab-count="tabs.length"
     />
     <QueryHistory
+      v-if="QUERY_HISTORY_VISIBLE"
       ref="history"
       :profiles="profiles"
       :profile-id="session.profileId"

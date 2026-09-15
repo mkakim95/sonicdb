@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { QueryTab } from "../queries/sessions";
@@ -106,7 +107,13 @@ const manualTransactions = computed(() =>
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
       >
-      <button class="secondary-button" @click="emit('history')">History</button>
+      <button
+        v-if="QUERY_HISTORY_VISIBLE"
+        class="secondary-button"
+        @click="emit('history')"
+      >
+        History
+      </button>
       <button
         v-if="session.bound"
         class="secondary-button"

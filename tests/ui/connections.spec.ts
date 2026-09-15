@@ -215,6 +215,39 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
   ).toBeVisible();
 });
 
+// WebKit corrects text it thinks is a misspelled word, so a typed `tunnel`
+// became `Tunnel` on blur and the profile authenticated as the wrong account,
+// with nothing in the form to show why. Every field the user types free text
+// into carries the three attributes that turn correction off; the password
+// fields are excluded because WebKit never checks them. The loop covers fields
+// added later, not only the ones the defect was found in.
+test("no typed field in the connection form is subject to WebKit correction", async ({
+  page,
+}) => {
+  await native(page, [tunnelProfile]);
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  const fields = page.locator(
+    ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
+  );
+  await expect(fields).toHaveCount(8);
+  const unguarded = await fields.evaluateAll((nodes) =>
+    nodes
+      .filter(
+        (node) =>
+          node.getAttribute("autocapitalize") !== "off" ||
+          node.getAttribute("autocorrect") !== "off" ||
+          node.getAttribute("spellcheck") !== "false",
+      )
+      .map(
+        (node) =>
+          node.getAttribute("name") ??
+          node.getAttribute("placeholder") ??
+          node.tagName.toLowerCase(),
+      ),
+  );
+  expect(unguarded).toEqual([]);
+});
+
 // `.connection-fields input` styles every field in the grid; the checkbox is
 // not a field, and a 100%-wide one turns the whole row into its hit area.
 test("the tunnel switch is a checkbox beside its label, not a field", async ({

@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { QUERY_HISTORY_VISIBLE } from "../../src/features";
+
+test.skip(
+  !QUERY_HISTORY_VISIBLE,
+  "Query history UI is hidden until a future release.",
+);
+
 const profile = {
   id: "profile-1",
   name: "Warehouse",

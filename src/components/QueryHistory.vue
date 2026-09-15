@@ -146,6 +146,9 @@ defineExpose({ open });
           >Search<input
             type="search"
             aria-label="Search query history"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
             placeholder="Find text in statements"
             :value="term"
             @input="onFilter"

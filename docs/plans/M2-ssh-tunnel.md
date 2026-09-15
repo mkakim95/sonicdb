@@ -1,6 +1,6 @@
 # M2.2 — SSH tunnel
 
-Status: **Delivered**, 2026-09-14. All four tasks are done: the tunnel is configurable from the UI, both engines were driven through a real bastion in the built application, and the latency it costs is measured. One defect the native run found — WebKit auto-capitalizing identity fields — is recorded in [the tracker](../tasks/M2.md) and not yet fixed. M2 itself stays open: M2.3 and M2.4 remain. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
+Status: **Delivered**, 2026-09-14. All four tasks are done: the tunnel is configurable from the UI, both engines were driven through a real bastion in the built application, and the latency it costs is measured. One defect the native run found — WebKit correcting typed identity fields — was fixed on 2026-09-15; [the tracker](../tasks/M2.md) records both the defect and the fix, whose behaviour still awaits a native run. M2 itself stays open: M2.3 and M2.4 remain. User authorized `бери M2.2 SSH туннель` on 2026-09-14; the open parameters are settled in this plan rather than during implementation, as they were for [M2.1](M2-schema-explorer.md).
 
 **Goal:** Reach PostgreSQL and ClickHouse that are only routable through a bastion, with a cancellation path that keeps working through the tunnel, and without weakening any credential or verification guarantee M1 delivered.
 

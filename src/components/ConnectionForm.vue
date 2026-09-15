@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { QUERY_HISTORY_VISIBLE } from "../features";
 import { toRef } from "vue";
 import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
@@ -72,7 +73,13 @@ defineExpose({ open });
       </p>
       <fieldset class="connection-fields" :disabled="busy">
         <label
-          >Name<input v-model="draft.name" name="name" autocomplete="off"
+          >Name<input
+            v-model="draft.name"
+            name="name"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label
           >Engine<select v-model="draft.engine" @change="changeEngine">
@@ -81,7 +88,13 @@ defineExpose({ open });
           </select></label
         >
         <label
-          >Host<input v-model="draft.host" name="host" autocomplete="off"
+          >Host<input
+            v-model="draft.host"
+            name="host"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label
           >Port<input
@@ -96,12 +109,18 @@ defineExpose({ open });
             v-model="draft.database"
             name="database"
             autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label
           >Username<input
             v-model="draft.username"
             name="username"
             autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label
           >TLS mode<select v-model="draft.tlsMode" @change="changeTlsMode">
@@ -113,6 +132,8 @@ defineExpose({ open });
           >Custom CA certificate (PEM)<textarea
             v-model="draft.caCertificatePem"
             rows="3"
+            autocapitalize="off"
+            autocorrect="off"
             spellcheck="false"
             placeholder="Optional PEM certificate"
             :disabled="draft.tlsMode === 'disable'"
@@ -175,6 +196,9 @@ defineExpose({ open });
             v-model="draft.ssh!.host"
             placeholder="host"
             autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label v-if="sshEnabled"
           >SSH port<input
@@ -189,6 +213,9 @@ defineExpose({ open });
             v-model="draft.ssh!.username"
             placeholder="root"
             autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
         /></label>
         <label class="connection-wide" v-if="sshEnabled"
           >SSH private key path
@@ -197,6 +224,9 @@ defineExpose({ open });
               v-model="draft.ssh!.privateKeyPath"
               name="ssh-key-path"
               autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
               placeholder="/absolute/path/to/id_ed25519"
             />
             <button
@@ -234,7 +264,10 @@ defineExpose({ open });
             "
         /></label>
 
-        <label class="connection-wide connection-checkbox">
+        <label
+          v-if="QUERY_HISTORY_VISIBLE"
+          class="connection-wide connection-checkbox"
+        >
           <input
             type="checkbox"
             :checked="draft.historyEnabled"
@@ -247,7 +280,7 @@ defineExpose({ open });
           Record query history for this connection
         </label>
         <label
-          v-if="clearHistoryOffered"
+          v-if="QUERY_HISTORY_VISIBLE && clearHistoryOffered"
           class="connection-wide connection-checkbox"
         >
           <input type="checkbox" v-model="clearHistoryOnSave" />
