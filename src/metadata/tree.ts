@@ -2,6 +2,7 @@ import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 import {
   MAX_CHILDREN,
+  MAX_ROWS,
   MIN_SEARCH_CHARS,
   type MetadataApi,
   type MetadataChildren,
@@ -71,7 +72,9 @@ export type TreeRow =
       state: TreeNode;
     }
   | { kind: "truncated"; id: string; depth: number; parentId: string }
-  | { kind: "empty"; id: string; depth: number; parentId: string };
+  | { kind: "empty"; id: string; depth: number; parentId: string }
+  /** Rows the render bound left out, above or below the drawn window. */
+  | { kind: "limit"; id: string; depth: number; hidden: number };
 
 function emptyNode(node: MetadataNode | null): TreeNode {
   return {
@@ -128,7 +131,13 @@ export class SchemaTree {
     return this.profiles[profileId]!;
   }
 
-  /** The visible nodes, flattened depth-first, with markers for the tail. */
+  /**
+   * The visible nodes, flattened depth-first, with markers for the tail and a
+   * bound on how many are drawn at once. Flattening every open branch is
+   * cheap; handing all of it to the DOM is not, and the per-listing cap does
+   * not bound their sum. The window keeps the selected row, so revealing a
+   * search hit in a large tree still shows it.
+   */
   rows(profileId: string): TreeRow[] {
     const profile = this.profiles[profileId];
     if (!profile) return [];
@@ -164,7 +173,34 @@ export class SchemaTree {
         });
     };
     walk(ROOT, 0);
-    return out;
+    if (out.length <= MAX_ROWS) return out;
+
+    // Drawn from the top unless the selection lies past the bound, in which
+    // case the window moves to hold it rather than leaving it undrawn.
+    const selected = profile.selectedId
+      ? out.findIndex((row) => row.id === profile.selectedId)
+      : -1;
+    const start =
+      selected < MAX_ROWS
+        ? 0
+        : Math.min(out.length - MAX_ROWS, selected - Math.floor(MAX_ROWS / 2));
+    const drawn: TreeRow[] = out.slice(start, start + MAX_ROWS);
+    if (start > 0)
+      drawn.unshift({
+        kind: "limit",
+        id: "#limit-above",
+        depth: 0,
+        hidden: start,
+      });
+    const below = out.length - start - MAX_ROWS;
+    if (below > 0)
+      drawn.push({
+        kind: "limit",
+        id: "#limit-below",
+        depth: 0,
+        hidden: below,
+      });
+    return drawn;
   }
 
   toggle(profileId: string, id: string): Promise<void> {

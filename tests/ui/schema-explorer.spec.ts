@@ -223,6 +223,192 @@ test("editing the active profile target loads a new tree without changing select
   ).toBeVisible();
 });
 
+test("routing the active profile through a bastion drops the previous server's tree", async ({
+  page,
+}) => {
+  await native(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "orders" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Use SSH tunnel").check();
+  await form
+    .getByRole("textbox", { name: /SSH host/i })
+    .fill("bastion.example.test");
+  await form.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
+  await form.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
+  await form
+    .getByRole("textbox", { name: /SSH private key path/i })
+    .fill("/Users/me/.ssh/id_ed25519");
+  // The route is part of the target, so the saved password must be decided.
+  await form.getByLabel("Saved password").selectOption("forget");
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+
+  // Nothing the old route loaded survives: the namespace is closed again, and
+  // reopening it reads the server the tunnel now reaches.
+  await expect(
+    tree(page).getByRole("treeitem", { name: "orders" }),
+  ).toBeHidden();
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "shipments" }),
+  ).toBeVisible();
+});
+
+/**
+ * A schema far past what one sidebar can draw: ten tables of a thousand
+ * columns, the shape a review measured the tree growing without bound on.
+ */
+async function huge(page: Page, tables = 10, columns = 1000) {
+  await page.addInitScript(
+    ([only, tableCount, columnCount]: [
+      Record<string, unknown>,
+      number,
+      number,
+    ]) => {
+      const unit = String.fromCharCode(0x1f);
+      const reply = (nodes: unknown[]) => ({
+        nodes,
+        truncated: false,
+        source: "server",
+        loadedAtMs: Date.now(),
+        warning: null,
+      });
+      const listing = (parentId: string | null) => {
+        if (parentId === null)
+          return reply([
+            {
+              id: `n${unit}public`,
+              kind: "namespace",
+              name: "public",
+              detail: "",
+              expandable: true,
+            },
+          ]);
+        if (parentId === `n${unit}public`)
+          return reply(
+            Array.from({ length: tableCount }, (_, index) => ({
+              id: `t${unit}public${unit}table_${index}`,
+              kind: "table",
+              name: `table_${index}`,
+              detail: "",
+              expandable: true,
+            })),
+          );
+        const table = parentId?.startsWith(`t${unit}`)
+          ? parentId.split(unit)[2]
+          : "";
+        if (table)
+          return reply(
+            Array.from({ length: columnCount }, (_, index) => ({
+              id: `c${unit}public${unit}${table}${unit}column_${index}`,
+              kind: "column",
+              name: `column_${index}`,
+              detail: "int4",
+              expandable: false,
+            })),
+          );
+        return reply([]);
+      };
+      Object.assign(window, { isTauri: true });
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 1,
+          invoke: async (
+            command: string,
+            args: Record<string, unknown> = {},
+          ) => {
+            if (command === "plugin:event|listen") return args.handler;
+            if (command === "list_connections") return [only];
+            if (command === "metadata_children")
+              return listing((args.parentId as string | null) ?? null);
+            if (command === "metadata_search")
+              return {
+                // The one column the tree could never draw by scrolling: the
+                // last column of the last table.
+                hits: [
+                  {
+                    namespace: "public",
+                    object: `table_${tableCount - 1}`,
+                    column: `column_${columnCount - 1}`,
+                    kind: "column",
+                  },
+                ],
+                truncated: false,
+              };
+            return null;
+          },
+        },
+      });
+    },
+    [profile, tables, columns] as [Record<string, unknown>, number, number],
+  );
+  await page.goto("/");
+  await page.getByLabel("Query connection").selectOption(profile.id);
+}
+
+/** Every element the tree puts in the document, the review's own measure. */
+const drawn = (page: Page) =>
+  page.evaluate(() => document.querySelectorAll(".explorer-tree *").length);
+
+test("the tree draws a bounded number of rows however much is expanded", async ({
+  page,
+}) => {
+  await huge(page);
+  const objects = tree(page);
+  const rows = objects.getByRole("treeitem");
+  const bound = objects.getByText(/more rows are open but not drawn/);
+
+  await objects.getByRole("treeitem", { name: "public" }).click();
+  await expect(
+    objects.getByRole("treeitem", { name: "table_9" }),
+  ).toBeVisible();
+
+  // One table of a thousand columns still fits inside the bound.
+  await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await expect(
+    objects.getByRole("treeitem", { name: "column_999" }).first(),
+  ).toBeVisible();
+  expect(await rows.count()).toBe(1011);
+  await expect(bound).toBeHidden();
+
+  // A second one crosses it: the drawn rows stop at the bound and the rest
+  // are named rather than silently missing.
+  await objects.getByRole("treeitem", { name: "table_1" }).click();
+  await expect(bound).toBeVisible();
+  await expect(bound).toContainText("11 more rows");
+  expect(await rows.count()).toBe(2000);
+  expect(await drawn(page)).toBeLessThan(11_000);
+});
+
+test("a revealed search hit is drawn even when it lies past the render bound", async ({
+  page,
+}) => {
+  await huge(page);
+  const objects = tree(page);
+  await objects.getByRole("treeitem", { name: "public" }).click();
+  await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await objects.getByRole("treeitem", { name: "table_1" }).click();
+  await expect(
+    objects.getByText(/more rows are open but not drawn/),
+  ).toBeVisible();
+
+  // The hit is the last column of the last table — past the bound in a tree
+  // drawn from the top, so the window has to move to it.
+  await page
+    .getByRole("searchbox", { name: "Search objects" })
+    .fill("column_999");
+  await page.getByRole("button", { name: "public.table_9.column_999" }).click();
+  const revealed = objects.getByRole("treeitem", { name: "column_999" }).last();
+  await expect(revealed).toBeVisible();
+  await expect(revealed).toHaveAttribute("aria-selected", "true");
+  expect(await objects.getByRole("treeitem").count()).toBe(2000);
+});
+
 test("browser preview explains that object browsing requires the desktop app", async ({
   page,
 }) => {

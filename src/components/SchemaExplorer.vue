@@ -7,6 +7,7 @@ import {
 } from "../metadata/api";
 import { ROOT, SchemaTree, type TreeRow } from "../metadata/tree";
 import { MAX_CHILDREN, type MetadataSearchHit } from "../metadata/types";
+import { connectionTargetChanged } from "../connections/form";
 import type { ConnectionProfile } from "../connections/types";
 
 const props = defineProps<{
@@ -52,28 +53,28 @@ watch(
 
 // What a role can see depends on the target, so a profile pointed somewhere
 // else must lose its tree; the backend's cache fingerprint makes the same cut.
-const targets = new Map<string, string>();
+// The form already owns what a target is, the SSH route included, so this
+// asks it rather than restating the field list: a field added there must not
+// have to be remembered here to keep a tree from outliving its server.
+const targets = new Map<string, ConnectionProfile>();
 watch(
   () => props.profiles,
   (profiles) => {
     const present = new Set<string>();
     for (const profile of profiles) {
       present.add(profile.id);
-      const target = [
-        profile.engine,
-        profile.host,
-        profile.port,
-        profile.database,
-        profile.username,
-        profile.tlsMode,
-        profile.caCertificatePem ?? "",
-      ].join("\u0000");
-      if (targets.has(profile.id) && targets.get(profile.id) !== target) {
+      const previous = targets.get(profile.id);
+      if (previous && connectionTargetChanged(profile, previous)) {
         tree.forget(profile.id);
         if (desktop && profile.id === props.profileId)
           void tree.expand(profile.id, ROOT);
       }
-      targets.set(profile.id, target);
+      // A snapshot, because this watcher is deep: an edit applied to the
+      // profile in place would otherwise compare against itself.
+      targets.set(profile.id, {
+        ...profile,
+        ssh: profile.ssh ? { ...profile.ssh } : null,
+      });
     }
     for (const id of [...targets.keys()])
       if (!present.has(id)) {
@@ -231,6 +232,15 @@ function reveal(hit: MetadataSearchHit) {
             :style="indent(row.depth)"
           >
             Only the first {{ cap }} are listed. Use search to find the rest.
+          </p>
+          <p
+            v-else-if="row.kind === 'limit'"
+            role="status"
+            class="explorer-marker"
+            :style="indent(row.depth)"
+          >
+            {{ row.hidden.toLocaleString("en-US") }} more rows are open but not
+            drawn. Collapse a branch, or use search.
           </p>
           <p
             v-else

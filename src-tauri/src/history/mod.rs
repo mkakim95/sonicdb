@@ -49,16 +49,22 @@ async fn with_history<R: tauri::Runtime, T: Send + 'static>(
 
 /// Record one submission. Called after the outcome exists, so a storage failure
 /// can lose an entry but never a result: the caller ignores what this returns.
+///
+/// `database` is the one the session's connection actually reached, and `None`
+/// when no connection was established — a submission that failed on the way to
+/// the server, which history keeps too.
 pub(crate) async fn record<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     profile_id: &str,
     sql: String,
     started_at_ms: u64,
     outcome: &QueryOutcome,
+    database: Option<String>,
 ) -> Result<(), String> {
     let connections = app.state::<ConnectionsState>();
-    // Read at record time, not from the session: a session that connected an
-    // hour ago never saw the switch being turned off.
+    // The switch is read at record time, not from the session: a session that
+    // connected an hour ago never saw it being turned off. The database is the
+    // opposite case and is not taken from here, see below.
     let draft =
         crate::connections::profile_target(app.clone(), &connections, profile_id.to_string())
             .await?;
@@ -67,7 +73,12 @@ pub(crate) async fn record<R: tauri::Runtime>(
     }
     let entry = store::NewEntry {
         profile: profile_id.to_string(),
-        database: draft.database,
+        // Where the statement ran, not where the profile now points: editing a
+        // profile from A to B leaves an open session on A, and an entry naming
+        // B would send someone looking for a statement that never ran there.
+        // Only a submission that never connected falls back to the profile,
+        // which is then the best statement of what it was aiming at.
+        database: database.unwrap_or(draft.database),
         sql,
         started_at_ms,
         duration_ms: outcome.elapsed_ms,

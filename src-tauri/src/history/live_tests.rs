@@ -279,3 +279,100 @@ async fn live_duplicate_output_column_names_are_renamed_by_the_json_export() {
             .unwrap();
     }
 }
+
+/// The single cell of a one-row, one-column result, read back through the same
+/// export path the tests above use.
+fn only_cell(mock: &MockApp, query: &str, column: &str) -> String {
+    let (_, json, _) = exported(mock, query);
+    json[0][column]
+        .as_str()
+        .expect("a one-cell result")
+        .to_string()
+}
+
+/// A review raised this from the code: history named the database the *profile*
+/// pointed at, which an edit can move while a session is open. The server
+/// settles it — `current_database()` says where each statement actually ran.
+#[tokio::test]
+#[ignore = "requires the disposable databases from scripts/test-connections-live.sh"]
+async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profile() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = connect(&mock, Engine::PostgreSql).await;
+    let open = "history-moved-open";
+    let fresh = "history-moved-fresh";
+
+    let (first, outcome) = run(&mock, &profile, open, "SELECT current_database()").await;
+    assert_eq!(
+        outcome.status,
+        QueryStatus::Completed,
+        "{}",
+        outcome.message
+    );
+    assert_eq!(only_cell(&mock, &first, "current_database"), "nimbledb");
+
+    // Point the saved profile at another database. The password has to be
+    // restated because the target changed, exactly as the form requires.
+    let mut moved = live_draft(Engine::PostgreSql);
+    moved.id = Some(profile.clone());
+    moved.database = "postgres".into();
+    crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        moved,
+        PasswordChange::Replace {
+            value: PASSWORD.into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    // The open session did not move with the profile, and a new tab, which
+    // connects afresh, does go where the profile now points.
+    let (second, outcome) = run(&mock, &profile, open, "SELECT current_database()").await;
+    assert_eq!(
+        outcome.status,
+        QueryStatus::Completed,
+        "{}",
+        outcome.message
+    );
+    assert_eq!(
+        only_cell(&mock, &second, "current_database"),
+        "nimbledb",
+        "an edited profile does not move a session that is already connected"
+    );
+    let (third, outcome) = run(&mock, &profile, fresh, "SELECT current_database()").await;
+    assert_eq!(
+        outcome.status,
+        QueryStatus::Completed,
+        "{}",
+        outcome.message
+    );
+    assert_eq!(only_cell(&mock, &third, "current_database"), "postgres");
+
+    // Newest first, each entry naming the database its own statement ran in.
+    let page =
+        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
+            .await
+            .unwrap();
+    let named: Vec<&str> = page
+        .entries
+        .iter()
+        .map(|entry| entry.database.as_str())
+        .collect();
+    assert_eq!(
+        named,
+        ["postgres", "nimbledb", "nimbledb"],
+        "history records where a statement ran, not where its profile points now"
+    );
+
+    for tab in [open, fresh] {
+        crate::queries::close_session(app.state(), tab.into())
+            .await
+            .unwrap();
+    }
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+}

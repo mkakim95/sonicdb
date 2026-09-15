@@ -49,3 +49,9 @@ export interface MetadataApi {
 
 export const MIN_SEARCH_CHARS = 2;
 export const MAX_CHILDREN = 1000;
+/**
+ * How many rows the tree draws at once. `MAX_CHILDREN` bounds one listing;
+ * this bounds the whole tree, which is otherwise the sum of every branch a
+ * user has opened. Chosen by measurement — see the M2 render-bound benchmark.
+ */
+export const MAX_ROWS = 2000;

@@ -42,6 +42,11 @@ struct SessionSlot {
     // metadata connection cannot see until the transaction ends. It dies with
     // the session, whose transaction the server rolls back with it.
     uncommitted_schema_change: AtomicBool,
+    // The database this session's connection actually reached. Editing the
+    // profile does not move an open session, so history asks here rather than
+    // asking the profile, which may already point elsewhere. `None` means the
+    // current execution never established a connection.
+    database: Mutex<Option<String>>,
 }
 #[derive(Default, Clone)]
 pub struct SessionManager {
@@ -104,6 +109,7 @@ impl SessionManager {
                     closing: AtomicBool::new(false),
                     done: Notify::new(),
                     uncommitted_schema_change: AtomicBool::new(false),
+                    database: Mutex::new(None),
                 })
             })
             .clone();
@@ -195,6 +201,10 @@ impl SessionManager {
                         state.capabilities.push("manualTransactions".into());
                     }
                 }
+                // A connection is being made: whatever a previous one reached
+                // is not where this execution runs. Cleared before the attempt
+                // so a failure cannot leave the last database looking current.
+                *slot.database.lock().unwrap() = None;
                 let connect = async {
                     // Opened inside the connect budget, not beside it: a
                     // tunnelled connection waits as long as the user configured
@@ -223,6 +233,7 @@ impl SessionManager {
                 match connection {
                     Ok(value) => {
                         *adapter = Some(value);
+                        *slot.database.lock().unwrap() = Some(draft.database.clone());
                         slot.state.lock().unwrap().connected = true;
                     }
                     Err(error) => return summary(QueryStatus::Failed, &error, false),
@@ -448,7 +459,19 @@ pub async fn execute_query<R: tauri::Runtime>(
     // History is written after the result exists and its failure is dropped
     // here on purpose: losing an entry is not losing a query result. An
     // unusable store is reported when the user opens their history.
-    let _ = crate::history::record(&host, &profile, submitted, started_at_ms, &outcome).await;
+    // The database comes from the session, which an edit to the profile does
+    // not move; only the history switch is read from the profile, and it is
+    // read at record time on purpose.
+    let database = session.database.lock().unwrap().clone();
+    let _ = crate::history::record(
+        &host,
+        &profile,
+        submitted,
+        started_at_ms,
+        &outcome,
+        database,
+    )
+    .await;
     Ok(outcome)
 }
 #[tauri::command]

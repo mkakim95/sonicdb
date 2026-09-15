@@ -1,0 +1,237 @@
+{
+ "block": "M2",
+ "date": "2026-09-15",
+ "subject": "schema tree render bound",
+ "hardware": {
+  "model": "MacBookPro18,2",
+  "cpu": "Apple M1 Max",
+  "memoryGiB": 32,
+  "os": "macOS 15.3.2 (24D81)"
+ },
+ "method": {
+  "engine": "webkit",
+  "driver": "playwright 1.63.0",
+  "server": "vite dev server",
+  "ipc": "mocked at the native boundary",
+  "fixture": {
+   "namespaces": 1,
+   "tables": 10,
+   "columnsPerTable": 1000,
+   "rowsIfFullyDrawn": 10011
+  },
+  "rounds": 5,
+  "elementCount": "every element inside .explorer-tree, about four per row"
+ },
+ "maxRows": 2000,
+ "before": {
+  "maxRows": null,
+  "steps": [
+   {
+    "step": "public",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 28,
+     "max": 40
+    },
+    "rows": 11,
+    "elements": 33
+   },
+   {
+    "step": "table_0",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 55,
+     "max": 59
+    },
+    "rows": 1011,
+    "elements": 4033
+   },
+   {
+    "step": "table_1",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 69,
+     "max": 78
+    },
+    "rows": 2011,
+    "elements": 8033
+   },
+   {
+    "step": "table_2",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 77,
+     "max": 88
+    },
+    "rows": 3011,
+    "elements": 12033
+   },
+   {
+    "step": "table_3",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 87,
+     "max": 99
+    },
+    "rows": 4011,
+    "elements": 16033
+   },
+   {
+    "step": "table_4",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 92,
+     "max": 106
+    },
+    "rows": 5011,
+    "elements": 20033
+   },
+   {
+    "step": "table_5",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 104,
+     "max": 123
+    },
+    "rows": 6011,
+    "elements": 24033
+   },
+   {
+    "step": "table_6",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 121,
+     "max": 131
+    },
+    "rows": 7011,
+    "elements": 28033
+   },
+   {
+    "step": "table_7",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 120,
+     "max": 130
+    },
+    "rows": 8011,
+    "elements": 32033
+   },
+   {
+    "step": "table_8",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 147,
+     "max": 157
+    },
+    "rows": 9011,
+    "elements": 36033
+   },
+   {
+    "step": "table_9",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 158,
+     "max": 168
+    },
+    "rows": 10011,
+    "elements": 40033
+   }
+  ],
+  "wholeSequenceMs": {
+   "min": 1000,
+   "p50": 1070,
+   "max": 1121
+  }
+ },
+ "after": {
+  "maxRows": 2000,
+  "steps": [
+   {
+    "step": "public",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 27,
+     "max": 33
+    },
+    "rows": 11,
+    "elements": 33
+   },
+   {
+    "step": "table_0",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 57,
+     "max": 59
+    },
+    "rows": 1011,
+    "elements": 4033
+   },
+   {
+    "step": "table_1",
+    "drawn": true,
+    "rounds": 5,
+    "ms": {
+     "p50": 71,
+     "max": 81
+    },
+    "rows": 2000,
+    "elements": 7998
+   },
+   {
+    "step": "table_2",
+    "drawn": false
+   },
+   {
+    "step": "table_3",
+    "drawn": false
+   },
+   {
+    "step": "table_4",
+    "drawn": false
+   },
+   {
+    "step": "table_5",
+    "drawn": false
+   },
+   {
+    "step": "table_6",
+    "drawn": false
+   },
+   {
+    "step": "table_7",
+    "drawn": false
+   },
+   {
+    "step": "table_8",
+    "drawn": false
+   },
+   {
+    "step": "table_9",
+    "drawn": false
+   }
+  ],
+  "wholeSequenceMs": {
+   "min": 145,
+   "p50": 155,
+   "max": 161
+  }
+ },
+ "notes": [
+  "Dev-server timings with mocked IPC; no server, cache or tunnel is in the path.",
+  "Not a native measurement: the packaged app runs on WKWebView, which has differed before.",
+  "A render bound, not virtualization: rows past the bound are named, not scrollable."
+ ]
+}

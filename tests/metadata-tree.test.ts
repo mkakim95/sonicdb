@@ -7,6 +7,7 @@ import {
   ROOT,
   SchemaTree,
 } from "../src/metadata/tree";
+import { MAX_ROWS } from "../src/metadata/types";
 import type {
   MetadataApi,
   MetadataChildren,
@@ -385,5 +386,40 @@ describe("schema tree model", () => {
     expect(missing).toBe("");
     expect(tree.profile("p1").searchError).toContain("shipments");
     expect(tree.profile("p1").selectedId).toBe(orderId);
+  });
+  it("bounds the rows it hands the DOM, and keeps the selected one inside them", async () => {
+    // One namespace of many tables: far more rows than the tree may draw,
+    // without any single listing passing the per-listing cap.
+    const tables = Array.from({ length: MAX_ROWS + 500 }, (_, index) =>
+      relationId("public", `t${index}`),
+    );
+    const load = schema({
+      [ROOT]: children([node(publicNs, "namespace", "public")]),
+      [publicNs]: children(
+        tables.map((id, index) => node(id, "table", `t${index}`)),
+      ),
+    });
+    const tree = new SchemaTree(stub({ children: load }));
+    await tree.expand("p1", ROOT);
+    await tree.expand("p1", publicNs);
+
+    const drawn = tree.rows("p1");
+    // The namespace, the bound's worth of tables, and one marker for the rest.
+    expect(drawn.length).toBe(MAX_ROWS + 1);
+    const marker = drawn.at(-1)!;
+    expect(marker.kind).toBe("limit");
+    expect(marker.kind === "limit" && marker.hidden).toBe(501);
+    expect(drawn.map((row) => row.id)).not.toContain(tables.at(-1));
+
+    // Selecting a row past the bound moves the window to it rather than
+    // leaving it undrawn: this is what revealing a search hit does.
+    tree.select("p1", tables.at(-1)!);
+    const moved = tree.rows("p1");
+    expect(moved.at(-1)!.id).toBe(tables.at(-1));
+    // The skipped rows are above it now, and named there.
+    expect(moved[0]!.kind).toBe("limit");
+    expect(moved[0]!.kind === "limit" && moved[0]!.hidden).toBe(501);
+    // The window is still the same size, so the bound still holds.
+    expect(moved.filter((row) => row.kind === "node").length).toBe(MAX_ROWS);
   });
 });
