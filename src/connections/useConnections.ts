@@ -3,6 +3,7 @@ import {
   connectionsAvailable,
   deleteConnection,
   listConnections,
+  listDatabases,
   saveConnection,
   testConnection,
 } from "./api";
@@ -66,6 +67,16 @@ export function useConnections() {
     return run(() => testConnection(draft, password, sshPassphrase));
   }
 
+  // On the same guard as save and test: listing databases opens a connection
+  // and resolves a secret, so it must not overlap either of them.
+  function databases(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
+    return run(() => listDatabases(draft, password, sshPassphrase));
+  }
+
   async function remove(id: string) {
     try {
       await run(async () => {
@@ -87,6 +98,7 @@ export function useConnections() {
     load,
     save,
     test,
+    databases,
     remove,
   };
 }

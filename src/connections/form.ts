@@ -48,6 +48,9 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     queryTimeoutSeconds: 30,
     ssh: null,
     historyEnabled: true,
+    // Empty is every database the account can open: a new profile shows the
+    // whole server until its owner narrows it.
+    databases: [],
   };
 }
 
@@ -71,6 +74,10 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         // A profile saved before the switch existed was recording, and the
         // form must not quietly turn that off by sending a missing field.
         historyEnabled: profile.historyEnabled ?? true,
+        // A copy for the same reason the SSH settings are copied: the form
+        // edits the draft in place, and a shared array would edit the saved
+        // profile with it.
+        databases: [...(profile.databases ?? [])],
       }
     : emptyDraft("postgresql");
 }
@@ -99,6 +106,32 @@ export function connectionTargetChanged(
     ).some((key) => draft[key] !== previous[key]) ||
     connectionSshTargetChanged(draft, previous)
   );
+}
+
+/**
+ * What the explorer's tree belongs to: the target above, plus which databases
+ * the profile shows. A narrowed tree is a different tree and has to be
+ * reloaded — but choosing databases says nothing about which credential the
+ * connection uses, so this is deliberately not the line a password is decided
+ * against.
+ */
+export function explorerTargetChanged(
+  draft: ConnectionDraft,
+  previous: ConnectionProfile | null,
+): boolean {
+  if (!previous) return false;
+  return (
+    connectionTargetChanged(draft, previous) ||
+    chosenDatabases(draft).join("\u001f") !==
+      chosenDatabases(previous).join("\u001f")
+  );
+}
+
+/** The chosen databases as the backend keeps them: trimmed, unique, sorted. */
+export function chosenDatabases(draft: ConnectionDraft): string[] {
+  return [...new Set((draft.databases ?? []).map((name) => name.trim()))]
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
 }
 
 export function connectionSshTargetChanged(
@@ -237,6 +270,7 @@ export function connectionPayload(
     draft: {
       ...draft,
       name: connectionName(draft),
+      databases: chosenDatabases(draft),
       ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,

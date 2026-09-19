@@ -15,7 +15,7 @@ import {
 } from "../metadata/api";
 import { ROOT, SchemaTree, type TreeRow } from "../metadata/tree";
 import { MAX_CHILDREN, type MetadataSearchHit } from "../metadata/types";
-import { connectionTargetChanged } from "../connections/form";
+import { explorerTargetChanged } from "../connections/form";
 import type { ConnectionProfile } from "../connections/types";
 
 const props = defineProps<{
@@ -84,8 +84,9 @@ watch(
   },
 );
 
-// What a role can see depends on the target, so a profile pointed somewhere
-// else must lose its tree; the backend's cache fingerprint makes the same cut.
+// What a role can see depends on the target, and what the tree shows depends
+// on the databases chosen for it, so a profile that changed either must lose
+// its tree; the backend's cache fingerprint makes the same cut.
 // The form already owns what a target is, the SSH route included, so this
 // asks it rather than restating the field list: a field added there must not
 // have to be remembered here to keep a tree from outliving its server.
@@ -97,7 +98,7 @@ watch(
     for (const profile of profiles) {
       present.add(profile.id);
       const previous = targets.get(profile.id);
-      if (previous && connectionTargetChanged(profile, previous)) {
+      if (previous && explorerTargetChanged(profile, previous)) {
         tree.forget(profile.id);
         if (desktop && profile.id === props.profileId && !paused.value)
           void tree.expand(profile.id, ROOT);
@@ -107,6 +108,7 @@ watch(
       targets.set(profile.id, {
         ...profile,
         ssh: profile.ssh ? { ...profile.ssh } : null,
+        databases: [...(profile.databases ?? [])],
       });
     }
     for (const id of [...targets.keys()])

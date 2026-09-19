@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import * as api from "../src/connections/api";
 import * as history from "../src/queries/history";
 import { emptyDraft } from "../src/connections/form";
@@ -34,12 +34,13 @@ const tunnelled: ConnectionProfile = {
   ssh: { ...settings },
 };
 
-function form() {
+function form(listDatabases = vi.fn()) {
   return useConnectionForm({
     desktop: ref(true),
     busy: ref(false),
     saveProfile: vi.fn(),
     testProfile: vi.fn(),
+    listDatabases,
   });
 }
 
@@ -193,6 +194,7 @@ describe("the query history switch", () => {
       busy: ref(false),
       saveProfile,
       testProfile: vi.fn(),
+      listDatabases: vi.fn(),
     });
     vi.mocked(history.profileHasHistory).mockResolvedValue(true);
     await view.open(tunnelled);
@@ -220,6 +222,7 @@ describe("the query history switch", () => {
       busy: ref(false),
       saveProfile,
       testProfile: vi.fn(),
+      listDatabases: vi.fn(),
     });
     vi.mocked(history.profileHasHistory).mockResolvedValue(true);
     vi.mocked(history.historyApi.clear).mockRejectedValue(
@@ -406,5 +409,101 @@ describe("choosing how the tunnel logs in", () => {
 
     view.sshPassphraseValue.value = "hunter2";
     expect(view.validate()).toBe(true);
+  });
+});
+
+describe("choosing which databases the explorer shows", () => {
+  const server = ["analytics", "demo-gen", "kcell-zoo", "reporting"];
+
+  it("starts on every database and narrows to the chosen ones", async () => {
+    const listDatabases = vi.fn().mockResolvedValue(server);
+    const view = form(listDatabases);
+    await view.open({ ...tunnelled, database: "analytics" });
+    // Nothing chosen is every database, which is the profile a picker has
+    // never touched — and the list is not read until it is asked for.
+    expect(view.allDatabases.value).toBe(true);
+    expect(listDatabases).not.toHaveBeenCalled();
+
+    // Unticking starts from the database queries actually run in, so the tree
+    // is never left with nothing in it.
+    view.chooseAllDatabases(false);
+    expect(view.draft.value.databases).toEqual(["analytics"]);
+
+    await view.loadDatabases();
+    expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual(
+      server,
+    );
+    expect(
+      view.databaseChoices.value.find((choice) => choice.name === "analytics"),
+    ).toMatchObject({ chosen: true, session: true, missing: false });
+
+    view.chooseDatabase("kcell-zoo", true);
+    expect(view.draft.value.databases).toEqual(["analytics", "kcell-zoo"]);
+    // Unticking the last one is the same as showing all of them again, rather
+    // than an explorer with no databases in it.
+    view.chooseDatabase("kcell-zoo", false);
+    view.chooseDatabase("analytics", false);
+    expect(view.draft.value.databases).toEqual([]);
+    expect(view.allDatabases.value).toBe(true);
+  });
+
+  it("keeps a chosen database the server no longer has, and says so", async () => {
+    const listDatabases = vi.fn().mockResolvedValue(server);
+    const view = form(listDatabases);
+    await view.open({ ...tunnelled, databases: ["analytics", "renamed"] });
+    // Before any listing, nothing is known to be missing.
+    expect(view.databaseChoices.value.every((choice) => !choice.missing)).toBe(
+      true,
+    );
+
+    await view.loadDatabases();
+    expect(
+      view.databaseChoices.value.find((choice) => choice.name === "renamed"),
+    ).toMatchObject({ chosen: true, missing: true });
+    // Visible, so it can be unticked rather than kept in a profile invisibly.
+    view.chooseDatabase("renamed", false);
+    expect(view.draft.value.databases).toEqual(["analytics"]);
+  });
+
+  it("filters the list without changing what is chosen", async () => {
+    const view = form(vi.fn().mockResolvedValue(server));
+    await view.open({ ...tunnelled, databases: ["analytics"] });
+    await view.loadDatabases();
+    view.databaseFilter.value = "ZOO";
+    expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual([
+      "kcell-zoo",
+    ]);
+    expect(view.draft.value.databases).toEqual(["analytics"]);
+  });
+
+  it("reports a failed listing beside the list and still saves the profile", async () => {
+    const listDatabases = vi
+      .fn()
+      .mockRejectedValue("The SSH connection to db.internal timed out.");
+    const view = form(listDatabases);
+    await view.open(tunnelled);
+    await view.loadDatabases();
+    expect(view.databasesError.value).toBe(
+      "The SSH connection to db.internal timed out.",
+    );
+    // The form's own error line is for what stops a save; this does not.
+    expect(view.formError.value).toBe("");
+    expect(view.loadingDatabases.value).toBe(false);
+  });
+
+  it("drops a list that belonged to another server", async () => {
+    const view = form(vi.fn().mockResolvedValue(server));
+    await view.open({ ...tunnelled, databases: ["analytics"] });
+    await view.loadDatabases();
+    expect(view.databaseChoices.value.length).toBe(server.length);
+
+    view.draft.value.host = "elsewhere.internal";
+    await nextTick();
+    // The offered list came from a server this draft no longer points at; the
+    // choice the user made is theirs and stays.
+    expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual([
+      "analytics",
+    ]);
+    expect(view.draft.value.databases).toEqual(["analytics"]);
   });
 });

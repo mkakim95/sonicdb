@@ -62,6 +62,23 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     }
     .encode();
 
+    // The connection form's picker asks the same server the tree does, with
+    // the profile's stored password and no tunnel to borrow.
+    let offered = crate::connections::list_databases(
+        app.clone(),
+        app.state(),
+        saved.profile.draft.clone(),
+        PasswordChange::Keep,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        offered.contains(&"nimbledb".to_string())
+            && !offered.iter().any(|name| name.starts_with("template")),
+        "the picker offers what the tree would show: {offered:?}"
+    );
+
     // An unusable cache must slow the tree down and say so, never break it.
     let cache_file = mock.directory.join("metadata").join("metadata.sqlite3");
     std::fs::create_dir_all(&cache_file).unwrap();

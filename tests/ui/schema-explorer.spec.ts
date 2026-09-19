@@ -50,23 +50,30 @@ async function native(page: Page) {
     const listing = (parentId: string | null) => {
       // The root is the server's databases; only the one the profile names is
       // where queries run, and the other is there to be browsed.
-      if (parentId === null)
-        return reply([
-          {
-            id: `d${unit}analytics`,
-            kind: "database",
-            name: "analytics",
-            detail: "queries run here",
-            expandable: true,
-          },
-          {
-            id: `d${unit}reporting`,
-            kind: "database",
-            name: "reporting",
-            detail: "",
-            expandable: true,
-          },
-        ]);
+      if (parentId === null) {
+        const chosen: string[] =
+          (only as { databases?: string[] }).databases ?? [];
+        return reply(
+          [
+            {
+              id: `d${unit}analytics`,
+              kind: "database",
+              name: "analytics",
+              detail: "queries run here",
+              expandable: true,
+            },
+            {
+              id: `d${unit}reporting`,
+              kind: "database",
+              name: "reporting",
+              detail: "",
+              expandable: true,
+            },
+            // Chosen databases narrow the listing itself, as they do on the
+            // server: an empty choice is every one of them.
+          ].filter((node) => !chosen.length || chosen.includes(node.name)),
+        );
+      }
       if (parentId === `d${unit}analytics`)
         return reply([
           {
@@ -726,5 +733,35 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
   ).toBeVisible();
   await expect(
     page.getByText("Objects disconnected. Refresh to reconnect."),
+  ).toBeHidden();
+});
+
+test("narrowing a profile's databases reloads the tree without asking for the password", async ({
+  page,
+}) => {
+  await native(page);
+  const objects = tree(page);
+  await expect(
+    objects.getByRole("treeitem", { name: "reporting" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  const form = page.getByRole("dialog");
+  // Unticking keeps the database queries run in, which is the whole choice
+  // this test needs — the server is never asked for a list.
+  await form.getByLabel("Show all databases in the explorer").uncheck();
+  // The credential belongs to the route, and the route did not move.
+  await expect(
+    form.getByText("Enter the password again — the connection target changed."),
+  ).toBeHidden();
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+
+  // No Refresh was pressed: the tree belongs to the choice, so it reloaded.
+  await expect(
+    objects.getByRole("treeitem", { name: "analytics" }),
+  ).toBeVisible();
+  await expect(
+    objects.getByRole("treeitem", { name: "reporting" }),
   ).toBeHidden();
 });

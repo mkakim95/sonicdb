@@ -547,6 +547,47 @@ impl MetadataManager {
 
 use tauri::Manager;
 
+/// Every database the account can open, read exactly as the tree reads them,
+/// on a connection of its own that closes with this call. The connection
+/// form's picker offers these, so the choices it shows can never disagree with
+/// the tree they narrow — and it runs against an unsaved draft, which is why
+/// it is not the pooled path.
+pub async fn list_databases(
+    draft: &crate::connections::model::ConnectionDraft,
+    password: &str,
+    request: Option<crate::ssh::TunnelRequest>,
+) -> Result<Vec<String>, String> {
+    draft.validate()?;
+    if draft.ssh.is_some() && request.is_none() {
+        return Err("The SSH tunnel was not opened.".into());
+    }
+    let tunnel = match &request {
+        Some(request) => Some(request.open().await?),
+        None => None,
+    };
+    let (nodes, truncated) = match draft.engine {
+        Engine::PostgreSql => {
+            let mut catalog =
+                postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel).await?;
+            catalog.list_every_database();
+            catalog.children(&model::Expansion::Databases).await?
+        }
+        Engine::ClickHouse => {
+            let mut catalog =
+                clickhouse::ClickHouseCatalog::connect_with_tunnel(draft, password, tunnel).await?;
+            catalog.list_every_database();
+            catalog.children(&model::Expansion::Databases).await?
+        }
+    };
+    if truncated {
+        return Err(format!(
+            "The server has more than {} databases. Narrowing this list is not supported yet.",
+            model::MAX_CHILDREN
+        ));
+    }
+    Ok(nodes.into_iter().map(|node| node.name).collect())
+}
+
 #[tauri::command]
 pub async fn metadata_children<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

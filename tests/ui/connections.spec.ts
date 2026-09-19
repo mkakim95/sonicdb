@@ -48,6 +48,9 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
       pendingSave: false,
       chosenKeyPath: null as string | null,
       keyPickerFailure: "",
+      databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
+      databasesFailure: "",
+      databaseCalls: [] as { password: string; databases: string[] }[],
     };
     Object.assign(window, { __connectionTest: state });
     Object.assign(window, { isTauri: true });
@@ -98,6 +101,17 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
           if (command === "choose_ssh_private_key") {
             if (state.keyPickerFailure) throw state.keyPickerFailure;
             return state.chosenKeyPath;
+          }
+          if (command === "list_databases") {
+            const draft = args.draft as typeof profile & {
+              databases?: string[];
+            };
+            state.databaseCalls.push({
+              password: (args.password as { action: string }).action,
+              databases: draft.databases ?? [],
+            });
+            if (state.databasesFailure) throw state.databasesFailure;
+            return state.databases;
           }
           if (command === "test_connection") {
             if (state.pendingTest)
@@ -694,3 +708,90 @@ for (const ssh of [false, true]) {
     ).toHaveCount(0);
   });
 }
+
+test("chooses which databases the explorer shows, and saves the choice", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  const form = page.getByRole("dialog");
+  const all = form.getByLabel("Show all databases in the explorer");
+  // A profile that has never been narrowed shows the whole server, and the
+  // list is not read until it is asked for.
+  await expect(all).toBeChecked();
+  await expect(
+    form.getByRole("button", { name: "Load from server" }),
+  ).toBeHidden();
+
+  await all.uncheck();
+  // Unticking starts from the database queries run in, so the explorer is
+  // never left with nothing in it.
+  await expect(form.getByRole("checkbox", { name: /analytics/ })).toBeChecked();
+  await form.getByRole("button", { name: "Load from server" }).click();
+  const list = form.getByRole("group", {
+    name: "Databases shown in the explorer",
+  });
+  await expect(list.getByRole("checkbox")).toHaveCount(4);
+  await expect(list.getByText("queries run here")).toBeVisible();
+
+  // The listing is made with the profile's stored password, and asks for
+  // every database rather than the ones already chosen.
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.databaseCalls),
+  ).toEqual([{ password: "keep", databases: ["analytics"] }]);
+
+  await form.getByRole("searchbox", { name: "Databases shown" }).fill("zoo");
+  await expect(list.getByRole("checkbox")).toHaveCount(1);
+  await list.getByRole("checkbox", { name: /kcell-zoo/ }).check();
+  await form.getByRole("searchbox", { name: "Databases shown" }).fill("");
+  await expect(list.getByRole("checkbox")).toHaveCount(4);
+
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__connectionTest.profiles.find(
+          (item: { id: string }) => item.id === "profile-1",
+        ).databases,
+    ),
+  ).toEqual(["analytics", "kcell-zoo"]);
+
+  // Reopening shows the choice without reaching the server again.
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await expect(all).not.toBeChecked();
+  await expect(form.getByRole("checkbox", { name: /kcell-zoo/ })).toBeChecked();
+  expect(
+    await page.evaluate(
+      () => (window as any).__connectionTest.databaseCalls.length,
+    ),
+  ).toBe(1);
+});
+
+test("a database listing that fails is reported beside the list, not instead of the form", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.evaluate(() => {
+    (window as any).__connectionTest.databasesFailure =
+      "The SSH connection to db.example.test timed out.";
+  });
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Show all databases in the explorer").uncheck();
+  await form.getByRole("button", { name: "Load from server" }).click();
+  await expect(
+    form.getByText("The SSH connection to db.example.test timed out."),
+  ).toBeVisible();
+  // The profile still saves: the picker is an offer, never a gate.
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__connectionTest.profiles.find(
+          (item: { id: string }) => item.id === "profile-1",
+        ).databases,
+    ),
+  ).toEqual(["analytics"]);
+});

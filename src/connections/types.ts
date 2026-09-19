@@ -28,6 +28,12 @@ export interface ConnectionDraft {
   ssh: SshSettings | null;
   /** Absent in profiles saved before M2.3, which recorded history. */
   historyEnabled: boolean;
+  /**
+   * The databases the explorer shows, empty for every one the account can
+   * open. Absent in profiles saved before the picker existed, which is the
+   * same thing: the whole server.
+   */
+  databases: string[];
 }
 
 export interface ConnectionProfile extends ConnectionDraft {

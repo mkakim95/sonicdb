@@ -35,7 +35,16 @@ pub struct ConnectionDraft {
     /// recording history before the switch existed, so they keep doing it.
     #[serde(default = "recording")]
     pub history_enabled: bool,
+    /// The databases the explorer shows, or empty for every database the
+    /// account can open. Empty is also what every profile stored before the
+    /// picker existed has, which is the tree they already had.
+    #[serde(default)]
+    pub databases: Vec<String>,
 }
+
+/// A selection no larger than one listing: the tree caps a level at
+/// `MAX_CHILDREN`, so a longer one could never be shown in full anyway.
+pub const MAX_SELECTED_DATABASES: usize = 1_000;
 
 fn recording() -> bool {
     true
@@ -150,6 +159,14 @@ impl ConnectionDraft {
         if let Some(ssh) = &self.ssh {
             ssh.validate()?;
         }
+        if self.databases.len() > MAX_SELECTED_DATABASES {
+            return Err(format!(
+                "Choose at most {MAX_SELECTED_DATABASES} databases."
+            ));
+        }
+        for database in &self.databases {
+            validate_identity("Database", database, 256)?;
+        }
         if let Some(pem) = &self.ca_certificate_pem {
             if self.tls_mode == TlsMode::Disable {
                 return Err("A CA certificate requires verified TLS.".into());
@@ -226,12 +243,46 @@ pub(crate) fn example() -> ConnectionDraft {
         query_timeout_seconds: 30,
         ssh: None,
         history_enabled: true,
+        // Empty: every database the account can open, which is what a profile
+        // that has never been told otherwise shows.
+        databases: Vec::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_database_is_an_identifier_and_the_choice_is_bounded() {
+        let mut draft = example();
+        // No choice is the choice every profile had before the picker existed.
+        assert!(draft.validate().is_ok());
+        draft.databases = vec!["analytics".into(), "kcell-zoo".into()];
+        assert!(draft.validate().is_ok());
+        // The selection is about what the tree shows, never about which
+        // credential a profile uses, so it must not move the target a stored
+        // password belongs to.
+        let mut chosen = example();
+        chosen.databases = vec!["analytics".into()];
+        assert!(example().same_target(&chosen));
+
+        for databases in [
+            vec!["".to_string()],
+            vec!["ok".to_string(), "  ".to_string()],
+            vec!["na\nme".to_string()],
+            vec!["x".repeat(257)],
+            vec!["d".to_string(); MAX_SELECTED_DATABASES + 1],
+        ] {
+            let mut draft = example();
+            draft.databases = databases.clone();
+            assert!(
+                draft.validate().is_err(),
+                "accepted {:?}",
+                databases.first()
+            );
+        }
+    }
 
     #[test]
     fn reject_addresses_that_could_change_the_transport_target() {

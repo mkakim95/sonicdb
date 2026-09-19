@@ -142,6 +142,41 @@ pub async fn test_connection<R: tauri::Runtime>(
     result
 }
 
+/// The databases a draft's server offers, for the connection form's picker.
+/// It takes the same secret decisions as `test_connection` and, like it, opens
+/// a connection of its own so an unsaved draft can be asked before it exists.
+#[tauri::command]
+pub async fn list_databases<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
+) -> Result<Vec<String>, String> {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+    let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
+    // A replaced or forgotten passphrase must prove that credential rather
+    // than borrow an authenticated session, exactly as a connection test does.
+    let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
+    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
+        let secret = store.resolve_password(&draft, password)?;
+        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
+        Ok((draft, secret, passphrase))
+    })
+    .await?;
+    let listing_id = if fresh {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        draft.id.clone().unwrap()
+    };
+    let request = tunnel_request(manager.clone(), &draft, passphrase, listing_id.clone());
+    let listed = crate::metadata::list_databases(&draft, &secret, request).await;
+    if fresh {
+        manager.forget(&listing_id);
+    }
+    listed
+}
+
 fn tunnel_request(
     manager: crate::ssh::SshManager,
     draft: &ConnectionDraft,

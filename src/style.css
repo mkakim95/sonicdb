@@ -823,6 +823,26 @@ p {
   padding-left: 12px;
   border-left: 2px solid var(--border);
 }
+/* A server's databases are a list to scan, so it scrolls inside the dialog
+   rather than pushing Save out of reach. The height is definite, because a
+   percentage basis against an auto-height dialog collapses on WebKit. */
+.connection-database-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.connection-database-list label.connection-checkbox {
+  gap: 8px;
+  font-size: 12px;
+}
+.connection-database-note {
+  color: var(--secondary);
+  font-size: 11px;
+}
 .connection-advanced > summary {
   cursor: pointer;
   color: var(--secondary);

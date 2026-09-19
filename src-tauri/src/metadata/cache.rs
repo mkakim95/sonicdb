@@ -50,8 +50,22 @@ profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
 PRAGMA user_version = 2;";
 
+/// What a cached tree belongs to: the target a role reaches, and which
+/// databases the profile was told to show. The selection is part of it because
+/// narrowing it changes the root listing — and only part of it here, never of
+/// the credential target, so choosing databases does not disturb a saved
+/// password.
 pub fn fingerprint(draft: &ConnectionDraft) -> String {
-    draft.target_key()
+    let mut chosen = draft.databases.clone();
+    // Sorted, so reordering the same choice is the same tree.
+    chosen.sort();
+    chosen.dedup();
+    let names = chosen
+        .iter()
+        .map(|database| format!("{}:{database}", database.len()))
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("{}|databases={names}", draft.target_key())
 }
 
 /// The scope a listing belongs to: the id of the node it hangs under. The empty
@@ -555,6 +569,30 @@ mod tests {
         let mut split = example();
         split.database = "a".into();
         split.username = "5432".into();
+        assert_ne!(fingerprint(&piped), fingerprint(&split));
+    }
+
+    #[test]
+    fn choosing_databases_moves_the_tree_a_cache_belongs_to() {
+        let all = example();
+        let mut chosen = example();
+        chosen.databases = vec!["analytics".into(), "warehouse".into()];
+        let mut reordered = example();
+        reordered.databases = vec!["warehouse".into(), "analytics".into()];
+        let mut narrowed = example();
+        narrowed.databases = vec!["analytics".into()];
+
+        // A narrower tree is a different tree: the root listing it cached is
+        // not the one this profile now asks for.
+        assert_ne!(fingerprint(&all), fingerprint(&chosen));
+        assert_ne!(fingerprint(&chosen), fingerprint(&narrowed));
+        // The same choice in another order is the same tree.
+        assert_eq!(fingerprint(&chosen), fingerprint(&reordered));
+        // A separator inside a name must not let two choices collide.
+        let mut piped = example();
+        piped.databases = vec!["a|4:b".into()];
+        let mut split = example();
+        split.databases = vec!["a".into(), "b".into()];
         assert_ne!(fingerprint(&piped), fingerprint(&split));
     }
 

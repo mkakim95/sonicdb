@@ -36,6 +36,19 @@ export function chooseSshPrivateKey(): Promise<string | null> {
   if (!isTauri()) return desktopOnly();
   return invoke("choose_ssh_private_key");
 }
+/**
+ * The databases a draft's server offers. It connects, so it takes the same
+ * secret decisions a test does; the reply is what the explorer's root would
+ * list if nothing were chosen.
+ */
+export function listDatabases(
+  draft: ConnectionDraft,
+  password: PasswordChange,
+  sshPassphrase?: PasswordChange,
+): Promise<string[]> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("list_databases", { draft, password, sshPassphrase });
+}
 export function testConnection(
   draft: ConnectionDraft,
   password: PasswordChange,

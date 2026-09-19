@@ -183,6 +183,29 @@ databases the tree shows, or any way to move an open session to another
 database — the tree can now browse further than the editor can reach. See
 [the tracker](../tasks/M2.md#usage-friction--the-tree-had-no-databases-2026-09-20).
 
+The same friction closed the rest of the way the same day: **the connection
+form now chooses which databases the tree shows**, as DataGrip's `Schemas` tab
+does. `Show all databases in the explorer` is ticked by default and by
+migration, which is the tree every existing profile already had; unticked, the
+list appears with the profile's own database chosen, `Load from server` fills
+it in through a new `list_databases` command — the same catalog code the tree
+reads, so a picker cannot offer what the tree would not show — and the choice
+is stored on the profile. The choice is bound into the listing query on both
+engines, so the per-node cap counts what was chosen rather than cutting the
+server's alphabet short of it; it is part of the cache fingerprint and of the
+sidebar's comparison, so a narrowed profile reloads its tree with no Refresh;
+and it is deliberately not part of the credential target, so narrowing a tree
+never asks for the password again. Unticking the last database is the same as
+showing all of them, and a chosen database the server no longer has stays in
+the list marked *not on this server* rather than living on invisibly.
+`npm run check:all` passes — 146 frontend, 191 Rust and 76 WebKit tests — and
+the live suite still passes, 65 tests, now driving the picker command with a
+stored password and narrowing a live profile to two databases and one that
+does not exist. What DataGrip still has and this does not: per-schema ticks and
+their `1 of 4` counts, the pattern fields, and a search that covers more than
+the one database a session connects to. See
+[the tracker](../tasks/M2.md#the-picker--choosing-which-databases-the-tree-shows-2026-09-20).
+
 # STOP POINT
 
 After M2:

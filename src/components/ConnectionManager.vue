@@ -9,8 +9,18 @@ import { connectionLabel, type ConnectionState } from "../queries/status";
 // profile is handed down already derived.
 const props = defineProps<{ states: Record<string, ConnectionState> }>();
 const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
-const { desktop, profiles, listError, notice, busy, load, save, test, remove } =
-  useConnections();
+const {
+  desktop,
+  profiles,
+  listError,
+  notice,
+  busy,
+  load,
+  save,
+  test,
+  databases,
+  remove,
+} = useConnections();
 const emit = defineEmits<{ profiles: [profiles: ConnectionProfile[]] }>();
 watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
@@ -123,6 +133,7 @@ onMounted(load);
     :busy="busy"
     :save-profile="save"
     :test-profile="test"
+    :list-databases="databases"
   />
   <dialog
     ref="deleteDialog"

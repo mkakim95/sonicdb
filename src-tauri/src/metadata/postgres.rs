@@ -22,9 +22,13 @@ pub const MAX_OPEN_DATABASES: usize = 4;
 // privilege test would hide an object the user can select from. Databases
 // follow the same rule with CONNECT: one the role cannot open would be a node
 // that only ever answers with a permission error.
+// The chosen databases are bound as one array, so narrowing the tree narrows
+// the query: `LIMIT` then counts what was chosen rather than cutting the
+// server's alphabet short of it. An empty array means every one of them.
 pub const DATABASES_SQL: &str = "SELECT d.datname FROM pg_catalog.pg_database d \
 WHERE d.datallowconn AND NOT d.datistemplate \
 AND pg_catalog.has_database_privilege(d.oid,'CONNECT') \
+AND (cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[])) \
 ORDER BY d.datname LIMIT $1";
 pub const NAMESPACES_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
@@ -84,6 +88,10 @@ struct Connected {
 
 pub struct PostgresCatalog {
     draft: ConnectionDraft,
+    /// The databases the profile chose to see, empty for all of them. Held
+    /// apart from the draft because listing the choices themselves — what the
+    /// connection form's picker does — is the same read with no choice made.
+    chosen: Vec<String>,
     /// The startup settings every database of this server is opened with, the
     /// password included: a second database cannot be opened without it, and
     /// going back to the Keychain per expansion would put a prompt in the
@@ -158,6 +166,7 @@ impl PostgresCatalog {
                 QUERY_TIMEOUT.as_millis()
             ));
         let mut catalog = Self {
+            chosen: draft.databases.clone(),
             draft: draft.clone(),
             config,
             tunnel,
@@ -169,6 +178,13 @@ impl PostgresCatalog {
         // be browsed at all.
         catalog.client(None).await?;
         Ok(catalog)
+    }
+
+    /// Ignore the profile's choice of databases, so the root listing reports
+    /// every one the account can open. The connection form's picker needs the
+    /// whole list to offer it; nothing else does.
+    pub fn list_every_database(&mut self) {
+        self.chosen.clear();
     }
 
     /// The connection to one database, opening it if this profile does not
@@ -255,9 +271,10 @@ impl PostgresCatalog {
         // Read before the connection is borrowed: it is what tells the user
         // which database their statements will actually run in.
         let session_database = self.draft.database.clone();
+        let chosen = self.chosen.clone();
         let client = self.client(expansion.database()).await?;
         let rows = match expansion {
-            Expansion::Databases => query(client, DATABASES_SQL, &[&limit]).await?,
+            Expansion::Databases => query(client, DATABASES_SQL, &[&limit, &chosen]).await?,
             Expansion::Namespaces { .. } => query(client, NAMESPACES_SQL, &[&limit]).await?,
             Expansion::Relations { namespace, .. } => {
                 query(client, RELATIONS_SQL, &[namespace, &limit]).await?
@@ -429,6 +446,15 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // be a node in the tree that only ever answers with an error.
         assert!(DATABASES_SQL.contains("pg_catalog.has_database_privilege(d.oid,'CONNECT')"));
         assert!(DATABASES_SQL.contains("d.datallowconn AND NOT d.datistemplate"));
+        // The chosen databases narrow the query rather than its reply, so the
+        // cap counts what was chosen; and they are bound, like every other name.
+        assert!(
+            DATABASES_SQL.contains("(cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[]))")
+        );
+        assert!(
+            DATABASES_SQL.find("AND (cardinality").unwrap()
+                < DATABASES_SQL.find("LIMIT $1").unwrap()
+        );
     }
 
     #[test]
@@ -613,6 +639,35 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .await
             .unwrap();
         assert!(own.iter().any(|node| node.name == "public"));
+
+        // A profile that chose its databases sees those and nothing else, and
+        // a name that is no longer on the server is simply not a row.
+        let mut narrowed = draft.clone();
+        narrowed.databases = vec![
+            "meta_other".into(),
+            "meta_pool_1".into(),
+            "meta_gone".into(),
+        ];
+        let mut picker = PostgresCatalog::connect(&narrowed, "nimbledb-test-only")
+            .await
+            .unwrap();
+        let (chosen, truncated) = picker.children(&Expansion::Databases).await.unwrap();
+        assert!(!truncated);
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["meta_other", "meta_pool_1"],
+            "the tree must show the chosen databases, and only those that exist"
+        );
+        // The picker itself asks the same connection for everything, because a
+        // choice cannot be made from a list narrowed by the previous choice.
+        picker.list_every_database();
+        let (offered, _) = picker.children(&Expansion::Databases).await.unwrap();
+        assert!(offered.len() > chosen.len());
+        assert!(offered.iter().any(|node| node.name == "nimbledb"));
+        drop(picker);
 
         drop(fixture);
         let mut cleanup = vec![

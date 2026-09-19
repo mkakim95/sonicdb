@@ -172,6 +172,12 @@ A session stays in the database it connected to. The tree therefore reaches
 further than the editor does, and says so on the database the profile names
 rather than leaving the reader to find out from an error.
 
+A profile may name the databases it wants to see. Naming none means all of
+them, which is what a profile that was never narrowed has. The choice narrows
+the listing query itself, so the per-node cap counts what was chosen; it
+belongs to the tree rather than to the credential, so changing it must reload
+the tree and must not disturb a stored password.
+
 ## 9. Metadata Search
 
 Large object searches should execute server-side metadata queries.
@@ -217,7 +223,8 @@ query_history
 
 Object and column rows are keyed by the database they belong to as well as the
 schema, so one database's listing can never answer for the same schema name in
-another.
+another. The fingerprint a profile's rows hang on covers the databases it chose
+as well as its target: a narrower tree is a different tree.
 
 Cache invalidation sources:
 

@@ -15,6 +15,27 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const DATABASES_SQL: &str = "SELECT name FROM system.databases \
 WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
 ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+
+/// `DATABASES_SQL` narrowed to the databases a profile chose. Only generated
+/// placeholder names are written into the statement — `d0`, `d1`, … — and
+/// every database name still travels as a typed parameter, so this is the same
+/// rule the other statements follow rather than an exception to it. Narrowing
+/// the query rather than the reply keeps `LIMIT` counting what was chosen.
+pub fn databases_sql(chosen: usize) -> String {
+    if chosen == 0 {
+        return DATABASES_SQL.to_string();
+    }
+    let placeholders = (0..chosen)
+        .map(|index| format!("{{d{index}:String}}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "SELECT name FROM system.databases \
+WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND name IN ({placeholders}) \
+ORDER BY name LIMIT {{limit:UInt32}} FORMAT JSONCompactEachRow"
+    )
+}
 pub const RELATIONS_SQL: &str = "SELECT name, engine FROM system.tables \
 WHERE database = {namespace:String} ORDER BY name LIMIT {limit:UInt32} \
 FORMAT JSONCompactEachRow";
@@ -36,6 +57,10 @@ pub struct ClickHouseCatalog {
     forwarder: Option<crate::ssh::forward::Forwarder>,
     draft: ConnectionDraft,
     password: String,
+    /// The databases the profile chose to see, empty for all of them. Held
+    /// apart from the draft because listing the choices themselves — what the
+    /// connection form's picker does — is the same read with no choice made.
+    chosen: Vec<String>,
 }
 
 fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
@@ -90,9 +115,17 @@ impl ClickHouseCatalog {
             client: builder
                 .build()
                 .map_err(|_| "Could not initialize verified HTTP transport.")?,
+            chosen: draft.databases.clone(),
             draft: draft.clone(),
             password: password.into(),
         })
+    }
+
+    /// Ignore the profile's choice of databases, so the root listing reports
+    /// every one the account can open. The connection form's picker needs the
+    /// whole list to offer it; nothing else does.
+    pub fn list_every_database(&mut self) {
+        self.chosen.clear();
     }
 
     fn url(&self, params: &[(&str, &str)], limit: usize) -> Result<reqwest::Url, String> {
@@ -201,8 +234,23 @@ impl ClickHouseCatalog {
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
         let limit = MAX_CHILDREN + 1;
+        // Named for each chosen database, and borrowed by the parameter list
+        // below, so both outlive the request they are built for.
+        let chosen: Vec<(String, &str)> = self
+            .chosen
+            .iter()
+            .enumerate()
+            .map(|(index, database)| (format!("d{index}"), database.as_str()))
+            .collect();
+        let statement = databases_sql(chosen.len());
         let rows = match expansion {
-            Expansion::Databases => self.rows(DATABASES_SQL, &[], limit).await?,
+            Expansion::Databases => {
+                let params: Vec<(&str, &str)> = chosen
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), *value))
+                    .collect();
+                self.rows(&statement, &params, limit).await?
+            }
             // ClickHouse's databases are the level PostgreSQL calls a schema,
             // so nothing ever asks it to expand one into schemas.
             Expansion::Namespaces { .. } => {
@@ -380,6 +428,43 @@ mod tests {
 
     fn rows(values: &[&str]) -> String {
         values.iter().map(|value| format!("{value}\n")).collect()
+    }
+
+    #[tokio::test]
+    async fn chosen_databases_narrow_the_statement_while_their_names_stay_parameters() {
+        let hostile = "shop'; DROP TABLE x --";
+        let (mut draft, server) = fixture("200 OK", rows(&[r#"["shop"]"#])).await;
+        draft.databases = vec![hostile.into(), "wareh ouse".into()];
+        let catalog = ClickHouseCatalog::connect(&draft, "secret-local-fixture")
+            .await
+            .unwrap();
+        let (nodes, _) = catalog.children(&Expansion::Databases).await.unwrap();
+        assert_eq!(nodes[0].name, "shop");
+        assert_eq!(nodes[0].kind, MetadataKind::Database);
+
+        let request = tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        // Only generated placeholder names are in the statement; the names
+        // themselves travel as parameters, as every other identifier does.
+        assert_eq!(body, databases_sql(2));
+        assert!(body.contains("name IN ({d0:String},{d1:String})"));
+        assert!(!body.contains("DROP TABLE"));
+        assert!(head.contains("param_d0=shop%27%3B+DROP+TABLE+x+--"));
+        assert!(head.contains("param_d1=wareh+ouse"));
+    }
+
+    #[test]
+    fn an_empty_choice_is_the_statement_that_lists_every_database() {
+        assert_eq!(databases_sql(0), DATABASES_SQL);
+        assert!(!DATABASES_SQL.contains("name IN ({"));
+        // The cap still applies to what was chosen, not to the alphabet before
+        // it, so the narrowing has to be inside the statement.
+        let narrowed = databases_sql(3);
+        assert!(narrowed.find("name IN (").unwrap() < narrowed.find("LIMIT").unwrap());
+        assert!(narrowed.contains("{d2:String}") && !narrowed.contains("{d3:String}"));
     }
 
     #[tokio::test]

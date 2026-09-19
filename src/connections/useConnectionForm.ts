@@ -3,6 +3,7 @@ import { chooseSshPrivateKey } from "./api";
 import { historyApi, profileHasHistory } from "../queries/history";
 import { errorText } from "../connections/errors";
 import {
+  chosenDatabases,
   connectionPayload,
   connectionSshTargetChanged,
   connectionTargetChanged,
@@ -36,6 +37,11 @@ export function useConnectionForm(options: {
     password: PasswordChange,
     sshPassphrase?: PasswordChange,
   ) => Promise<ConnectionTestResult | undefined>;
+  listDatabases: (
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) => Promise<string[] | undefined>;
 }) {
   const formDialog = ref<HTMLDialogElement | null>(null);
   const original = ref<ConnectionProfile | null>(null);
@@ -158,6 +164,55 @@ export function useConnectionForm(options: {
   // off. They belong to one form session and are dropped with it.
   const sshAside = ref<SshSettings | null>(null);
 
+  // Which databases the explorer shows. An empty list is every one of them,
+  // which is what a profile that has never been narrowed has; the tick box is
+  // that list being empty rather than a second field to keep in step.
+  const offeredDatabases = ref<string[]>([]);
+  const loadingDatabases = ref(false);
+  const databasesError = ref("");
+  const databaseFilter = ref("");
+  const allDatabases = computed(() => draft.value.databases.length === 0);
+  /**
+   * The rows the picker draws: what the server offered, plus anything already
+   * chosen that it did not — a database that was renamed or dropped must be
+   * visible to be unticked, not silently kept in a profile nobody can see.
+   */
+  const databaseChoices = computed(() => {
+    const offered = offeredDatabases.value;
+    const chosen = new Set(chosenDatabases(draft.value));
+    const term = databaseFilter.value.trim().toLowerCase();
+    return [...new Set([...offered, ...chosen])]
+      .sort((a, b) => a.localeCompare(b))
+      .filter((name) => !term || name.toLowerCase().includes(term))
+      .map((name) => ({
+        name,
+        chosen: chosen.has(name),
+        // Only once a listing has actually been read: before that, nothing is
+        // known to be missing.
+        missing: offered.length > 0 && !offered.includes(name),
+        session: name === draft.value.database.trim(),
+      }));
+  });
+  // The list belongs to the server it was read from, so a route change takes
+  // it away rather than offering another server's databases. What the user
+  // chose is their decision and stays.
+  watch(
+    () => [
+      draft.value.engine,
+      draft.value.host,
+      draft.value.port,
+      draft.value.username,
+      draft.value.tlsMode,
+      draft.value.ssh?.host,
+      draft.value.ssh?.port,
+      draft.value.ssh?.username,
+    ],
+    () => {
+      offeredDatabases.value = [];
+      databasesError.value = "";
+    },
+  );
+
   watch(
     [
       draft,
@@ -252,6 +307,60 @@ export function useConnectionForm(options: {
     }
   }
 
+  /**
+   * Ask the server which databases it has. It connects, so it takes the same
+   * secret decisions a test does — a stored password is used as it stands, and
+   * one typed here is used before it is saved.
+   */
+  async function loadDatabases() {
+    if (options.busy.value || !options.desktop.value || loadingDatabases.value)
+      return;
+    databasesError.value = "";
+    loadingDatabases.value = true;
+    try {
+      const request = connectionPayload(
+        draft.value,
+        passwordMode.value,
+        passwordValue.value,
+        sshPassphraseMode.value,
+        sshPassphraseValue.value,
+      );
+      const offered = await options.listDatabases(
+        request.draft,
+        request.password,
+        request.sshPassphrase,
+      );
+      if (offered) offeredDatabases.value = offered;
+    } catch (error) {
+      // Reported next to the list rather than in the form's own error line:
+      // the profile still saves without ever loading it.
+      databasesError.value = errorText(error);
+    } finally {
+      loadingDatabases.value = false;
+    }
+  }
+
+  /**
+   * Show every database, or start from the one queries run in. Unticking the
+   * last database empties the list, which is the same state again — the tree
+   * is never left with nothing in it.
+   */
+  function chooseAllDatabases(all: boolean) {
+    if (all) {
+      draft.value.databases = [];
+      return;
+    }
+    const session = draft.value.database.trim();
+    draft.value.databases = session ? [session] : [];
+  }
+
+  function chooseDatabase(name: string, chosen: boolean) {
+    const kept = chosenDatabases(draft.value).filter(
+      (database) => database !== name,
+    );
+    draft.value.databases = chosen ? [...kept, name].sort() : kept;
+  }
+
   // Rust reads the key by its full path, so the path has to come from the
   // native panel. A cancelled panel reports nothing and must leave a key the
   // user already chose exactly where it was.
@@ -280,6 +389,10 @@ export function useConnectionForm(options: {
     clearHistoryOnSave.value = false;
     formError.value = "";
     tested.value = "";
+    offeredDatabases.value = [];
+    databasesError.value = "";
+    databaseFilter.value = "";
+    loadingDatabases.value = false;
     await nextTick();
     formDialog.value?.showModal();
   }
@@ -299,6 +412,9 @@ export function useConnectionForm(options: {
     original.value = null;
     tested.value = "";
     formError.value = "";
+    offeredDatabases.value = [];
+    databasesError.value = "";
+    databaseFilter.value = "";
   }
 
   function validate() {
@@ -399,6 +515,14 @@ export function useConnectionForm(options: {
     useSsl,
     clearHistoryOffered,
     clearHistoryOnSave,
+    allDatabases,
+    databaseChoices,
+    databaseFilter,
+    databasesError,
+    loadingDatabases,
+    chooseAllDatabases,
+    chooseDatabase,
+    loadDatabases,
     changeEngine,
     enableSsl,
     enableSsh,

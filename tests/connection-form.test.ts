@@ -3,6 +3,7 @@ import {
   connectionPayload,
   connectionSshTargetChanged,
   connectionTargetChanged,
+  explorerTargetChanged,
   defaultPort,
   derivedConnectionName,
   draftFromProfile,
@@ -476,6 +477,44 @@ describe("connection form rules", () => {
     expect(
       validateConnectionForm(switched, "keep", "", withKey, "keep", ""),
     ).toBe("Enter the SSH passphrase again — the tunnel settings changed");
+  });
+
+  it("sends the chosen databases trimmed, unique and sorted", () => {
+    const draft = draftFromProfile(original);
+    draft.databases = [" kcell-zoo ", "analytics", "kcell-zoo", "  "];
+    expect(connectionPayload(draft, "keep", "").draft.databases).toEqual([
+      "analytics",
+      "kcell-zoo",
+    ]);
+    // A profile saved before the picker existed has no field at all, and that
+    // means every database rather than none.
+    const legacy = draftFromProfile({
+      ...original,
+      databases: undefined as unknown as string[],
+    });
+    expect(legacy.databases).toEqual([]);
+    expect(connectionPayload(legacy, "keep", "").draft.databases).toEqual([]);
+  });
+
+  it("separates the tree a choice of databases belongs to from the password's target", () => {
+    const narrowed = draftFromProfile(original);
+    narrowed.databases = ["analytics"];
+    // The explorer must reload: it is showing databases this profile no
+    // longer asks for.
+    expect(explorerTargetChanged(narrowed, original)).toBe(true);
+    // The credential is untouched, so the form must not ask for it again.
+    expect(connectionTargetChanged(narrowed, original)).toBe(false);
+    expect(validateConnectionForm(narrowed, "keep", "", original)).toBe("");
+
+    // The same choice written another way is the same tree.
+    const reordered = draftFromProfile({ ...original, databases: ["b", "a"] });
+    expect(
+      explorerTargetChanged(reordered, { ...original, databases: ["a", "b"] }),
+    ).toBe(false);
+    // And a moved target still reloads it, chosen databases or not.
+    const elsewhere = draftFromProfile(original);
+    elsewhere.host = "elsewhere";
+    expect(explorerTargetChanged(elsewhere, original)).toBe(true);
   });
 
   it("starts a new profile on the plaintext port of its engine", () => {
