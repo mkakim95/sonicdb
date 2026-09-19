@@ -2,8 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 
 /** U+001F, the node-id separator the backend encodes. */
 const UNIT = String.fromCharCode(0x1f);
-const PUBLIC = `n${UNIT}public`;
-const ORDERS = `t${UNIT}public${UNIT}orders`;
+/** The profile's own database, and the schema level inside it. */
+const ANALYTICS = `d${UNIT}analytics`;
+const PUBLIC = `n${UNIT}analytics${UNIT}public`;
+const ORDERS = `t${UNIT}analytics${UNIT}public${UNIT}orders`;
 
 const profile = {
   id: "profile-1",
@@ -46,28 +48,57 @@ async function native(page: Page) {
       warning: null,
     });
     const listing = (parentId: string | null) => {
+      // The root is the server's databases; only the one the profile names is
+      // where queries run, and the other is there to be browsed.
       if (parentId === null)
         return reply([
           {
-            id: `n${unit}public`,
+            id: `d${unit}analytics`,
+            kind: "database",
+            name: "analytics",
+            detail: "queries run here",
+            expandable: true,
+          },
+          {
+            id: `d${unit}reporting`,
+            kind: "database",
+            name: "reporting",
+            detail: "",
+            expandable: true,
+          },
+        ]);
+      if (parentId === `d${unit}analytics`)
+        return reply([
+          {
+            id: `n${unit}analytics${unit}public`,
             kind: "namespace",
             name: "public",
             detail: "",
             expandable: true,
           },
           {
-            id: `n${unit}sales`,
+            id: `n${unit}analytics${unit}sales`,
             kind: "namespace",
             name: "sales",
             detail: "",
             expandable: true,
           },
         ]);
-      if (parentId === `n${unit}public`)
+      if (parentId === `d${unit}reporting`)
+        return reply([
+          {
+            id: `n${unit}reporting${unit}marts`,
+            kind: "namespace",
+            name: "marts",
+            detail: "",
+            expandable: true,
+          },
+        ]);
+      if (parentId === `n${unit}analytics${unit}public`)
         return reply(
           [
             {
-              id: `t${unit}public${unit}orders`,
+              id: `t${unit}analytics${unit}public${unit}orders`,
               kind: "table",
               name: "orders",
               detail: "",
@@ -76,7 +107,7 @@ async function native(page: Page) {
             ...(state.extraTable
               ? [
                   {
-                    id: `t${unit}public${unit}shipments`,
+                    id: `t${unit}analytics${unit}public${unit}shipments`,
                     kind: "table",
                     name: "shipments",
                     detail: "",
@@ -87,10 +118,10 @@ async function native(page: Page) {
           ],
           state.truncated,
         );
-      if (parentId === `t${unit}public${unit}orders`)
+      if (parentId === `t${unit}analytics${unit}public${unit}orders`)
         return reply([
           {
-            id: `c${unit}public${unit}orders${unit}id`,
+            id: `c${unit}analytics${unit}public${unit}orders${unit}id`,
             kind: "column",
             name: "id",
             detail: "int4",
@@ -165,14 +196,23 @@ async function native(page: Page) {
               hits: "orders".includes(term)
                 ? [
                     {
+                      database: "analytics",
                       namespace: "public",
                       object: "orders",
                       column: "id",
                       kind: "column",
+                      path: [
+                        `d${unit}analytics`,
+                        `n${unit}analytics${unit}public`,
+                        `t${unit}analytics${unit}public${unit}orders`,
+                        `c${unit}analytics${unit}public${unit}orders${unit}id`,
+                      ],
                     },
                   ]
                 : [],
               truncated: false,
+              // One database's catalog: the other one in the tree was not read.
+              scope: ["analytics"],
             };
           }
           if (command === "metadata_refresh") {
@@ -191,11 +231,15 @@ async function native(page: Page) {
 const tree = (page: Page) => page.getByRole("tree", { name: "Schema objects" });
 const calls = (page: Page) =>
   page.evaluate(() => (window as any).__metadataTest.calls);
+/** Open the database a profile connects to; its schemas are one level in. */
+const openDatabase = (page: Page) =>
+  tree(page).getByRole("treeitem", { name: "analytics" }).click();
 
 test("DDL invalidation reloads the open tree without clicking Refresh", async ({
   page,
 }) => {
   await native(page);
+  await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(
     tree(page).getByRole("treeitem", { name: "orders" }),
@@ -217,6 +261,7 @@ test("the TTL timer updates open nodes while keeping unopened tables lazy", asyn
 }) => {
   await page.clock.install();
   await native(page);
+  await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(
     tree(page).getByRole("treeitem", { name: "orders" }),
@@ -231,7 +276,9 @@ test("the TTL timer updates open nodes while keeping unopened tables lazy", asyn
   expect(
     (await calls(page)).every(
       (call: { parentId: string | null }) =>
-        call.parentId === null || call.parentId === PUBLIC,
+        call.parentId === null ||
+        call.parentId === ANALYTICS ||
+        call.parentId === PUBLIC,
     ),
   ).toBe(true);
 });
@@ -240,6 +287,7 @@ test("editing the active profile target loads a new tree without changing select
   page,
 }) => {
   await native(page);
+  await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();
@@ -249,6 +297,7 @@ test("editing the active profile target loads a new tree without changing select
   await form.getByRole("button", { name: "Forget it" }).click();
   await form.getByRole("button", { name: "Save connection" }).click();
   await expect(form).toBeHidden();
+  await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();
@@ -262,6 +311,7 @@ test("routing the active profile through a bastion drops the previous server's t
   page,
 }) => {
   await native(page);
+  await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(
     tree(page).getByRole("treeitem", { name: "orders" }),
@@ -289,6 +339,7 @@ test("routing the active profile through a bastion drops the previous server's t
   await expect(
     tree(page).getByRole("treeitem", { name: "orders" }),
   ).toBeHidden();
+  await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(
     tree(page).getByRole("treeitem", { name: "shipments" }),
@@ -318,17 +369,27 @@ async function huge(page: Page, tables = 10, columns = 1000) {
         if (parentId === null)
           return reply([
             {
-              id: `n${unit}public`,
+              id: `d${unit}analytics`,
+              kind: "database",
+              name: "analytics",
+              detail: "queries run here",
+              expandable: true,
+            },
+          ]);
+        if (parentId === `d${unit}analytics`)
+          return reply([
+            {
+              id: `n${unit}analytics${unit}public`,
               kind: "namespace",
               name: "public",
               detail: "",
               expandable: true,
             },
           ]);
-        if (parentId === `n${unit}public`)
+        if (parentId === `n${unit}analytics${unit}public`)
           return reply(
             Array.from({ length: tableCount }, (_, index) => ({
-              id: `t${unit}public${unit}table_${index}`,
+              id: `t${unit}analytics${unit}public${unit}table_${index}`,
               kind: "table",
               name: `table_${index}`,
               detail: "",
@@ -336,12 +397,12 @@ async function huge(page: Page, tables = 10, columns = 1000) {
             })),
           );
         const table = parentId?.startsWith(`t${unit}`)
-          ? parentId.split(unit)[2]
+          ? parentId.split(unit)[3]
           : "";
         if (table)
           return reply(
             Array.from({ length: columnCount }, (_, index) => ({
-              id: `c${unit}public${unit}${table}${unit}column_${index}`,
+              id: `c${unit}analytics${unit}public${unit}${table}${unit}column_${index}`,
               kind: "column",
               name: `column_${index}`,
               detail: "int4",
@@ -368,13 +429,21 @@ async function huge(page: Page, tables = 10, columns = 1000) {
                 // last column of the last table.
                 hits: [
                   {
+                    database: "analytics",
                     namespace: "public",
                     object: `table_${tableCount - 1}`,
                     column: `column_${columnCount - 1}`,
                     kind: "column",
+                    path: [
+                      `d${unit}analytics`,
+                      `n${unit}analytics${unit}public`,
+                      `t${unit}analytics${unit}public${unit}table_${tableCount - 1}`,
+                      `c${unit}analytics${unit}public${unit}table_${tableCount - 1}${unit}column_${columnCount - 1}`,
+                    ],
                   },
                 ],
                 truncated: false,
+                scope: ["analytics"],
               };
             return null;
           },
@@ -399,6 +468,7 @@ test("the tree draws a bounded number of rows however much is expanded", async (
   const rows = objects.getByRole("treeitem");
   const bound = objects.getByText(/more rows are open but not drawn/);
 
+  await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
   await expect(
     objects.getByRole("treeitem", { name: "table_9" }),
@@ -409,14 +479,15 @@ test("the tree draws a bounded number of rows however much is expanded", async (
   await expect(
     objects.getByRole("treeitem", { name: "column_999" }).first(),
   ).toBeVisible();
-  expect(await rows.count()).toBe(1011);
+  // The database, its schema, ten tables and a thousand columns.
+  expect(await rows.count()).toBe(1012);
   await expect(bound).toBeHidden();
 
   // A second one crosses it: the drawn rows stop at the bound and the rest
   // are named rather than silently missing.
   await objects.getByRole("treeitem", { name: "table_1" }).click();
   await expect(bound).toBeVisible();
-  await expect(bound).toContainText("11 more rows");
+  await expect(bound).toContainText("12 more rows");
   expect(await rows.count()).toBe(2000);
   expect(await drawn(page)).toBeLessThan(11_000);
 });
@@ -426,6 +497,7 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
 }) => {
   await huge(page);
   const objects = tree(page);
+  await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
   await objects.getByRole("treeitem", { name: "table_0" }).click();
   await objects.getByRole("treeitem", { name: "table_1" }).click();
@@ -438,12 +510,17 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
   await page
     .getByRole("searchbox", { name: "Search objects" })
     .fill("column_999");
-  await page.getByRole("button", { name: "public.table_9.column_999" }).click();
+  await page
+    .getByRole("button", { name: "analytics.public.table_9.column_999" })
+    .click();
   const revealed = objects.getByRole("treeitem", { name: "column_999" }).last();
   await expect(revealed).toBeVisible();
   await expect(revealed).toHaveAttribute("aria-selected", "true");
   expect(await objects.getByRole("treeitem").count()).toBe(2000);
   // A DOM-visible row can still be thousands of pixels outside the scroller.
+  // A pixel of slack, because a scroller whose height is fractional aligns the
+  // last row to within a fraction of one — what this guards against is a row
+  // left thousands of pixels away, not a rounding difference.
   await expect
     .poll(async () => {
       const viewport = await objects.boundingBox();
@@ -451,8 +528,8 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
       return (
         !!viewport &&
         !!row &&
-        row.y >= viewport.y &&
-        row.y + row.height <= viewport.y + viewport.height
+        row.y >= viewport.y - 1 &&
+        row.y + row.height <= viewport.y + viewport.height + 1
       );
     })
     .toBe(true);
@@ -474,16 +551,27 @@ test("expands one namespace without loading its sibling and reopens it without a
 }) => {
   await native(page);
   const objects = tree(page);
+  // The server's databases come first, and neither is read until it is opened.
+  await expect(
+    objects.getByRole("treeitem", { name: "analytics" }),
+  ).toBeVisible();
+  await expect(
+    objects.getByRole("treeitem", { name: "reporting" }),
+  ).toBeVisible();
+  await openDatabase(page);
   await expect(objects.getByRole("treeitem", { name: "public" })).toBeVisible();
   await expect(objects.getByRole("treeitem", { name: "sales" })).toBeVisible();
+  await expect(objects.getByRole("treeitem", { name: "marts" })).toBeHidden();
 
   await objects.getByRole("treeitem", { name: "public" }).click();
   const orders = objects.getByRole("treeitem", { name: "orders" });
   await expect(orders).toBeVisible();
-  await expect(orders).toHaveAttribute("aria-level", "2");
-  // Only the opened namespace was read; its sibling was left alone.
+  await expect(orders).toHaveAttribute("aria-level", "3");
+  // Only the opened database and namespace were read; their siblings were
+  // left alone.
   expect(await calls(page)).toEqual([
     { parentId: null, refresh: false },
+    { parentId: ANALYTICS, refresh: false },
     { parentId: PUBLIC, refresh: false },
   ]);
 
@@ -492,7 +580,7 @@ test("expands one namespace without loading its sibling and reopens it without a
   await objects.getByRole("treeitem", { name: "public" }).click();
   await expect(orders).toBeVisible();
   // Collapsing keeps what was loaded, so reopening costs no IPC.
-  expect(await calls(page)).toHaveLength(2);
+  expect(await calls(page)).toHaveLength(3);
 });
 
 test("shows the per-node cap and points at search", async ({ page }) => {
@@ -500,6 +588,7 @@ test("shows the per-node cap and points at search", async ({ page }) => {
   await page.evaluate(() => {
     (window as any).__metadataTest.truncated = true;
   });
+  await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(page.getByText(/Use search/)).toBeVisible();
 });
@@ -507,13 +596,15 @@ test("shows the per-node cap and points at search", async ({ page }) => {
 test("reveals a searched column by opening its ancestors", async ({ page }) => {
   await native(page);
   await page.getByRole("searchbox", { name: "Search objects" }).fill("orders");
-  const hit = page.getByRole("button", { name: "public.orders.id" });
+  const hit = page.getByRole("button", { name: "analytics.public.orders.id" });
   await expect(hit).toBeVisible();
+  // Search read one database's catalog; the tree shows more than that.
+  await expect(page.getByText("Search covers analytics.")).toBeVisible();
   await hit.click();
   const column = tree(page).getByRole("treeitem", { name: "id" });
   await expect(column).toBeVisible();
   await expect(column).toHaveAttribute("aria-selected", "true");
-  await expect(column).toHaveAttribute("aria-level", "3");
+  await expect(column).toHaveAttribute("aria-level", "4");
 });
 
 test("refresh discards the cached tree and loads it from the server again", async ({
@@ -521,6 +612,7 @@ test("refresh discards the cached tree and loads it from the server again", asyn
 }) => {
   await native(page);
   const objects = tree(page);
+  await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
   await expect(objects.getByRole("treeitem", { name: "orders" })).toBeVisible();
 
@@ -535,8 +627,9 @@ test("refresh discards the cached tree and loads it from the server again", asyn
     await page.evaluate(() => (window as any).__metadataTest.refreshes),
   ).toBe(1);
   // Every reload after the discard bypasses the cache.
-  expect((await calls(page)).slice(2)).toEqual([
+  expect((await calls(page)).slice(3)).toEqual([
     { parentId: null, refresh: true },
+    { parentId: ANALYTICS, refresh: true },
     { parentId: PUBLIC, refresh: true },
   ]);
 });
@@ -546,6 +639,7 @@ test("reports an unreachable server on the node and retries it", async ({
 }) => {
   await native(page);
   const objects = tree(page);
+  await openDatabase(page);
   await page.evaluate((id) => {
     (window as any).__metadataTest.failNode = id;
   }, PUBLIC);
@@ -568,6 +662,7 @@ test("leaves the column level lazy until its table is opened", async ({
 }) => {
   await native(page);
   const objects = tree(page);
+  await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
   await expect(objects.getByRole("treeitem", { name: "orders" })).toBeVisible();
   expect(
@@ -586,9 +681,10 @@ test("a wide table keeps connection controls inside their visible panel", async 
 }) => {
   await huge(page);
   const objects = tree(page);
+  await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public", exact: true }).click();
   await objects.getByRole("treeitem", { name: "table_0", exact: true }).click();
-  await expect(objects.getByRole("treeitem")).toHaveCount(1011);
+  await expect(objects.getByRole("treeitem")).toHaveCount(1012);
   const list = await page.locator(".connection-list").boundingBox();
   const edit = page.getByRole("button", { name: "Edit Warehouse" });
   const button = await edit.boundingBox();
@@ -607,6 +703,7 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
 }) => {
   await page.clock.install();
   await native(page);
+  await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();
@@ -623,6 +720,7 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
   await page.clock.fastForward(16 * 60 * 1000);
   expect(await calls(page)).toEqual(disconnectedCalls);
   await page.getByRole("button", { name: "Refresh objects" }).click();
+  await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();

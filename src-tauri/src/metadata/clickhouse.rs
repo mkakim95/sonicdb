@@ -12,7 +12,7 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 // Every identifier reaches the server as a typed HTTP query parameter, so no
 // catalog statement is ever built by formatting a name into SQL.
-pub const NAMESPACES_SQL: &str = "SELECT name FROM system.databases \
+pub const DATABASES_SQL: &str = "SELECT name FROM system.databases \
 WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
 ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const RELATIONS_SQL: &str = "SELECT name, engine FROM system.tables \
@@ -202,14 +202,20 @@ impl ClickHouseCatalog {
         // than inferred from a full page.
         let limit = MAX_CHILDREN + 1;
         let rows = match expansion {
-            Expansion::Namespaces => self.rows(NAMESPACES_SQL, &[], limit).await?,
-            Expansion::Relations { namespace } => {
+            Expansion::Databases => self.rows(DATABASES_SQL, &[], limit).await?,
+            // ClickHouse's databases are the level PostgreSQL calls a schema,
+            // so nothing ever asks it to expand one into schemas.
+            Expansion::Namespaces { .. } => {
+                return Err("ClickHouse databases hold tables, not schemas.".into())
+            }
+            Expansion::Relations { namespace, .. } => {
                 self.rows(RELATIONS_SQL, &[("namespace", namespace)], limit)
                     .await?
             }
             Expansion::Columns {
                 namespace,
                 relation,
+                ..
             } => {
                 self.rows(
                     COLUMNS_SQL,
@@ -225,20 +231,24 @@ impl ClickHouseCatalog {
             let name = text(&row, 0)?;
             identifier(&name)?;
             nodes.push(match expansion {
-                Expansion::Namespaces => MetadataNode {
-                    id: NodeId::Namespace {
-                        namespace: name.clone(),
+                Expansion::Databases => MetadataNode {
+                    id: NodeId::Database {
+                        database: name.clone(),
                     }
                     .encode(),
-                    kind: MetadataKind::Namespace,
+                    kind: MetadataKind::Database,
                     name,
+                    // A ClickHouse session reaches every database on its one
+                    // connection, so none of them is the one queries run in.
                     detail: String::new(),
                     expandable: true,
                 },
-                Expansion::Relations { namespace } => {
+                Expansion::Namespaces { .. } => unreachable!("refused above"),
+                Expansion::Relations { namespace, .. } => {
                     let engine = text(&row, 1)?;
                     MetadataNode {
                         id: NodeId::Relation {
+                            database: None,
                             namespace: namespace.clone(),
                             relation: name.clone(),
                         }
@@ -252,8 +262,10 @@ impl ClickHouseCatalog {
                 Expansion::Columns {
                     namespace,
                     relation,
+                    ..
                 } => MetadataNode {
                     id: NodeId::Column {
+                        database: None,
                         namespace: namespace.clone(),
                         relation: relation.clone(),
                         column: name.clone(),
@@ -286,14 +298,17 @@ impl ClickHouseCatalog {
                 identifier(&field)?;
                 (Some(field), MetadataKind::Column)
             };
-            hits.push(MetadataSearchHit {
-                namespace,
-                object,
-                column,
-                kind,
-            });
+            // No database part: on ClickHouse the namespace is the database,
+            // and one connection searches every one of them.
+            hits.push(MetadataSearchHit::new(
+                None, namespace, object, column, kind,
+            ));
         }
-        Ok(MetadataSearchResult { hits, truncated })
+        Ok(MetadataSearchResult {
+            hits,
+            truncated,
+            scope: Vec::new(),
+        })
     }
 }
 
@@ -376,6 +391,7 @@ mod tests {
             .unwrap();
         let (nodes, truncated) = catalog
             .children(&Expansion::Columns {
+                database: None,
                 namespace: hostile.into(),
                 relation: "or ders".into(),
             })
@@ -421,6 +437,7 @@ mod tests {
         let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
         let (nodes, truncated) = catalog
             .children(&Expansion::Relations {
+                database: None,
                 namespace: "default".into(),
             })
             .await
@@ -454,6 +471,7 @@ mod tests {
             let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
             assert!(catalog
                 .children(&Expansion::Columns {
+                    database: None,
                     namespace: "default".into(),
                     relation: "t".into(),
                 })
@@ -476,7 +494,7 @@ mod tests {
             let catalog = ClickHouseCatalog::connect(&draft, "secret-local-fixture")
                 .await
                 .unwrap();
-            let error = catalog.children(&Expansion::Namespaces).await.unwrap_err();
+            let error = catalog.children(&Expansion::Databases).await.unwrap_err();
             assert!(!error.contains("secret-local-fixture"));
             server.abort();
         }
@@ -559,15 +577,16 @@ mod tests {
         let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
             .await
             .unwrap();
-        let (namespaces, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+        let (namespaces, truncated) = catalog.children(&Expansion::Databases).await.unwrap();
         assert!(!truncated);
         assert!(namespaces.iter().any(|node| node.name == "meta_probe"));
         assert!(namespaces
             .iter()
-            .all(|node| node.name != "system" && node.kind == MetadataKind::Namespace));
+            .all(|node| node.name != "system" && node.kind == MetadataKind::Database));
 
         let (relations, _) = catalog
             .children(&Expansion::Relations {
+                database: None,
                 namespace: "meta_probe".into(),
             })
             .await
@@ -585,6 +604,7 @@ mod tests {
 
         let (columns, _) = catalog
             .children(&Expansion::Columns {
+                database: None,
                 namespace: "meta_probe".into(),
                 relation: "orders".into(),
             })
@@ -601,6 +621,7 @@ mod tests {
         // database it tries to drop is still there afterwards.
         let (none, _) = catalog
             .children(&Expansion::Relations {
+                database: None,
                 namespace: "meta_probe'; DROP DATABASE meta_probe; --".into(),
             })
             .await
@@ -608,6 +629,7 @@ mod tests {
         assert!(none.is_empty());
         assert!(!catalog
             .children(&Expansion::Relations {
+                database: None,
                 namespace: "meta_probe".into()
             })
             .await
@@ -709,7 +731,7 @@ mod tests {
         let mut namespace_count = 0;
         for _ in 0..5 {
             let start = std::time::Instant::now();
-            let (nodes, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+            let (nodes, truncated) = catalog.children(&Expansion::Databases).await.unwrap();
             namespaces.push(start.elapsed().as_secs_f64() * 1000.0);
             assert!(!truncated);
             namespace_count = nodes.len();
@@ -717,6 +739,7 @@ mod tests {
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Relations {
+                    database: None,
                     namespace: "scale_probe".into(),
                 })
                 .await
@@ -728,6 +751,7 @@ mod tests {
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Columns {
+                    database: None,
                     namespace: "scale_probe".into(),
                     relation: "wide".into(),
                 })

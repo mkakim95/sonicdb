@@ -157,6 +157,32 @@ made with the VPN down, is recorded too: it failed as *"The SSH connection to
 that run did **not** do is save the profile, open a session or run a user query
 over the tunnel.
 
+The third piece of friction is that **the tree had no databases at all**: the
+user's DataGrip shows the 25 databases of the same server as rows, and
+NimbleDB showed schemas only — *"Я сейчас не вижу список баз данных."* DESIGN
+section 8 has said `L1 databases/schemas` since M2 was planned, and M2.1
+delivered the schema half of it, which is as far as one connection reaches. The
+explorer now starts at the server: the root lists every database the account
+can open, each expands into its own schemas, and a PostgreSQL profile opens a
+connection per database it is asked for, bounded at four with the least
+recently used dropped — a server with 25 databases must not become 25
+connections. ClickHouse is unchanged in shape; its databases already were that
+level and are now named as one. Two boundaries are stated rather than hidden:
+the database the profile connects to is marked `queries run here`, because a
+PostgreSQL session stays where it connected and browsing elsewhere does not
+move it, and search covers that one database, which the reply says and the
+sidebar prints. The metadata cache is versioned to 2 and a version-1 file is
+dropped and refilled from the server, so a listing in one database can never
+answer for the same schema name in another. `npm run check:all` passes — 139
+frontend, 187 Rust and 73 WebKit tests — and so does the live suite, 65 tests,
+whose new one proves the level against a real server: templates and databases
+the role cannot open are excluded, a table created in a *second* database is
+read on a connection opened for it, and browsing five databases leaves exactly
+four open. What it does not have is a native run, a picker for choosing which
+databases the tree shows, or any way to move an open session to another
+database — the tree can now browse further than the editor can reach. See
+[the tracker](../tasks/M2.md#usage-friction--the-tree-had-no-databases-2026-09-20).
+
 # STOP POINT
 
 After M2:

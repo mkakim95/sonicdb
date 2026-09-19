@@ -6,6 +6,12 @@ use tokio_postgres::{config::SslMode, Client, Config};
 /// A tree expansion that hangs is a worse failure than one that reports a
 /// timeout, so catalog reads do not inherit the profile's query timeout.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How many of a server's databases one profile browses at a time. PostgreSQL
+/// cannot read another database's catalog on the connection it is on, so each
+/// database costs a connection of its own; this bound is what keeps a server
+/// with dozens of them from being held open all at once. The least recently
+/// used is dropped, which costs one reconnection rather than a wrong tree.
+pub const MAX_OPEN_DATABASES: usize = 4;
 
 // Every statement is a fixed string. Schema, relation and search text are bound
 // as parameters, so no identifier is ever formatted into SQL. Names beginning
@@ -13,7 +19,13 @@ pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 //
 // Visibility follows what the role can actually read, which is per column:
 // a table granted only some of its columns is still queryable, so a table-wide
-// privilege test would hide an object the user can select from.
+// privilege test would hide an object the user can select from. Databases
+// follow the same rule with CONNECT: one the role cannot open would be a node
+// that only ever answers with a permission error.
+pub const DATABASES_SQL: &str = "SELECT d.datname FROM pg_catalog.pg_database d \
+WHERE d.datallowconn AND NOT d.datistemplate \
+AND pg_catalog.has_database_privilege(d.oid,'CONNECT') \
+ORDER BY d.datname LIMIT $1";
 pub const NAMESPACES_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
@@ -63,10 +75,24 @@ impl Drop for ConnectionTask {
     }
 }
 
-pub struct PostgresCatalog {
+/// One database's catalog connection.
+struct Connected {
+    database: String,
     client: Client,
     _task: ConnectionTask,
-    _tunnel: Option<crate::ssh::SshLease>,
+}
+
+pub struct PostgresCatalog {
+    draft: ConnectionDraft,
+    /// The startup settings every database of this server is opened with, the
+    /// password included: a second database cannot be opened without it, and
+    /// going back to the Keychain per expansion would put a prompt in the
+    /// middle of browsing. It stays in this process and dies with the catalog,
+    /// which the pool expires after its idle timeout.
+    config: Config,
+    tunnel: Option<crate::ssh::SshLease>,
+    /// Open connections, least recently used first.
+    open: Vec<Connected>,
 }
 
 fn relation_kind(relkind: &str) -> MetadataKind {
@@ -91,6 +117,17 @@ fn pg_error(error: tokio_postgres::Error) -> String {
     .into()
 }
 
+async fn query(
+    client: &Client,
+    sql: &'static str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Vec<tokio_postgres::Row>, String> {
+    tokio::time::timeout(QUERY_TIMEOUT, client.query(sql, params))
+        .await
+        .map_err(|_| "Reading object metadata from PostgreSQL timed out.")?
+        .map_err(pg_error)
+}
+
 impl PostgresCatalog {
     #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
@@ -112,7 +149,6 @@ impl PostgresCatalog {
             .port(draft.port)
             .user(&draft.username)
             .password(password)
-            .dbname(&draft.database)
             .application_name("NimbleDB metadata")
             .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
             // The catalog connection never runs user SQL, so its statement
@@ -121,8 +157,54 @@ impl PostgresCatalog {
                 "-c statement_timeout={}",
                 QUERY_TIMEOUT.as_millis()
             ));
+        let mut catalog = Self {
+            draft: draft.clone(),
+            config,
+            tunnel,
+            open: Vec::new(),
+        };
+        // The profile's own database is opened here rather than on the first
+        // expansion, so a wrong password or an unreachable server is reported
+        // when the connection is made, as it was before other databases could
+        // be browsed at all.
+        catalog.client(None).await?;
+        Ok(catalog)
+    }
+
+    /// The connection to one database, opening it if this profile does not
+    /// already hold one. `None` means the database the profile itself names.
+    async fn client(&mut self, database: Option<&str>) -> Result<&Client, String> {
+        let wanted = database.unwrap_or(self.draft.database.as_str()).to_string();
+        identifier(&wanted)?;
+        match self.open.iter().position(|open| open.database == wanted) {
+            // Moving it to the end is what makes the front least recently used.
+            Some(index) => {
+                let connection = self.open.remove(index);
+                self.open.push(connection);
+            }
+            None => {
+                let connection = self.connect_database(&wanted).await?;
+                // Evicted after the new connection is made, so a failure to
+                // open one does not also close the one being browsed.
+                if self.open.len() >= MAX_OPEN_DATABASES {
+                    self.open.remove(0);
+                }
+                self.open.push(connection);
+            }
+        }
+        Ok(&self
+            .open
+            .last()
+            .expect("a connection was just recorded")
+            .client)
+    }
+
+    async fn connect_database(&self, database: &str) -> Result<Connected, String> {
+        let draft = &self.draft;
+        let mut config = self.config.clone();
+        config.dbname(database);
         let connect = async {
-            if let Some(tunnel) = &tunnel {
+            if let Some(tunnel) = &self.tunnel {
                 let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
                 return Ok((client, ConnectionTask(task)));
             }
@@ -156,32 +238,35 @@ impl PostgresCatalog {
             tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds), connect)
                 .await
                 .map_err(|_| "Connecting to read object metadata timed out.")??;
-        Ok(Self {
+        Ok(Connected {
+            database: database.to_string(),
             client,
             _task: task,
-            _tunnel: tunnel,
         })
     }
 
     pub async fn children(
-        &self,
+        &mut self,
         expansion: &Expansion,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
         let limit = MAX_CHILDREN as i64 + 1;
+        // Read before the connection is borrowed: it is what tells the user
+        // which database their statements will actually run in.
+        let session_database = self.draft.database.clone();
+        let client = self.client(expansion.database()).await?;
         let rows = match expansion {
-            Expansion::Namespaces => self.query(NAMESPACES_SQL, &[&limit]).await?,
-            Expansion::Relations { namespace } => {
-                self.query(RELATIONS_SQL, &[namespace, &limit]).await?
+            Expansion::Databases => query(client, DATABASES_SQL, &[&limit]).await?,
+            Expansion::Namespaces { .. } => query(client, NAMESPACES_SQL, &[&limit]).await?,
+            Expansion::Relations { namespace, .. } => {
+                query(client, RELATIONS_SQL, &[namespace, &limit]).await?
             }
             Expansion::Columns {
                 namespace,
                 relation,
-            } => {
-                self.query(COLUMNS_SQL, &[namespace, relation, &limit])
-                    .await?
-            }
+                ..
+            } => query(client, COLUMNS_SQL, &[namespace, relation, &limit]).await?,
         };
         let truncated = rows.len() > MAX_CHILDREN;
         let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
@@ -189,8 +274,25 @@ impl PostgresCatalog {
             let name: String = row.try_get(0).map_err(pg_error)?;
             identifier(&name)?;
             nodes.push(match expansion {
-                Expansion::Namespaces => MetadataNode {
+                Expansion::Databases => MetadataNode {
+                    id: NodeId::Database {
+                        database: name.clone(),
+                    }
+                    .encode(),
+                    kind: MetadataKind::Database,
+                    // A PostgreSQL session stays in the database it connected
+                    // to, so browsing another one here does not move it.
+                    detail: if name == session_database {
+                        "queries run here".into()
+                    } else {
+                        String::new()
+                    },
+                    name,
+                    expandable: true,
+                },
+                Expansion::Namespaces { database } => MetadataNode {
                     id: NodeId::Namespace {
+                        database: Some(database.clone()),
                         namespace: name.clone(),
                     }
                     .encode(),
@@ -199,10 +301,14 @@ impl PostgresCatalog {
                     detail: String::new(),
                     expandable: true,
                 },
-                Expansion::Relations { namespace } => {
+                Expansion::Relations {
+                    database,
+                    namespace,
+                } => {
                     let relkind: String = row.try_get(1).map_err(pg_error)?;
                     MetadataNode {
                         id: NodeId::Relation {
+                            database: database.clone(),
                             namespace: namespace.clone(),
                             relation: name.clone(),
                         }
@@ -214,10 +320,12 @@ impl PostgresCatalog {
                     }
                 }
                 Expansion::Columns {
+                    database,
                     namespace,
                     relation,
                 } => MetadataNode {
                     id: NodeId::Column {
+                        database: database.clone(),
                         namespace: namespace.clone(),
                         relation: relation.clone(),
                         column: name.clone(),
@@ -233,10 +341,16 @@ impl PostgresCatalog {
         Ok((nodes, truncated))
     }
 
-    pub async fn search(&self, term: &str) -> Result<MetadataSearchResult, String> {
+    /// Search covers the database the profile connects to. PostgreSQL's
+    /// catalogs are per database, so covering the others would mean a query on
+    /// each of their connections; the result names what it covered instead of
+    /// letting an empty answer stand for the whole server.
+    pub async fn search(&mut self, term: &str) -> Result<MetadataSearchResult, String> {
         let limit = MAX_SEARCH_HITS as i64 + 1;
         let pattern = like_pattern(term);
-        let rows = self.query(SEARCH_SQL, &[&pattern, &limit]).await?;
+        let database = self.draft.database.clone();
+        let client = self.client(None).await?;
+        let rows = query(client, SEARCH_SQL, &[&pattern, &limit]).await?;
         let truncated = rows.len() > MAX_SEARCH_HITS;
         let mut hits = Vec::with_capacity(rows.len().min(MAX_SEARCH_HITS));
         for row in rows.iter().take(MAX_SEARCH_HITS) {
@@ -249,28 +363,23 @@ impl PostgresCatalog {
             if let Some(field) = &field {
                 identifier(field)?;
             }
-            hits.push(MetadataSearchHit {
+            let kind = match &field {
+                Some(_) => MetadataKind::Column,
+                None => relation_kind(&relkind),
+            };
+            hits.push(MetadataSearchHit::new(
+                Some(database.clone()),
                 namespace,
                 object,
-                kind: match &field {
-                    Some(_) => MetadataKind::Column,
-                    None => relation_kind(&relkind),
-                },
-                column: field,
-            });
+                field,
+                kind,
+            ));
         }
-        Ok(MetadataSearchResult { hits, truncated })
-    }
-
-    async fn query(
-        &self,
-        sql: &'static str,
-        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Vec<tokio_postgres::Row>, String> {
-        tokio::time::timeout(QUERY_TIMEOUT, self.client.query(sql, params))
-            .await
-            .map_err(|_| "Reading object metadata from PostgreSQL timed out.")?
-            .map_err(pg_error)
+        Ok(MetadataSearchResult {
+            hits,
+            truncated,
+            scope: vec![database],
+        })
     }
 }
 
@@ -278,7 +387,13 @@ impl PostgresCatalog {
 mod tests {
     use super::*;
 
-    const STATEMENTS: [&str; 4] = [NAMESPACES_SQL, RELATIONS_SQL, COLUMNS_SQL, SEARCH_SQL];
+    const STATEMENTS: [&str; 5] = [
+        DATABASES_SQL,
+        NAMESPACES_SQL,
+        RELATIONS_SQL,
+        COLUMNS_SQL,
+        SEARCH_SQL,
+    ];
     // Held here so a statement that drifts away from the shared predicates
     // fails a test rather than silently widening what the tree exposes.
     const VISIBLE_SCHEMA: &str = "n.nspname NOT IN ('pg_catalog','information_schema') \
@@ -310,6 +425,10 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert!(COLUMNS_SQL.contains("n.nspname = $1") && COLUMNS_SQL.contains("c.relname = $2"));
         // A bound LIKE pattern still needs its escape character declared.
         assert_eq!(SEARCH_SQL.matches("ILIKE $1 ESCAPE").count(), 2);
+        // A database the role cannot open, or cannot connect to at all, would
+        // be a node in the tree that only ever answers with an error.
+        assert!(DATABASES_SQL.contains("pg_catalog.has_database_privilege(d.oid,'CONNECT')"));
+        assert!(DATABASES_SQL.contains("d.datallowconn AND NOT d.datistemplate"));
     }
 
     #[test]
@@ -337,12 +456,193 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    async fn live_root_lists_the_servers_databases_and_each_one_is_browsed_on_its_own_connection() {
+        let draft = live_draft();
+        let mut catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        // CREATE/DROP DATABASE cannot run inside a transaction block, and the
+        // simple protocol wraps a multi-statement batch in one, so each
+        // statement is sent on its own.
+        let mut ddl = vec![
+            "DROP DATABASE IF EXISTS meta_other WITH (FORCE)".to_string(),
+            "DROP ROLE IF EXISTS nimbledb_db_reader".to_string(),
+            "CREATE DATABASE meta_other".to_string(),
+            // A role that is not a superuser: every privilege test passes for
+            // one, so only a plain role can show what CONNECT filters out.
+            "CREATE ROLE nimbledb_db_reader LOGIN PASSWORD 'nimbledb-test-only'".to_string(),
+            "REVOKE CONNECT ON DATABASE meta_other FROM PUBLIC".to_string(),
+        ];
+        // More databases than one profile keeps connections to.
+        for index in 1..=MAX_OPEN_DATABASES {
+            ddl.push(format!(
+                "DROP DATABASE IF EXISTS meta_pool_{index} WITH (FORCE)"
+            ));
+            ddl.push(format!("CREATE DATABASE meta_pool_{index}"));
+        }
+        for statement in &ddl {
+            catalog
+                .client(None)
+                .await
+                .unwrap()
+                .batch_execute(statement)
+                .await
+                .unwrap();
+        }
+
+        let (databases, truncated) = catalog.children(&Expansion::Databases).await.unwrap();
+        assert!(!truncated);
+        assert!(databases
+            .iter()
+            .all(|node| node.kind == MetadataKind::Database && node.expandable));
+        let names: Vec<&str> = databases.iter().map(|node| node.name.as_str()).collect();
+        assert!(names.contains(&"nimbledb") && names.contains(&"meta_other"));
+        // A template is not a database to browse, and one that refuses
+        // connections cannot be read at all.
+        assert!(
+            !names.contains(&"template0") && !names.contains(&"template1"),
+            "listed a template database: {names:?}"
+        );
+        // The one the session is in is named, because browsing another does
+        // not move where statements run.
+        assert_eq!(
+            databases
+                .iter()
+                .filter(|node| !node.detail.is_empty())
+                .map(|node| (node.name.as_str(), node.detail.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("nimbledb", "queries run here")]
+        );
+
+        // A role without CONNECT does not get a node it could never open.
+        let mut reader_draft = draft.clone();
+        reader_draft.username = "nimbledb_db_reader".into();
+        let mut reader = PostgresCatalog::connect(&reader_draft, "nimbledb-test-only")
+            .await
+            .unwrap();
+        let (visible, _) = reader.children(&Expansion::Databases).await.unwrap();
+        let visible: Vec<&str> = visible.iter().map(|node| node.name.as_str()).collect();
+        assert!(
+            visible.contains(&"nimbledb") && !visible.contains(&"meta_other"),
+            "a database this role cannot open was listed: {visible:?}"
+        );
+        drop(reader);
+
+        // Objects in another database are only reachable on a connection to
+        // it, which the catalog opens for the expansion that asks.
+        let (fixture, _task) = fixture_client(&ConnectionDraft {
+            database: "meta_other".into(),
+            ..draft.clone()
+        })
+        .await;
+        fixture
+            .batch_execute("CREATE SCHEMA elsewhere; CREATE TABLE elsewhere.parcels (id bigint);")
+            .await
+            .unwrap();
+
+        let (schemas, _) = catalog
+            .children(&Expansion::Namespaces {
+                database: "meta_other".into(),
+            })
+            .await
+            .unwrap();
+        assert!(schemas
+            .iter()
+            .any(|node| node.name == "elsewhere" && node.kind == MetadataKind::Namespace));
+        let (relations, _) = catalog
+            .children(&Expansion::Relations {
+                database: Some("meta_other".into()),
+                namespace: "elsewhere".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            relations
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["parcels"]
+        );
+        assert_eq!(
+            relations[0].id,
+            NodeId::Relation {
+                database: Some("meta_other".into()),
+                namespace: "elsewhere".into(),
+                relation: "parcels".into(),
+            }
+            .encode()
+        );
+        // The same schema name in the profile's own database is a different
+        // listing, and the tree must not answer one with the other.
+        let (own, _) = catalog
+            .children(&Expansion::Namespaces {
+                database: "nimbledb".into(),
+            })
+            .await
+            .unwrap();
+        assert!(own.iter().all(|node| node.name != "elsewhere"));
+
+        // Browsing past the bound drops the least recently used connection
+        // rather than holding one per database on a server full of them.
+        for index in 1..=MAX_OPEN_DATABASES {
+            catalog
+                .children(&Expansion::Namespaces {
+                    database: format!("meta_pool_{index}"),
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(catalog.open.len(), MAX_OPEN_DATABASES);
+        assert_eq!(
+            catalog
+                .open
+                .iter()
+                .map(|open| open.database.as_str())
+                .collect::<Vec<_>>(),
+            (1..=MAX_OPEN_DATABASES)
+                .map(|index| format!("meta_pool_{index}"))
+                .collect::<Vec<_>>(),
+            "the oldest connections must be the ones that were dropped"
+        );
+        // The profile's own database was dropped with them and simply opens
+        // again when it is asked for.
+        let (own, _) = catalog
+            .children(&Expansion::Namespaces {
+                database: "nimbledb".into(),
+            })
+            .await
+            .unwrap();
+        assert!(own.iter().any(|node| node.name == "public"));
+
+        drop(fixture);
+        let mut cleanup = vec![
+            "DROP DATABASE meta_other WITH (FORCE)".to_string(),
+            "DROP ROLE nimbledb_db_reader".to_string(),
+        ];
+        for index in 1..=MAX_OPEN_DATABASES {
+            cleanup.push(format!("DROP DATABASE meta_pool_{index} WITH (FORCE)"));
+        }
+        for statement in &cleanup {
+            catalog
+                .client(None)
+                .await
+                .unwrap()
+                .batch_execute(statement)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
     async fn live_tree_is_lazy_exact_and_bound() {
-        let catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
             .await
             .unwrap();
         catalog
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute(
                 "DROP SCHEMA IF EXISTS meta_probe CASCADE; \
                  CREATE SCHEMA meta_probe; \
@@ -352,7 +652,12 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .await
             .unwrap();
 
-        let (namespaces, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+        let (namespaces, truncated) = catalog
+            .children(&Expansion::Namespaces {
+                database: "nimbledb".into(),
+            })
+            .await
+            .unwrap();
         assert!(!truncated);
         assert!(namespaces.iter().all(|node| !node.name.starts_with("pg_")
             && node.name != "information_schema"
@@ -361,6 +666,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (relations, _) = catalog
             .children(&Expansion::Relations {
+                database: Some("nimbledb".into()),
                 namespace: "meta_probe".into(),
             })
             .await
@@ -379,6 +685,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (columns, _) = catalog
             .children(&Expansion::Columns {
+                database: Some("nimbledb".into()),
                 namespace: "meta_probe".into(),
                 relation: "or ders".into(),
             })
@@ -396,6 +703,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // A hostile name is data, so it simply matches nothing.
         let (none, _) = catalog
             .children(&Expansion::Relations {
+                database: Some("nimbledb".into()),
                 namespace: "meta_probe'; DROP SCHEMA meta_probe CASCADE; --".into(),
             })
             .await
@@ -403,6 +711,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert!(none.is_empty());
         assert!(!catalog
             .children(&Expansion::Relations {
+                database: Some("nimbledb".into()),
                 namespace: "meta_probe".into()
             })
             .await
@@ -411,7 +720,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .is_empty());
 
         catalog
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute("DROP SCHEMA meta_probe CASCADE;")
             .await
             .unwrap();
@@ -469,7 +780,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         let tables: usize = scale.parse().unwrap_or(4_000);
         const CHUNK: usize = 500;
         let draft = live_draft();
-        let catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
             .await
             .unwrap();
         // Building the fixture is not measured; only reading it is.
@@ -517,7 +828,12 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         let mut namespace_count = 0;
         for _ in 0..5 {
             let start = std::time::Instant::now();
-            let (nodes, truncated) = catalog.children(&Expansion::Namespaces).await.unwrap();
+            let (nodes, truncated) = catalog
+                .children(&Expansion::Namespaces {
+                    database: "nimbledb".into(),
+                })
+                .await
+                .unwrap();
             namespaces.push(start.elapsed().as_secs_f64() * 1000.0);
             assert!(!truncated);
             namespace_count = nodes.len();
@@ -525,6 +841,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Relations {
+                    database: Some("nimbledb".into()),
                     namespace: "scale_probe".into(),
                 })
                 .await
@@ -537,6 +854,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Columns {
+                    database: Some("nimbledb".into()),
                     namespace: "scale_probe".into(),
                     relation: "wide".into(),
                 })
@@ -595,11 +913,13 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
     async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() {
-        let admin = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut admin = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
             .await
             .unwrap();
         admin
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute(
                 "DROP SCHEMA IF EXISTS grant_probe CASCADE; \
                  DROP ROLE IF EXISTS nimbledb_column_reader; \
@@ -615,7 +935,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let mut draft = live_draft();
         draft.username = "nimbledb_column_reader".into();
-        let reader = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+        let mut reader = PostgresCatalog::connect(&draft, "nimbledb-test-only")
             .await
             .unwrap();
 
@@ -623,6 +943,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // object this role can query.
         let (relations, _) = reader
             .children(&Expansion::Relations {
+                database: Some("nimbledb".into()),
                 namespace: "grant_probe".into(),
             })
             .await
@@ -639,6 +960,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // The columns it cannot read stay hidden.
         let (columns, _) = reader
             .children(&Expansion::Columns {
+                database: Some("nimbledb".into()),
                 namespace: "grant_probe".into(),
                 relation: "payroll".into(),
             })
@@ -664,7 +986,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         drop(reader);
         admin
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute("DROP SCHEMA grant_probe CASCADE; DROP ROLE nimbledb_column_reader;")
             .await
             .unwrap();
@@ -673,11 +997,13 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
     async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
-        let catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
             .await
             .unwrap();
         catalog
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute(
                 "DROP SCHEMA IF EXISTS meta_search CASCADE; \
                  CREATE SCHEMA meta_search; \
@@ -706,7 +1032,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert!(!catalog.search("100").await.unwrap().hits.is_empty());
 
         catalog
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute("DROP SCHEMA meta_search CASCADE;")
             .await
             .unwrap();
@@ -715,7 +1043,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
     async fn live_listing_is_capped_and_reports_truncation() {
-        let catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
             .await
             .unwrap();
         let mut ddl = String::from(
@@ -727,10 +1055,17 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
                 "CREATE VIEW meta_wide.v{index} AS SELECT {index} AS n;"
             ));
         }
-        catalog.client.batch_execute(&ddl).await.unwrap();
+        catalog
+            .client(None)
+            .await
+            .unwrap()
+            .batch_execute(&ddl)
+            .await
+            .unwrap();
 
         let (nodes, truncated) = catalog
             .children(&Expansion::Relations {
+                database: Some("nimbledb".into()),
                 namespace: "meta_wide".into(),
             })
             .await
@@ -739,7 +1074,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert_eq!(nodes.len(), MAX_CHILDREN);
 
         catalog
-            .client
+            .client(None)
+            .await
+            .unwrap()
             .batch_execute("DROP SCHEMA meta_wide CASCADE;")
             .await
             .unwrap();

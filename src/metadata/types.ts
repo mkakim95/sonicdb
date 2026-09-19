@@ -4,7 +4,8 @@
  * encoding so a change on either side fails a test rather than quietly
  * breaking reveal.
  */
-export type MetadataKind = "namespace" | "table" | "view" | "column";
+export type MetadataKind =
+  "database" | "namespace" | "table" | "view" | "column";
 export type MetadataSource = "cache" | "server";
 
 export interface MetadataNode {
@@ -25,15 +26,28 @@ export interface MetadataChildren {
   warning: string | null;
 }
 export interface MetadataSearchHit {
+  /** Null on an engine whose databases are the `namespace` below. */
+  database: string | null;
   namespace: string;
   object: string;
   /** Null when the object itself matched rather than one of its columns. */
   column: string | null;
   kind: MetadataKind;
+  /**
+   * The hit's ancestors, outermost first, ending at the hit itself. Built by
+   * the backend, which is the side that knows how deep an engine's tree is.
+   */
+  path: string[];
 }
 export interface MetadataSearchResult {
   hits: MetadataSearchHit[];
   truncated: boolean;
+  /**
+   * The databases the search covered. Empty when that is the whole server;
+   * PostgreSQL reads one database's catalog per connection, so a tree showing
+   * more databases than this searched them not at all.
+   */
+  scope: string[];
 }
 
 export interface MetadataApi {

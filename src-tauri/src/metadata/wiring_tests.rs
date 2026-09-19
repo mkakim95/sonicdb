@@ -50,7 +50,14 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     .await
     .unwrap();
     let profile = saved.profile.draft.id.clone().unwrap();
+    // The root lists the server's databases now, so the schema level is
+    // reached through the database the profile itself connects to.
+    let database = NodeId::Database {
+        database: "nimbledb".into(),
+    }
+    .encode();
     let public = NodeId::Namespace {
+        database: Some("nimbledb".into()),
         namespace: "public".into(),
     }
     .encode();
@@ -66,19 +73,49 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         degraded.warning.is_some(),
         "a fallback to the server must be visible to the reader"
     );
-    assert!(degraded.nodes.iter().any(|node| node.name == "public"));
+    assert!(
+        degraded
+            .nodes
+            .iter()
+            .any(|node| node.name == "nimbledb" && node.detail == "queries run here"),
+        "the root lists the server's databases and says which one queries reach"
+    );
+    // The schemas of one of them are a level further in, and are the listing
+    // the rest of this test follows through the cache.
+    let schemas = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(database.clone()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(schemas.nodes.iter().any(|node| node.name == "public"));
     std::fs::remove_dir_all(&cache_file).unwrap();
 
     // The first read reaches the server; the second answers from the cache,
     // with the load time of the read that filled it.
-    let first = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
-        .await
-        .unwrap();
+    let first = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(database.clone()),
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.source, "server");
     assert!(first.warning.is_none());
-    let second = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
-        .await
-        .unwrap();
+    let second = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(database.clone()),
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(second.source, "cache");
     assert_eq!(second.loaded_at_ms, first.loaded_at_ms);
     assert_eq!(
@@ -88,9 +125,15 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     );
 
     // A refresh goes past the cache for that node.
-    let refreshed = super::metadata_children(app.clone(), app.state(), profile.clone(), None, true)
-        .await
-        .unwrap();
+    let refreshed = super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        Some(database.clone()),
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(refreshed.source, "server");
 
     // Prime the level the new table will appear in.

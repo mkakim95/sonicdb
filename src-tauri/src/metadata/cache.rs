@@ -23,48 +23,53 @@ pub struct CachedScope {
     pub loaded_at_ms: u64,
 }
 
+/// Raised when a stored row can no longer be read as it was written. The cache
+/// is rebuilt from the server, so an older layout is dropped rather than
+/// migrated: version 2 added the database each object belongs to.
+const SCHEMA_VERSION: u32 = 2;
+const DROP_SCHEMA: &str = "\
+DROP TABLE IF EXISTS metadata_targets;\
+DROP TABLE IF EXISTS metadata_objects;\
+DROP TABLE IF EXISTS metadata_columns;\
+DROP TABLE IF EXISTS metadata_cache_state;";
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS metadata_targets (\
 profile TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL);\
 CREATE TABLE IF NOT EXISTS metadata_objects (\
-profile TEXT NOT NULL, namespace TEXT NOT NULL, name TEXT NOT NULL, \
-kind TEXT NOT NULL, detail TEXT NOT NULL, position INTEGER NOT NULL, \
-PRIMARY KEY (profile, namespace, name));\
+profile TEXT NOT NULL, database TEXT NOT NULL, namespace TEXT NOT NULL, \
+name TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, \
+position INTEGER NOT NULL, \
+PRIMARY KEY (profile, database, namespace, name));\
 CREATE TABLE IF NOT EXISTS metadata_columns (\
-profile TEXT NOT NULL, namespace TEXT NOT NULL, relation TEXT NOT NULL, \
-name TEXT NOT NULL, detail TEXT NOT NULL, position INTEGER NOT NULL, \
-PRIMARY KEY (profile, namespace, relation, name));\
+profile TEXT NOT NULL, database TEXT NOT NULL, namespace TEXT NOT NULL, \
+relation TEXT NOT NULL, name TEXT NOT NULL, detail TEXT NOT NULL, \
+position INTEGER NOT NULL, \
+PRIMARY KEY (profile, database, namespace, relation, name));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 1;";
+PRAGMA user_version = 2;";
 
 pub fn fingerprint(draft: &ConnectionDraft) -> String {
     draft.target_key()
 }
 
-/// The scope a listing belongs to. The empty string is the namespace root, so a
-/// scope record always exists for a complete listing.
+/// The scope a listing belongs to: the id of the node it hangs under. The empty
+/// string is the root, so a scope record always exists for a complete listing.
 fn scope(expansion: &Expansion) -> String {
-    match expansion {
-        Expansion::Namespaces => String::new(),
-        Expansion::Relations { namespace } => super::model::NodeId::Namespace {
-            namespace: namespace.clone(),
-        }
-        .encode(),
-        Expansion::Columns {
-            namespace,
-            relation,
-        } => super::model::NodeId::Relation {
-            namespace: namespace.clone(),
-            relation: relation.clone(),
-        }
-        .encode(),
-    }
+    expansion.parent_id()
+}
+
+/// The database column a listing is stored under. The empty string means the
+/// row belongs to no database in particular: the server's own database list,
+/// and everything on an engine that browses its whole server at once.
+fn database_of(expansion: &Expansion) -> &str {
+    expansion.database().unwrap_or_default()
 }
 
 fn kind_name(kind: MetadataKind) -> &'static str {
     match kind {
+        MetadataKind::Database => "database",
         MetadataKind::Namespace => "namespace",
         MetadataKind::Table => "table",
         MetadataKind::View => "view",
@@ -74,6 +79,7 @@ fn kind_name(kind: MetadataKind) -> &'static str {
 
 fn kind_from(name: &str) -> Result<MetadataKind, String> {
     match name {
+        "database" => Ok(MetadataKind::Database),
         "namespace" => Ok(MetadataKind::Namespace),
         "table" => Ok(MetadataKind::Table),
         "view" => Ok(MetadataKind::View),
@@ -109,6 +115,14 @@ impl MetadataCache {
         let db = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
         db.busy_timeout(Duration::from_secs(3))
             .map_err(|_| STORAGE_ERROR)?;
+        // A file written by an older layout is dropped rather than read with a
+        // column missing: every row in it can be fetched again from the server.
+        let version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap_or(0);
+        if version != SCHEMA_VERSION {
+            db.execute_batch(DROP_SCHEMA).map_err(|_| STORAGE_ERROR)?;
+        }
         db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?;
         let mut cache = Self { db };
         cache.sweep(now_ms)?;
@@ -194,13 +208,17 @@ impl MetadataCache {
         if loaded_at_ms > now_ms || now_ms - loaded_at_ms >= TTL.as_millis() as u64 {
             return Ok(None);
         }
+        let database = database_of(expansion);
         let nodes = match expansion {
-            Expansion::Namespaces => self.objects(profile, "")?,
-            Expansion::Relations { namespace } => self.objects(profile, namespace)?,
+            Expansion::Databases | Expansion::Namespaces { .. } => {
+                self.objects(profile, database, "")?
+            }
+            Expansion::Relations { namespace, .. } => self.objects(profile, database, namespace)?,
             Expansion::Columns {
                 namespace,
                 relation,
-            } => self.columns(profile, namespace, relation)?,
+                ..
+            } => self.columns(profile, database, namespace, relation)?,
         };
         Ok(Some(CachedScope {
             nodes,
@@ -209,15 +227,21 @@ impl MetadataCache {
         }))
     }
 
-    fn objects(&self, profile: &str, namespace: &str) -> Result<Vec<MetadataNode>, String> {
+    fn objects(
+        &self,
+        profile: &str,
+        database: &str,
+        namespace: &str,
+    ) -> Result<Vec<MetadataNode>, String> {
+        let owner = (!database.is_empty()).then(|| database.to_string());
         self.db
             .prepare(
                 "SELECT name, kind, detail FROM metadata_objects \
-                 WHERE profile = ?1 AND namespace = ?2 ORDER BY position",
+                 WHERE profile = ?1 AND database = ?2 AND namespace = ?3 ORDER BY position",
             )
             .and_then(|mut statement| {
                 statement
-                    .query_map([profile, namespace], |row| {
+                    .query_map([profile, database, namespace], |row| {
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
@@ -232,10 +256,15 @@ impl MetadataCache {
                 let kind = kind_from(&kind)?;
                 Ok(MetadataNode {
                     id: match kind {
+                        MetadataKind::Database => super::model::NodeId::Database {
+                            database: name.clone(),
+                        },
                         MetadataKind::Namespace => super::model::NodeId::Namespace {
+                            database: owner.clone(),
                             namespace: name.clone(),
                         },
                         _ => super::model::NodeId::Relation {
+                            database: owner.clone(),
                             namespace: namespace.to_string(),
                             relation: name.clone(),
                         },
@@ -253,17 +282,20 @@ impl MetadataCache {
     fn columns(
         &self,
         profile: &str,
+        database: &str,
         namespace: &str,
         relation: &str,
     ) -> Result<Vec<MetadataNode>, String> {
+        let owner = (!database.is_empty()).then(|| database.to_string());
         self.db
             .prepare(
                 "SELECT name, detail FROM metadata_columns \
-                 WHERE profile = ?1 AND namespace = ?2 AND relation = ?3 ORDER BY position",
+                 WHERE profile = ?1 AND database = ?2 AND namespace = ?3 AND relation = ?4 \
+                 ORDER BY position",
             )
             .and_then(|mut statement| {
                 statement
-                    .query_map([profile, namespace, relation], |row| {
+                    .query_map([profile, database, namespace, relation], |row| {
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()
@@ -273,6 +305,7 @@ impl MetadataCache {
                 rows.into_iter()
                     .map(|(name, detail)| MetadataNode {
                         id: super::model::NodeId::Column {
+                            database: owner.clone(),
                             namespace: namespace.to_string(),
                             relation: relation.to_string(),
                             column: name.clone(),
@@ -306,27 +339,30 @@ impl MetadataCache {
             return Ok(false);
         }
         let scope = scope(expansion);
+        let database = database_of(expansion);
         let transaction = self.db.transaction().map_err(|_| STORAGE_ERROR)?;
         match expansion {
-            Expansion::Namespaces | Expansion::Relations { .. } => {
+            Expansion::Databases | Expansion::Namespaces { .. } | Expansion::Relations { .. } => {
                 let namespace = match expansion {
-                    Expansion::Relations { namespace } => namespace.as_str(),
+                    Expansion::Relations { namespace, .. } => namespace.as_str(),
                     _ => "",
                 };
                 transaction
                     .execute(
-                        "DELETE FROM metadata_objects WHERE profile = ?1 AND namespace = ?2",
-                        [profile, namespace],
+                        "DELETE FROM metadata_objects \
+                         WHERE profile = ?1 AND database = ?2 AND namespace = ?3",
+                        [profile, database, namespace],
                     )
                     .map_err(|_| STORAGE_ERROR)?;
                 for (position, node) in nodes.iter().enumerate() {
                     transaction
                         .execute(
                             "INSERT OR REPLACE INTO metadata_objects \
-                             (profile, namespace, name, kind, detail, position) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                             (profile, database, namespace, name, kind, detail, position) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                             rusqlite::params![
                                 profile,
+                                database,
                                 namespace,
                                 node.name,
                                 kind_name(node.kind),
@@ -340,22 +376,24 @@ impl MetadataCache {
             Expansion::Columns {
                 namespace,
                 relation,
+                ..
             } => {
                 transaction
                     .execute(
                         "DELETE FROM metadata_columns \
-                         WHERE profile = ?1 AND namespace = ?2 AND relation = ?3",
-                        [profile, namespace.as_str(), relation.as_str()],
+                         WHERE profile = ?1 AND database = ?2 AND namespace = ?3 AND relation = ?4",
+                        [profile, database, namespace.as_str(), relation.as_str()],
                     )
                     .map_err(|_| STORAGE_ERROR)?;
                 for (position, node) in nodes.iter().enumerate() {
                     transaction
                         .execute(
                             "INSERT OR REPLACE INTO metadata_columns \
-                             (profile, namespace, relation, name, detail, position) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                             (profile, database, namespace, relation, name, detail, position) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                             rusqlite::params![
                                 profile,
+                                database,
                                 namespace,
                                 relation,
                                 node.name,
@@ -422,16 +460,23 @@ mod tests {
         }
     }
 
+    fn databases() -> Expansion {
+        Expansion::Databases
+    }
     fn namespaces() -> Expansion {
-        Expansion::Namespaces
+        Expansion::Namespaces {
+            database: "shop".into(),
+        }
     }
     fn relations() -> Expansion {
         Expansion::Relations {
+            database: Some("shop".into()),
             namespace: "public".into(),
         }
     }
     fn columns() -> Expansion {
         Expansion::Columns {
+            database: Some("shop".into()),
             namespace: "public".into(),
             relation: "or ders".into(),
         }
@@ -901,15 +946,133 @@ mod tests {
     }
 
     #[test]
+    fn a_file_written_by_an_older_layout_is_dropped_rather_than_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata.sqlite3");
+        // Version 1: objects with no database column, which this build's reads
+        // and writes both name. Answering from it would mean a wrong tree.
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE metadata_objects (\
+             profile TEXT NOT NULL, namespace TEXT NOT NULL, name TEXT NOT NULL, \
+             kind TEXT NOT NULL, detail TEXT NOT NULL, position INTEGER NOT NULL, \
+             PRIMARY KEY (profile, namespace, name));\
+             INSERT INTO metadata_objects VALUES ('p','','public','namespace','',0);\
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+
+        let mut cache = MetadataCache::open(directory.path(), NOW).unwrap();
+        assert_eq!(
+            cache
+                .db
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            cache
+                .db
+                .query_row("SELECT COUNT(*) FROM metadata_objects", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "rows from the previous layout survived the upgrade"
+        );
+        // And the rebuilt file works, rather than merely being empty.
+        cache.align(PROFILE, TARGET).unwrap();
+        assert!(cache
+            .store(
+                PROFILE,
+                &databases(),
+                &[node("shop", MetadataKind::Database, "queries run here")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap());
+        assert_eq!(
+            cache
+                .children(PROFILE, &databases(), NOW)
+                .unwrap()
+                .unwrap()
+                .nodes[0]
+                .name,
+            "shop"
+        );
+    }
+
+    #[test]
+    fn a_database_is_its_own_scope_so_two_of_them_never_answer_for_each_other() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        let other = Expansion::Namespaces {
+            database: "warehouse".into(),
+        };
+        cache
+            .store(
+                PROFILE,
+                &namespaces(),
+                &[node("public", MetadataKind::Namespace, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        // The same schema name in another database is a different listing, and
+        // one that was never read must stay a miss rather than borrow it.
+        assert!(cache.children(PROFILE, &other, NOW).unwrap().is_none());
+        cache
+            .store(
+                PROFILE,
+                &other,
+                &[node("public", MetadataKind::Namespace, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        let shop = cache
+            .children(PROFILE, &namespaces(), NOW)
+            .unwrap()
+            .unwrap();
+        let warehouse = cache.children(PROFILE, &other, NOW).unwrap().unwrap();
+        assert_eq!(shop.nodes[0].id, "n\u{1f}shop\u{1f}public");
+        assert_eq!(warehouse.nodes[0].id, "n\u{1f}warehouse\u{1f}public");
+        // A database node addresses the database itself, not a schema in it.
+        cache
+            .store(
+                PROFILE,
+                &databases(),
+                &[node("shop", MetadataKind::Database, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        assert_eq!(
+            cache
+                .children(PROFILE, &databases(), NOW)
+                .unwrap()
+                .unwrap()
+                .nodes[0]
+                .id,
+            "d\u{1f}shop"
+        );
+    }
+
+    #[test]
     fn the_cache_file_is_private_and_versioned() {
         let directory = tempfile::tempdir().unwrap();
         let cache = cache(&directory);
         assert_eq!(
             cache
                 .db
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
                 .unwrap(),
-            1
+            SCHEMA_VERSION
         );
         #[cfg(unix)]
         {

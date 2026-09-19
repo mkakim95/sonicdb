@@ -156,6 +156,22 @@ L5 detailed objects
 
 Expanding one tree node must not force loading sibling details.
 
+A profile browses a server, not a database. L1 is one level or two depending on
+the engine: PostgreSQL has databases holding schemas, ClickHouse has databases
+holding tables, and the node id says which by naming a database or not. Only
+the databases the account may open are listed — a node that could answer
+nothing but a permission error is not a node.
+
+PostgreSQL cannot read another database's catalog on the connection it is on,
+so a database is browsed on a connection opened for it, and a profile holds at
+most four of them with the least recently used dropped. Dropping one costs a
+reconnection; holding one per database would cost a server's worth of
+connections to browsing alone.
+
+A session stays in the database it connected to. The tree therefore reaches
+further than the editor does, and says so on the database the profile names
+rather than leaving the reader to find out from an error.
+
 ## 9. Metadata Search
 
 Large object searches should execute server-side metadata queries.
@@ -175,6 +191,15 @@ system.tables
 system.columns
 ```
 
+`pg_catalog` describes one database, so a PostgreSQL search covers the database
+the profile connects to rather than every database in the tree. The result
+carries the databases it covered, and the UI states them: an empty answer must
+never be readable as an empty server.
+
+A hit carries the ids of its ancestors. How many levels separate a database
+from a column is a property of the engine, and the tree must not have to know
+it in order to reveal a hit.
+
 ## 10. Metadata Cache
 
 Local SQLite cache stores reusable metadata.
@@ -190,14 +215,21 @@ metadata_cache_state
 query_history
 ```
 
+Object and column rows are keyed by the database they belong to as well as the
+schema, so one database's listing can never answer for the same schema name in
+another.
+
 Cache invalidation sources:
 
 - manual refresh;
 - TTL expiration;
 - successful DDL through NimbleDB;
-- connection config changes.
+- connection config changes;
+- a cache file written by an older layout.
 
-Successful DDL invalidates conservatively at schema level in v1.
+Successful DDL invalidates conservatively at schema level in v1. The cache is
+versioned rather than migrated: it is rebuildable from the server by
+definition, so a file this build can no longer read is dropped.
 
 ## 11. Credentials and Transport Security
 

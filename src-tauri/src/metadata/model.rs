@@ -1,3 +1,4 @@
+use crate::connections::model::Engine;
 use serde::Serialize;
 
 pub const MAX_CHILDREN: usize = 1_000;
@@ -14,22 +15,34 @@ pub const SEPARATOR: char = '\u{1f}';
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MetadataKind {
+    Database,
     Namespace,
     Table,
     View,
     Column,
 }
 
+/// Where a node lives. A profile browses a server rather than one database, so
+/// every level names the database it belongs to — except on an engine whose
+/// whole server is reachable from one connection. ClickHouse is one: its
+/// databases are the level PostgreSQL calls a schema, and it needs no database
+/// part below them, which is why the part is optional rather than required.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeId {
+    Database {
+        database: String,
+    },
     Namespace {
+        database: Option<String>,
         namespace: String,
     },
     Relation {
+        database: Option<String>,
         namespace: String,
         relation: String,
     },
     Column {
+        database: Option<String>,
         namespace: String,
         relation: String,
         column: String,
@@ -40,9 +53,72 @@ pub enum NodeId {
 /// the level it must address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expansion {
-    Namespaces,
-    Relations { namespace: String },
-    Columns { namespace: String, relation: String },
+    /// The server's databases: what a profile's root shows on both engines.
+    Databases,
+    Namespaces {
+        database: String,
+    },
+    Relations {
+        database: Option<String>,
+        namespace: String,
+    },
+    Columns {
+        database: Option<String>,
+        namespace: String,
+        relation: String,
+    },
+}
+
+impl Expansion {
+    /// The database this listing must be read from, or None for the one the
+    /// profile itself connects to.
+    pub fn database(&self) -> Option<&str> {
+        match self {
+            Self::Databases => None,
+            Self::Namespaces { database } => Some(database),
+            Self::Relations { database, .. } | Self::Columns { database, .. } => {
+                database.as_deref()
+            }
+        }
+    }
+    /// The id of the node whose children this listing is, empty at the root.
+    /// It is the cache's scope key, so it must name the parent exactly.
+    pub fn parent_id(&self) -> String {
+        match self {
+            Self::Databases => String::new(),
+            Self::Namespaces { database } => NodeId::Database {
+                database: database.clone(),
+            }
+            .encode(),
+            // Without a database the parent is the database node itself: on
+            // ClickHouse a database holds relations with no schema between.
+            Self::Relations {
+                database: None,
+                namespace,
+            } => NodeId::Database {
+                database: namespace.clone(),
+            }
+            .encode(),
+            Self::Relations {
+                database,
+                namespace,
+            } => NodeId::Namespace {
+                database: database.clone(),
+                namespace: namespace.clone(),
+            }
+            .encode(),
+            Self::Columns {
+                database,
+                namespace,
+                relation,
+            } => NodeId::Relation {
+                database: database.clone(),
+                namespace: namespace.clone(),
+                relation: relation.clone(),
+            }
+            .encode(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -70,10 +146,79 @@ pub struct MetadataChildren {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataSearchHit {
+    /// The database the hit was found in, or None on an engine whose databases
+    /// are themselves the `namespace` below.
+    pub database: Option<String>,
     pub namespace: String,
     pub object: String,
     pub column: Option<String>,
     pub kind: MetadataKind,
+    /// The hit's ancestors, outermost first, ending at the hit itself. Built
+    /// here so revealing a hit never requires the tree to know the shape of
+    /// the engine it is browsing.
+    pub path: Vec<String>,
+}
+
+impl MetadataSearchHit {
+    pub fn new(
+        database: Option<String>,
+        namespace: String,
+        object: String,
+        column: Option<String>,
+        kind: MetadataKind,
+    ) -> Self {
+        let mut path = Vec::with_capacity(4);
+        match &database {
+            Some(database) => {
+                path.push(
+                    NodeId::Database {
+                        database: database.clone(),
+                    }
+                    .encode(),
+                );
+                path.push(
+                    NodeId::Namespace {
+                        database: Some(database.clone()),
+                        namespace: namespace.clone(),
+                    }
+                    .encode(),
+                );
+            }
+            None => path.push(
+                NodeId::Database {
+                    database: namespace.clone(),
+                }
+                .encode(),
+            ),
+        }
+        path.push(
+            NodeId::Relation {
+                database: database.clone(),
+                namespace: namespace.clone(),
+                relation: object.clone(),
+            }
+            .encode(),
+        );
+        if let Some(column) = &column {
+            path.push(
+                NodeId::Column {
+                    database: database.clone(),
+                    namespace: namespace.clone(),
+                    relation: object.clone(),
+                    column: column.clone(),
+                }
+                .encode(),
+            );
+        }
+        Self {
+            database,
+            namespace,
+            object,
+            column,
+            kind,
+            path,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -81,6 +226,9 @@ pub struct MetadataSearchHit {
 pub struct MetadataSearchResult {
     pub hits: Vec<MetadataSearchHit>,
     pub truncated: bool,
+    /// The databases the search actually covered, so a tree showing more of
+    /// them never lets an empty result be read as an empty server.
+    pub scope: Vec<String>,
 }
 
 const UNADDRESSABLE: &str =
@@ -90,16 +238,39 @@ const MALFORMED: &str = "Invalid metadata node identifier.";
 impl NodeId {
     pub fn encode(&self) -> String {
         match self {
-            Self::Namespace { namespace } => format!("n{SEPARATOR}{namespace}"),
+            Self::Database { database } => format!("d{SEPARATOR}{database}"),
+            Self::Namespace {
+                database: None,
+                namespace,
+            } => format!("n{SEPARATOR}{namespace}"),
+            Self::Namespace {
+                database: Some(database),
+                namespace,
+            } => format!("n{SEPARATOR}{database}{SEPARATOR}{namespace}"),
             Self::Relation {
+                database: None,
                 namespace,
                 relation,
             } => format!("t{SEPARATOR}{namespace}{SEPARATOR}{relation}"),
+            Self::Relation {
+                database: Some(database),
+                namespace,
+                relation,
+            } => format!("t{SEPARATOR}{database}{SEPARATOR}{namespace}{SEPARATOR}{relation}"),
             Self::Column {
+                database: None,
                 namespace,
                 relation,
                 column,
             } => format!("c{SEPARATOR}{namespace}{SEPARATOR}{relation}{SEPARATOR}{column}"),
+            Self::Column {
+                database: Some(database),
+                namespace,
+                relation,
+                column,
+            } => format!(
+                "c{SEPARATOR}{database}{SEPARATOR}{namespace}{SEPARATOR}{relation}{SEPARATOR}{column}"
+            ),
         }
     }
     pub fn parse(raw: &str) -> Result<Self, String> {
@@ -112,23 +283,44 @@ impl NodeId {
         for part in &rest {
             identifier(part).map_err(|_| MALFORMED.to_string())?;
         }
-        // The tag carries the level, so depth is never inferred from the
-        // caller's part count alone.
-        match (tag, rest.as_slice()) {
-            ("n", [namespace]) => Ok(Self::Namespace {
+        // The tag carries the level and the count says whether a database is
+        // named, so neither is ever inferred from the other.
+        Ok(match (tag, rest.as_slice()) {
+            ("d", [database]) => Self::Database {
+                database: (*database).into(),
+            },
+            ("n", [namespace]) => Self::Namespace {
+                database: None,
                 namespace: (*namespace).into(),
-            }),
-            ("t", [namespace, relation]) => Ok(Self::Relation {
+            },
+            ("n", [database, namespace]) => Self::Namespace {
+                database: Some((*database).into()),
+                namespace: (*namespace).into(),
+            },
+            ("t", [namespace, relation]) => Self::Relation {
+                database: None,
                 namespace: (*namespace).into(),
                 relation: (*relation).into(),
-            }),
-            ("c", [namespace, relation, column]) => Ok(Self::Column {
+            },
+            ("t", [database, namespace, relation]) => Self::Relation {
+                database: Some((*database).into()),
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+            },
+            ("c", [namespace, relation, column]) => Self::Column {
+                database: None,
                 namespace: (*namespace).into(),
                 relation: (*relation).into(),
                 column: (*column).into(),
-            }),
-            _ => Err(MALFORMED.into()),
-        }
+            },
+            ("c", [database, namespace, relation, column]) => Self::Column {
+                database: Some((*database).into()),
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+                column: (*column).into(),
+            },
+            _ => return Err(MALFORMED.into()),
+        })
     }
 }
 
@@ -147,21 +339,38 @@ pub fn identifier(value: &str) -> Result<(), String> {
 }
 
 /// Resolve the parent a caller sent into the level it is allowed to expand.
-pub fn expansion(parent: Option<&str>) -> Result<Expansion, String> {
+/// The engine decides what a database contains: PostgreSQL puts schemas there
+/// and cannot cross a database on one connection, ClickHouse puts tables there.
+pub fn expansion(engine: &Engine, parent: Option<&str>) -> Result<Expansion, String> {
     let Some(raw) = parent else {
-        return Ok(Expansion::Namespaces);
+        return Ok(Expansion::Databases);
     };
-    match NodeId::parse(raw)? {
-        NodeId::Namespace { namespace } => Ok(Expansion::Relations { namespace }),
+    Ok(match NodeId::parse(raw)? {
+        NodeId::Database { database } => match engine {
+            Engine::PostgreSql => Expansion::Namespaces { database },
+            Engine::ClickHouse => Expansion::Relations {
+                database: None,
+                namespace: database,
+            },
+        },
+        NodeId::Namespace {
+            database,
+            namespace,
+        } => Expansion::Relations {
+            database,
+            namespace,
+        },
         NodeId::Relation {
+            database,
             namespace,
             relation,
-        } => Ok(Expansion::Columns {
+        } => Expansion::Columns {
+            database,
             namespace,
             relation,
-        }),
-        NodeId::Column { .. } => Err("A column has no children.".into()),
-    }
+        },
+        NodeId::Column { .. } => return Err("A column has no children.".into()),
+    })
 }
 
 pub fn search_term(raw: &str) -> Result<String, String> {
@@ -199,14 +408,35 @@ mod tests {
 
     fn ids() -> Vec<NodeId> {
         vec![
+            NodeId::Database {
+                database: "postgres".into(),
+            },
             NodeId::Namespace {
+                database: None,
+                namespace: "public".into(),
+            },
+            NodeId::Namespace {
+                database: Some("kcell-zoo".into()),
                 namespace: "public".into(),
             },
             NodeId::Relation {
+                database: None,
+                namespace: "public".into(),
+                relation: "orders".into(),
+            },
+            NodeId::Relation {
+                database: Some("demo gen".into()),
                 namespace: "public".into(),
                 relation: "orders".into(),
             },
             NodeId::Column {
+                database: None,
+                namespace: "wei rd.name".into(),
+                relation: "tab\tle".into(),
+                column: "id".into(),
+            },
+            NodeId::Column {
+                database: Some("demo gen".into()),
                 namespace: "wei rd.name".into(),
                 relation: "tab\tle".into(),
                 column: "id".into(),
@@ -222,16 +452,37 @@ mod tests {
     }
 
     #[test]
+    fn a_database_part_is_told_from_a_missing_one_by_how_many_parts_follow() {
+        assert_eq!(
+            NodeId::parse("n\u{1f}sales").unwrap(),
+            NodeId::Namespace {
+                database: None,
+                namespace: "sales".into()
+            }
+        );
+        assert_eq!(
+            NodeId::parse("n\u{1f}shop\u{1f}sales").unwrap(),
+            NodeId::Namespace {
+                database: Some("shop".into()),
+                namespace: "sales".into()
+            }
+        );
+    }
+
+    #[test]
     fn parsing_rejects_unknown_levels_and_malformed_paths() {
         let long = format!("n\u{1f}{}", "x".repeat(MAX_NODE_ID_BYTES));
         for raw in [
             "",
             "n",
+            "d",
+            "d\u{1f}shop\u{1f}public",
             "x\u{1f}public",
-            "n\u{1f}public\u{1f}orders",
+            "n\u{1f}a\u{1f}b\u{1f}c",
             "t\u{1f}public",
-            "t\u{1f}public\u{1f}orders\u{1f}id",
+            "t\u{1f}a\u{1f}b\u{1f}c\u{1f}d",
             "c\u{1f}public\u{1f}orders",
+            "c\u{1f}a\u{1f}b\u{1f}c\u{1f}d\u{1f}e",
             "n\u{1f}",
             "n\u{1f}pub\0lic",
             &long,
@@ -261,24 +512,138 @@ mod tests {
     }
 
     #[test]
-    fn expansion_matches_the_level_the_parent_addresses() {
-        assert_eq!(expansion(None).unwrap(), Expansion::Namespaces);
+    fn both_engines_start_at_the_servers_databases() {
+        for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+            assert_eq!(expansion(&engine, None).unwrap(), Expansion::Databases);
+        }
+    }
+
+    #[test]
+    fn expanding_a_database_asks_the_engine_what_it_holds() {
+        // PostgreSQL cannot see another database's objects on the connection
+        // it is on, so its databases hold schemas and are read one at a time.
         assert_eq!(
-            expansion(Some("n\u{1f}public")).unwrap(),
+            expansion(&Engine::PostgreSql, Some("d\u{1f}shop")).unwrap(),
+            Expansion::Namespaces {
+                database: "shop".into()
+            }
+        );
+        // ClickHouse's databases are the same level, and hold tables directly.
+        assert_eq!(
+            expansion(&Engine::ClickHouse, Some("d\u{1f}shop")).unwrap(),
             Expansion::Relations {
+                database: None,
+                namespace: "shop".into()
+            }
+        );
+    }
+
+    #[test]
+    fn expansion_matches_the_level_the_parent_addresses() {
+        assert_eq!(
+            expansion(&Engine::PostgreSql, Some("n\u{1f}shop\u{1f}public")).unwrap(),
+            Expansion::Relations {
+                database: Some("shop".into()),
                 namespace: "public".into()
             }
         );
         assert_eq!(
-            expansion(Some("t\u{1f}public\u{1f}orders")).unwrap(),
+            expansion(
+                &Engine::PostgreSql,
+                Some("t\u{1f}shop\u{1f}public\u{1f}orders")
+            )
+            .unwrap(),
             Expansion::Columns {
+                database: Some("shop".into()),
+                namespace: "public".into(),
+                relation: "orders".into()
+            }
+        );
+        assert_eq!(
+            expansion(&Engine::ClickHouse, Some("t\u{1f}public\u{1f}orders")).unwrap(),
+            Expansion::Columns {
+                database: None,
                 namespace: "public".into(),
                 relation: "orders".into()
             }
         );
         // A column is a leaf: asking for its children is a caller error, not an
         // empty list, because it means the frontend lost track of the level.
-        assert!(expansion(Some("c\u{1f}public\u{1f}orders\u{1f}id")).is_err());
+        assert!(expansion(
+            &Engine::PostgreSql,
+            Some("c\u{1f}shop\u{1f}public\u{1f}orders\u{1f}id")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_listing_names_the_node_it_hangs_under() {
+        assert_eq!(Expansion::Databases.parent_id(), "");
+        assert_eq!(
+            Expansion::Namespaces {
+                database: "shop".into()
+            }
+            .parent_id(),
+            "d\u{1f}shop"
+        );
+        assert_eq!(
+            Expansion::Relations {
+                database: Some("shop".into()),
+                namespace: "public".into()
+            }
+            .parent_id(),
+            "n\u{1f}shop\u{1f}public"
+        );
+        // ClickHouse hangs its tables straight off the database node.
+        assert_eq!(
+            Expansion::Relations {
+                database: None,
+                namespace: "shop".into()
+            }
+            .parent_id(),
+            "d\u{1f}shop"
+        );
+        assert_eq!(
+            Expansion::Columns {
+                database: Some("shop".into()),
+                namespace: "public".into(),
+                relation: "orders".into()
+            }
+            .parent_id(),
+            "t\u{1f}shop\u{1f}public\u{1f}orders"
+        );
+    }
+
+    #[test]
+    fn a_hit_carries_the_path_that_reveals_it() {
+        let postgres = MetadataSearchHit::new(
+            Some("shop".into()),
+            "public".into(),
+            "orders".into(),
+            Some("id".into()),
+            MetadataKind::Column,
+        );
+        assert_eq!(
+            postgres.path,
+            vec![
+                "d\u{1f}shop",
+                "n\u{1f}shop\u{1f}public",
+                "t\u{1f}shop\u{1f}public\u{1f}orders",
+                "c\u{1f}shop\u{1f}public\u{1f}orders\u{1f}id",
+            ]
+        );
+        // Without a database the namespace is one: ClickHouse's own level.
+        let clickhouse = MetadataSearchHit::new(
+            None,
+            "shop".into(),
+            "orders".into(),
+            None,
+            MetadataKind::Table,
+        );
+        assert_eq!(
+            clickhouse.path,
+            vec!["d\u{1f}shop", "t\u{1f}shop\u{1f}orders"]
+        );
     }
 
     #[test]

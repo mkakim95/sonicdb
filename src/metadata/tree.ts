@@ -17,21 +17,38 @@ export const SEPARATOR = String.fromCharCode(0x1f);
 export const ROOT = "";
 const TTL_MS = 15 * 60 * 1000;
 
-export const namespaceId = (namespace: string) => `n${SEPARATOR}${namespace}`;
-export const relationId = (namespace: string, relation: string) =>
-  `t${SEPARATOR}${namespace}${SEPARATOR}${relation}`;
-export const columnId = (namespace: string, relation: string, column: string) =>
-  `c${SEPARATOR}${namespace}${SEPARATOR}${relation}${SEPARATOR}${column}`;
+/**
+ * The id encoding, mirroring `NodeId` in src-tauri/src/metadata/model.rs. Node
+ * ids arrive from the backend; these exist so the encoding is pinned on both
+ * sides by a test. A level names its database except on an engine whose whole
+ * server is one connection, where the databases are the namespace level.
+ */
+const id = (tag: string, ...parts: (string | null)[]) =>
+  [tag, ...parts.filter((part): part is string => part !== null)].join(
+    SEPARATOR,
+  );
+export const databaseId = (database: string) => id("d", database);
+export const namespaceId = (database: string | null, namespace: string) =>
+  id("n", database, namespace);
+export const relationId = (
+  database: string | null,
+  namespace: string,
+  relation: string,
+) => id("t", database, namespace, relation);
+export const columnId = (
+  database: string | null,
+  namespace: string,
+  relation: string,
+  column: string,
+) => id("c", database, namespace, relation, column);
 
-/** The ancestors of a search hit, outermost first, ending at the hit itself. */
+/**
+ * The ancestors of a search hit, outermost first, ending at the hit itself.
+ * The backend builds it: how many levels lie between a database and a column
+ * is a property of the engine, which only the backend knows.
+ */
 export function hitPath(hit: MetadataSearchHit): string[] {
-  const path = [
-    namespaceId(hit.namespace),
-    relationId(hit.namespace, hit.object),
-  ];
-  return hit.column === null
-    ? path
-    : [...path, columnId(hit.namespace, hit.object, hit.column)];
+  return hit.path;
 }
 
 export interface TreeNode {
@@ -57,6 +74,11 @@ export interface ProfileTree {
   term: string;
   hits: MetadataSearchHit[];
   hitsTruncated: boolean;
+  /**
+   * The databases the last search covered. Empty when it covered the whole
+   * server, which is also the state before anything has been searched.
+   */
+  searchScope: string[];
   searching: boolean;
   searchError: string;
   searchToken: number;
@@ -100,6 +122,7 @@ function emptyTree(): ProfileTree {
     term: "",
     hits: [],
     hitsTruncated: false,
+    searchScope: [],
     searching: false,
     searchError: "",
     searchToken: 0,
@@ -296,6 +319,7 @@ export class SchemaTree {
     root.pending = 0;
     profile.hits = [];
     profile.hitsTruncated = false;
+    profile.searchScope = [];
     profile.searchError = "";
     try {
       if (discard) await this.api.refresh(profileId);
@@ -344,6 +368,7 @@ export class SchemaTree {
     if (trimmed.length < MIN_SEARCH_CHARS) {
       profile.hits = [];
       profile.hitsTruncated = false;
+      profile.searchScope = [];
       profile.searching = false;
       return;
     }
@@ -375,11 +400,13 @@ export class SchemaTree {
         return;
       profile.hits = reply.hits;
       profile.hitsTruncated = reply.truncated;
+      profile.searchScope = reply.scope ?? [];
     } catch (error) {
       if (profile.searchToken !== token || profile.generation !== generation)
         return;
       profile.hits = [];
       profile.hitsTruncated = false;
+      profile.searchScope = [];
       profile.searchError = errorText(error);
     } finally {
       if (profile.searchToken === token) profile.searching = false;

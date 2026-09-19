@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   columnId,
+  databaseId,
   hitPath,
   namespaceId,
   relationId,
@@ -13,6 +14,7 @@ import type {
   MetadataChildren,
   MetadataKind,
   MetadataNode,
+  MetadataSearchHit,
   MetadataSearchResult,
 } from "../src/metadata/types";
 
@@ -36,22 +38,49 @@ const children = (
 function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
   return {
     children: vi.fn(async () => children([])),
-    search: vi.fn(async () => ({ hits: [], truncated: false })),
+    search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
     refresh: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     ...overrides,
   };
 }
 
-const publicNs = namespaceId("public");
-const salesNs = namespaceId("sales");
-const orders = relationId("public", "orders");
-const orderId = columnId("public", "orders", "id");
+const shop = databaseId("shop");
+const publicNs = namespaceId("shop", "public");
+const salesNs = namespaceId("shop", "sales");
+const orders = relationId("shop", "public", "orders");
+const orderId = columnId("shop", "public", "orders", "id");
 
-/** Two namespaces, one table under `public`, one column under that table. */
+/** A hit as the backend sends one: it carries the path that reveals it. */
+const hit = (
+  namespace: string,
+  object: string,
+  column: string | null,
+  kind: MetadataKind,
+  database: string | null = "shop",
+): MetadataSearchHit => ({
+  database,
+  namespace,
+  object,
+  column,
+  kind,
+  path: [
+    ...(database
+      ? [databaseId(database), namespaceId(database, namespace)]
+      : [databaseId(namespace)]),
+    relationId(database, namespace, object),
+    ...(column ? [columnId(database, namespace, object, column)] : []),
+  ],
+});
+
+/**
+ * One database, two namespaces in it, one table under `public`, one column
+ * under that table — the shape a PostgreSQL profile browses.
+ */
 function schema(overrides: Record<string, MetadataChildren> = {}) {
   const replies: Record<string, MetadataChildren> = {
-    [ROOT]: children([
+    [ROOT]: children([node(shop, "database", "shop", "queries run here")]),
+    [shop]: children([
       node(publicNs, "namespace", "public"),
       node(salesNs, "namespace", "sales"),
     ]),
@@ -66,6 +95,12 @@ function schema(overrides: Record<string, MetadataChildren> = {}) {
   });
 }
 
+/** Open the tree down to its namespaces, which most of these tests start at. */
+async function openDatabase(tree: SchemaTree) {
+  await tree.expand("p1", ROOT);
+  await tree.expand("p1", shop);
+}
+
 describe("schema tree model", () => {
   it("reloads expired children when reopening a node", async () => {
     const load = schema({
@@ -76,7 +111,7 @@ describe("schema tree model", () => {
     load.mockImplementation(schema());
     tree.collapse("p1", ROOT);
     await tree.expand("p1", ROOT);
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([shop]);
   });
 
   it("refresh retries a failed first load instead of clearing its error into an empty tree", async () => {
@@ -85,7 +120,7 @@ describe("schema tree model", () => {
     const tree = new SchemaTree(stub({ children: load }));
     await tree.expand("p1", ROOT);
     await tree.refresh("p1");
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([shop]);
   });
 
   it("refresh loads the root after the profile target was forgotten", async () => {
@@ -93,13 +128,13 @@ describe("schema tree model", () => {
     await tree.expand("p1", ROOT);
     tree.forget("p1");
     await tree.refresh("p1");
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([shop]);
   });
 
   it("overlapping DDL invalidations preserve open descendants and reject the old load", async () => {
     const load = schema();
     const tree = new SchemaTree(stub({ children: load }));
-    await tree.expand("p1", ROOT);
+    await openDatabase(tree);
     await tree.expand("p1", publicNs);
     await tree.expand("p1", orders);
     let release!: (reply: MetadataChildren) => void;
@@ -117,67 +152,108 @@ describe("schema tree model", () => {
   });
 
   it("refresh reruns the current search so invalidation cannot leave stale hits or a blank search", async () => {
-    const hit = {
-      namespace: "public",
-      object: "orders",
-      column: null,
-      kind: "table" as const,
-    };
-    const search = vi.fn().mockResolvedValue({ hits: [hit], truncated: false });
+    const found = hit("public", "orders", null, "table");
+    const search = vi
+      .fn()
+      .mockResolvedValue({ hits: [found], truncated: false, scope: ["shop"] });
     const tree = new SchemaTree(stub({ children: schema(), search }));
     await tree.expand("p1", ROOT);
     await tree.search("p1", "ord");
     await tree.refresh("p1", false);
-    expect(tree.profile("p1").hits).toEqual([hit]);
+    expect(tree.profile("p1").hits).toEqual([found]);
     expect(search).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps what a search covered, so a narrower scope than the tree is visible", async () => {
+    const search = vi.fn().mockResolvedValue({
+      hits: [],
+      truncated: false,
+      // PostgreSQL reads one database's catalog per connection, so a server
+      // whose other databases are in the tree was not searched at all.
+      scope: ["shop"],
+    });
+    const tree = new SchemaTree(stub({ children: schema(), search }));
+    await tree.search("p1", "ord");
+    expect(tree.profile("p1").searchScope).toEqual(["shop"]);
+    // Clearing the term clears the claim with it.
+    await tree.search("p1", "");
+    expect(tree.profile("p1").searchScope).toEqual([]);
   });
   it("encodes node ids the way the backend parses them", () => {
     const unit = String.fromCharCode(0x1f);
-    expect(publicNs).toBe(`n${unit}public`);
-    expect(orders).toBe(`t${unit}public${unit}orders`);
-    expect(orderId).toBe(`c${unit}public${unit}orders${unit}id`);
-    expect(
-      hitPath({
-        namespace: "public",
-        object: "orders",
-        column: "id",
-        kind: "column",
-      }),
-    ).toEqual([publicNs, orders, orderId]);
-    expect(
-      hitPath({
-        namespace: "public",
-        object: "orders",
-        column: null,
-        kind: "table",
-      }),
-    ).toEqual([publicNs, orders]);
+    expect(shop).toBe(`d${unit}shop`);
+    expect(publicNs).toBe(`n${unit}shop${unit}public`);
+    expect(orders).toBe(`t${unit}shop${unit}public${unit}orders`);
+    expect(orderId).toBe(`c${unit}shop${unit}public${unit}orders${unit}id`);
+    // An engine that browses its whole server from one connection names no
+    // database below the level its databases already are.
+    expect(namespaceId(null, "default")).toBe(`n${unit}default`);
+    expect(relationId(null, "default", "orders")).toBe(
+      `t${unit}default${unit}orders`,
+    );
+    expect(columnId(null, "default", "orders", "id")).toBe(
+      `c${unit}default${unit}orders${unit}id`,
+    );
+    // Reveal follows the path the backend built, ancestors first.
+    expect(hitPath(hit("public", "orders", "id", "column"))).toEqual([
+      shop,
+      publicNs,
+      orders,
+      orderId,
+    ]);
+    expect(hitPath(hit("public", "orders", null, "table"))).toEqual([
+      shop,
+      publicNs,
+      orders,
+    ]);
+    expect(hitPath(hit("default", "orders", null, "table", null))).toEqual([
+      databaseId("default"),
+      relationId(null, "default", "orders"),
+    ]);
   });
 
   it("expands only the requested node and reopens a collapsed one without an IPC", async () => {
     const load = schema();
     const tree = new SchemaTree(stub({ children: load }));
     await tree.expand("p1", ROOT);
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    // The root is the server's databases; nothing inside one is read yet.
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([shop]);
+    await tree.toggle("p1", shop);
+    expect(tree.rows("p1").map((row) => [row.id, row.depth])).toEqual([
+      [shop, 0],
+      [publicNs, 1],
+      [salesNs, 1],
+    ]);
 
     await tree.toggle("p1", publicNs);
     expect(tree.rows("p1").map((row) => [row.id, row.depth])).toEqual([
-      [publicNs, 0],
-      [orders, 1],
-      [salesNs, 0],
+      [shop, 0],
+      [publicNs, 1],
+      [orders, 2],
+      [salesNs, 1],
     ]);
-    // The sibling namespace was never asked for: expansion is per node.
-    expect(load.mock.calls.map((call) => call[1])).toEqual([null, publicNs]);
+    // Neither the sibling namespace nor another database was asked for:
+    // expansion is per node.
+    expect(load.mock.calls.map((call) => call[1])).toEqual([
+      null,
+      shop,
+      publicNs,
+    ]);
 
     await tree.toggle("p1", publicNs);
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      shop,
+      publicNs,
+      salesNs,
+    ]);
     await tree.toggle("p1", publicNs);
     expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      shop,
       publicNs,
       orders,
       salesNs,
     ]);
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
   it("renders truncation, an empty listing and a cache warning", async () => {
@@ -186,21 +262,22 @@ describe("schema tree model", () => {
     const warning =
       "The metadata cache is unavailable, so objects are loaded from the server.";
     const load = schema({
-      [ROOT]: children([node(publicNs, "namespace", "public")], {
+      [shop]: children([node(publicNs, "namespace", "public")], {
         truncated: true,
         warning,
       }),
       [publicNs]: children([], { warning }),
     });
     const tree = new SchemaTree(stub({ children: load }));
-    await tree.expand("p1", ROOT);
+    await openDatabase(tree);
     await tree.expand("p1", publicNs);
     expect(
       tree.rows("p1").map((row) => [row.kind, row.depth, row.id === publicNs]),
     ).toEqual([
-      ["node", 0, true],
-      ["empty", 1, false],
-      ["truncated", 0, false],
+      ["node", 0, false],
+      ["node", 1, true],
+      ["empty", 2, false],
+      ["truncated", 1, false],
     ]);
     expect(tree.profile("p1").warning).toBe(warning);
   });
@@ -225,7 +302,7 @@ describe("schema tree model", () => {
     fail = false;
     await tree.reload("p1", ROOT);
     expect(tree.profile("p1").nodes[ROOT].error).toBe("");
-    expect(tree.rows("p1").map((row) => row.id)).toEqual([publicNs, salesNs]);
+    expect(tree.rows("p1").map((row) => row.id)).toEqual([shop]);
   });
 
   it("drops a reply whose tree was refreshed while it was in flight", async () => {
@@ -261,10 +338,11 @@ describe("schema tree model", () => {
           : load(profileId, parentId, refresh),
     });
     const tree = new SchemaTree(api);
-    await tree.expand("p1", ROOT);
+    await openDatabase(tree);
     await tree.expand("p1", publicNs);
     await tree.expand("p1", orders);
     expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      shop,
       publicNs,
       orders,
       orderId,
@@ -275,6 +353,7 @@ describe("schema tree model", () => {
     await tree.refresh("p1");
     expect(api.refresh).toHaveBeenCalledWith("p1");
     expect(tree.rows("p1").map((row) => row.id)).toEqual([
+      shop,
       publicNs,
       `${publicNs}${String.fromCharCode(0x1f)}#empty`,
       salesNs,
@@ -297,15 +376,9 @@ describe("schema tree model", () => {
     const pending = tree.search("p1", "ord");
     await tree.search("p1", "o");
     release({
-      hits: [
-        {
-          namespace: "public",
-          object: "orders",
-          column: null,
-          kind: "table",
-        },
-      ],
+      hits: [hit("public", "orders", null, "table")],
       truncated: false,
+      scope: ["shop"],
     });
     await pending;
     const profile = tree.profile("p1");
@@ -316,12 +389,7 @@ describe("schema tree model", () => {
 
   it("executes only the latest waiting search and drops a cleared term", async () => {
     let release!: (reply: MetadataSearchResult) => void;
-    const hit = {
-      namespace: "public",
-      object: "shipments",
-      column: null,
-      kind: "table" as const,
-    };
+    const found = hit("public", "shipments", null, "table");
     const search = vi
       .fn()
       .mockImplementationOnce(
@@ -330,16 +398,16 @@ describe("schema tree model", () => {
             release = resolve;
           }),
       )
-      .mockResolvedValue({ hits: [hit], truncated: false });
+      .mockResolvedValue({ hits: [found], truncated: false, scope: ["shop"] });
     const tree = new SchemaTree(stub({ search }));
     const active = tree.search("p1", "or");
     const obsolete = tree.search("p1", "ord");
     const latest = tree.search("p1", "ship");
     expect(search.mock.calls.map((call) => call[1])).toEqual(["or"]);
-    release({ hits: [], truncated: false });
+    release({ hits: [], truncated: false, scope: ["shop"] });
     await Promise.all([active, obsolete, latest]);
     expect(search.mock.calls.map((call) => call[1])).toEqual(["or", "ship"]);
-    expect(tree.profile("p1").hits).toEqual([hit]);
+    expect(tree.profile("p1").hits).toEqual([found]);
 
     search.mockImplementationOnce(
       () =>
@@ -350,7 +418,7 @@ describe("schema tree model", () => {
     const again = tree.search("p1", "or");
     const waiting = tree.search("p1", "ord");
     await tree.search("p1", "");
-    release({ hits: [hit], truncated: false });
+    release({ hits: [found], truncated: false, scope: ["shop"] });
     await Promise.all([again, waiting]);
     expect(tree.profile("p1").hits).toEqual([]);
     expect(search.mock.calls.map((call) => call[1])).toEqual([
@@ -367,22 +435,19 @@ describe("schema tree model", () => {
       }),
     });
     const tree = new SchemaTree(stub({ children: load }));
-    const revealed = await tree.reveal("p1", {
-      namespace: "public",
-      object: "orders",
-      column: "id",
-      kind: "column",
-    });
+    // Nothing is open: reveal walks the path from the database down.
+    const revealed = await tree.reveal(
+      "p1",
+      hit("public", "orders", "id", "column"),
+    );
     expect(revealed).toBe(orderId);
     expect(tree.profile("p1").selectedId).toBe(orderId);
     expect(tree.rows("p1").map((row) => row.id)).toContain(orderId);
 
-    const missing = await tree.reveal("p1", {
-      namespace: "public",
-      object: "shipments",
-      column: null,
-      kind: "table",
-    });
+    const missing = await tree.reveal(
+      "p1",
+      hit("public", "shipments", null, "table"),
+    );
     expect(missing).toBe("");
     expect(tree.profile("p1").searchError).toContain("shipments");
     expect(tree.profile("p1").selectedId).toBe(orderId);
@@ -391,24 +456,24 @@ describe("schema tree model", () => {
     // One namespace of many tables: far more rows than the tree may draw,
     // without any single listing passing the per-listing cap.
     const tables = Array.from({ length: MAX_ROWS + 500 }, (_, index) =>
-      relationId("public", `t${index}`),
+      relationId("shop", "public", `t${index}`),
     );
     const load = schema({
-      [ROOT]: children([node(publicNs, "namespace", "public")]),
+      [shop]: children([node(publicNs, "namespace", "public")]),
       [publicNs]: children(
         tables.map((id, index) => node(id, "table", `t${index}`)),
       ),
     });
     const tree = new SchemaTree(stub({ children: load }));
-    await tree.expand("p1", ROOT);
+    await openDatabase(tree);
     await tree.expand("p1", publicNs);
 
     const drawn = tree.rows("p1");
-    // The namespace, the bound's worth of tables, and one marker for the rest.
+    // The bound's worth of rows, and one marker for everything past them.
     expect(drawn.length).toBe(MAX_ROWS + 1);
     const marker = drawn.at(-1)!;
     expect(marker.kind).toBe("limit");
-    expect(marker.kind === "limit" && marker.hidden).toBe(501);
+    expect(marker.kind === "limit" && marker.hidden).toBe(502);
     expect(drawn.map((row) => row.id)).not.toContain(tables.at(-1));
 
     // Selecting a row past the bound moves the window to it rather than
@@ -418,7 +483,7 @@ describe("schema tree model", () => {
     expect(moved.at(-1)!.id).toBe(tables.at(-1));
     // The skipped rows are above it now, and named there.
     expect(moved[0]!.kind).toBe("limit");
-    expect(moved[0]!.kind === "limit" && moved[0]!.hidden).toBe(501);
+    expect(moved[0]!.kind === "limit" && moved[0]!.hidden).toBe(502);
     // The window is still the same size, so the bound still holds.
     expect(moved.filter((row) => row.kind === "node").length).toBe(MAX_ROWS);
   });

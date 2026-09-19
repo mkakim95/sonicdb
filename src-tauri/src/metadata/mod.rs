@@ -21,7 +21,9 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Browsing must not consume production connections the way an editor session
-/// would, so the whole application shares a small pool that also expires.
+/// would, so the whole application shares a small pool that also expires. This
+/// counts profiles: a PostgreSQL profile browsing several databases holds one
+/// connection per database, bounded by `postgres::MAX_OPEN_DATABASES`.
 pub const MAX_CONNECTIONS: usize = 8;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Expiry that only ran when the next expansion arrived kept a connection open
@@ -290,13 +292,15 @@ impl MetadataManager {
         parent: Option<String>,
         refresh: bool,
     ) -> Result<MetadataChildren, String> {
-        let expansion = model::expansion(parent.as_deref())?;
         crate::connections::model::validate_id(&profile)?;
         // Reading the target needs no secret, so a cache hit never reaches the
         // Keychain or the network.
         let connections = app.state::<ConnectionsState>();
         let draft =
             crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
+        // The engine decides what a database holds, so the parent is resolved
+        // against the profile rather than on its shape alone.
+        let expansion = model::expansion(&draft.engine, parent.as_deref())?;
         let fingerprint = cache::fingerprint(&draft);
         let reading = self.cache_ready(&app, &profile, &fingerprint).await;
         let warning = reading.is_none().then(|| {
@@ -323,7 +327,9 @@ impl MetadataManager {
         let slot = self.slot(&profile, Instant::now())?;
         let mut guard = slot.catalog.clone().lock_owned().await;
         self.open(&app, &profile, &mut guard).await?;
-        let loaded = match guard.as_ref() {
+        // Mutable: PostgreSQL opens a connection per database it is asked for,
+        // because one connection cannot read another database's catalog.
+        let loaded = match guard.as_mut() {
             Some(Catalog::Postgres(catalog)) => catalog.children(&expansion).await,
             Some(Catalog::ClickHouse(catalog)) => catalog.children(&expansion).await,
             None => Err("The metadata connection is unavailable.".into()),
@@ -383,10 +389,11 @@ impl MetadataManager {
             return Ok(MetadataSearchResult {
                 hits: vec![],
                 truncated: false,
+                scope: Vec::new(),
             });
         };
         self.open(&app, &profile, &mut guard).await?;
-        let found = match guard.as_ref() {
+        let found = match guard.as_mut() {
             Some(Catalog::Postgres(catalog)) => catalog.search(&term).await,
             Some(Catalog::ClickHouse(catalog)) => catalog.search(&term).await,
             None => Err("The metadata connection is unavailable.".into()),

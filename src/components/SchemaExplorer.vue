@@ -50,6 +50,16 @@ const namespaceLabel = computed(() =>
     ? "databases"
     : "schemas",
 );
+/**
+ * What the last search actually covered, when that is less than the tree
+ * shows. PostgreSQL reads one database's catalog per connection, so search
+ * covers the database the connection is in and an empty result would otherwise
+ * read as an empty server.
+ */
+const searchScope = computed(() => {
+  const scope = state.value?.searchScope ?? [];
+  return state.value?.term && scope.length ? scope.join(", ") : "";
+});
 
 watch(
   () => props.profileId,
@@ -149,7 +159,9 @@ function indent(depth: number) {
   return { paddingLeft: `${10 + depth * 13}px` };
 }
 function hitLabel(hit: MetadataSearchHit) {
-  return [hit.namespace, hit.object, hit.column].filter(Boolean).join(".");
+  return [hit.database, hit.namespace, hit.object, hit.column]
+    .filter(Boolean)
+    .join(".");
 }
 function activate(row: Extract<TreeRow, { kind: "node" }>) {
   tree.select(props.profileId, row.id);
@@ -224,6 +236,10 @@ async function reveal(hit: MetadataSearchHit) {
       />
       <p v-if="paused" class="explorer-message" role="status">
         Objects disconnected. Refresh to reconnect.
+      </p>
+      <p v-else-if="searchScope" class="explorer-message" role="status">
+        Search covers {{ searchScope }}. Browse another database in the tree to
+        see its objects.
       </p>
       <p v-if="state?.warning" class="explorer-message" role="status">
         {{ state.warning }}
@@ -323,7 +339,8 @@ async function reveal(hit: MetadataSearchHit) {
       </div>
       <div class="sidebar-note">
         <span class="small-dot" />Objects load from their own connection, so
-        uncommitted DDL appears only once it commits.
+        uncommitted DDL appears only once it commits. Queries run in the
+        database the connection names, whatever you open here.
       </div>
     </template>
   </div>
