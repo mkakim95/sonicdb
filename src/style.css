@@ -783,10 +783,6 @@ p {
   flex: 0 0 auto;
   white-space: nowrap;
 }
-.connection-fields textarea:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 .connection-transport-note {
   margin: -4px 0 0 !important;
   color: var(--secondary);
@@ -800,6 +796,61 @@ p {
 }
 .connection-wide {
   grid-column: 1 / -1;
+}
+/* A row that keeps a wide field and a narrow one on the same line, the way
+   every other client prints host and port. */
+.connection-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+.connection-grow {
+  flex: 1;
+  min-width: 0;
+}
+.connection-port {
+  flex: 0 0 96px;
+}
+.connection-row-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: 33px;
+}
+/* Fields that only exist because a box above them is ticked are drawn as
+   belonging to it. */
+.connection-nested {
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+.connection-advanced > summary {
+  cursor: pointer;
+  color: var(--secondary);
+  font-size: 11px;
+  padding: 2px 0;
+  list-style-position: inside;
+}
+.connection-advanced > summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.connection-advanced-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 12px 0 2px;
+}
+.connection-summary {
+  margin: 14px 0 0 !important;
+  color: var(--secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.connection-actions {
+  justify-content: flex-start;
+}
+.connection-actions-gap {
+  flex: 1;
 }
 .connection-form-error,
 .connection-desktop-note {
@@ -834,7 +885,8 @@ p {
   opacity: 0.5;
 }
 @media (max-width: 540px) {
-  .connection-fields {
+  .connection-fields,
+  .connection-advanced-fields {
     grid-template-columns: 1fr;
   }
 }

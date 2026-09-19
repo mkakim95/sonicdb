@@ -6,6 +6,8 @@ import {
   connectionPayload,
   connectionSshTargetChanged,
   connectionTargetChanged,
+  defaultPort,
+  derivedConnectionName,
   draftFromProfile,
   emptyDraft,
   validateConnectionForm,
@@ -17,6 +19,7 @@ import type {
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
+  SshAuth,
   SshSettings,
 } from "./types";
 
@@ -37,10 +40,12 @@ export function useConnectionForm(options: {
   const formDialog = ref<HTMLDialogElement | null>(null);
   const original = ref<ConnectionProfile | null>(null);
   const draft = ref<ConnectionDraft>(emptyDraft("postgresql"));
-  const passwordMode = ref<PasswordMode>("forget");
   const passwordValue = ref("");
-  const sshPassphraseMode = ref<PasswordMode>("forget");
   const sshPassphraseValue = ref("");
+  // A saved secret is kept unless the user says otherwise, which is one
+  // button rather than a vocabulary of keep, replace and forget.
+  const forgetPassword = ref(false);
+  const forgetSshPassphrase = ref(false);
   const formError = ref("");
   const tested = ref("");
   const targetChanged = computed(() =>
@@ -50,15 +55,97 @@ export function useConnectionForm(options: {
     connectionSshTargetChanged(draft.value, original.value),
   );
   const sshEnabled = computed(() => draft.value.ssh !== null);
-  const keepSshPassphrase = computed(
-    () =>
-      Boolean(original.value?.hasSshPassphrase) &&
-      !sshTargetChanged.value &&
-      sshEnabled.value,
+  const sshAuth = computed<SshAuth>(
+    () => draft.value.ssh?.auth ?? "privateKey",
   );
-  const sshPassphraseSectionVisible = computed(
-    () => sshEnabled.value || Boolean(original.value?.hasSshPassphrase),
+  const sshUsesPassword = computed(() => sshAuth.value === "password");
+  // Switching method is how a user compares the two, not a decision to retype
+  // the key path, so it waits here for as long as the form is open.
+  const sshKeyPathAside = ref("");
+  const useSsl = computed(() => draft.value.tlsMode === "verify-full");
+  const passwordSaved = computed(() => Boolean(original.value?.hasPassword));
+  const sshPassphraseSaved = computed(() =>
+    Boolean(original.value?.hasSshPassphrase),
   );
+
+  // What the store is told to do with each secret, read off the fields the
+  // user can see: something typed replaces, a cleared field keeps what is
+  // stored, and the Forget button removes it.
+  const passwordMode = computed<PasswordMode>(() =>
+    passwordValue.value
+      ? "replace"
+      : passwordSaved.value && !forgetPassword.value
+        ? "keep"
+        : "forget",
+  );
+  // Saving without the tunnel has nothing to hold a passphrase for, so
+  // unticking the box is itself the decision to drop it.
+  const sshPassphraseMode = computed<PasswordMode>(() =>
+    !sshEnabled.value
+      ? "forget"
+      : sshPassphraseValue.value
+        ? "replace"
+        : sshPassphraseSaved.value && !forgetSshPassphrase.value
+          ? "keep"
+          : "forget",
+  );
+
+  const passwordPlaceholder = computed(() =>
+    !passwordSaved.value
+      ? ""
+      : forgetPassword.value
+        ? "Will be removed on save"
+        : "Saved password",
+  );
+  const sshSecretLabel = computed(() =>
+    sshUsesPassword.value ? "SSH password" : "SSH key passphrase",
+  );
+  const sshPassphrasePlaceholder = computed(() =>
+    !sshPassphraseSaved.value
+      ? sshUsesPassword.value
+        ? ""
+        : "Only if the key has one"
+      : forgetSshPassphrase.value
+        ? "Will be removed on save"
+        : sshUsesPassword.value
+          ? "Saved password"
+          : "Saved passphrase",
+  );
+  const namePlaceholder = computed(
+    () => derivedConnectionName(draft.value) || "Connection name",
+  );
+
+  // The one line that says where a save would actually connect, in the shape
+  // every other client prints it. A tunnel is part of the route, so it shows.
+  const summary = computed(() => {
+    const current = draft.value;
+    const host = current.host.trim();
+    if (!host) return "";
+    const scheme =
+      current.engine === "postgresql"
+        ? "postgresql"
+        : current.tlsMode === "verify-full"
+          ? "https"
+          : "http";
+    const username = current.username.trim();
+    const database = current.database.trim();
+    const target = `${scheme}://${username ? `${username}@` : ""}${host}:${current.port}${database ? `/${database}` : ""}`;
+    const ssh = current.ssh;
+    if (!ssh) return target;
+    const bastion = ssh.host.trim();
+    if (!bastion) return `${target} through an SSH tunnel`;
+    return `${target} through ${ssh.username.trim() ? `${ssh.username.trim()}@` : ""}${bastion}:${ssh.port}`;
+  });
+
+  // DESIGN section 11 forbids disabling verification silently. The tick box is
+  // the choice; this line is the form saying out loud what the choice means.
+  const transportNote = computed(() => {
+    if (useSsl.value) return "";
+    return sshEnabled.value
+      ? "The SSH tunnel encrypts this connection."
+      : "This connection is not encrypted.";
+  });
+
   // Turning recording off says nothing about what was already recorded, so the
   // form asks — but only when this profile has something to forget.
   const historyRecorded = ref(false);
@@ -74,11 +161,10 @@ export function useConnectionForm(options: {
   watch(
     [
       draft,
-      passwordMode,
       passwordValue,
-      sshPassphraseMode,
       sshPassphraseValue,
-      sshEnabled,
+      forgetPassword,
+      forgetSshPassphrase,
     ],
     () => {
       tested.value = "";
@@ -86,33 +172,22 @@ export function useConnectionForm(options: {
     },
     { deep: true },
   );
-  watch(passwordMode, (mode) => {
-    if (mode !== "replace") passwordValue.value = "";
-  });
-  watch(sshPassphraseMode, (mode) => {
-    if (mode !== "replace") sshPassphraseValue.value = "";
-  });
 
   function changeEngine() {
-    draft.value.port =
-      draft.value.engine === "postgresql"
-        ? 5432
-        : draft.value.tlsMode === "verify-full"
-          ? 8443
-          : 8123;
+    draft.value.port = defaultPort(draft.value.engine, draft.value.tlsMode);
   }
 
-  function changeTlsMode() {
-    if (draft.value.engine === "clickhouse") {
-      if (draft.value.tlsMode === "disable" && draft.value.port === 8443)
-        draft.value.port = 8123;
-      else if (
-        draft.value.tlsMode === "verify-full" &&
-        draft.value.port === 8123
-      )
-        draft.value.port = 8443;
-    }
-    if (draft.value.tlsMode === "disable") draft.value.caCertificatePem = null;
+  function enableSsl(enabled: boolean) {
+    const previous = draft.value.tlsMode;
+    draft.value.tlsMode = enabled ? "verify-full" : "disable";
+    if (!enabled) draft.value.caCertificatePem = null;
+    // ClickHouse answers HTTP and HTTPS on different ports. Move the port only
+    // when it is still the default for the mode being left, never a typed one.
+    if (
+      draft.value.engine === "clickhouse" &&
+      draft.value.port === defaultPort("clickhouse", previous)
+    )
+      draft.value.port = defaultPort("clickhouse", draft.value.tlsMode);
   }
 
   function enableSsh(enabled: boolean) {
@@ -124,22 +199,39 @@ export function useConnectionForm(options: {
               host: "",
               port: 22,
               username: "",
+              // The method the user's own client offers first, and the one
+              // that needs no file chosen before it can be tried.
+              auth: "password",
               privateKeyPath: "",
             };
       }
       // Restored settings are the profile's own again, so a saved passphrase
       // is keepable again; a profile without one still has nothing to keep.
-      sshPassphraseMode.value = original.value?.hasSshPassphrase
-        ? "keep"
-        : "forget";
+      forgetSshPassphrase.value = false;
     } else {
       if (draft.value.ssh) sshAside.value = { ...draft.value.ssh };
       draft.value.ssh = null;
-      if (original.value?.hasSshPassphrase) {
-        sshPassphraseMode.value = "forget";
-      }
       sshPassphraseValue.value = "";
+      forgetSshPassphrase.value = false;
     }
+  }
+
+  // Rust refuses a key path a password login would not use, so the path is put
+  // aside rather than sent — and given back if the method is switched again.
+  function changeSshAuth(auth: SshAuth) {
+    const ssh = draft.value.ssh;
+    if (!ssh || ssh.auth === auth) return;
+    if (auth === "password") {
+      sshKeyPathAside.value = ssh.privateKeyPath;
+      ssh.privateKeyPath = "";
+    } else if (!ssh.privateKeyPath) {
+      ssh.privateKeyPath = sshKeyPathAside.value;
+    }
+    ssh.auth = auth;
+    // The stored secret belongs to the method it was entered for; a switch is
+    // never a decision to send it to the other one.
+    sshPassphraseValue.value = "";
+    forgetSshPassphrase.value = false;
   }
 
   async function enableHistory(enabled: boolean) {
@@ -179,10 +271,11 @@ export function useConnectionForm(options: {
     original.value = profile ?? null;
     draft.value = draftFromProfile(profile);
     sshAside.value = null;
-    passwordMode.value = profile?.hasPassword ? "keep" : "forget";
-    sshPassphraseMode.value = profile?.hasSshPassphrase ? "keep" : "forget";
+    sshKeyPathAside.value = "";
     passwordValue.value = "";
     sshPassphraseValue.value = "";
+    forgetPassword.value = false;
+    forgetSshPassphrase.value = false;
     historyRecorded.value = false;
     clearHistoryOnSave.value = false;
     formError.value = "";
@@ -199,7 +292,10 @@ export function useConnectionForm(options: {
     formDialog.value?.close();
     passwordValue.value = "";
     sshPassphraseValue.value = "";
+    forgetPassword.value = false;
+    forgetSshPassphrase.value = false;
     sshAside.value = null;
+    sshKeyPathAside.value = "";
     original.value = null;
     tested.value = "";
     formError.value = "";
@@ -279,22 +375,34 @@ export function useConnectionForm(options: {
     formDialog,
     original,
     draft,
-    passwordMode,
     passwordValue,
-    sshPassphraseMode,
     sshPassphraseValue,
+    forgetPassword,
+    forgetSshPassphrase,
+    passwordMode,
+    sshPassphraseMode,
+    passwordSaved,
+    sshPassphraseSaved,
+    passwordPlaceholder,
+    sshPassphrasePlaceholder,
+    namePlaceholder,
+    summary,
+    transportNote,
     formError,
     tested,
     targetChanged,
     sshTargetChanged,
     sshEnabled,
-    keepSshPassphrase,
-    sshPassphraseSectionVisible,
+    sshAuth,
+    sshUsesPassword,
+    sshSecretLabel,
+    useSsl,
     clearHistoryOffered,
     clearHistoryOnSave,
     changeEngine,
-    changeTlsMode,
+    enableSsl,
     enableSsh,
+    changeSshAuth,
     enableHistory,
     openSshKeyPicker,
     open,

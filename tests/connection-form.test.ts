@@ -3,6 +3,8 @@ import {
   connectionPayload,
   connectionSshTargetChanged,
   connectionTargetChanged,
+  defaultPort,
+  derivedConnectionName,
   draftFromProfile,
   emptyDraft,
   validateConnectionForm,
@@ -66,6 +68,7 @@ describe("connection form rules", () => {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     };
@@ -81,6 +84,7 @@ describe("connection form rules", () => {
       host: "",
       port: 22,
       username: "",
+      auth: "privateKey",
       privateKeyPath: "",
     };
     expect(
@@ -103,6 +107,7 @@ describe("connection form rules", () => {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     };
@@ -136,9 +141,7 @@ describe("connection form rules", () => {
     };
     expect(
       validateConnectionForm(changed, "keep", "", withPassphrase, "keep", ""),
-    ).toBe(
-      "Replace or forget the saved SSH key passphrase after changing SSH settings",
-    );
+    ).toBe("Enter the SSH passphrase again — the tunnel settings changed");
     expect(
       validateConnectionForm(
         changed,
@@ -166,6 +169,7 @@ describe("connection form rules", () => {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     };
@@ -178,7 +182,7 @@ describe("connection form rules", () => {
     // the route changed, so the passphrase has to be decided about.
     draft.ssh!.host = "other-bastion.example.com";
     expect(validateConnectionForm(draft, "forget", "", withPassphrase)).toBe(
-      "Replace or forget the saved SSH key passphrase after changing SSH settings",
+      "Enter the SSH passphrase again — the tunnel settings changed",
     );
   });
 
@@ -189,6 +193,7 @@ describe("connection form rules", () => {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     };
@@ -205,13 +210,14 @@ describe("connection form rules", () => {
     { port: 5555 },
     { database: "other-db" },
     { username: "other-user" },
-    { tlsMode: "disable" },
+    { tlsMode: "verify-full" },
     { caCertificatePem: "new-cert" },
     {
       ssh: {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     },
@@ -220,7 +226,7 @@ describe("connection form rules", () => {
     (change) => {
       const draft = { ...draftFromProfile(original), ...change };
       expect(validateConnectionForm(draft, "keep", "", original)).toMatch(
-        /Replace or forget/,
+        /Enter the password again/,
       );
       expect(
         validateConnectionForm(draft, "replace", "new-secret", original),
@@ -241,6 +247,7 @@ describe("connection form rules", () => {
           host: "other-bastion.example.com",
           port: 22,
           username: "tunnel",
+          auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
         },
       },
@@ -252,6 +259,7 @@ describe("connection form rules", () => {
           host: "bastion.example.com",
           port: 2222,
           username: "tunnel",
+          auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
         },
       },
@@ -263,6 +271,7 @@ describe("connection form rules", () => {
           host: "bastion.example.com",
           port: 22,
           username: "other",
+          auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
         },
       },
@@ -274,6 +283,7 @@ describe("connection form rules", () => {
           host: "bastion.example.com",
           port: 22,
           username: "tunnel",
+          auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/other_key",
         },
       },
@@ -288,6 +298,7 @@ describe("connection form rules", () => {
           host: "bastion.example.com",
           port: 22,
           username: "tunnel",
+          auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
         },
       };
@@ -295,7 +306,7 @@ describe("connection form rules", () => {
       expect(connectionTargetChanged(draft, tunnelled)).toBe(true);
       expect(
         validateConnectionForm(draft, "keep", "", tunnelled, "forget", ""),
-      ).toMatch(/Replace or forget/);
+      ).toMatch(/Enter the password again/);
       expect(
         validateConnectionForm(
           draft,
@@ -316,6 +327,7 @@ describe("connection form rules", () => {
         host: "bastion.example.com",
         port: 22,
         username: "tunnel",
+        auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
       },
     };
@@ -338,6 +350,7 @@ describe("connection form rules", () => {
           host: "bastion.example.com",
           port: 22,
           username: "tunnel",
+          auth: "privateKey" as const,
           privateKeyPath,
         },
       };
@@ -364,6 +377,118 @@ describe("connection form rules", () => {
         original,
       ),
     ).not.toBe("");
+  });
+
+  it("names an unnamed connection after the route, and sends a typed name as typed", () => {
+    const draft = { ...draftFromProfile(original), name: "   " };
+    expect(derivedConnectionName(draft)).toBe("me@localhost");
+    expect(validateConnectionForm(draft, "forget", "", original)).toBe("");
+    expect(connectionPayload(draft, "forget", "").draft.name).toBe(
+      "me@localhost",
+    );
+    // Without a username there is still a host to name it after.
+    const anonymous = { ...draft, username: "" };
+    expect(derivedConnectionName(anonymous)).toBe("localhost");
+    // And a host is what the form asks for first, before it can name anything.
+    expect(
+      validateConnectionForm({ ...draft, host: "  " }, "forget", "", original),
+    ).toBe("Host is required");
+  });
+
+  // The key path is the only field of the two methods that is not shared, and
+  // Rust refuses one a password login would not use.
+  it("validates an SSH login by the method it was configured with", () => {
+    const withPassword: ConnectionProfile = {
+      ...emptyDraft("postgresql"),
+      id: "profile-pw",
+      name: "Through a bastion",
+      host: "db.internal.test",
+      database: "app",
+      username: "me",
+      hasPassword: false,
+      hasSshPassphrase: true,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "root",
+        auth: "password",
+        privateKeyPath: "",
+      },
+    };
+    const draft = draftFromProfile(withPassword);
+    // No key is asked for, and the saved password is enough to save with.
+    expect(validateConnectionForm(draft, "forget", "", withPassword)).toBe("");
+    expect(
+      connectionPayload(draft, "forget", "").draft.ssh?.privateKeyPath,
+    ).toBe("");
+
+    // A profile with neither a stored nor a typed password cannot connect.
+    const fresh = { ...draft, id: null };
+    expect(
+      validateConnectionForm(fresh, "forget", "", null, "forget", ""),
+    ).toBe("Enter the SSH password");
+    expect(
+      validateConnectionForm(fresh, "forget", "", null, "replace", "hunter2"),
+    ).toBe("");
+
+    // A key path that survived a switch is dropped rather than sent.
+    const stale = {
+      ...draft,
+      ssh: { ...draft.ssh!, privateKeyPath: "/Users/me/.ssh/id_ed25519" },
+    };
+    expect(
+      connectionPayload(stale, "forget", "").draft.ssh?.privateKeyPath,
+    ).toBe("");
+  });
+
+  // The store binds the SSH secret to the settings it was entered for, and a
+  // passphrase must never be offered to a server as an account password.
+  it("treats a change of SSH method as a change of route", () => {
+    const withKey: ConnectionProfile = {
+      ...emptyDraft("postgresql"),
+      id: "profile-key",
+      name: "Through a bastion",
+      host: "db.internal.test",
+      database: "app",
+      username: "me",
+      hasPassword: true,
+      hasSshPassphrase: true,
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        auth: "privateKey",
+        privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      },
+    };
+    const switched = {
+      ...draftFromProfile(withKey),
+      ssh: {
+        host: "bastion.example.com",
+        port: 22,
+        username: "tunnel",
+        auth: "password" as const,
+        privateKeyPath: "",
+      },
+    };
+    expect(connectionSshTargetChanged(switched, withKey)).toBe(true);
+    expect(connectionTargetChanged(switched, withKey)).toBe(true);
+    expect(
+      validateConnectionForm(switched, "keep", "", withKey, "keep", ""),
+    ).toBe("Enter the SSH passphrase again — the tunnel settings changed");
+  });
+
+  it("starts a new profile on the plaintext port of its engine", () => {
+    expect(emptyDraft("postgresql")).toMatchObject({
+      tlsMode: "disable",
+      port: 5432,
+    });
+    expect(emptyDraft("clickhouse")).toMatchObject({
+      tlsMode: "disable",
+      port: 8123,
+    });
+    expect(defaultPort("clickhouse", "verify-full")).toBe(8443);
+    expect(defaultPort("postgresql", "verify-full")).toBe(5432);
   });
 
   it("accepts timeout limits and does not trim identity or password values", () => {

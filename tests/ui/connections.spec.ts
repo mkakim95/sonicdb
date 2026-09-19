@@ -34,6 +34,7 @@ const tunnelProfile = {
     host: "bastion.example.test",
     port: 22,
     username: "tunnel",
+    auth: "privateKey",
     privateKeyPath: "/Users/me/.ssh/id_ed25519",
   },
 };
@@ -133,7 +134,7 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByRole("button", { name: "Save connection" }).click();
-  await expect(page.getByText("Name is required")).toBeVisible();
+  await expect(page.getByText("Host is required")).toBeVisible();
   await page
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("Local PG");
@@ -150,10 +151,18 @@ test("validates fields and saves a profile that can be reopened and deleted", as
     page.locator(".connection-list").getByText("Local PG", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Edit Local PG" }).click();
-  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
-  await page.getByLabel("Saved password").selectOption("replace");
-  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
-  await page.getByLabel("Saved password").selectOption("keep");
+  // A stored password is an empty field that says what is behind it, and one
+  // button to be rid of it — not a vocabulary of keep, replace and forget.
+  const password = page.getByLabel("Password", { exact: true });
+  await expect(password).toHaveValue("");
+  await expect(password).toHaveAttribute("placeholder", "Saved password");
+  await page.getByRole("button", { name: "Forget it" }).click();
+  await expect(password).toHaveAttribute(
+    "placeholder",
+    "Will be removed on save",
+  );
+  await page.getByRole("button", { name: "Keep it" }).click();
+  await expect(password).toHaveAttribute("placeholder", "Saved password");
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Delete Local PG" }).click();
   await expect(
@@ -169,6 +178,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Authentication").selectOption("privateKey");
   await page
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("SSH Direct");
@@ -187,7 +197,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
   await page.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
   await page.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
   await page
-    .getByRole("textbox", { name: /SSH private key path/i })
+    .getByRole("textbox", { name: /SSH private key/i })
     .fill("/Users/me/.ssh/id_ed25519");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(
@@ -200,19 +210,116 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
 }) => {
   await native(page, [tunnelProfile]);
   await page.getByRole("button", { name: "Edit SSH Profile" }).click();
-  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
-  await page.getByLabel("Saved SSH passphrase").selectOption("forget");
-  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("forget");
-  await page.getByLabel("Saved SSH passphrase").selectOption("keep");
+  const passphrase = page.getByLabel("SSH key passphrase", { exact: true });
+  await expect(passphrase).toHaveAttribute("placeholder", "Saved passphrase");
+  await page
+    .locator(".connection-row", { has: passphrase })
+    .getByRole("button", { name: "Forget it" })
+    .click();
+  await expect(passphrase).toHaveAttribute(
+    "placeholder",
+    "Will be removed on save",
+  );
+  await page
+    .locator(".connection-row", { has: passphrase })
+    .getByRole("button", { name: "Keep it" })
+    .click();
+  await expect(passphrase).toHaveAttribute("placeholder", "Saved passphrase");
   await page.getByLabel("Use SSH tunnel").uncheck();
   // Disabling the tunnel has already decided the passphrase, so the form
   // reports what saving will do instead of asking for a done action.
-  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("forget");
+  await expect(passphrase).toBeHidden();
   await expect(
     page.getByText(
-      /Saving without the tunnel removes the saved SSH passphrase/i,
+      /Saving without the tunnel removes the saved SSH credential/i,
     ),
   ).toBeVisible();
+});
+
+// The tunnel the user configures in their other client is a password login to
+// a bastion, with no key file anywhere. Saving one must ask for nothing else.
+test("a tunnel can log in with a password and never asks for a key", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Add connection" }).click();
+  await page.getByLabel("Use SSH tunnel").check();
+  // Password is what a fresh tunnel offers, because it needs no file first.
+  await expect(page.getByLabel("Authentication")).toHaveValue("password");
+  await expect(
+    page.getByRole("textbox", { name: /SSH private key/i }),
+  ).toBeHidden();
+  await expect(page.getByRole("button", { name: "Choose…" })).toBeHidden();
+  await expect(page.getByLabel("SSH password", { exact: true })).toBeVisible();
+
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("db.internal.test");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("app");
+  await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
+  await page
+    .getByRole("textbox", { name: "SSH host", exact: true })
+    .fill("bastion.internal.test");
+  await page.getByRole("textbox", { name: /SSH username/i }).fill("root");
+
+  // Nothing stored and nothing typed is no way in, and the form says which
+  // secret it is short of.
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Enter the SSH password" }),
+  ).toBeVisible();
+
+  await page.getByLabel("SSH password", { exact: true }).fill("hunter2");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.locator("dialog.connection-dialog")).toBeHidden();
+
+  // What reached the backend is a password login carrying no key path, which
+  // Rust refuses, and the secret went as its own credential.
+  const saved = await page.evaluate(() =>
+    (window as any).__connectionTest.profiles.at(-1),
+  );
+  expect(saved.ssh).toMatchObject({
+    host: "bastion.internal.test",
+    username: "root",
+    auth: "password",
+    privateKeyPath: "",
+  });
+  expect(saved.hasSshPassphrase).toBe(true);
+
+  // Reopening shows the saved secret as kept, under the word for the method.
+  await page.getByRole("button", { name: /^Edit / }).click();
+  await expect(page.getByLabel("Authentication")).toHaveValue("password");
+  await expect(
+    page.getByLabel("SSH password", { exact: true }),
+  ).toHaveAttribute("placeholder", "Saved password");
+});
+
+// Switching method must not hand a key passphrase to a server as a password,
+// and must not cost the user the key path they had chosen.
+test("switching the SSH method puts the key aside and re-asks for the secret", async ({
+  page,
+}) => {
+  await native(page, [tunnelProfile]);
+  await page.getByRole("button", { name: "Edit SSH Profile" }).click();
+  await expect(page.getByLabel("Authentication")).toHaveValue("privateKey");
+  await expect(
+    page.getByLabel("SSH key passphrase", { exact: true }),
+  ).toHaveAttribute("placeholder", "Saved passphrase");
+
+  await page.getByLabel("Authentication").selectOption("password");
+  await expect(
+    page.getByRole("textbox", { name: /SSH private key/i }),
+  ).toBeHidden();
+  await expect(
+    page.getByText(/Enter the password again .* the tunnel settings changed/i),
+  ).toBeVisible();
+
+  await page.getByLabel("Authentication").selectOption("privateKey");
+  await expect(
+    page.getByRole("textbox", { name: /SSH private key/i }),
+  ).toHaveValue("/Users/me/.ssh/id_ed25519");
 });
 
 // WebKit corrects text it thinks is a misspelled word, so a typed `tunnel`
@@ -287,10 +394,15 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
     page.getByRole("textbox", { name: /SSH username/i }),
   ).toHaveValue("tunnel");
   await expect(
-    page.getByRole("textbox", { name: /SSH private key path/i }),
+    page.getByRole("textbox", { name: /SSH private key/i }),
   ).toHaveValue("/Users/me/.ssh/id_ed25519");
-  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
-  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
+  await expect(
+    page.getByLabel("SSH key passphrase", { exact: true }),
+  ).toHaveAttribute("placeholder", "Saved passphrase");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
+    "placeholder",
+    "Saved password",
+  );
 
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.locator("dialog.connection-dialog")).toBeHidden();
@@ -301,7 +413,9 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
   await expect(
     page.getByRole("textbox", { name: "SSH host", exact: true }),
   ).toHaveValue("bastion.example.test");
-  await expect(page.getByLabel("Saved SSH passphrase")).toHaveValue("keep");
+  await expect(
+    page.getByLabel("SSH key passphrase", { exact: true }),
+  ).toHaveAttribute("placeholder", "Saved passphrase");
 });
 
 test("the native key chooser fills the path, and cancelling leaves it alone", async ({
@@ -310,27 +424,28 @@ test("the native key chooser fills the path, and cancelling leaves it alone", as
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByLabel("Use SSH tunnel").check();
-  const keyPath = page.getByRole("textbox", { name: /SSH private key path/i });
+  await page.getByLabel("Authentication").selectOption("privateKey");
+  const keyPath = page.getByRole("textbox", { name: /SSH private key/i });
 
   await page.evaluate(() => {
     (window as any).__connectionTest.chosenKeyPath =
       "/Users/me/.ssh/id_ed25519";
   });
-  await page.getByRole("button", { name: "Browse file" }).click();
+  await page.getByRole("button", { name: "Choose…" }).click();
   await expect(keyPath).toHaveValue("/Users/me/.ssh/id_ed25519");
 
   // A cancelled panel reports nothing, which must not erase a chosen key.
   await page.evaluate(() => {
     (window as any).__connectionTest.chosenKeyPath = null;
   });
-  await page.getByRole("button", { name: "Browse file" }).click();
+  await page.getByRole("button", { name: "Choose…" }).click();
   await expect(keyPath).toHaveValue("/Users/me/.ssh/id_ed25519");
 
   await page.evaluate(() => {
     (window as any).__connectionTest.keyPickerFailure =
       "Could not open the native file chooser.";
   });
-  await page.getByRole("button", { name: "Browse file" }).click();
+  await page.getByRole("button", { name: "Choose…" }).click();
   await expect(
     page.getByText("Could not open the native file chooser."),
   ).toBeVisible();
@@ -345,21 +460,23 @@ test("a saved database password cannot be kept across a bastion change", async (
 }) => {
   await native(page, [{ ...tunnelProfile, hasSshPassphrase: false }]);
   await page.getByRole("button", { name: "Edit SSH Profile" }).click();
-  await expect(page.getByLabel("Saved password")).toHaveValue("keep");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
+    "placeholder",
+    "Saved password",
+  );
   await page
     .getByRole("textbox", { name: "SSH host", exact: true })
     .fill("other-bastion.example.test");
   await expect(
     page.getByText(
-      /Replace or forget the saved password after changing the connection target/i,
+      /Enter the password again .* the connection target changed/i,
     ),
   ).toBeVisible();
-  await expect(page.getByLabel("Saved password")).not.toHaveValue("keep");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.locator(".connection-form-error")).toContainText(
-    "Replace or forget the saved password after changing the connection target",
+    "Enter the password again",
   );
-  await page.getByLabel("Saved password").selectOption("forget");
+  await page.getByRole("button", { name: "Forget it" }).click();
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.locator("dialog.connection-dialog")).toBeHidden();
 });
@@ -368,6 +485,7 @@ test("test failure message identifies the failing hop", async ({ page }) => {
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
   await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Authentication").selectOption("privateKey");
   await page
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("SSH Direct");
@@ -384,7 +502,7 @@ test("test failure message identifies the failing hop", async ({ page }) => {
   await page.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
   await page.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
   await page
-    .getByRole("textbox", { name: /SSH private key path/i })
+    .getByRole("textbox", { name: /SSH private key/i })
     .fill("/Users/me/.ssh/id_ed25519");
   await page.evaluate(() => {
     (window as any).__connectionTest.testFailure =
@@ -406,14 +524,18 @@ test("saved password can be kept only for the unchanged target or explicitly for
     .fill("other.example.test");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(
-    page
-      .getByRole("alert")
-      .filter({ hasText: /replace or forget the saved password/i }),
+    page.getByRole("alert").filter({ hasText: /enter the password again/i }),
   ).toBeVisible();
-  await page.getByLabel("Saved password").selectOption("forget");
+  await page.getByRole("button", { name: "Forget it" }).click();
   await page.getByRole("button", { name: "Save connection" }).click();
   await page.getByRole("button", { name: "Edit Warehouse" }).click();
-  await expect(page.getByText("No saved password")).toBeVisible();
+  // Nothing is stored any more, so there is nothing to forget and no
+  // placeholder standing in for a secret.
+  await expect(page.getByRole("button", { name: "Forget it" })).toHaveCount(0);
+  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
+    "placeholder",
+    "",
+  );
 });
 
 test("test result becomes stale on edit and failed tests show an error", async ({
@@ -471,26 +593,30 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
 }) => {
   await native(page);
   await page.getByRole("button", { name: "Add connection" }).click();
+  // No TLS is the default, and the certificate field only exists once TLS does.
+  await expect(page.getByLabel("Use SSL")).not.toBeChecked();
+  await expect(
+    page.getByText("This connection is not encrypted."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "CA certificate (PEM)" }),
+  ).toBeHidden();
   await page
     .getByRole("combobox", { name: "Engine" })
     .selectOption("clickhouse");
   await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
-    "8443",
-  );
-  await page
-    .getByRole("combobox", { name: "TLS mode" })
-    .selectOption("disable");
-  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
     "8123",
   );
-  await expect(
-    page.getByRole("textbox", { name: "Custom CA certificate (PEM)" }),
-  ).toBeDisabled();
-  await page
-    .getByRole("combobox", { name: "TLS mode" })
-    .selectOption("verify-full");
+  await page.getByLabel("Use SSL").check();
   await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
     "8443",
+  );
+  await expect(
+    page.getByRole("textbox", { name: "CA certificate (PEM)" }),
+  ).toBeVisible();
+  await page.getByLabel("Use SSL").uncheck();
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8123",
   );
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("CH");
   await page
@@ -502,6 +628,7 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("textbox", { name: "Username", exact: true })
     .fill("default");
+  await page.getByText("Advanced", { exact: true }).click();
   await page
     .getByRole("spinbutton", { name: "Connect timeout (seconds)" })
     .fill("121");
@@ -515,8 +642,17 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("spinbutton", { name: "Query timeout (seconds)" })
     .fill("3601");
+  // A complaint about a field that lives behind Advanced has to open the place
+  // the field is set, or it points at a section the user cannot see.
+  await page.getByText("Advanced", { exact: true }).click();
+  await expect(
+    page.getByRole("spinbutton", { name: "Query timeout (seconds)" }),
+  ).toBeHidden();
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(
     page.getByRole("alert").filter({ hasText: /query timeout.*3600/i }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("spinbutton", { name: "Query timeout (seconds)" }),
   ).toBeVisible();
 });

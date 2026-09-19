@@ -101,7 +101,53 @@ M2.3 is planned by [the query history and JSON export plan](../plans/M2-history-
 
 M2.4 is delivered by [the status indicators plan](../plans/M2-status-indicators.md), native acceptance included: each connection in the sidebar carries its own state, the header aggregates them instead of speaking for the active tab, the toolbar has one status vocabulary, and the transaction shows `Open`/`Failed` with its age as `mm:ss` and warns in words only while the session is idle inside the block — the case the deliverable names. Automatic rollback is not offered, as ADR-005 requires. It adds no IPC command and no backend state: every fact the indicators need is already in the session snapshot the workbench holds per tab, so a per-profile connection state is a fold over it. Idle sessions are deliberately not polled and never probed — the transaction state has exactly one writer, the ReadyForQuery observer at the end of a statement — so the indicators claim last known state rather than live state. That boundary is measured against a real server rather than asserted: a live test confirms the snapshot agrees with `pg_stat_activity` while the session is alive, and that after the server's own `idle_in_transaction_session_timeout` ends the backend the snapshot is unchanged until the next statement observes it. The block was largely a correction: M1.2 had already shipped the per-tab status line and a first transaction timer, and what was missing was the per-connection indicator, one status vocabulary, the duration in ADR-005's `mm:ss`, a warning that fires only when the session is actually idle, and a warning that is not encoded in colour alone.
 
-The six fixes raised by the stage's three reviews were driven by hand in the built application on 2026-09-15, in [one native run](../tasks/M2.md#m2-native-acceptance-of-the-six-review-fixes-and-the-defect-it-found-2026-09-15). Five hold as claimed: the tree is dropped when a profile's SSH route changes, history names the database the open session reached rather than the profile's current one, a ClickHouse session stays where `USE` put it, a recalled statement refuses to bind a profile that has moved and says why, and a schema change a savepoint rescues from an error reaches the tree at `COMMIT`. The 2,000-row bound holds exactly — 3,012 rows open, *"1,012 more rows are open but not drawn"* — but its escape hatch has a hole: revealing a search hit moves the drawn window past every branch row the marker asks the user to collapse. The run also found a defect that is **not fixed**: expanding a single thousand-column table shrinks the sidebar's connections panel to nothing and draws the objects tree over it, so the per-connection indicators, `Edit` and delete become unreachable until the branch is collapsed again.
+The six fixes raised by the stage's three reviews were driven by hand in the built application on 2026-09-15, in [one native run](../tasks/M2.md#m2-native-acceptance-of-the-six-review-fixes-and-the-defect-it-found--2026-09-15). Five hold as claimed: the tree is dropped when a profile's SSH route changes, history names the database the open session reached rather than the profile's current one, a ClickHouse session stays where `USE` put it, a recalled statement refuses to bind a profile that has moved and says why, and a schema change a savepoint rescues from an error reaches the tree at `COMMIT`. The 2,000-row bound holds exactly — 3,012 rows open, *"1,012 more rows are open but not drawn"* — but its escape hatch has a hole: revealing a search hit moves the drawn window past every branch row the marker asks the user to collapse. The run also found a defect that is **not fixed**: expanding a single thousand-column table shrinks the sidebar's connections panel to nothing and draws the objects tree over it, so the per-connection indicators, `Edit` and delete become unreachable until the branch is collapsed again.
+
+The stage's exit criteria have a first verdict, recorded in [the tracker](../tasks/M2.md#m2-exit-criteria--the-verdict-2026-09-16) on 2026-09-16 against a re-established evidence base — `npm run check:all` and the 55-test live suite both passing, four native runs and three measurement references. *Metadata loading is demonstrably lazy* is met, demonstrated at the protocol, against real servers and in the built application. *Large schemas do not freeze the UI* is not: reads and the DOM are both bounded and measured, but a single thousand-column table collapses the sidebar's connections panel, so the UI stops working on a large schema without ever freezing. *Usable against production-like PostgreSQL and ClickHouse behind a bastion* is mechanically satisfied and evidentially open — everything so far has been disposable containers on loopback, which is exactly what the usage period below exists to answer.
+
+The usage period has recorded its first friction, and the first work it
+justifies: [the connection form](../tasks/M2.md#usage-friction--the-connection-form-2026-09-19),
+judged against the DataGrip data-source dialog the user actually works in. `TLS
+mode` asked a question they had no basis to answer, two three-way selects spoke
+about stored secrets in the store's vocabulary rather than theirs, and the
+timeouts sat next to the host. The dialog now leads with the essentials, puts
+the tunnel and TLS behind tick boxes that reveal their own fields, keeps the
+timeouts and the history switch behind `Advanced`, names an unnamed connection
+`user@host`, and prints the route a save would take. A new profile now defaults
+to no TLS — on 5432 and on ClickHouse's 8123 — with the form saying *"This
+connection is not encrypted."* or *"The SSH tunnel encrypts this connection."*
+rather than disabling verification silently, as DESIGN section 11 requires.
+Saved profiles keep the transport they were saved with: only the default for a
+new draft moved, and both transports are untouched. `npm run check:all` passes
+on it, with eight new frontend tests and the connection specs rewritten — and
+it has **no native run yet**. The larger half of the same friction is still
+open at the time: SSH authenticated by private key only, so the user's own
+tunnel to `mock-server`, which DataGrip holds as `Authentication type:
+Password`, could not be reproduced at all. That is the slice below.
+
+The second piece of that friction is closed in code: **an SSH tunnel can log in
+with a password**, which is how the user's own bastion is configured and the
+reason the form alone did not help. `SshSettings` carries `auth` —
+`privateKey` or `password` — and the session sends russh's `password` method
+for the latter; DESIGN section 12 now lists it, along with the rule that the
+method is part of the profile's identity, so switching it invalidates the
+stored SSH credential and, because the route is part of the database
+password's target, that one too. A key path a password login would not use is
+refused rather than carried, and the form keeps it aside so switching back
+costs nothing. Only the `password` method is sent: a server offering
+`keyboard-interactive` instead is reported by naming what it offers rather than
+as a wrong password, which is [recorded as a boundary](../tasks/M2.md#a-boundary-this-does-not-cross)
+rather than implemented on speculation. `npm run check:all` passes — 138
+frontend, 175 Rust and 67 WebKit tests — and so does the live suite, now **58
+tests** against a disposable bastion that gained a password account for the
+purpose: a password login is proved to open *and to carry traffic* to a
+database only the bastion can reach, and a wrong, empty or absent password is
+refused without falling back to a key. That run also corrected the change: a
+test asserting that a key-only account refuses the password *method* was wrong
+about real `sshd` behaviour — `PasswordAuthentication yes` offers the method for
+every account — so the message logic moved behind a pure function with unit
+tests, and the live test now asserts what the server actually does. A native
+run is what it is still waiting on.
 
 # STOP POINT
 

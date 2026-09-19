@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { toRef } from "vue";
+import { ref, toRef, watch } from "vue";
 import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
   ConnectionDraft,
@@ -27,22 +27,33 @@ const {
   formDialog,
   original,
   draft,
-  passwordMode,
   passwordValue,
-  sshPassphraseMode,
   sshPassphraseValue,
+  forgetPassword,
+  forgetSshPassphrase,
+  passwordMode,
+  sshPassphraseMode,
+  passwordSaved,
+  sshPassphraseSaved,
+  passwordPlaceholder,
+  sshPassphrasePlaceholder,
+  namePlaceholder,
+  summary,
+  transportNote,
   formError,
   tested,
   targetChanged,
   sshTargetChanged,
   sshEnabled,
-  keepSshPassphrase,
-  sshPassphraseSectionVisible,
+  sshUsesPassword,
+  sshSecretLabel,
+  useSsl,
   clearHistoryOffered,
   clearHistoryOnSave,
   changeEngine,
-  changeTlsMode,
+  enableSsl,
   enableSsh,
+  changeSshAuth,
   enableHistory,
   openSshKeyPicker,
   open,
@@ -56,6 +67,16 @@ const {
   testProfile: props.testProfile,
 });
 void formDialog;
+
+// The timeouts live out of the way, so a complaint about one has to open the
+// place it is set rather than pointing at a section the user cannot see.
+const advancedOpen = ref(false);
+watch(formError, (message) => {
+  if (/timeout/i.test(message)) advancedOpen.value = true;
+});
+
+const ticked = (event: Event) =>
+  (event.target as HTMLInputElement | null)?.checked ?? false;
 
 defineExpose({ open });
 </script>
@@ -72,47 +93,42 @@ defineExpose({ open });
         Connections are available in the desktop app.
       </p>
       <fieldset class="connection-fields" :disabled="busy">
-        <label
+        <label class="connection-wide"
           >Name<input
             v-model="draft.name"
             name="name"
+            :placeholder="namePlaceholder"
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
         /></label>
-        <label
+        <label class="connection-wide"
           >Engine<select v-model="draft.engine" @change="changeEngine">
             <option value="postgresql">PostgreSQL</option>
             <option value="clickhouse">ClickHouse</option>
           </select></label
         >
-        <label
-          >Host<input
-            v-model="draft.host"
-            name="host"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-        /></label>
-        <label
-          >Port<input
-            v-model.number="draft.port"
-            name="port"
-            type="number"
-            min="1"
-            max="65535"
-        /></label>
-        <label
-          >Database<input
-            v-model="draft.database"
-            name="database"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-        /></label>
+        <div class="connection-wide connection-row">
+          <label class="connection-grow"
+            >Host<input
+              v-model="draft.host"
+              name="host"
+              placeholder="localhost"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+          /></label>
+          <label class="connection-port"
+            >Port<input
+              v-model.number="draft.port"
+              name="port"
+              type="number"
+              min="1"
+              max="65535"
+          /></label>
+        </div>
         <label
           >Username<input
             v-model="draft.username"
@@ -123,199 +139,235 @@ defineExpose({ open });
             spellcheck="false"
         /></label>
         <label
-          >TLS mode<select v-model="draft.tlsMode" @change="changeTlsMode">
-            <option value="verify-full">Verify certificate and hostname</option>
-            <option value="disable">Plaintext (explicit)</option>
-          </select></label
-        >
-        <label class="connection-wide"
-          >Custom CA certificate (PEM)<textarea
-            v-model="draft.caCertificatePem"
-            rows="3"
+          >Database<input
+            v-model="draft.database"
+            name="database"
+            autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            placeholder="Optional PEM certificate"
-            :disabled="draft.tlsMode === 'disable'"
-          ></textarea>
-        </label>
+        /></label>
+        <div class="connection-wide connection-row">
+          <label class="connection-grow"
+            >Password<input
+              v-model="passwordValue"
+              type="password"
+              name="password"
+              :placeholder="passwordPlaceholder"
+              autocomplete="new-password"
+          /></label>
+          <button
+            v-if="passwordSaved"
+            type="button"
+            class="secondary-button connection-row-button"
+            @click="forgetPassword = !forgetPassword"
+          >
+            {{ forgetPassword ? "Keep it" : "Forget it" }}
+          </button>
+        </div>
         <p
-          v-if="draft.tlsMode === 'disable'"
-          class="connection-wide connection-transport-note"
+          v-if="targetChanged && passwordMode === 'keep'"
+          class="connection-wide connection-help"
         >
-          Plaintext sends data without TLS. Custom CA is available only with
-          verified TLS.
+          Enter the password again — the connection target changed.
         </p>
-        <label
-          >Connect timeout (seconds)<input
-            v-model.number="draft.connectTimeoutSeconds"
-            type="number"
-            min="1"
-            max="120"
-        /></label>
-        <label
-          >Query timeout (seconds)<input
-            v-model.number="draft.queryTimeoutSeconds"
-            type="number"
-            min="1"
-            max="3600"
-        /></label>
-        <label class="connection-wide"
-          >Saved password<select v-model="passwordMode">
-            <option v-if="original?.hasPassword && !targetChanged" value="keep">
-              Keep saved password
-            </option>
-            <option value="replace">Replace password</option>
-            <option value="forget">Forget password / no password</option>
-          </select></label
-        >
-        <label
-          v-if="passwordMode === 'replace' || !original"
-          class="connection-wide"
-          >Password<input
-            v-model="passwordValue"
-            type="password"
-            autocomplete="new-password"
-            @input="passwordMode = passwordValue ? 'replace' : 'forget'"
-        /></label>
 
         <label class="connection-wide connection-checkbox">
           <input
             type="checkbox"
             :checked="sshEnabled"
-            @change="
-              enableSsh(
-                ($event.target as HTMLInputElement | null)?.checked ?? false,
-              )
-            "
+            @change="enableSsh(ticked($event))"
           />
           Use SSH tunnel
         </label>
-        <label class="connection-wide" v-if="sshEnabled"
-          >SSH host<input
-            v-model="draft.ssh!.host"
-            placeholder="host"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-        /></label>
-        <label v-if="sshEnabled"
-          >SSH port<input
-            v-model.number="draft.ssh!.port"
-            name="ssh-port"
-            type="number"
-            min="1"
-            max="65535"
-        /></label>
-        <label v-if="sshEnabled"
-          >SSH username<input
-            v-model="draft.ssh!.username"
-            placeholder="root"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-        /></label>
-        <label class="connection-wide" v-if="sshEnabled"
-          >SSH private key path
-          <div class="connection-inline-input">
-            <input
-              v-model="draft.ssh!.privateKeyPath"
-              name="ssh-key-path"
+        <template v-if="sshEnabled">
+          <div class="connection-wide connection-row connection-nested">
+            <label class="connection-grow"
+              >SSH host<input
+                v-model="draft.ssh!.host"
+                placeholder="bastion.example.com"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+            /></label>
+            <label class="connection-port"
+              >SSH port<input
+                v-model.number="draft.ssh!.port"
+                name="ssh-port"
+                type="number"
+                min="1"
+                max="65535"
+            /></label>
+          </div>
+          <label class="connection-wide connection-nested"
+            >SSH username<input
+              v-model="draft.ssh!.username"
+              placeholder="root"
               autocomplete="off"
               autocapitalize="off"
               autocorrect="off"
               spellcheck="false"
-              placeholder="/absolute/path/to/id_ed25519"
-            />
-            <button
-              type="button"
-              class="secondary-button"
-              @click="openSshKeyPicker"
-              :disabled="busy"
+          /></label>
+          <label class="connection-wide connection-nested"
+            >Authentication<select
+              :value="draft.ssh!.auth"
+              @change="
+                changeSshAuth(
+                  ($event.target as HTMLSelectElement).value as
+                    'password' | 'privateKey',
+                )
+              "
             >
-              Browse file
+              <option value="password">Password</option>
+              <option value="privateKey">Private key</option>
+            </select></label
+          >
+          <label
+            v-if="!sshUsesPassword"
+            class="connection-wide connection-nested"
+            >SSH private key
+            <div class="connection-inline-input">
+              <input
+                v-model="draft.ssh!.privateKeyPath"
+                name="ssh-key-path"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="/Users/you/.ssh/id_ed25519"
+              />
+              <button
+                type="button"
+                class="secondary-button"
+                @click="openSshKeyPicker"
+                :disabled="busy"
+              >
+                Choose…
+              </button>
+            </div></label
+          >
+          <div class="connection-wide connection-row connection-nested">
+            <label class="connection-grow"
+              >{{ sshSecretLabel
+              }}<input
+                v-model="sshPassphraseValue"
+                type="password"
+                name="ssh-passphrase"
+                :placeholder="sshPassphrasePlaceholder"
+                autocomplete="new-password"
+            /></label>
+            <button
+              v-if="sshPassphraseSaved"
+              type="button"
+              class="secondary-button connection-row-button"
+              @click="forgetSshPassphrase = !forgetSshPassphrase"
+            >
+              {{ forgetSshPassphrase ? "Keep it" : "Forget it" }}
             </button>
-          </div></label
+          </div>
+          <p
+            v-if="sshTargetChanged && sshPassphraseMode === 'keep'"
+            class="connection-wide connection-help"
+          >
+            Enter the {{ sshUsesPassword ? "password" : "passphrase" }} again —
+            the tunnel settings changed.
+          </p>
+        </template>
+        <p
+          v-if="original && !sshEnabled && original.hasSshPassphrase"
+          class="connection-wide connection-help"
         >
-        <label v-if="sshPassphraseSectionVisible" class="connection-wide"
-          >Saved SSH passphrase<select v-model="sshPassphraseMode">
-            <option v-if="keepSshPassphrase" value="keep">
-              Keep saved SSH passphrase
-            </option>
-            <option v-if="sshEnabled" value="replace">
-              Replace SSH passphrase
-            </option>
-            <option value="forget">
-              Forget SSH passphrase / no passphrase
-            </option>
-          </select></label
-        >
-        <label
-          v-if="sshPassphraseMode === 'replace' && sshEnabled"
-          class="connection-wide"
-          >SSH passphrase<input
-            v-model="sshPassphraseValue"
-            type="password"
-            autocomplete="new-password"
-            @input="
-              sshPassphraseMode = sshPassphraseValue ? 'replace' : 'forget'
-            "
-        /></label>
+          Saving without the tunnel removes the saved SSH credential.
+        </p>
 
-        <label
-          v-if="QUERY_HISTORY_VISIBLE"
-          class="connection-wide connection-checkbox"
-        >
+        <label class="connection-wide connection-checkbox">
           <input
             type="checkbox"
-            :checked="draft.historyEnabled"
-            @change="
-              enableHistory(
-                ($event.target as HTMLInputElement | null)?.checked ?? false,
-              )
-            "
+            :checked="useSsl"
+            @change="enableSsl(ticked($event))"
           />
-          Record query history for this connection
+          Use SSL
         </label>
-        <label
-          v-if="QUERY_HISTORY_VISIBLE && clearHistoryOffered"
-          class="connection-wide connection-checkbox"
+        <label v-if="useSsl" class="connection-wide connection-nested"
+          >CA certificate (PEM)<textarea
+            v-model="draft.caCertificatePem"
+            rows="3"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="Optional — leave empty to use the system trust store"
+          ></textarea>
+        </label>
+        <p
+          v-if="transportNote"
+          class="connection-wide connection-transport-note"
         >
-          <input type="checkbox" v-model="clearHistoryOnSave" />
-          Also delete the statements already recorded for it
-        </label>
+          {{ transportNote }}
+        </p>
+
+        <details
+          class="connection-wide connection-advanced"
+          :open="advancedOpen"
+          @toggle="
+            advancedOpen = ($event.target as HTMLDetailsElement)?.open ?? false
+          "
+        >
+          <summary>Advanced</summary>
+          <div class="connection-advanced-fields">
+            <label
+              >Connect timeout (seconds)<input
+                v-model.number="draft.connectTimeoutSeconds"
+                type="number"
+                min="1"
+                max="120"
+            /></label>
+            <label
+              >Query timeout (seconds)<input
+                v-model.number="draft.queryTimeoutSeconds"
+                type="number"
+                min="1"
+                max="3600"
+            /></label>
+            <label
+              v-if="QUERY_HISTORY_VISIBLE"
+              class="connection-wide connection-checkbox"
+            >
+              <input
+                type="checkbox"
+                :checked="draft.historyEnabled"
+                @change="enableHistory(ticked($event))"
+              />
+              Record query history for this connection
+            </label>
+            <label
+              v-if="QUERY_HISTORY_VISIBLE && clearHistoryOffered"
+              class="connection-wide connection-checkbox"
+            >
+              <input type="checkbox" v-model="clearHistoryOnSave" />
+              Also delete the statements already recorded for it
+            </label>
+          </div>
+        </details>
       </fieldset>
-      <p v-if="original && !original.hasPassword" class="connection-help">
-        No saved password
-      </p>
-      <p
-        v-if="targetChanged && passwordMode === 'keep'"
-        class="connection-help"
-      >
-        Replace or forget the saved password after changing the connection
-        target.
-      </p>
-      <p
-        v-if="sshTargetChanged && sshPassphraseMode === 'keep'"
-        class="connection-help"
-      >
-        Replace or forget the saved SSH passphrase after changing SSH settings.
-      </p>
-      <p
-        v-if="original && !sshEnabled && original.hasSshPassphrase"
-        class="connection-help"
-      >
-        Saving without the tunnel removes the saved SSH passphrase.
-      </p>
+      <p v-if="summary" class="connection-summary">{{ summary }}</p>
       <p v-if="formError" class="connection-form-error" role="alert">
         {{ formError }}
       </p>
       <p v-if="tested" class="connection-test-result" role="status">
         {{ tested }}
       </p>
-      <div class="dialog-actions">
+      <div class="dialog-actions connection-actions">
+        <button
+          type="button"
+          class="secondary-button"
+          aria-label="Test connection"
+          :disabled="busy || !desktop"
+          @click="runTest"
+        >
+          {{ busy ? "Working…" : "Test connection" }}
+        </button>
+        <span class="connection-actions-gap"></span>
         <button
           type="button"
           class="secondary-button"
@@ -323,14 +375,6 @@ defineExpose({ open });
           @click="closeForm"
         >
           Cancel</button
-        ><button
-          type="button"
-          class="secondary-button"
-          aria-label="Test connection"
-          :disabled="busy || !desktop"
-          @click="runTest"
-        >
-          {{ busy ? "Working…" : "Test connection" }}</button
         ><button
           type="submit"
           class="primary-button"

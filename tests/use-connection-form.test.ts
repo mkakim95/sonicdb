@@ -18,6 +18,7 @@ const settings: SshSettings = {
   host: "bastion.example.com",
   port: 2222,
   username: "tunnel",
+  auth: "privateKey",
   privateKeyPath: "/Users/me/.ssh/id_ed25519",
 };
 
@@ -62,7 +63,7 @@ describe("the SSH section of the connection form", () => {
     expect(view.draft.value.ssh).toEqual(settings);
     expect(view.sshTargetChanged.value).toBe(false);
     expect(view.sshPassphraseMode.value).toBe("keep");
-    expect(view.keepSshPassphrase.value).toBe(true);
+    expect(view.sshPassphraseSaved.value).toBe(true);
     expect(view.validate()).toBe(true);
     expect(view.formError.value).toBe("");
     // The profile in the list is not edited by the form under it.
@@ -77,6 +78,7 @@ describe("the SSH section of the connection form", () => {
       host: "new-bastion.example.com",
       port: 22,
       username: "operator",
+      auth: "privateKey",
       privateKeyPath: "/Users/me/.ssh/other_key",
     };
 
@@ -86,6 +88,7 @@ describe("the SSH section of the connection form", () => {
       host: "new-bastion.example.com",
       port: 22,
       username: "operator",
+      auth: "privateKey",
       privateKeyPath: "/Users/me/.ssh/other_key",
     });
   });
@@ -98,10 +101,12 @@ describe("the SSH section of the connection form", () => {
     await view.open();
     expect(view.draft.value.ssh).toBeNull();
     view.enableSsh(true);
+    // A fresh tunnel starts on the method that needs no file chosen first.
     expect(view.draft.value.ssh).toEqual({
       host: "",
       port: 22,
       username: "",
+      auth: "password",
       privateKeyPath: "",
     });
   });
@@ -191,7 +196,6 @@ describe("the query history switch", () => {
     });
     vi.mocked(history.profileHasHistory).mockResolvedValue(true);
     await view.open(tunnelled);
-    view.sshPassphraseMode.value = "forget";
     await view.enableHistory(false);
 
     // Declining leaves the statements where they are.
@@ -199,7 +203,6 @@ describe("the query history switch", () => {
     expect(history.historyApi.clear).not.toHaveBeenCalled();
 
     await view.open(tunnelled);
-    view.sshPassphraseMode.value = "forget";
     await view.enableHistory(false);
     view.clearHistoryOnSave.value = true;
     await view.save();
@@ -223,12 +226,185 @@ describe("the query history switch", () => {
       "Query history is unavailable.",
     );
     await view.open(tunnelled);
-    view.sshPassphraseMode.value = "forget";
     await view.enableHistory(false);
     view.clearHistoryOnSave.value = true;
     await view.save();
     expect(view.formError.value).toBe("Query history is unavailable.");
     // The profile itself is saved, so the request must not repeat by default.
     expect(view.clearHistoryOnSave.value).toBe(false);
+  });
+});
+
+describe("what the form decides about a stored secret", () => {
+  const withPassword: ConnectionProfile = {
+    ...tunnelled,
+    hasPassword: true,
+    hasSshPassphrase: false,
+  };
+
+  // One password field and one button stand in for keep, replace and forget:
+  // an empty field keeps what is stored, typing replaces it, Forget removes it.
+  it("reads keep, replace and forget off the fields the user can see", async () => {
+    const view = form();
+    await view.open(withPassword);
+    expect(view.passwordMode.value).toBe("keep");
+    expect(view.passwordPlaceholder.value).toBe("Saved password");
+
+    view.passwordValue.value = "typed";
+    expect(view.passwordMode.value).toBe("replace");
+
+    view.passwordValue.value = "";
+    expect(view.passwordMode.value).toBe("keep");
+
+    view.forgetPassword.value = true;
+    expect(view.passwordMode.value).toBe("forget");
+    expect(view.passwordPlaceholder.value).toBe("Will be removed on save");
+
+    // A profile with nothing stored has nothing to keep.
+    await view.open();
+    expect(view.passwordMode.value).toBe("forget");
+    view.passwordValue.value = "typed";
+    expect(view.passwordMode.value).toBe("replace");
+  });
+
+  // Rust refuses to keep a password whose route changed, so the form has to
+  // ask for it in the words it uses for the field.
+  it("asks for the password again when the target moves under it", async () => {
+    const view = form();
+    await view.open(withPassword);
+    view.draft.value.host = "elsewhere.internal";
+    expect(view.passwordMode.value).toBe("keep");
+    expect(view.validate()).toBe(false);
+    expect(view.formError.value).toBe(
+      "Enter the password again — the connection target changed",
+    );
+
+    view.forgetPassword.value = true;
+    expect(view.validate()).toBe(true);
+  });
+
+  it("drops a saved passphrase with the tunnel it belonged to", async () => {
+    const view = form();
+    await view.open(tunnelled);
+    expect(view.sshPassphraseMode.value).toBe("keep");
+    view.enableSsh(false);
+    expect(view.sshPassphraseMode.value).toBe("forget");
+    expect(view.validate()).toBe(true);
+  });
+});
+
+describe("what the form fills in for the user", () => {
+  it("names a connection after its route and says how it is protected", async () => {
+    const view = form();
+    await view.open();
+    expect(view.namePlaceholder.value).toBe("Connection name");
+    expect(view.summary.value).toBe("");
+    expect(view.useSsl.value).toBe(false);
+    expect(view.transportNote.value).toBe("This connection is not encrypted.");
+
+    view.draft.value.host = "db.internal";
+    view.draft.value.username = "me";
+    view.draft.value.database = "app";
+    expect(view.namePlaceholder.value).toBe("me@db.internal");
+    expect(view.summary.value).toBe("postgresql://me@db.internal:5432/app");
+
+    view.enableSsh(true);
+    view.draft.value.ssh = { ...settings };
+    expect(view.transportNote.value).toBe(
+      "The SSH tunnel encrypts this connection.",
+    );
+    expect(view.summary.value).toBe(
+      "postgresql://me@db.internal:5432/app through tunnel@bastion.example.com:2222",
+    );
+
+    view.enableSsl(true);
+    expect(view.transportNote.value).toBe("");
+    expect(view.draft.value.tlsMode).toBe("verify-full");
+  });
+
+  // ClickHouse answers HTTP and HTTPS on different ports, and a port the user
+  // typed is theirs to keep.
+  it("moves only a default ClickHouse port when TLS is switched", async () => {
+    const view = form();
+    await view.open();
+    view.draft.value.engine = "clickhouse";
+    view.changeEngine();
+    expect(view.draft.value.port).toBe(8123);
+
+    view.enableSsl(true);
+    expect(view.draft.value.port).toBe(8443);
+    view.enableSsl(false);
+    expect(view.draft.value.port).toBe(8123);
+
+    view.draft.value.port = 9440;
+    view.enableSsl(true);
+    expect(view.draft.value.port).toBe(9440);
+  });
+
+  it("clears a certificate that no longer has TLS to belong to", async () => {
+    const view = form();
+    await view.open();
+    view.enableSsl(true);
+    view.draft.value.caCertificatePem = "-----BEGIN CERTIFICATE-----";
+    view.enableSsl(false);
+    expect(view.draft.value.caCertificatePem).toBeNull();
+  });
+});
+
+describe("choosing how the tunnel logs in", () => {
+  // Rust refuses a key path a password login would not use, and a user who
+  // switches back must not have to find the file again.
+  it("puts the key path aside while a password login is selected", async () => {
+    const view = form();
+    await view.open(tunnelled);
+    expect(view.sshAuth.value).toBe("privateKey");
+    expect(view.sshSecretLabel.value).toBe("SSH key passphrase");
+
+    view.changeSshAuth("password");
+    expect(view.draft.value.ssh?.privateKeyPath).toBe("");
+    expect(view.sshUsesPassword.value).toBe(true);
+    expect(view.sshSecretLabel.value).toBe("SSH password");
+
+    view.changeSshAuth("privateKey");
+    expect(view.draft.value.ssh?.privateKeyPath).toBe(settings.privateKeyPath);
+  });
+
+  // The stored secret belongs to the method it was entered for; switching is
+  // never a decision to hand it to the other one.
+  it("drops a typed secret when the method under it changes", async () => {
+    const view = form();
+    await view.open(tunnelled);
+    view.sshPassphraseValue.value = "typed-for-the-key";
+    expect(view.sshPassphraseMode.value).toBe("replace");
+
+    view.changeSshAuth("password");
+    expect(view.sshPassphraseValue.value).toBe("");
+    // The saved one is still there, but the route moved, so it has to be
+    // decided about rather than silently reused.
+    expect(view.sshTargetChanged.value).toBe(true);
+    expect(view.validate()).toBe(false);
+    expect(view.formError.value).toBe(
+      "Enter the SSH passphrase again — the tunnel settings changed",
+    );
+  });
+
+  it("offers a password login first on a tunnel that has just been enabled", async () => {
+    const view = form();
+    await view.open();
+    view.enableSsh(true);
+    expect(view.sshUsesPassword.value).toBe(true);
+    expect(view.sshPassphrasePlaceholder.value).toBe("");
+
+    view.draft.value.host = "db.internal";
+    view.draft.value.username = "me";
+    view.draft.value.database = "app";
+    view.draft.value.ssh!.host = "bastion.internal";
+    view.draft.value.ssh!.username = "root";
+    // Nothing is stored and nothing is typed, so there is no way in yet.
+    expect(view.validate()).toBe(false);
+    expect(view.formError.value).toBe("Enter the SSH password");
+
+    view.sshPassphraseValue.value = "hunter2";
+    expect(view.validate()).toBe(true);
   });
 });

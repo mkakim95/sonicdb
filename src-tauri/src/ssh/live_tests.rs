@@ -1,4 +1,5 @@
 use super::*;
+use model::SshAuth;
 use session::SshSession;
 
 fn env(name: &str) -> String {
@@ -12,7 +13,21 @@ pub(crate) fn settings() -> SshSettings {
         host: "127.0.0.1".into(),
         port: env("NIMBLEDB_TEST_SSH_PORT").parse().unwrap(),
         username: env("NIMBLEDB_TEST_SSH_USER"),
+        auth: SshAuth::PrivateKey,
         private_key_path: env("NIMBLEDB_TEST_SSH_KEY"),
+    }
+}
+
+/// The same bastion reached as the account that has a password rather than a
+/// key. It is a different account on purpose: an account cannot prove that a
+/// password login worked if a key of its own would also have been accepted.
+pub(crate) fn password_settings() -> SshSettings {
+    SshSettings {
+        host: "127.0.0.1".into(),
+        port: env("NIMBLEDB_TEST_SSH_PORT").parse().unwrap(),
+        username: env("NIMBLEDB_TEST_SSH_PASSWORD_USER"),
+        auth: SshAuth::Password,
+        private_key_path: String::new(),
     }
 }
 pub(crate) async fn session() -> SshSession {
@@ -241,4 +256,76 @@ async fn live_ssh_idle_window_starts_when_the_last_consumer_releases() {
         manager.sweep(released + IDLE_TIMEOUT + Duration::from_secs(1)),
         1
     );
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_ssh_logs_in_with_a_password_and_forwards_like_a_key_does() {
+    let settings = password_settings();
+    let password = env("NIMBLEDB_TEST_SSH_PASSWORD");
+    let session = SshSession::connect(
+        &settings,
+        Some(&password),
+        &known_hosts(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(!session.is_closed());
+
+    // A password login is only worth anything if it carries traffic, so it is
+    // proved the way the key test proves it: `pg` resolves only on the
+    // bastion's private network, so an answer from it took the tunnel.
+    assert!(
+        tokio::net::TcpStream::connect(("pg", 5432)).await.is_err(),
+        "the database must not be reachable without the bastion"
+    );
+    let mut stream = session.open("pg", 5432).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(&[0, 0, 0, 8, 4, 210, 22, 47]).await.unwrap();
+    let mut reply = [0u8; 1];
+    stream.read_exact(&mut reply).await.unwrap();
+    assert!(reply[0] == b'S' || reply[0] == b'N', "{reply:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_ssh_refuses_a_wrong_or_missing_password_without_falling_back() {
+    let settings = password_settings();
+    for wrong in [None, Some(""), Some("not-the-password")] {
+        let error = SshSession::connect(&settings, wrong, &known_hosts(), Duration::from_secs(10))
+            .await
+            .err()
+            .expect("a password account must not open without its password");
+        assert!(
+            error.to_lowercase().contains("password"),
+            "{error}"
+        );
+        // The account has no key on this client, and none must be looked for.
+        assert!(!error.contains("private key"), "{error}");
+    }
+}
+
+// A live run proved what this used to assert was not true of a real sshd: with
+// `PasswordAuthentication yes` the server offers `password` for every account,
+// including one whose own password is locked, so asking the key account for a
+// password is refused as a wrong secret rather than as an unavailable method.
+// Which methods a host offers is what the unit test beside `refusal` pins; the
+// live suite has no server with the method turned off to drive it against.
+#[tokio::test]
+#[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
+async fn live_ssh_refuses_a_password_for_an_account_that_has_none() {
+    let mut as_password = settings();
+    as_password.auth = SshAuth::Password;
+    as_password.private_key_path = String::new();
+    let error = SshSession::connect(
+        &as_password,
+        Some("anything"),
+        &known_hosts(),
+        Duration::from_secs(10),
+    )
+    .await
+    .err()
+    .expect("an account with no password must not open with one");
+    assert!(error.contains("refused the password"), "{error}");
 }

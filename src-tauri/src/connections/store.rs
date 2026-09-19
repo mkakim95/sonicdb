@@ -180,7 +180,7 @@ impl ProfileStore {
             PasswordChange::Forget => (None, None),
             PasswordChange::Replace { value } => {
                 if draft.ssh.is_none() {
-                    return Err("Enable SSH before saving a key passphrase.".into());
+                    return Err("Enable SSH before saving an SSH credential.".into());
                 }
                 validate_password(&value)?;
                 let reference = uuid::Uuid::new_v4().to_string();
@@ -299,7 +299,7 @@ impl ProfileStore {
         match passphrase {
             PasswordChange::Replace { value } => {
                 if draft.ssh.is_none() {
-                    return Err("Enable SSH before entering a key passphrase.".into());
+                    return Err("Enable SSH before entering an SSH credential.".into());
                 }
                 validate_password(&value)?;
                 Ok(Some(value))
@@ -339,10 +339,10 @@ fn check_same_target(draft: &ConnectionDraft, old: &StoredProfile) -> Result<(),
 
 fn check_same_ssh_identity(draft: &ConnectionDraft, old: &StoredProfile) -> Result<(), String> {
     if draft.ssh.is_none() {
-        return Err("Remove the saved SSH passphrase before disabling SSH.".into());
+        return Err("Remove the saved SSH credential before disabling SSH.".into());
     }
     if draft.ssh != old.draft.ssh {
-        return Err("SSH identity changed. Enter the key passphrase again or choose to remove the saved passphrase.".into());
+        return Err("SSH identity changed. Enter the password or key passphrase again, or choose to remove the saved one.".into());
     }
     Ok(())
 }
@@ -585,6 +585,60 @@ mod tests {
         assert!(store
             .save_with_ssh(ssh_changed, replace("db-again"), PasswordChange::Keep)
             .is_err());
+    }
+
+    // A key passphrase and an account password are not interchangeable, so a
+    // profile that switches method must prove the new secret rather than reuse
+    // the one it had — otherwise a passphrase would be sent to a server as a
+    // password the moment the method changed.
+    #[test]
+    fn switching_ssh_method_cannot_keep_the_secret_entered_for_the_other_one() {
+        use crate::ssh::model::SshAuth;
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault).unwrap();
+        let saved = store
+            .save_with_ssh(ssh_draft(), replace("db"), replace("passphrase"))
+            .unwrap()
+            .profile;
+
+        let mut by_password = saved.draft.clone();
+        let ssh = by_password.ssh.as_mut().unwrap();
+        ssh.auth = SshAuth::Password;
+        ssh.private_key_path = String::new();
+        assert!(store
+            .resolve_ssh_passphrase(&by_password, PasswordChange::Keep)
+            .is_err());
+        assert!(store
+            .save_with_ssh(by_password.clone(), PasswordChange::Keep, PasswordChange::Keep)
+            .is_err());
+
+        // The route is part of the database password's target as well, so the
+        // method change re-asks for both secrets, not only the SSH one.
+        assert!(store
+            .save_with_ssh(
+                by_password.clone(),
+                PasswordChange::Keep,
+                replace("account-password"),
+            )
+            .is_err());
+
+        // Entering both for the new method is what makes it savable.
+        let saved = store
+            .save_with_ssh(
+                by_password,
+                replace("db-again"),
+                replace("account-password"),
+            )
+            .unwrap()
+            .profile;
+        assert!(saved.has_ssh_passphrase);
+        assert_eq!(
+            store
+                .resolve_ssh_passphrase(&saved.draft, PasswordChange::Keep)
+                .unwrap(),
+            Some("account-password".into())
+        );
     }
 
     #[test]

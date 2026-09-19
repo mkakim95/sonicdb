@@ -228,10 +228,23 @@ Expected capabilities:
 - bastion host;
 - private key;
 - passphrase;
+- password authentication;
 - known-host validation;
 - keepalive;
 - reconnect;
 - local forwarding.
+
+A profile logs in one way at a time, and which way is part of its identity: a
+key passphrase and an account password are not interchangeable, so changing the
+method invalidates the stored SSH credential exactly as changing the bastion
+does. Both secrets live in the same per-profile credential slot, because only
+one of them can be in use.
+
+Password authentication sends the `password` method only. A server that has it
+turned off is reported by naming the methods it does offer, rather than as a
+wrong password. `keyboard-interactive` is not implemented: answering arbitrary
+server prompts with a stored password is wrong for anything but a plain
+password prompt, and nothing has asked for it.
 
 The SSH transport must support opening an independent path for PostgreSQL CancelRequest.
 

@@ -1,10 +1,15 @@
 export type Engine = "postgresql" | "clickhouse";
 export type TlsMode = "verify-full" | "disable";
 
+export type SshAuth = "privateKey" | "password";
+
 export interface SshSettings {
   host: string;
   port: number;
   username: string;
+  /** Absent in profiles saved before password logins existed, which use keys. */
+  auth: SshAuth;
+  /** Empty for a password login; Rust refuses a path it would not use. */
   privateKeyPath: string;
 }
 

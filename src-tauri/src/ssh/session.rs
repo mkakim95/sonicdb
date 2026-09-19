@@ -1,4 +1,4 @@
-use super::model::SshSettings;
+use super::model::{SshAuth, SshSettings};
 use russh::keys::ssh_key;
 use std::{
     path::{Path, PathBuf},
@@ -95,6 +95,46 @@ impl russh::client::Handler for Handler {
     }
 }
 
+/// Why a login was refused, in terms the user can act on. A server that
+/// refuses the method outright — `password` turned off, a key not in
+/// `authorized_keys` — says so by naming what it would have taken instead,
+/// which reads very differently from a wrong secret.
+fn offered_methods(result: &russh::client::AuthResult) -> Vec<&'static str> {
+    match result {
+        russh::client::AuthResult::Failure {
+            remaining_methods, ..
+        } => remaining_methods.iter().map(<&'static str>::from).collect(),
+        russh::client::AuthResult::Success => Vec::new(),
+    }
+}
+
+fn refusal(settings: &SshSettings, offered: &[&str]) -> String {
+    let tried = if settings.uses_password() {
+        "password"
+    } else {
+        "publickey"
+    };
+    if offered.iter().any(|method| *method == tried) || offered.is_empty() {
+        return if settings.uses_password() {
+            format!(
+                "The SSH host {} refused the password for user {}.",
+                settings.host, settings.username
+            )
+        } else {
+            format!(
+                "The SSH host {} refused this key for user {}.",
+                settings.host, settings.username
+            )
+        };
+    }
+    format!(
+        "The SSH host {} does not accept {tried} logins for user {}. It offers: {}.",
+        settings.host,
+        settings.username,
+        offered.join(", ")
+    )
+}
+
 /// One authenticated bastion session. Channels are opened through `&self`, so
 /// a query and the cancellation that chases it can hold one each at once.
 pub struct SshSession {
@@ -103,23 +143,41 @@ pub struct SshSession {
 }
 
 impl SshSession {
+    /// `secret` is whatever the chosen method needs: the key's passphrase for
+    /// `PrivateKey`, the account's password for `Password`.
     pub async fn connect(
         settings: &SshSettings,
-        passphrase: Option<&str>,
+        secret: Option<&str>,
         known_hosts: &Path,
         budget: Duration,
     ) -> Result<Self, String> {
         settings.validate()?;
-        let key = {
-            let path = settings.private_key_path.clone();
-            let passphrase = passphrase.map(str::to_string);
-            // Decrypting a key runs a deliberately slow KDF; it must not run on
-            // an async worker that other connections are waiting on.
-            tokio::task::spawn_blocking(move || {
-                super::model::read_private_key(&path, passphrase.as_deref())
-            })
-            .await
-            .map_err(|_| "The SSH private key could not be read.".to_string())??
+        let key = match settings.auth {
+            SshAuth::Password => None,
+            SshAuth::PrivateKey => {
+                let path = settings.private_key_path.clone();
+                let passphrase = secret.map(str::to_string);
+                // Decrypting a key runs a deliberately slow KDF; it must not run
+                // on an async worker that other connections are waiting on.
+                Some(
+                    tokio::task::spawn_blocking(move || {
+                        super::model::read_private_key(&path, passphrase.as_deref())
+                    })
+                    .await
+                    .map_err(|_| "The SSH private key could not be read.".to_string())??,
+                )
+            }
+        };
+        // A password login has nothing to fall back on, so the absence of the
+        // credential is reported here rather than as a refusal by the server.
+        let password = match settings.auth {
+            SshAuth::Password => Some(secret.filter(|value| !value.is_empty()).ok_or_else(|| {
+                format!(
+                    "No password is saved for {}@{}. Enter it and try again.",
+                    settings.username, settings.host
+                )
+            })?),
+            SshAuth::PrivateKey => None,
         };
         let rejection = Arc::new(Mutex::new(None));
         let handler = Handler {
@@ -148,28 +206,37 @@ impl SshSession {
                 russh::client::connect(config, (settings.host.as_str(), settings.port), handler)
                     .await
                     .map_err(|_| refused())?;
-            let hash = handle
-                .best_supported_rsa_hash()
-                .await
-                .map_err(|_| refused())?
-                .flatten();
-            let authenticated = handle
-                .authenticate_publickey(
-                    &settings.username,
-                    russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+            let attempt = |error: &str| {
+                let _ = error;
+                format!(
+                    "The SSH host {} rejected the authentication attempt.",
+                    settings.host
                 )
-                .await
-                .map_err(|_| {
-                    format!(
-                        "The SSH host {} rejected the authentication attempt.",
-                        settings.host
-                    )
-                })?;
+            };
+            let authenticated = match (key, password) {
+                (Some(key), _) => {
+                    let hash = handle
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(|_| refused())?
+                        .flatten();
+                    handle
+                        .authenticate_publickey(
+                            &settings.username,
+                            russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                        )
+                        .await
+                        .map_err(|_| attempt("publickey"))?
+                }
+                (None, Some(password)) => handle
+                    .authenticate_password(&settings.username, password)
+                    .await
+                    .map_err(|_| attempt("password"))?,
+                // validate() has already settled which of the two this is.
+                (None, None) => return Err(refused()),
+            };
             if !authenticated.success() {
-                return Err(format!(
-                    "The SSH host {} refused this key for user {}.",
-                    settings.host, settings.username
-                ));
+                return Err(refusal(settings, &offered_methods(&authenticated)));
             }
             Ok(handle)
         };
@@ -209,6 +276,49 @@ impl SshSession {
 
     pub fn settings(&self) -> &SshSettings {
         &self.settings
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn password() -> SshSettings {
+        SshSettings {
+            auth: SshAuth::Password,
+            private_key_path: String::new(),
+            ..super::super::model::example()
+        }
+    }
+
+    // A server with the method turned off and a server that did not like the
+    // secret both answer "no", and the difference is the whole of what the
+    // user has to do next. It is read off what the server says it would take.
+    #[test]
+    fn a_method_the_host_does_not_offer_is_told_apart_from_a_wrong_secret() {
+        let error = refusal(&password(), &["publickey", "keyboard-interactive"]);
+        assert!(error.contains("does not accept password logins"), "{error}");
+        assert!(error.contains("publickey, keyboard-interactive"), "{error}");
+
+        // The same answer for a key the host will not take.
+        let error = refusal(&super::super::model::example(), &["password"]);
+        assert!(error.contains("does not accept publickey logins"), "{error}");
+    }
+
+    #[test]
+    fn a_method_the_host_still_offers_is_reported_as_the_secret_being_wrong() {
+        // This is what a real sshd does: `PasswordAuthentication yes` offers
+        // `password` for every account, so a locked account refuses the secret
+        // rather than the method.
+        let error = refusal(&password(), &["publickey", "password"]);
+        assert!(error.contains("refused the password for user tunnel"), "{error}");
+
+        let error = refusal(&super::super::model::example(), &["publickey"]);
+        assert!(error.contains("refused this key for user tunnel"), "{error}");
+
+        // A host that suggests nothing at all cannot be second-guessed.
+        let error = refusal(&password(), &[]);
+        assert!(error.contains("refused the password"), "{error}");
     }
 }
 

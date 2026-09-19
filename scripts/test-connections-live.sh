@@ -93,9 +93,14 @@ ssh-keygen -q -t ed25519 -N '' -f "$task_dir/tunnel_key" -C nimbledb-test
 ssh-keygen -q -t ed25519 -N 'nimbledb-test-only-passphrase' \
   -f "$task_dir/tunnel_key_encrypted" -C nimbledb-test
 chmod 600 "$task_dir/tunnel_key" "$task_dir/tunnel_key_encrypted"
+# A second account that logs in by password, so that a password login is
+# proved against an account which has no key here to fall back on — and so the
+# key account stays publickey-only, which is what proves the two apart.
+ssh_password=nimbledb-test-only-ssh-password
 ssh_id=$(docker run -d --rm --label nimbledb.test=connections \
   --network "$net_id" -p 127.0.0.1::22 \
   -e PUBKEYS="$(cat "$task_dir/tunnel_key.pub" "$task_dir/tunnel_key_encrypted.pub")" \
+  -e SSH_PASSWORD="$ssh_password" \
   alpine:3 sh -c 'apk add --no-cache openssh >/dev/null && ssh-keygen -A \
     && adduser -D -s /sbin/nologin tunnel \
     `# a passwordless account is locked, and sshd refuses a locked account` \
@@ -104,8 +109,12 @@ ssh_id=$(docker run -d --rm --label nimbledb.test=connections \
     && echo "$PUBKEYS" > /home/tunnel/.ssh/authorized_keys \
     && chown -R tunnel:tunnel /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh \
     && chmod 600 /home/tunnel/.ssh/authorized_keys \
+    && adduser -D -s /sbin/nologin tunnelpw \
+    && echo "tunnelpw:$SSH_PASSWORD" | chpasswd \
     `# alpine ships AllowTcpForwarding no; a bastion turns it on deliberately` \
-    && exec /usr/sbin/sshd -D -e -o AllowTcpForwarding=yes')
+    `# PasswordAuthentication is stated rather than assumed from the image` \
+    && exec /usr/sbin/sshd -D -e -o AllowTcpForwarding=yes \
+      -o PasswordAuthentication=yes -o PermitEmptyPasswords=no')
 NIMBLEDB_TEST_SSH_PORT=$(docker port "$ssh_id" 22/tcp | sed 's/.*://')
 ready=false
 for ((attempt=0; attempt<60; attempt++)); do
@@ -125,6 +134,8 @@ export NIMBLEDB_TEST_SSH_USER=tunnel
 export NIMBLEDB_TEST_SSH_KEY="$task_dir/tunnel_key"
 export NIMBLEDB_TEST_SSH_KEY_ENCRYPTED="$task_dir/tunnel_key_encrypted"
 export NIMBLEDB_TEST_SSH_PASSPHRASE=nimbledb-test-only-passphrase
+export NIMBLEDB_TEST_SSH_PASSWORD_USER=tunnelpw
+export NIMBLEDB_TEST_SSH_PASSWORD="$ssh_password"
 export NIMBLEDB_TEST_SSH_KNOWN_HOSTS="$task_dir/known_hosts"
 
 docker cp "$task_dir/server.crt" "$pg_id:/tmp/server.crt"
@@ -159,6 +170,8 @@ if [ -n "${NIMBLEDB_LIVE_HOLD:-}" ]; then
     echo "NIMBLEDB_TEST_SSH_KEY=$NIMBLEDB_TEST_SSH_KEY"
     echo "NIMBLEDB_TEST_SSH_KEY_ENCRYPTED=$NIMBLEDB_TEST_SSH_KEY_ENCRYPTED"
     echo "NIMBLEDB_TEST_SSH_PASSPHRASE=$NIMBLEDB_TEST_SSH_PASSPHRASE"
+    echo "NIMBLEDB_TEST_SSH_PASSWORD_USER=$NIMBLEDB_TEST_SSH_PASSWORD_USER"
+    echo "NIMBLEDB_TEST_SSH_PASSWORD=$NIMBLEDB_TEST_SSH_PASSWORD"
     echo "NIMBLEDB_TEST_SSH_KNOWN_HOSTS=$NIMBLEDB_TEST_SSH_KNOWN_HOSTS"
     echo "NIMBLEDB_TEST_CA=$NIMBLEDB_TEST_CA"
     echo "NIMBLEDB_TEST_TLS_KEY=$NIMBLEDB_TEST_TLS_KEY"

@@ -1,13 +1,35 @@
 use serde::{Deserialize, Serialize};
 
-/// Where a profile's database is reached through. Only the path of the key is
-/// persisted; the key itself is read at connect time and never copied.
+/// How a bastion login proves who it is. Both methods keep their secret in the
+/// same place — the profile's one SSH credential — because a profile logs in
+/// one way at a time, and the way it logs in is part of its identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuth {
+    /// A key on disk, unlocked by the credential when it is encrypted.
+    #[default]
+    PrivateKey,
+    /// The account's own password, which is the credential itself.
+    Password,
+}
+
+/// Where a profile's database is reached through. No secret is persisted here:
+/// a key is named by its path and read at connect time, and a password lives
+/// in the credential store like the database's own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SshSettings {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// Absent in every profile stored before password logins existed, and
+    /// every one of those was configured with a key.
+    #[serde(default)]
+    pub auth: SshAuth,
+    /// Empty for a password login. Kept as a plain field rather than folded
+    /// into `auth` so that a profile written before `auth` existed still
+    /// deserializes under `deny_unknown_fields`.
+    #[serde(default)]
     pub private_key_path: String,
 }
 
@@ -20,11 +42,27 @@ impl SshSettings {
             return Err("SSH port must be between 1 and 65535.".into());
         }
         validate_identity("SSH user", &self.username, 256)?;
-        validate_identity("SSH private key path", &self.private_key_path, 4096)?;
-        if !std::path::Path::new(&self.private_key_path).is_absolute() {
-            return Err("Choose the private key by its full path.".into());
+        match self.auth {
+            SshAuth::PrivateKey => {
+                validate_identity("SSH private key path", &self.private_key_path, 4096)?;
+                if !std::path::Path::new(&self.private_key_path).is_absolute() {
+                    return Err("Choose the private key by its full path.".into());
+                }
+            }
+            // A key a password login does not use must not be carried along:
+            // it would be a path nothing checks until the method is switched
+            // back, and it would sit in the profile as a claim that is not so.
+            SshAuth::Password => {
+                if !self.private_key_path.is_empty() {
+                    return Err("A password login does not use a private key.".into());
+                }
+            }
         }
         Ok(())
+    }
+
+    pub fn uses_password(&self) -> bool {
+        self.auth == SshAuth::Password
     }
 }
 
@@ -71,6 +109,7 @@ pub(crate) fn example() -> SshSettings {
         host: "bastion.example.com".into(),
         port: 22,
         username: "tunnel".into(),
+        auth: SshAuth::PrivateKey,
         private_key_path: "/Users/someone/.ssh/id_ed25519".into(),
     }
 }
@@ -119,6 +158,67 @@ mod tests {
         }
         ssh = example();
         assert!(ssh.validate().is_ok());
+    }
+
+    #[test]
+    fn a_password_login_is_validated_on_what_it_actually_uses() {
+        let mut ssh = example();
+        ssh.auth = SshAuth::Password;
+        // The key path belongs to the other method and must not ride along.
+        assert!(ssh.validate().unwrap_err().contains("private key"));
+        ssh.private_key_path = String::new();
+        assert!(ssh.validate().is_ok());
+        assert!(ssh.uses_password());
+
+        // Everything the two methods share is still required.
+        for spoil in [
+            (|s: &mut SshSettings| s.host = String::new()) as fn(&mut SshSettings),
+            |s: &mut SshSettings| s.port = 0,
+            |s: &mut SshSettings| s.username = "  ".into(),
+        ] {
+            let mut broken = ssh.clone();
+            spoil(&mut broken);
+            assert!(broken.validate().is_err());
+        }
+    }
+
+    // Every profile written before this field existed was configured with a
+    // key, and must keep working without being rewritten.
+    #[test]
+    fn settings_stored_before_the_auth_field_existed_are_read_as_key_logins() {
+        let stored = serde_json::json!({
+            "host": "bastion.example.com",
+            "port": 22,
+            "username": "tunnel",
+            "privateKeyPath": "/Users/someone/.ssh/id_ed25519",
+        });
+        let settings: SshSettings = serde_json::from_value(stored).unwrap();
+        assert_eq!(settings.auth, SshAuth::PrivateKey);
+        assert!(!settings.uses_password());
+        assert!(settings.validate().is_ok());
+
+        // And a password profile round-trips under the name the UI uses.
+        let mut password = example();
+        password.auth = SshAuth::Password;
+        password.private_key_path = String::new();
+        let json = serde_json::to_value(&password).unwrap();
+        assert_eq!(json["auth"], "password");
+        assert_eq!(
+            serde_json::from_value::<SshSettings>(json).unwrap(),
+            password
+        );
+    }
+
+    // The store keeps one secret per profile and binds it to the settings it
+    // was entered for. A method change has to count as a different identity,
+    // or a key passphrase would be offered to a server as a password.
+    #[test]
+    fn changing_the_method_changes_the_identity_the_secret_belongs_to() {
+        let key = example();
+        let mut password = key.clone();
+        password.auth = SshAuth::Password;
+        password.private_key_path = String::new();
+        assert_ne!(key, password);
     }
 
     #[test]

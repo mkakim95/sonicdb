@@ -211,7 +211,7 @@ test("editing the active profile target loads a new tree without changing select
   await page.getByRole("button", { name: "Edit Warehouse" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Host", { exact: true }).fill("other.example.test");
-  await form.getByLabel("Saved password").selectOption("forget");
+  await form.getByRole("button", { name: "Forget it" }).click();
   await form.getByRole("button", { name: "Save connection" }).click();
   await expect(form).toBeHidden();
   await expect(
@@ -235,16 +235,17 @@ test("routing the active profile through a bastion drops the previous server's t
   await page.getByRole("button", { name: "Edit Warehouse" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Use SSH tunnel").check();
+  await form.getByLabel("Authentication").selectOption("privateKey");
   await form
     .getByRole("textbox", { name: /SSH host/i })
     .fill("bastion.example.test");
   await form.getByRole("spinbutton", { name: /SSH port/i }).fill("22");
   await form.getByRole("textbox", { name: /SSH username/i }).fill("tunnel");
   await form
-    .getByRole("textbox", { name: /SSH private key path/i })
+    .getByRole("textbox", { name: /SSH private key/i })
     .fill("/Users/me/.ssh/id_ed25519");
   // The route is part of the target, so the saved password must be decided.
-  await form.getByLabel("Saved password").selectOption("forget");
+  await form.getByRole("button", { name: "Forget it" }).click();
   await form.getByRole("button", { name: "Save connection" }).click();
   await expect(form).toBeHidden();
 

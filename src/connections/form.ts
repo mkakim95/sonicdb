@@ -4,9 +4,32 @@ import type {
   Engine,
   PasswordChange,
   SshSettings,
+  TlsMode,
 } from "./types";
 
 export type PasswordMode = PasswordChange["action"];
+
+/// The port a fresh profile starts on. ClickHouse answers HTTP and HTTPS on
+/// different ports, so the transport picks it rather than the user.
+export function defaultPort(engine: Engine, tlsMode: TlsMode): number {
+  if (engine === "postgresql") return 5432;
+  return tlsMode === "verify-full" ? 8443 : 8123;
+}
+
+/// What a connection is called when the user has not named it: `user@host`,
+/// the name DataGrip and psql both use for the same thing.
+export function derivedConnectionName(draft: ConnectionDraft): string {
+  const host = draft.host.trim();
+  const username = draft.username.trim();
+  if (!host) return "";
+  return username ? `${username}@${host}` : host;
+}
+
+/// The name a save would carry. A name the user typed is sent exactly as
+/// typed — Rust validates it, and trimming here would hide what it refuses.
+export function connectionName(draft: ConnectionDraft): string {
+  return draft.name.trim() ? draft.name : derivedConnectionName(draft);
+}
 
 export function emptyDraft(engine: Engine): ConnectionDraft {
   return {
@@ -14,10 +37,12 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     name: "",
     engine,
     host: "",
-    port: engine === "postgresql" ? 5432 : 8443,
+    port: defaultPort(engine, "disable"),
     database: "",
     username: "",
-    tlsMode: "verify-full",
+    // Off, like every other client's default: a profile that needs TLS says
+    // so with one tick, and the form says in words when a route is plaintext.
+    tlsMode: "disable",
     caCertificatePem: null,
     connectTimeoutSeconds: 10,
     queryTimeoutSeconds: 30,
@@ -90,6 +115,9 @@ export function connectionSshTargetChanged(
     previousSsh.host !== currentSsh.host ||
     previousSsh.port !== currentSsh.port ||
     previousSsh.username !== currentSsh.username ||
+    // A key passphrase is not an account password: changing how the login is
+    // made changes what the stored secret would be used for.
+    previousSsh.auth !== currentSsh.auth ||
     previousSsh.privateKeyPath !== currentSsh.privateKeyPath
   );
 }
@@ -104,7 +132,6 @@ export function validateConnectionForm(
   sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
 ): string {
-  if (!draft.name.trim()) return "Name is required";
   if (!draft.host.trim()) return "Host is required";
   if (
     !Number.isInteger(Number(draft.port)) ||
@@ -114,6 +141,7 @@ export function validateConnectionForm(
     return "Port must be between 1 and 65535";
   if (!draft.database.trim()) return "Database is required";
   if (!draft.username.trim()) return "Username is required";
+  if (!connectionName(draft)) return "Name is required";
   if (
     !Number.isInteger(Number(draft.connectTimeoutSeconds)) ||
     Number(draft.connectTimeoutSeconds) < 1 ||
@@ -136,19 +164,29 @@ export function validateConnectionForm(
     )
       return "SSH port must be between 1 and 65535";
     if (!draft.ssh.username.trim()) return "SSH username is required";
-    if (!draft.ssh.privateKeyPath.trim())
-      return "SSH private key path is required";
-    // Rust reads the key by its path alone and refuses anything relative,
-    // `~` included, so the form refuses it in the same words.
-    if (!draft.ssh.privateKeyPath.trim().startsWith("/"))
-      return "Choose the SSH private key by its full path";
+    if (draft.ssh.auth === "privateKey") {
+      if (!draft.ssh.privateKeyPath.trim())
+        return "SSH private key path is required";
+      // Rust reads the key by its path alone and refuses anything relative,
+      // `~` included, so the form refuses it in the same words.
+      if (!draft.ssh.privateKeyPath.trim().startsWith("/"))
+        return "Choose the SSH private key by its full path";
+    } else if (
+      // A password login has one secret and no key, so a profile that has
+      // neither stored nor typed one cannot connect and must not be saved as
+      // though it could.
+      !original?.hasSshPassphrase &&
+      sshPassphraseMode !== "replace"
+    ) {
+      return "Enter the SSH password";
+    }
 
     if (
       original?.hasSshPassphrase &&
       connectionSshTargetChanged(draft, original) &&
       sshPassphraseMode === "keep"
     ) {
-      return "Replace or forget the saved SSH key passphrase after changing SSH settings";
+      return "Enter the SSH passphrase again — the tunnel settings changed";
     }
     if (sshPassphraseMode === "replace" && !sshPassphraseValue)
       return "Enter a replacement SSH passphrase";
@@ -163,7 +201,7 @@ export function validateConnectionForm(
     original?.hasPassword &&
     connectionTargetChanged(draft, original)
   )
-    return "Replace or forget the saved password after changing the connection target";
+    return "Enter the password again — the connection target changed";
   if (passwordMode === "replace" && !passwordValue)
     return "Enter a replacement password";
   return "";
@@ -188,13 +226,17 @@ export function connectionPayload(
         port: Number(draft.ssh.port),
         host: draft.ssh.host.trim(),
         username: draft.ssh.username.trim(),
-        privateKeyPath: draft.ssh.privateKeyPath.trim(),
+        // Rust refuses a key path a password login would not use, and the form
+        // keeps one aside while the other method is selected.
+        privateKeyPath:
+          draft.ssh.auth === "password" ? "" : draft.ssh.privateKeyPath.trim(),
       } as SshSettings)
     : null;
 
   return {
     draft: {
       ...draft,
+      name: connectionName(draft),
       ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,
