@@ -147,7 +147,15 @@ test asserting that a key-only account refuses the password *method* was wrong
 about real `sshd` behaviour — `PasswordAuthentication yes` offers the method for
 every account — so the message logic moved behind a pure function with unit
 tests, and the live test now asserts what the server actually does. A native
-run is what it is still waiting on.
+run is no longer what it is waiting on: on 2026-09-19 the built application
+opened a password tunnel to the user's own internal PostgreSQL — not a
+container — in [one native run](../tasks/M2.md#native-acceptance--a-password-tunnel-to-a-real-server-2026-09-19), where `Test connection` came back in
+1,302 ms cold and 625 ms on the next press, the difference being the
+per-profile bastion login the registry had already paid. The attempt before it,
+made with the VPN down, is recorded too: it failed as *"The SSH connection to
+172.17.10.32 timed out."*, naming the SSH hop rather than the database. What
+that run did **not** do is save the profile, open a session or run a user query
+over the tunnel.
 
 # STOP POINT
 
