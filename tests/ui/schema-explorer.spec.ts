@@ -112,6 +112,41 @@ async function native(page: Page) {
             return args.handler;
           }
           if (command === "list_connections") return [only];
+          if (command === "execute_query")
+            return {
+              queryId: args.queryId,
+              status: "completed",
+              elapsedMs: 1,
+              rowsSeen: "0",
+              message: "Done",
+              session: {
+                profileId: only.id,
+                engine: "postgresql",
+                activity: "idle",
+                transaction: "none",
+                affinity: "unknown",
+                connected: true,
+                queryId: null,
+                transactionStartedAt: null,
+                capabilities: [],
+              },
+              result: {
+                resultId: args.queryId,
+                status: "completed",
+                sets: [],
+                rowsRetained: 0,
+                retainedBytes: 0,
+                limitReason: null,
+              },
+              messages: [],
+              messagesTruncated: false,
+            };
+          if (command === "close_session") {
+            state.callbacks[state.listeners["metadata-disconnected"]]?.({
+              payload: only.id,
+            });
+            return null;
+          }
           if (command === "save_connection") {
             Object.assign(only, args.draft);
             state.extraTable = true;
@@ -565,4 +600,33 @@ test("a wide table keeps connection controls inside their visible panel", async 
   await page
     .getByRole("button", { name: "Delete Warehouse" })
     .click({ trial: true });
+});
+
+test("disconnect pauses metadata until an explicit reconnect, even past its TTL", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await native(page);
+  await expect(
+    tree(page).getByRole("treeitem", { name: "public" }),
+  ).toBeVisible();
+  await page.locator(".cm-content").fill("SELECT 1");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Disconnect session", exact: true })
+    .click();
+  await expect(
+    page.getByText("Objects disconnected. Refresh to reconnect."),
+  ).toBeVisible();
+  const disconnectedCalls = await calls(page);
+  await page.clock.fastForward(16 * 60 * 1000);
+  expect(await calls(page)).toEqual(disconnectedCalls);
+  await page.getByRole("button", { name: "Refresh objects" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "public" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Objects disconnected. Refresh to reconnect."),
+  ).toBeHidden();
 });

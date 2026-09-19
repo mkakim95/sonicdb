@@ -16,6 +16,14 @@ export function onMetadataInvalidated(
   );
 }
 
+export function onMetadataDisconnected(
+  callback: (profileId: string) => void,
+): Promise<() => void> {
+  return listen<string>("metadata-disconnected", (event) =>
+    callback(event.payload),
+  );
+}
+
 function desktopOnly(): never {
   throw new Error("Object browsing is available in the desktop app.");
 }

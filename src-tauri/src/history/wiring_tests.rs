@@ -99,7 +99,7 @@ async fn a_profile_with_history_off_records_nothing_and_deleting_a_profile_takes
     .unwrap();
     let profile = saved.profile.draft.id.clone().unwrap();
     run(&app, &profile, "SELECT 'kept'").await;
-    crate::queries::close_session(app.state(), "history-tab".into())
+    crate::queries::close_session(app.clone(), app.state(), "history-tab".into())
         .await
         .unwrap();
 
@@ -170,7 +170,7 @@ async fn a_history_store_that_cannot_be_written_loses_the_entry_and_not_the_resu
     );
 
     std::fs::remove_dir_all(&file).unwrap();
-    crate::queries::close_session(app.state(), "history-tab".into())
+    crate::queries::close_session(app.clone(), app.state(), "history-tab".into())
         .await
         .unwrap();
     run(&app, &profile, "SELECT 'recorded now'").await;

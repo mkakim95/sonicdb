@@ -22,6 +22,7 @@ const profile = {
   ssh: null,
   historyEnabled: true,
   hasPassword: true,
+  targetKey: "original-target",
 };
 
 /**
@@ -40,6 +41,7 @@ async function native(
         id,
         profileId: "profile-1",
         database: "analytics",
+        targetKey: "original-target",
         sqlPreview: sql,
         sqlTruncated: false,
         startedAtMs: 1757000000000 + id,
@@ -69,6 +71,10 @@ async function native(
           transformCallback: () => 1,
           invoke: async (command: string, args: Record<string, any> = {}) => {
             if (command === "list_connections") return [only];
+            if (command === "save_connection") {
+              Object.assign(only, args.draft, { targetKey: "changed-target" });
+              return { profile: { ...only }, warning: null };
+            }
             if (command === "query_history_page") {
               state.calls.push({ ...args });
               if (failing) throw "Query history is unavailable.";
@@ -290,3 +296,37 @@ test("the entries are drawn, not collapsed, in a window the size of the app's ow
   // does not depend on that resolution is the fix, and this is what regresses.
   expect(box.basis).not.toMatch(/%/);
 });
+
+for (const legacy of [false, true]) {
+  test(`history refuses automatic binding for ${legacy ? "legacy entries without a target" : "a different server with the same database"}`, async ({
+    page,
+  }) => {
+    await native(page);
+    if (legacy) {
+      await page.evaluate(() => {
+        for (const entry of (window as any).__historyTest.entries)
+          delete entry.targetKey;
+      });
+    } else {
+      await page.getByRole("button", { name: "Edit Warehouse" }).click();
+      await dialog(page)
+        .getByLabel("Host", { exact: true })
+        .fill("production.example.test");
+      await dialog(page).getByRole("button", { name: "Forget it" }).click();
+      await dialog(page)
+        .getByRole("button", { name: "Save connection" })
+        .click();
+      await expect(dialog(page)).toBeHidden();
+    }
+    await page.getByRole("button", { name: "History" }).click();
+    await dialog(page)
+      .getByRole("button", { name: "Open in new tab" })
+      .first()
+      .click();
+    await expect(page.getByLabel("Query connection")).toHaveValue("");
+    await expect(
+      page.getByRole("button", { name: "Run query" }),
+    ).toBeDisabled();
+    await expect(page.locator(".query-notice")).toBeVisible();
+  });
+}

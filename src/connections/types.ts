@@ -32,6 +32,8 @@ export interface ConnectionDraft {
 
 export interface ConnectionProfile extends ConnectionDraft {
   id: string;
+  /** Non-secret identity of the full database route, computed by Rust. */
+  targetKey?: string;
   hasPassword: boolean;
   hasSshPassphrase?: boolean;
 }

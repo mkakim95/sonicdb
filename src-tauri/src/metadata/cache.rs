@@ -39,58 +39,8 @@ profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
 PRAGMA user_version = 1;";
 
-/// A name may contain any character, so parts are length-prefixed. Joining them
-/// with a separator alone would let two different targets produce one string.
-fn part(value: &str) -> String {
-    format!("{}:{value}", value.len())
-}
-
-// FNV-1a. A CA certificate is too large to embed in the fingerprint, and this
-// stays identical across toolchains, unlike the standard library's hasher.
-fn digest(value: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in value.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Identify the target a cache entry belongs to. Object visibility follows the
-/// role, so a different username must not read what the previous one could see.
 pub fn fingerprint(draft: &ConnectionDraft) -> String {
-    use crate::connections::model::{Engine, TlsMode};
-    let engine = match draft.engine {
-        Engine::PostgreSql => "postgresql",
-        Engine::ClickHouse => "clickhouse",
-    };
-    let tls = match draft.tls_mode {
-        TlsMode::VerifyFull => "verify-full",
-        TlsMode::Disable => "disable",
-    };
-    let route = match &draft.ssh {
-        None => "direct".to_string(),
-        Some(ssh) => format!(
-            "ssh|{}|{}|{}|{}",
-            part(&ssh.host),
-            ssh.port,
-            part(&ssh.username),
-            part(&ssh.private_key_path)
-        ),
-    };
-    // The leading number is the fingerprint format itself: changing how a
-    // target is described has to invalidate every entry written before it.
-    format!(
-        "2|{}|{}|{}|{}|{}|{}|{:016x}|{}",
-        part(engine),
-        part(&draft.host),
-        part(&draft.port.to_string()),
-        part(&draft.database),
-        part(&draft.username),
-        part(tls),
-        digest(draft.ca_certificate_pem.as_deref().unwrap_or_default()),
-        route
-    )
+    draft.target_key()
 }
 
 /// The scope a listing belongs to. The empty string is the namespace root, so a

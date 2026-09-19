@@ -60,6 +60,7 @@ pub(crate) async fn record<R: tauri::Runtime>(
     started_at_ms: u64,
     outcome: &QueryOutcome,
     database: Option<String>,
+    target_key: Option<String>,
 ) -> Result<(), String> {
     let connections = app.state::<ConnectionsState>();
     // The switch is read at record time, not from the session: a session that
@@ -73,6 +74,7 @@ pub(crate) async fn record<R: tauri::Runtime>(
     }
     let entry = store::NewEntry {
         profile: profile_id.to_string(),
+        target_key,
         // Where the statement ran, not where the profile now points: editing a
         // profile from A to B leaves an open session on A, and an entry naming
         // B would send someone looking for a statement that never ran there.

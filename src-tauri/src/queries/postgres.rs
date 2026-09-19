@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 use tokio_postgres::{Client, Config, SimpleQueryMessage};
+mod transaction;
 mod transport;
 use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer, Stream};
 #[cfg(test)]
@@ -212,7 +213,14 @@ impl PostgresSession {
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
         {
+            let previous_start = control.state.lock().unwrap().transaction_started_at;
             let mut observer = self.observer.lock().unwrap();
+            observer.transaction_started_at = previous_start;
+            observer.submission_started_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            observer.rollback_hints = transaction::rollback_hints(sql);
             observer.descriptions.clear();
             observer.messages = Default::default();
             observer.oversized = false;
@@ -223,10 +231,10 @@ impl PostgresSession {
                 .client
                 .simple_query_raw(sql)
                 .await
-                .map_err(safe_error)?;
+                .map_err(execution_error)?;
             futures_util::pin_mut!(stream);
             while let Some(message) = stream.next().await {
-                match message.map_err(safe_error)? {
+                match message.map_err(execution_error)? {
                     SimpleQueryMessage::RowDescription(_) => {
                         let columns = self
                             .observer
@@ -234,7 +242,10 @@ impl PostgresSession {
                             .unwrap()
                             .descriptions
                             .pop_front()
-                            .ok_or("PostgreSQL native metadata was not available.")?;
+                            .ok_or_else(|| PostgresFailure {
+                                status: QueryStatus::Failed,
+                                message: "PostgreSQL native metadata was not available.".into(),
+                            })?;
                         if !control.columns(columns) {
                             return Ok(QueryStatus::Truncated);
                         }
@@ -248,7 +259,7 @@ impl PostgresSession {
                                         None => super::results::Cell::Null,
                                         Some(v) => super::results::Cell::Text(v.into()),
                                     })
-                                    .map_err(safe_error)
+                                    .map_err(execution_error)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
                         if !control.row(cells) {
@@ -262,22 +273,18 @@ impl PostgresSession {
                     _ => {}
                 }
             }
-            Ok(QueryStatus::Completed)
+            Ok::<_, PostgresFailure>(QueryStatus::Completed)
         };
-        let (mut status, mut message) = tokio::select! {
+        let (mut status, mut message, stopped) = tokio::select! {
             biased;
-            _ = control.cancelled() => (QueryStatus::Cancelled, "Cancellation requested; the query may have completed before cancellation.".to_string()),
+            _ = control.cancelled() => (QueryStatus::Cancelled, "Cancellation requested; the query may have completed before cancellation.".to_string(), true),
             result = tokio::time::timeout(self.timeout, operation) => match result {
-                Err(_) => (QueryStatus::TimedOut, "Query timeout reached; cancellation requested. The query may have completed before cancellation.".to_string()),
-                Ok(Err(error)) => (QueryStatus::Failed, error),
-                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Result truncated at the retained row/decoded-memory limit.".to_string()),
-                Ok(Ok(_)) => (QueryStatus::Completed, "Query completed.".to_string()),
+                Err(_) => (QueryStatus::TimedOut, "Query timeout reached; cancellation requested. The query may have completed before cancellation.".to_string(), true),
+                Ok(Err(error)) => (error.status, error.message, false),
+                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Result truncated at the retained row/decoded-memory limit.".to_string(), true),
+                Ok(Ok(_)) => (QueryStatus::Completed, "Query completed.".to_string(), false),
             }
         };
-        let stopped = matches!(
-            status,
-            QueryStatus::Cancelled | QueryStatus::TimedOut | QueryStatus::Truncated
-        );
         // Dropping the response stream lets the driver discard remaining frames.
         // An empty simple-query fence proves that it processed ReadyForQuery,
         // including after an ErrorResponse (which ends the public stream early).
@@ -300,8 +307,13 @@ impl PostgresSession {
             status = QueryStatus::Truncated;
         }
         if reusable {
-            if let Some(transaction) = self.observer.lock().unwrap().transaction {
-                control.postgres_state(transaction, Affinity::Unknown);
+            let observer = self.observer.lock().unwrap();
+            if let Some(transaction) = observer.transaction {
+                control.postgres_state(
+                    transaction,
+                    Affinity::Unknown,
+                    observer.transaction_started_at,
+                );
             }
         } else {
             self.task.abort();
@@ -317,6 +329,32 @@ impl PostgresSession {
             committed: self.observer.lock().unwrap().committed,
         }
     }
+}
+struct PostgresFailure {
+    status: QueryStatus,
+    message: String,
+}
+fn execution_error(error: tokio_postgres::Error) -> PostgresFailure {
+    let status = if error.code().is_some_and(|code| code.code() == "57014") {
+        // 57014 covers both timeout and external cancellation. PostgreSQL has
+        // no timeout-specific SQLSTATE; do not call every server cancel a timeout.
+        if error
+            .as_db_error()
+            .is_some_and(|db| db.message() == "canceling statement due to statement timeout")
+        {
+            QueryStatus::TimedOut
+        } else {
+            QueryStatus::Cancelled
+        }
+    } else {
+        QueryStatus::Failed
+    };
+    let message = match status {
+        QueryStatus::TimedOut => "PostgreSQL statement timeout reached.".into(),
+        QueryStatus::Cancelled => "PostgreSQL stopped the query (SQLSTATE 57014): cancellation or statement timeout; the server message could not distinguish them.".into(),
+        _ => safe_error(error),
+    };
+    PostgresFailure { status, message }
 }
 fn safe_error(error: tokio_postgres::Error) -> String {
     match error.code() {

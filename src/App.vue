@@ -99,13 +99,7 @@ function addTab() {
   editor.value?.captureScroll();
   add();
 }
-// A recalled statement opens beside the work in progress, never inside it. Its
-// connection comes with it only when that connection still points where the
-// statement ran: a profile edited since then reaches another database under the
-// same name, and binding to it silently would send the statement there on the
-// first Run. A profile moved to another server while keeping the database name
-// is not visible here — telling those apart needs the target, or its version,
-// recorded beside the statement.
+// Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
   const tab = add(sql);
@@ -119,6 +113,11 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
     return sessions.note(
       tab.id,
       `This statement ran on ${entry.database}, and ${profile.name} now connects to ${profile.database}. Choose a connection before running it.`,
+    );
+  if (!entry.targetKey || entry.targetKey !== profile.targetKey)
+    return sessions.note(
+      tab.id,
+      "The original server and connection route could not be matched. Choose a connection before running this statement.",
     );
   sessions.select(tab.id, entry.profileId);
 }
@@ -213,7 +212,11 @@ watch(
           :states="connectionStates"
           @profiles="profiles = $event"
         />
-        <SchemaExplorer :profile-id="session.profileId" :profiles="profiles" />
+        <SchemaExplorer
+          :profile-id="session.profileId"
+          :profiles="profiles"
+          :session-active="session.bound"
+        />
       </aside>
       <ResizeHandle
         label="Resize sidebar"

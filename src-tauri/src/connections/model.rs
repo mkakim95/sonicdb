@@ -66,7 +66,66 @@ pub fn validate_identity(name: &str, value: &str, limit: usize) -> Result<(), St
     Ok(())
 }
 
+/// A name may contain any character, so parts are length-prefixed. Joining them
+/// with a separator alone would let two different targets produce one string.
+fn part(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+// FNV-1a. A CA certificate is too large to embed in the fingerprint, and this
+// stays identical across toolchains, unlike the standard library's hasher.
+fn digest(value: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Identify the target a cache entry belongs to. Object visibility follows the
+/// role, so a different username must not read what the previous one could see.
 impl ConnectionDraft {
+    pub fn target_key(&self) -> String {
+        let draft = self;
+        let engine = match draft.engine {
+            Engine::PostgreSql => "postgresql",
+            Engine::ClickHouse => "clickhouse",
+        };
+        let tls = match draft.tls_mode {
+            TlsMode::VerifyFull => "verify-full",
+            TlsMode::Disable => "disable",
+        };
+        let route = match &draft.ssh {
+            None => "direct".to_string(),
+            Some(ssh) => format!(
+                "ssh|{}|{}|{}|{}|{}",
+                part(&ssh.host),
+                ssh.port,
+                part(&ssh.username),
+                part(&ssh.private_key_path),
+                if ssh.uses_password() {
+                    "password"
+                } else {
+                    "privateKey"
+                }
+            ),
+        };
+        // The leading number is the fingerprint format itself: changing how a
+        // target is described has to invalidate every entry written before it.
+        format!(
+            "3|{}|{}|{}|{}|{}|{}|{:016x}|{}",
+            part(engine),
+            part(&draft.host),
+            part(&draft.port.to_string()),
+            part(&draft.database),
+            part(&draft.username),
+            part(tls),
+            digest(draft.ca_certificate_pem.as_deref().unwrap_or_default()),
+            route
+        )
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         for (name, value, limit) in [
             ("Name", &self.name, 128),
@@ -123,6 +182,7 @@ pub fn validate_id(id: &str) -> Result<(), String> {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionProfile {
+    pub target_key: String,
     #[serde(flatten)]
     pub draft: ConnectionDraft,
     pub has_password: bool,

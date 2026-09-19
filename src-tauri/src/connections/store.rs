@@ -41,6 +41,7 @@ impl StoredProfile {
 
     fn public(self) -> ConnectionProfile {
         ConnectionProfile {
+            target_key: self.draft.target_key(),
             has_password: self.credential_ref.is_some(),
             has_ssh_passphrase: self.ssh_credential_ref.is_some(),
             draft: self.draft,
@@ -222,6 +223,7 @@ impl ProfileStore {
         let warning = self.cleanup_many(obsolete.into_iter().flatten());
         Ok(SaveConnectionResult {
             profile: ConnectionProfile {
+                target_key: draft.target_key(),
                 draft,
                 has_password: new_ref.is_some(),
                 has_ssh_passphrase: new_ssh_ref.is_some(),
@@ -610,7 +612,11 @@ mod tests {
             .resolve_ssh_passphrase(&by_password, PasswordChange::Keep)
             .is_err());
         assert!(store
-            .save_with_ssh(by_password.clone(), PasswordChange::Keep, PasswordChange::Keep)
+            .save_with_ssh(
+                by_password.clone(),
+                PasswordChange::Keep,
+                PasswordChange::Keep
+            )
             .is_err());
 
         // The route is part of the database password's target as well, so the

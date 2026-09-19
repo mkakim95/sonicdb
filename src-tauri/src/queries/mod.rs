@@ -47,6 +47,7 @@ struct SessionSlot {
     // asking the profile, which may already point elsewhere. `None` means the
     // current execution never established a connection.
     database: Mutex<Option<String>>,
+    target: Mutex<Option<ConnectionDraft>>,
 }
 #[derive(Default, Clone)]
 pub struct SessionManager {
@@ -110,6 +111,7 @@ impl SessionManager {
                     done: Notify::new(),
                     uncommitted_schema_change: AtomicBool::new(false),
                     database: Mutex::new(None),
+                    target: Mutex::new(None),
                 })
             })
             .clone();
@@ -153,6 +155,12 @@ impl SessionManager {
             .unwrap()
             .get(tab)
             .map(|slot| slot.state.lock().unwrap().clone())
+    }
+    fn has_live_profile(&self, profile: &str) -> bool {
+        self.sessions.lock().unwrap().values().any(|slot| {
+            let state = slot.state.lock().unwrap();
+            state.profile_id == profile && (state.connected || state.activity != Activity::Idle)
+        })
     }
     fn cancel(&self, tab: &str, query: &str) -> Result<(), String> {
         let sessions = self.sessions.lock().unwrap();
@@ -201,6 +209,7 @@ impl SessionManager {
                         state.capabilities.push("manualTransactions".into());
                     }
                 }
+                *slot.target.lock().unwrap() = Some(draft.clone());
                 // A connection is being made: whatever a previous one reached
                 // is not where this execution runs. Cleared before the attempt
                 // so a failure cannot leave the last database looking current.
@@ -479,6 +488,12 @@ pub async fn execute_query<R: tauri::Runtime>(
     // not move; only the history switch is read from the profile, and it is
     // read at record time on purpose.
     let database = session.database.lock().unwrap().clone();
+    let target_key = database.as_ref().and_then(|database| {
+        session.target.lock().unwrap().clone().map(|mut draft| {
+            draft.database = database.clone();
+            draft.target_key()
+        })
+    });
     let _ = crate::history::record(
         &host,
         &profile,
@@ -486,6 +501,7 @@ pub async fn execute_query<R: tauri::Runtime>(
         started_at_ms,
         &outcome,
         database,
+        target_key,
     )
     .await;
     Ok(outcome)
@@ -506,11 +522,22 @@ pub fn session_snapshot(
     state.snapshot(&tab_id)
 }
 #[tauri::command]
-pub async fn close_session(
+pub async fn close_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, SessionManager>,
     tab_id: String,
 ) -> Result<(), String> {
-    state.close(&tab_id).await
+    let profile = state.snapshot(&tab_id).map(|snapshot| snapshot.profile_id);
+    state.close(&tab_id).await?;
+    if let Some(profile) = profile.filter(|id| !state.has_live_profile(id)) {
+        app.state::<crate::metadata::MetadataManager>()
+            .forget(&profile);
+        app.state::<crate::ssh::SshManager>().forget(&profile);
+        // Stop the browser's TTL timer from reopening the connection the user
+        // just closed. Other tabs on the profile keep their shared resources.
+        let _ = app.emit("metadata-disconnected", &profile);
+    }
+    Ok(())
 }
 #[tauri::command]
 pub async fn close_all_sessions(

@@ -299,3 +299,75 @@ async fn live_ssh_postgres_test_and_metadata_use_saved_profile() {
 async fn live_ssh_clickhouse_test_and_metadata_use_saved_profile() {
     ssh_wiring(Engine::ClickHouse).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_disconnect_releases_metadata_connection() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        live_draft(),
+        PasswordChange::Replace {
+            value: "nimbledb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.unwrap();
+    super::metadata_children(app.clone(), app.state(), profile.clone(), None, true)
+        .await
+        .unwrap();
+    let out = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "audit-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "SELECT 1".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, crate::queries::model::QueryStatus::Completed);
+    let second = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "other-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "SELECT 2".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.status, crate::queries::model::QueryStatus::Completed);
+    crate::queries::close_session(app.clone(), app.state(), "audit-tab".into())
+        .await
+        .unwrap();
+    assert!(
+        app.state::<super::MetadataManager>()
+            .slots
+            .lock()
+            .unwrap()
+            .contains_key(&profile),
+        "another editor still owns this profile"
+    );
+    assert!(
+        app.state::<crate::queries::SessionManager>()
+            .snapshot("other-tab")
+            .unwrap()
+            .connected
+    );
+    crate::queries::close_session(app.clone(), app.state(), "other-tab".into())
+        .await
+        .unwrap();
+    let manager = app.state::<super::MetadataManager>();
+    let retained = manager.slots.lock().unwrap().contains_key(&profile);
+    eprintln!("AUDIT metadata connection retained after disconnect={retained}");
+    manager.close_all();
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+    assert!(!retained, "Disconnect left the metadata connection open");
+}

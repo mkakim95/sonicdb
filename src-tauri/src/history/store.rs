@@ -42,6 +42,7 @@ impl Default for Limits {
 pub struct NewEntry {
     pub profile: String,
     pub database: String,
+    pub target_key: Option<String>,
     pub sql: String,
     pub started_at_ms: u64,
     pub duration_ms: u64,
@@ -56,6 +57,7 @@ pub struct HistoryEntry {
     pub id: i64,
     pub profile_id: String,
     pub database: String,
+    pub target_key: Option<String>,
     pub sql_preview: String,
     pub sql_truncated: bool,
     pub started_at_ms: u64,
@@ -84,9 +86,9 @@ CREATE TABLE query_history (\
 id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, \
 database TEXT NOT NULL, sql TEXT NOT NULL, started_at_ms INTEGER NOT NULL, \
 duration_ms INTEGER NOT NULL, status TEXT NOT NULL, rows_seen INTEGER NOT NULL, \
-error_summary TEXT);\
+error_summary TEXT, target_key TEXT);\
 CREATE INDEX query_history_recent ON query_history (profile, id DESC);\
-PRAGMA user_version = 1;\
+PRAGMA user_version = 2;\
 COMMIT;";
 
 /// Drop everything past the newest entries that fit both bounds. The newest
@@ -102,7 +104,7 @@ FROM query_history WHERE profile = ?1) \
 WHERE position > ?2 OR (position > 1 AND running > ?3))";
 
 const COLUMNS: &str =
-    "id, profile, database, %TEXT%, started_at_ms, duration_ms, status, rows_seen, error_summary";
+    "id, profile, database, %TEXT%, started_at_ms, duration_ms, status, rows_seen, error_summary, target_key";
 
 pub struct HistoryStore {
     db: Connection,
@@ -149,7 +151,8 @@ impl HistoryStore {
             .map_err(|_| STORAGE_ERROR)?;
         match version {
             0 => db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?,
-            1 => (),
+            1 => db.execute_batch("BEGIN IMMEDIATE; ALTER TABLE query_history ADD COLUMN target_key TEXT; PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?,
+            2 => (),
             // A file a later version wrote is left alone rather than rewritten
             // under a schema this build happens to expect.
             _ => return Err(STORAGE_ERROR.into()),
@@ -193,7 +196,7 @@ impl HistoryStore {
         transaction
             .execute(
                 "INSERT INTO query_history (profile, database, sql, started_at_ms, duration_ms, \
-                 status, rows_seen, error_summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 status, rows_seen, error_summary, target_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     entry.profile,
                     entry.database,
@@ -206,6 +209,7 @@ impl HistoryStore {
                     // orders or compares the column.
                     entry.rows_seen as i64,
                     summary,
+                    entry.target_key,
                 ],
             )
             .map_err(|_| STORAGE_ERROR)?;
@@ -336,6 +340,7 @@ struct Raw {
     status: String,
     rows_seen: i64,
     error_summary: Option<String>,
+    target_key: Option<String>,
 }
 
 fn read(row: &rusqlite::Row) -> rusqlite::Result<Raw> {
@@ -349,6 +354,7 @@ fn read(row: &rusqlite::Row) -> rusqlite::Result<Raw> {
         status: row.get(6)?,
         rows_seen: row.get(7)?,
         error_summary: row.get(8)?,
+        target_key: row.get(9)?,
     })
 }
 
@@ -366,6 +372,7 @@ impl Raw {
             status: self.status,
             rows_seen: (self.rows_seen as u64).to_string(),
             error_summary: self.error_summary,
+            target_key: self.target_key,
         }
     }
 }
@@ -399,6 +406,7 @@ mod tests {
         NewEntry {
             profile: profile.into(),
             database: "nimbledb".into(),
+            target_key: None,
             sql: sql.into(),
             started_at_ms: NOW,
             duration_ms: 12,
@@ -409,19 +417,42 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_opens_at_version_one_and_a_later_version_is_refused() {
+    fn a_new_file_opens_at_version_two_and_a_later_version_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         let version: i64 = store
             .db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 1);
-        store.db.execute_batch("PRAGMA user_version = 2").unwrap();
+        assert_eq!(version, 2);
+        store.db.execute_batch("PRAGMA user_version = 3").unwrap();
         drop(store);
         assert!(
             HistoryStore::open(directory.path(), NOW).is_err(),
             "a file written by a later version must be refused, not rewritten"
+        );
+    }
+
+    #[test]
+    fn upgrading_legacy_history_preserves_sql_without_inventing_a_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Connection::open(directory.path().join("history.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE query_history (id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, database TEXT NOT NULL, sql TEXT NOT NULL, started_at_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, status TEXT NOT NULL, rows_seen INTEGER NOT NULL, error_summary TEXT); PRAGMA user_version = 1;").unwrap();
+        db.execute("INSERT INTO query_history VALUES(1, ?1, 'analytics', 'SELECT 42', ?2, 1, 'completed', 1, NULL)", params![PROFILE, NOW as i64]).unwrap();
+        drop(db);
+        let store = store(&directory);
+        let page = store.page(Some(PROFILE), "", None).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(store.sql(page.entries[0].id).unwrap(), "SELECT 42");
+        assert!(page.entries[0].target_key.is_none());
+        let mut fresh = entry(PROFILE, "SELECT 43");
+        fresh.target_key = Some("actual-session-route".into());
+        store.append(fresh).unwrap();
+        assert_eq!(
+            store.page(None, "43", None).unwrap().entries[0]
+                .target_key
+                .as_deref(),
+            Some("actual-session-route")
         );
     }
 
@@ -433,6 +464,7 @@ mod tests {
             .append(NewEntry {
                 profile: PROFILE.into(),
                 database: "analytics".into(),
+                target_key: None,
                 sql: "SELECT 1".into(),
                 started_at_ms: NOW,
                 duration_ms: 42,
@@ -709,6 +741,7 @@ mod history_cost {
             let entry = NewEntry {
                 profile: profile.into(),
                 database: "analytics".into(),
+                target_key: None,
                 sql: statement(index),
                 started_at_ms: now,
                 duration_ms: 12,
@@ -729,6 +762,7 @@ mod history_cost {
                 .append(NewEntry {
                     profile: other.into(),
                     database: "other".into(),
+                    target_key: None,
                     sql: statement(index),
                     started_at_ms: now,
                     duration_ms: 12,

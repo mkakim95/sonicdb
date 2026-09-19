@@ -643,3 +643,135 @@ async fn live_postgres_idle_in_transaction_agrees_with_the_server_until_it_ends_
          the last one observed; `connected` is what changes"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_server_timeout_is_classified() {
+    let mut session = session().await;
+    succeeds(&mut session, "SET statement_timeout = '50ms'").await;
+    let result = session.execute("SELECT pg_sleep(1)", control()).await;
+    eprintln!("AUDIT server timeout: {result:?}");
+    assert_eq!(result.status, QueryStatus::TimedOut);
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_transaction_age_resets_for_new_transaction() {
+    let mut session = session().await;
+    let ctl = control();
+    let result = session.execute("BEGIN", ctl.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed);
+    let first = ctl.state.lock().unwrap().transaction_started_at.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let result = session.execute("COMMIT; BEGIN", ctl.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed);
+    let second = ctl.state.lock().unwrap().transaction_started_at.unwrap();
+    eprintln!(
+        "AUDIT transaction timestamp: first={first}, next={second}, committed={}",
+        result.committed
+    );
+    succeeds(&mut session, "ROLLBACK").await;
+    assert!(
+        second > first,
+        "a new transaction must not inherit the old transaction age"
+    );
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_transaction_age_includes_its_running_statement() {
+    let mut session = session().await;
+    let ctl = control();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let result = session
+        .execute("BEGIN; SELECT pg_sleep(1.1)", ctl.clone())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed);
+    let marked = ctl.state.lock().unwrap().transaction_started_at.unwrap();
+    eprintln!("AUDIT transaction start lag={}ms", marked - before);
+    succeeds(&mut session, "ROLLBACK").await;
+    assert!(
+        marked - before < 500,
+        "timestamp was recorded at completion instead of BEGIN"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_transaction_boundaries_preserve_savepoints_and_reset_chains() {
+    let mut session = session().await;
+    let ctl = control();
+    assert_eq!(
+        session.execute("BEGIN", ctl.clone()).await.status,
+        QueryStatus::Completed
+    );
+    // A hidden metadata SELECT would prevent this change of isolation level.
+    assert_eq!(
+        session
+            .execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", ctl.clone())
+            .await
+            .status,
+        QueryStatus::Completed
+    );
+    let original = ctl.state.lock().unwrap().transaction_started_at;
+    for sql in [
+        "BEGIN",
+        "SAVEPOINT kept",
+        "SELECT 1/0",
+        "ROLLBACK WORK TO SAVEPOINT kept",
+    ] {
+        session.execute(sql, ctl.clone()).await;
+        assert_eq!(
+            ctl.state.lock().unwrap().transaction_started_at,
+            original,
+            "{sql}"
+        );
+    }
+    for sql in [
+        "COMMIT; BEGIN",
+        "ROLLBACK; BEGIN",
+        "COMMIT AND CHAIN",
+        "ROLLBACK AND CHAIN",
+    ] {
+        let previous = ctl.state.lock().unwrap().transaction_started_at.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let outcome = session.execute(sql, ctl.clone()).await;
+        assert_eq!(outcome.status, QueryStatus::Completed, "{sql}");
+        assert!(
+            ctl.state.lock().unwrap().transaction_started_at.unwrap() > previous,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        session.execute("ROLLBACK", ctl.clone()).await.status,
+        QueryStatus::Completed
+    );
+    assert!(ctl.state.lock().unwrap().transaction_started_at.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+async fn live_review_external_cancellation_is_not_a_statement_timeout() {
+    let mut running = session().await;
+    let pid: i32 = running
+        .client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let killer = session().await;
+    let cancel = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        killer
+            .client
+            .query_one("SELECT pg_cancel_backend($1)", &[&pid])
+            .await
+            .unwrap();
+    });
+    let outcome = running.execute("SELECT pg_sleep(10)", control()).await;
+    cancel.await.unwrap();
+    assert_eq!(outcome.status, QueryStatus::Cancelled);
+    assert!(outcome.reusable);
+    succeeds(&mut running, "SELECT 1").await;
+}

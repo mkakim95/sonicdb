@@ -117,6 +117,7 @@ pub struct MetadataManager {
     // Entries are never removed: a profile whose counter went back to zero
     // would let a read from before its last discard look current again.
     generations: Generations,
+    requests: Arc<Mutex<HashMap<String, (Arc<()>, tokio::sync::watch::Sender<bool>)>>>,
 }
 
 fn generation(counters: &Generations, profile: &str) -> u64 {
@@ -232,7 +233,57 @@ impl MetadataManager {
         Ok(())
     }
 
+    async fn until_disconnected<T>(
+        &self,
+        profile: &str,
+        operation: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        crate::connections::model::validate_id(profile)?;
+        let (epoch, mut cancelled) = {
+            let mut requests = self.requests.lock().unwrap();
+            let (epoch, signal) = requests
+                .entry(profile.to_string())
+                .or_insert_with(|| (Arc::new(()), tokio::sync::watch::channel(false).0));
+            (epoch.clone(), signal.subscribe())
+        };
+        tokio::pin!(operation);
+        // Serialize each synchronous poll with disconnect. In particular, a
+        // catalog or SSH slot cannot be reserved after forget removes it.
+        // The gate is released on Pending, never held across an await.
+        let guarded = futures_util::future::poll_fn(|cx| {
+            let requests = self.requests.lock().unwrap();
+            if !requests
+                .get(profile)
+                .is_some_and(|(current, _)| Arc::ptr_eq(current, &epoch))
+            {
+                return std::task::Poll::Ready(Err(
+                    "The metadata connection was disconnected.".into()
+                ));
+            }
+            operation.as_mut().poll(cx)
+        });
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err("The metadata connection was disconnected.".into()),
+            result = guarded => result,
+        }
+    }
+
     pub async fn children<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        parent: Option<String>,
+        refresh: bool,
+    ) -> Result<MetadataChildren, String> {
+        self.until_disconnected(
+            &profile,
+            self.children_inner(app, profile.clone(), parent, refresh),
+        )
+        .await
+    }
+
+    async fn children_inner<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
         profile: String,
@@ -311,6 +362,16 @@ impl MetadataManager {
     }
 
     pub async fn search<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        term: String,
+    ) -> Result<MetadataSearchResult, String> {
+        self.until_disconnected(&profile, self.search_inner(app, profile.clone(), term))
+            .await
+    }
+
+    async fn search_inner<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
         profile: String,
@@ -460,15 +521,18 @@ impl MetadataManager {
         }
     }
 
-    /// Drop a profile's metadata connection. An in-flight read owns the
-    /// connection until it returns, and the connection closes immediately
-    /// afterwards.
+    /// Retire queued and running reads before releasing the catalog.
     pub fn forget(&self, profile: &str) {
+        let mut requests = self.requests.lock().unwrap();
+        requests.remove(profile);
+        retire(&self.generations, profile);
         let removed = self.slots.lock().unwrap().remove(profile);
         drop(removed);
     }
 
     pub fn close_all(&self) {
+        let mut requests = self.requests.lock().unwrap();
+        requests.clear();
         let removed = std::mem::take(&mut *self.slots.lock().unwrap());
         drop(removed);
     }
@@ -544,6 +608,31 @@ mod tests {
         );
         drop(active);
         assert!(latest.await.is_some());
+    }
+
+    #[tokio::test]
+    async fn disconnect_retires_reads_before_they_reserve_a_catalog() {
+        let manager = MetadataManager::default();
+        let id = profile(1);
+        let (ready, waiting) = tokio::sync::oneshot::channel::<()>();
+        let read = manager.until_disconnected(&id, async {
+            let _ = waiting.await;
+            manager.slot(&id, Instant::now())?;
+            Ok(())
+        });
+        tokio::pin!(read);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        manager.forget(&id);
+        ready.send(()).unwrap();
+        assert!(read.await.is_err());
+        assert!(manager.slots.lock().unwrap().is_empty());
+        assert!(manager
+            .until_disconnected(&id, async {
+                manager.slot(&id, Instant::now())?;
+                Ok(())
+            })
+            .await
+            .is_ok());
     }
 
     fn profile(index: usize) -> String {
@@ -669,7 +758,7 @@ mod tests {
         // before the last discard would look current again.
         manager.forget(&profile(1));
         manager.close_all();
-        assert_eq!(generation(counters, &profile(1)), began);
+        assert!(generation(counters, &profile(1)) > began);
     }
 
     #[test]

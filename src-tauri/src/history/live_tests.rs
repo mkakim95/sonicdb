@@ -178,7 +178,7 @@ async fn records_and_exports(engine: Engine, tab: &str, sql: &str) {
     );
 
     // Deleting the connection takes its statements with it.
-    crate::queries::close_session(app.state(), tab.into())
+    crate::queries::close_session(app.clone(), app.state(), tab.into())
         .await
         .unwrap();
     crate::connections::delete_connection(app.clone(), app.state(), profile)
@@ -271,7 +271,7 @@ async fn live_duplicate_output_column_names_are_renamed_by_the_json_export() {
         assert_eq!(csv[0], [Some("dup".into()), Some("dup".into())]);
         assert_eq!(csv[1], [Some("1".into()), Some(second.into())]);
 
-        crate::queries::close_session(app.state(), tab.into())
+        crate::queries::close_session(app.clone(), app.state(), tab.into())
             .await
             .unwrap();
         crate::connections::delete_connection(app.clone(), app.state(), profile)
@@ -299,6 +299,17 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     let mock = mock_app();
     let app = mock.handle();
     let profile = connect(&mock, Engine::PostgreSql).await;
+    let original_target = serde_json::to_value(
+        crate::connections::list_connections(app.clone(), app.state())
+            .await
+            .unwrap(),
+    )
+    .unwrap()[0]["targetKey"]
+        .clone();
+    assert!(
+        original_target.is_string(),
+        "profiles must expose a non-secret target identity"
+    );
     let open = "history-moved-open";
     let fresh = "history-moved-fresh";
 
@@ -342,6 +353,15 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
         "nimbledb",
         "an edited profile does not move a session that is already connected"
     );
+    let page =
+        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
+            .await
+            .unwrap();
+    let recorded = serde_json::to_value(&page).unwrap();
+    assert_eq!(
+        recorded["entries"][0]["targetKey"], original_target,
+        "history must use the open session target, not the edited profile"
+    );
     let (third, outcome) = run(&mock, &profile, fresh, "SELECT current_database()").await;
     assert_eq!(
         outcome.status,
@@ -368,7 +388,7 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     );
 
     for tab in [open, fresh] {
-        crate::queries::close_session(app.state(), tab.into())
+        crate::queries::close_session(app.clone(), app.state(), tab.into())
             .await
             .unwrap();
     }
@@ -408,7 +428,7 @@ async fn live_history_follows_a_clickhouse_session_moved_by_use() {
     // Newest first: the statement after the move, then the move itself, which
     // ran in the database it was leaving.
     assert_eq!(databases, ["system", "default"]);
-    crate::queries::close_session(app.state(), tab.into())
+    crate::queries::close_session(app.clone(), app.state(), tab.into())
         .await
         .unwrap();
 }

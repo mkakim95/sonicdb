@@ -9,6 +9,8 @@ export interface HistoryEntry {
   id: number;
   profileId: string;
   database: string;
+  /** Missing for entries recorded before target identity was stored. */
+  targetKey?: string | null;
   /** At most 4 KiB of the statement. The full text is fetched on recall. */
   sqlPreview: string;
   sqlTruncated: boolean;

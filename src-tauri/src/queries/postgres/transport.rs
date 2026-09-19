@@ -17,6 +17,9 @@ pub(super) struct Observer {
     remaining: usize,
     ready: bool,
     pub transaction: Option<Transaction>,
+    pub transaction_started_at: Option<u64>,
+    pub submission_started_at: u64,
+    pub rollback_hints: Option<std::collections::VecDeque<bool>>,
     // A commit is only reported by its own command tag. The ReadyForQuery that
     // ends the submission says a transaction is open again when COMMIT is
     // followed by BEGIN, which would otherwise hide the commit entirely.
@@ -81,6 +84,11 @@ impl Observer {
                     b'E' => Transaction::Failed,
                     _ => return Err(io::ErrorKind::InvalidData.into()),
                 });
+                if self.transaction == Some(Transaction::None) {
+                    self.transaction_started_at = None;
+                } else if self.transaction_started_at.is_none() {
+                    self.transaction_started_at = Some(self.submission_started_at);
+                }
                 self.sequence += 1;
             }
             if self.description {
@@ -101,6 +109,31 @@ impl Observer {
                 // anything, so only this tag is trusted.
                 self.committed |= self.header[0] == b'C'
                     && self.payload.strip_suffix(&[0]).unwrap_or(&self.payload) == b"COMMIT";
+                if self.header[0] == b'C' {
+                    match self.payload.strip_suffix(&[0]).unwrap_or(&self.payload) {
+                        b"BEGIN" => {
+                            self.transaction_started_at
+                                .get_or_insert(self.submission_started_at);
+                        }
+                        b"COMMIT" => {
+                            self.transaction_started_at = None;
+                            if let Some(hints) = self.rollback_hints.as_mut() {
+                                hints.pop_front();
+                            }
+                        }
+                        b"ROLLBACK" => {
+                            let savepoint = self
+                                .rollback_hints
+                                .as_mut()
+                                .and_then(|hints| hints.pop_front())
+                                .unwrap_or(true);
+                            if !savepoint {
+                                self.transaction_started_at = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.messages.push(parse_message(
                     self.header[0],
                     &self.payload,

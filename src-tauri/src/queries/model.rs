@@ -168,18 +168,18 @@ impl QueryControl {
     pub fn activity(&self, activity: Activity) {
         self.state.lock().unwrap().activity = activity;
     }
-    pub fn postgres_state(&self, transaction: Transaction, affinity: Affinity) {
+    pub fn postgres_state(
+        &self,
+        transaction: Transaction,
+        affinity: Affinity,
+        started_at: Option<u64>,
+    ) {
         let mut state = self.state.lock().unwrap();
-        if transaction == Transaction::None {
-            state.transaction_started_at = None;
-        } else if state.transaction_started_at.is_none() {
-            state.transaction_started_at = Some(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            );
-        }
+        state.transaction_started_at = if transaction == Transaction::None {
+            None
+        } else {
+            started_at
+        };
         state.transaction = transaction;
         state.affinity = affinity;
     }

@@ -11,6 +11,7 @@ import {
   metadataApi,
   metadataAvailable,
   onMetadataInvalidated,
+  onMetadataDisconnected,
 } from "../metadata/api";
 import { ROOT, SchemaTree, type TreeRow } from "../metadata/tree";
 import { MAX_CHILDREN, type MetadataSearchHit } from "../metadata/types";
@@ -19,6 +20,7 @@ import type { ConnectionProfile } from "../connections/types";
 
 const props = defineProps<{
   profileId: string;
+  sessionActive: boolean;
   profiles: ConnectionProfile[];
 }>();
 const desktop = metadataAvailable();
@@ -28,6 +30,9 @@ const term = ref("");
 const cap = MAX_CHILDREN.toLocaleString("en-US");
 let debounce: ReturnType<typeof setTimeout> | undefined;
 let expiry: ReturnType<typeof setInterval> | undefined;
+const pausedProfiles = ref(new Set<string>());
+const paused = computed(() => pausedProfiles.value.has(props.profileId));
+let stopDisconnection: (() => void) | undefined;
 let stopInvalidation: (() => void) | undefined;
 let alive = true;
 const listenerError = ref("");
@@ -51,12 +56,22 @@ watch(
   (profileId) => {
     term.value = "";
     clearTimeout(debounce);
-    if (!desktop || !profileId) return;
+    if (!desktop || !profileId || pausedProfiles.value.has(profileId)) return;
     // Clears hits left from a previous term without reaching the server.
     void tree.search(profileId, "");
     void tree.revalidate(profileId);
   },
   { immediate: true },
+);
+
+watch(
+  () => props.sessionActive,
+  (active) => {
+    if (active && desktop && props.profileId && paused.value) {
+      pausedProfiles.value.delete(props.profileId);
+      void tree.revalidate(props.profileId);
+    }
+  },
 );
 
 // What a role can see depends on the target, so a profile pointed somewhere
@@ -74,7 +89,7 @@ watch(
       const previous = targets.get(profile.id);
       if (previous && connectionTargetChanged(profile, previous)) {
         tree.forget(profile.id);
-        if (desktop && profile.id === props.profileId)
+        if (desktop && profile.id === props.profileId && !paused.value)
           void tree.expand(profile.id, ROOT);
       }
       // A snapshot, because this watcher is deep: an edit applied to the
@@ -96,10 +111,21 @@ watch(
 onMounted(async () => {
   if (!desktop) return;
   expiry = setInterval(() => {
-    if (props.profileId) void tree.revalidate(props.profileId);
+    if (props.profileId && !paused.value) void tree.revalidate(props.profileId);
   }, 30_000);
   try {
+    const disconnected = await onMetadataDisconnected((profileId) => {
+      pausedProfiles.value.add(profileId);
+      tree.forget(profileId);
+      if (profileId === props.profileId) {
+        clearTimeout(debounce);
+        term.value = "";
+      }
+    });
+    if (!alive) disconnected();
+    else stopDisconnection = disconnected;
     const stop = await onMetadataInvalidated((profileId) => {
+      if (pausedProfiles.value.has(profileId)) return;
       if (profileId === props.profileId) void tree.refresh(profileId, false);
       else tree.forget(profileId);
     });
@@ -116,6 +142,7 @@ onBeforeUnmount(() => {
   clearTimeout(debounce);
   clearInterval(expiry);
   stopInvalidation?.();
+  stopDisconnection?.();
 });
 
 function indent(depth: number) {
@@ -132,13 +159,17 @@ function retry(id: string) {
   void tree.expand(props.profileId, id, true);
 }
 function refresh() {
-  if (props.profileId) void tree.refresh(props.profileId);
+  if (props.profileId) {
+    pausedProfiles.value.delete(props.profileId);
+    void tree.refresh(props.profileId);
+  }
 }
 function onSearch(event: Event) {
   term.value = (event.target as HTMLInputElement).value;
   clearTimeout(debounce);
   debounce = setTimeout(() => {
-    if (props.profileId) void tree.search(props.profileId, term.value);
+    if (props.profileId && !paused.value)
+      void tree.search(props.profileId, term.value);
   }, 180);
 }
 async function reveal(hit: MetadataSearchHit) {
@@ -187,9 +218,13 @@ async function reveal(hit: MetadataSearchHit) {
         autocorrect="off"
         spellcheck="false"
         :placeholder="`Search ${namespaceLabel}, tables, columns`"
+        :disabled="paused"
         :value="term"
         @input="onSearch"
       />
+      <p v-if="paused" class="explorer-message" role="status">
+        Objects disconnected. Refresh to reconnect.
+      </p>
       <p v-if="state?.warning" class="explorer-message" role="status">
         {{ state.warning }}
       </p>
