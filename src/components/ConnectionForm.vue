@@ -151,6 +151,7 @@ defineExpose({ open });
           <label class="connection-grow"
             >Password<input
               v-model="passwordValue"
+              @input="forgetPassword = false"
               type="password"
               name="password"
               :placeholder="passwordPlaceholder"
@@ -160,7 +161,10 @@ defineExpose({ open });
             v-if="passwordSaved"
             type="button"
             class="secondary-button connection-row-button"
-            @click="forgetPassword = !forgetPassword"
+            @click="
+              passwordValue = '';
+              forgetPassword = !forgetPassword;
+            "
           >
             {{ forgetPassword ? "Keep it" : "Forget it" }}
           </button>
@@ -252,6 +256,7 @@ defineExpose({ open });
               >{{ sshSecretLabel
               }}<input
                 v-model="sshPassphraseValue"
+                @input="forgetSshPassphrase = false"
                 type="password"
                 name="ssh-passphrase"
                 :placeholder="sshPassphrasePlaceholder"
@@ -261,7 +266,10 @@ defineExpose({ open });
               v-if="sshPassphraseSaved"
               type="button"
               class="secondary-button connection-row-button"
-              @click="forgetSshPassphrase = !forgetSshPassphrase"
+              @click="
+                sshPassphraseValue = '';
+                forgetSshPassphrase = !forgetSshPassphrase;
+              "
             >
               {{ forgetSshPassphrase ? "Keep it" : "Forget it" }}
             </button>

@@ -408,6 +408,19 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
   await expect(revealed).toBeVisible();
   await expect(revealed).toHaveAttribute("aria-selected", "true");
   expect(await objects.getByRole("treeitem").count()).toBe(2000);
+  // A DOM-visible row can still be thousands of pixels outside the scroller.
+  await expect
+    .poll(async () => {
+      const viewport = await objects.boundingBox();
+      const row = await revealed.boundingBox();
+      return (
+        !!viewport &&
+        !!row &&
+        row.y >= viewport.y &&
+        row.y + row.height <= viewport.y + viewport.height
+      );
+    })
+    .toBe(true);
 });
 
 test("browser preview explains that object browsing requires the desktop app", async ({
@@ -531,4 +544,25 @@ test("leaves the column level lazy until its table is opened", async ({
   expect(
     (await calls(page)).map((call: { parentId: string }) => call.parentId),
   ).toContain(ORDERS);
+});
+
+test("a wide table keeps connection controls inside their visible panel", async ({
+  page,
+}) => {
+  await huge(page);
+  const objects = tree(page);
+  await objects.getByRole("treeitem", { name: "public", exact: true }).click();
+  await objects.getByRole("treeitem", { name: "table_0", exact: true }).click();
+  await expect(objects.getByRole("treeitem")).toHaveCount(1011);
+  const list = await page.locator(".connection-list").boundingBox();
+  const edit = page.getByRole("button", { name: "Edit Warehouse" });
+  const button = await edit.boundingBox();
+  expect(button!.y).toBeGreaterThanOrEqual(list!.y);
+  expect(button!.y + button!.height).toBeLessThanOrEqual(
+    list!.y + list!.height,
+  );
+  await edit.click({ trial: true });
+  await page
+    .getByRole("button", { name: "Delete Warehouse" })
+    .click({ trial: true });
 });

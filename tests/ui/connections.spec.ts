@@ -656,3 +656,41 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
     page.getByRole("spinbutton", { name: "Query timeout (seconds)" }),
   ).toBeVisible();
 });
+
+// Forget is the last user action even when a replacement was already typed.
+for (const ssh of [false, true]) {
+  test(`Forget removes a typed ${ssh ? "SSH passphrase" : "database password"}`, async ({
+    page,
+  }) => {
+    await native(page, [ssh ? tunnelProfile : profile]);
+    await page
+      .getByRole("button", {
+        name: `Edit ${ssh ? tunnelProfile.name : profile.name}`,
+      })
+      .click();
+    const secret = page.getByLabel(ssh ? "SSH key passphrase" : "Password", {
+      exact: true,
+    });
+    const row = page.locator(".connection-row", { has: secret });
+    await secret.fill("replacement-for-test");
+    await row.getByRole("button", { name: "Forget it", exact: true }).click();
+    await expect(secret).toHaveValue("");
+    // Typing again is a new replacement decision, and the button must agree.
+    await secret.fill("another-replacement-for-test");
+    await row.getByRole("button", { name: "Forget it", exact: true }).click();
+    await expect(secret).toHaveValue("");
+    await page.getByRole("button", { name: "Save connection" }).click();
+    await page
+      .getByRole("button", {
+        name: `Edit ${ssh ? tunnelProfile.name : profile.name}`,
+      })
+      .click();
+    await expect(secret).toHaveAttribute(
+      "placeholder",
+      ssh ? "Only if the key has one" : "",
+    );
+    await expect(
+      row.getByRole("button", { name: "Forget it", exact: true }),
+    ).toHaveCount(0);
+  });
+}

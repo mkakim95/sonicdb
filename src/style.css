@@ -1242,7 +1242,8 @@ p {
 }
 .schema-explorer {
   display: flex;
-  flex: 1 1 auto;
+  /* Let the tree scroll in the remaining space, independent of its row count. */
+  flex: 1 1 0;
   min-height: 0;
   flex-direction: column;
   border-top: 1px solid var(--border);

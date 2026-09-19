@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import {
   metadataApi,
   metadataAvailable,
@@ -16,6 +23,7 @@ const props = defineProps<{
 }>();
 const desktop = metadataAvailable();
 const tree = new SchemaTree(metadataApi);
+const treeElement = ref<HTMLElement | null>(null);
 const term = ref("");
 const cap = MAX_CHILDREN.toLocaleString("en-US");
 let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -133,8 +141,20 @@ function onSearch(event: Event) {
     if (props.profileId) void tree.search(props.profileId, term.value);
   }, 180);
 }
-function reveal(hit: MetadataSearchHit) {
-  void tree.reveal(props.profileId, hit);
+async function reveal(hit: MetadataSearchHit) {
+  const profileId = props.profileId;
+  const id = await tree.reveal(profileId, hit);
+  await nextTick();
+  if (
+    !alive ||
+    !id ||
+    props.profileId !== profileId ||
+    state.value?.selectedId !== id
+  )
+    return;
+  treeElement.value
+    ?.querySelector<HTMLElement>('[aria-selected="true"]')
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 </script>
 
@@ -196,7 +216,12 @@ function reveal(hit: MetadataSearchHit) {
         <span>{{ rootError }}</span
         ><button @click="retry(ROOT)">Retry</button>
       </div>
-      <div class="explorer-tree" role="tree" aria-label="Schema objects">
+      <div
+        ref="treeElement"
+        class="explorer-tree"
+        role="tree"
+        aria-label="Schema objects"
+      >
         <template v-for="row in rows" :key="row.id">
           <button
             v-if="row.kind === 'node'"
