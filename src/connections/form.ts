@@ -56,7 +56,18 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
   };
 }
 
-export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
+/**
+ * The draft the form opens on: an existing profile as it stands, or an empty
+ * one on the engine the New menu was asked for — the data source's engine is
+ * picked before the dialog opens, the way DataGrip picks a driver. A menu
+ * opened on a folder row passes that folder too, so the new data source is
+ * already filed into the folder it was asked for.
+ */
+export function draftFromProfile(
+  profile?: ConnectionProfile,
+  engine: Engine = "postgresql",
+  folder = "",
+): ConnectionDraft {
   return profile
     ? {
         id: profile.id,
@@ -84,7 +95,7 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         // level it is already drawn at.
         folder: profile.folder ?? "",
       }
-    : emptyDraft("postgresql");
+    : { ...emptyDraft(engine), folder };
 }
 
 // The store keeps a saved password against the whole route, not only the

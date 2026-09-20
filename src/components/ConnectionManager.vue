@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
+import { computed, nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
 import SchemaExplorer from "./SchemaExplorer.vue";
+import SidebarAddMenu from "./SidebarAddMenu.vue";
 import { useConnections } from "../connections/useConnections";
-import { folderNames } from "../connections/folders";
-import type { ConnectionProfile } from "../connections/types";
+import {
+  folderNames,
+  readMadeFolders,
+  withFolder,
+  withoutFolder,
+  writeMadeFolders,
+} from "../connections/folders";
+import type { ConnectionProfile, Engine } from "../connections/types";
 import type { MetadataNode } from "../metadata/types";
 import type { ConnectionState } from "../queries/status";
 
@@ -38,8 +45,62 @@ const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
 const deleteDialog = ref<HTMLDialogElement | null>(null);
 const deleting = ref<ConnectionProfile | null>(null);
 
-function openForm(profile?: ConnectionProfile) {
-  if (!busy.value) void form.value?.open(profile);
+function openForm(
+  profile?: ConnectionProfile,
+  engine?: Engine,
+  folder?: string,
+) {
+  if (!busy.value) void form.value?.open(profile, engine, folder);
+}
+
+/**
+ * Folders made from the New menu, which are the only ones that can stand
+ * empty: every other folder is the connections filed into it. They are this
+ * window's own state rather than the store's, so making one asks nothing of
+ * Rust and costs no round trip.
+ */
+const madeFolders = ref<string[]>([]);
+onMounted(() => (madeFolders.value = readMadeFolders(localStorage)));
+/** What the form offers in its datalist: both kinds, in one order. */
+const folders = computed(() => folderNames(profiles.value, madeFolders.value));
+
+const folderDialog = ref<HTMLDialogElement | null>(null);
+const folderName = ref("");
+const folderError = ref("");
+async function openFolderDialog() {
+  folderName.value = "";
+  folderError.value = "";
+  await nextTick();
+  folderDialog.value?.showModal();
+  folderDialog.value?.querySelector("input")?.focus();
+}
+function cancelFolder() {
+  folderDialog.value?.close();
+}
+function createFolder() {
+  const name = folderName.value.trim();
+  if (!name) {
+    folderError.value = "Name the folder.";
+    return;
+  }
+  // The name is the folder, so a second one by the same name is the first:
+  // saying so beats silently doing nothing.
+  if (folders.value.includes(name)) {
+    folderError.value = `${name} already exists.`;
+    return;
+  }
+  madeFolders.value = withFolder(madeFolders.value, name);
+  writeMadeFolders(localStorage, madeFolders.value);
+  cancelFolder();
+}
+/**
+ * Only an empty folder is deleted this way, and the tree offers it on no
+ * other. A folder holding connections is its connections: it goes away when
+ * the last one is filed elsewhere, which is where it came from.
+ */
+function removeFolder(name: string) {
+  madeFolders.value = withoutFolder(madeFolders.value, name);
+  writeMadeFolders(localStorage, madeFolders.value);
 }
 
 async function askDelete(profile: ConnectionProfile) {
@@ -67,14 +128,10 @@ onMounted(load);
   <div class="connection-manager">
     <div class="sidebar-heading">
       <span>CONNECTIONS</span>
-      <button
-        class="icon-button"
-        aria-label="Add connection"
-        title="Add connection"
-        @click="openForm()"
-      >
-        +
-      </button>
+      <SidebarAddMenu
+        @data-source="openForm(undefined, $event)"
+        @folder="openFolderDialog"
+      />
     </div>
     <div v-if="listError" class="connection-sidebar-error" role="alert">
       {{ listError }}
@@ -101,11 +158,14 @@ onMounted(load);
     </div>
     <SchemaExplorer
       :profiles="profiles"
+      :made-folders="madeFolders"
       :states="states"
       :session-profile-id="sessionProfileId"
       :session-active="sessionActive"
       @edit="openForm"
       @remove="askDelete"
+      @remove-folder="removeFolder"
+      @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
     />
   </div>
@@ -113,11 +173,44 @@ onMounted(load);
     ref="form"
     :desktop="desktop"
     :busy="busy"
-    :folders="folderNames(profiles)"
+    :folders="folders"
     :save-profile="save"
     :test-profile="test"
     :list-databases="databases"
   />
+  <dialog
+    ref="folderDialog"
+    class="connection-delete-dialog"
+    @cancel.prevent="cancelFolder"
+  >
+    <form novalidate @submit.prevent="createFolder">
+      <h2>New folder</h2>
+      <fieldset class="connection-fields">
+        <label class="connection-wide"
+          >Name<input
+            v-model="folderName"
+            name="folder-name"
+            placeholder="localhost"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+        /></label>
+      </fieldset>
+      <p class="connection-help">
+        An empty folder waits in the sidebar until a connection is filed into
+        it.
+      </p>
+      <p v-if="folderError" class="connection-form-error" role="alert">
+        {{ folderError }}
+      </p>
+      <div class="dialog-actions">
+        <button type="button" class="secondary-button" @click="cancelFolder">
+          Cancel</button
+        ><button type="submit" class="primary-button">Create folder</button>
+      </div>
+    </form>
+  </dialog>
   <dialog
     ref="deleteDialog"
     class="connection-delete-dialog"

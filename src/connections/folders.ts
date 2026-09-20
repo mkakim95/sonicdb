@@ -4,11 +4,13 @@ import type { ConnectionProfile } from "./types";
  * The sidebar's top level: folders and unfiled connections in one name order,
  * the way DataGrip's Database Explorer groups data sources.
  *
- * A folder is not stored anywhere of its own — it exists exactly as long as a
- * connection names it. That is why there is nothing to migrate, nothing to
- * delete and no orphan to clean up: renaming the last connection out of a
- * folder is what makes the folder go away. The one thing it costs is that an
- * empty folder cannot be made ahead of the connection that will live in it.
+ * A folder is still only a field on a profile as far as the store is
+ * concerned — nothing in Rust keeps one. A folder made by hand from the New
+ * menu, before there is any connection to file into it, is the exception, and
+ * it is exactly as much as that costs: a list of names in this window's own
+ * storage, held beside the profiles and merged with them here. That is why an
+ * empty folder can be deleted and a folder holding connections cannot — the
+ * second is its connections, and emptying it is what takes it away.
  */
 
 /** The folder a profile is filed under, or `""` for the top level. */
@@ -27,8 +29,15 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, {});
  * Group profiles into the rows the sidebar draws. Folders and unfiled
  * connections are interleaved by name at the top level, and a folder holds
  * its own connections in name order.
+ *
+ * `made` are the folders created from the New menu. One that no connection
+ * names is drawn empty rather than not at all, which is the whole point of
+ * making it: a folder has to exist before a data source can be filed into it.
  */
-export function groupProfiles(profiles: ConnectionProfile[]): SidebarEntry[] {
+export function groupProfiles(
+  profiles: ConnectionProfile[],
+  made: readonly string[] = [],
+): SidebarEntry[] {
   const folders = new Map<string, ConnectionProfile[]>();
   const loose: ConnectionProfile[] = [];
   for (const profile of profiles) {
@@ -41,6 +50,10 @@ export function groupProfiles(profiles: ConnectionProfile[]): SidebarEntry[] {
     if (held) held.push(profile);
     else folders.set(folder, [profile]);
   }
+  // A made folder that a connection already names is that folder, not a
+  // second one beside it.
+  for (const name of folderList(made))
+    if (!folders.has(name)) folders.set(name, []);
   const entries: SidebarEntry[] = [
     ...[...folders].map(([name, held]): SidebarEntry => {
       held.sort((a, b) => byName(a.name, b.name));
@@ -74,6 +87,53 @@ export function visibleProfiles(
 }
 
 /** The folders that exist, for the form to offer beside the one being typed. */
-export function folderNames(profiles: ConnectionProfile[]): string[] {
-  return [...new Set(profiles.map(folderOf).filter(Boolean))].sort(byName);
+export function folderNames(
+  profiles: ConnectionProfile[],
+  made: readonly string[] = [],
+): string[] {
+  return folderList([...profiles.map(folderOf), ...made]);
+}
+
+/** Trimmed, deduplicated and in the sidebar's own order. */
+function folderList(names: readonly string[]): string[] {
+  return [...new Set(names.map((name) => name.trim()).filter(Boolean))].sort(
+    byName,
+  );
+}
+
+/**
+ * Where the folders made by hand are kept. They are the sidebar's own state,
+ * like which nodes are open, rather than anything the store knows about, so
+ * they live where this app already keeps that kind of thing.
+ */
+export const MADE_FOLDERS_KEY = "sidebar-folders";
+
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+/** Anything but a list of names reads as no folders rather than throwing. */
+export function readMadeFolders(store: Store): string[] {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(store.getItem(MADE_FOLDERS_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(stored)) return [];
+  return folderList(stored.filter((name) => typeof name === "string"));
+}
+
+export function writeMadeFolders(store: Store, names: readonly string[]): void {
+  store.setItem(MADE_FOLDERS_KEY, JSON.stringify(folderList(names)));
+}
+
+/** The list with one more folder in it, or unchanged when it is already there. */
+export function withFolder(names: readonly string[], name: string): string[] {
+  return folderList([...names, name]);
+}
+
+export function withoutFolder(
+  names: readonly string[],
+  name: string,
+): string[] {
+  return folderList(names).filter((held) => held !== name.trim());
 }

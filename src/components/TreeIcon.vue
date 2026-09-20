@@ -14,7 +14,7 @@ import type { Engine } from "../connections/types";
  * is a single path with its holes cut by `evenodd` rather than painted over
  * in a background colour a selected row would not match.
  */
-defineProps<{ kind: Engine | "folder"; label?: string }>();
+defineProps<{ kind: Engine | "folder" | "source"; label?: string }>();
 </script>
 
 <template>
@@ -49,6 +49,24 @@ defineProps<{ kind: Engine | "folder"; label?: string }>();
       d="M0 0h2v11H0zM3 0h2v14H3zM6 0h2v14H6zM9 0h2v14H9zM12 5h2v3h-2z"
     />
     <path fill="#ea3323" d="M0 11h2v3H0z" />
+  </svg>
+  <svg
+    v-else-if="kind === 'source'"
+    class="tree-icon"
+    viewBox="0 0 14 14"
+    :role="label ? 'img' : 'presentation'"
+    :aria-label="label"
+    :aria-hidden="label ? undefined : 'true'"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.1"
+  >
+    <!-- A data source of no particular engine: the stack of platters the
+         empty sidebar already draws for the same idea, at a row's size. -->
+    <ellipse cx="7" cy="3.2" rx="5" ry="2.1" />
+    <path
+      d="M2 3.2v7.6c0 1.2 2.2 2.1 5 2.1s5-.9 5-2.1V3.2M2 7c0 1.2 2.2 2.1 5 2.1s5-.9 5-2.1"
+    />
   </svg>
   <svg
     v-else

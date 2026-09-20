@@ -17,6 +17,7 @@ import {
 import type {
   ConnectionDraft,
   ConnectionProfile,
+  Engine,
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
@@ -375,10 +376,14 @@ export function useConnectionForm(options: {
     }
   }
 
-  async function open(profile?: ConnectionProfile) {
+  async function open(
+    profile?: ConnectionProfile,
+    engine?: Engine,
+    folder?: string,
+  ) {
     if (options.busy.value) return;
     original.value = profile ?? null;
-    draft.value = draftFromProfile(profile);
+    draft.value = draftFromProfile(profile, engine, folder);
     sshAside.value = null;
     sshKeyPathAside.value = "";
     passwordValue.value = "";

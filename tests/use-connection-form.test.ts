@@ -344,6 +344,45 @@ describe("what the form fills in for the user", () => {
     expect(view.draft.value.port).toBe(9440);
   });
 
+  // The engine is chosen in the New menu now, so the dialog has to open on
+  // it — and on its port, which is not PostgreSQL's.
+  it("opens on the engine the New menu asked for", async () => {
+    const view = form();
+    await view.open(undefined, "clickhouse");
+    expect(view.draft.value.engine).toBe("clickhouse");
+    expect(view.draft.value.port).toBe(8123);
+
+    await view.open();
+    expect(view.draft.value.engine).toBe("postgresql");
+    expect(view.draft.value.port).toBe(5432);
+
+    // Editing opens on the profile's own engine, whatever the menu last said.
+    await view.open(tunnelled, "clickhouse");
+    expect(view.draft.value.engine).toBe("postgresql");
+    expect(view.draft.value.port).toBe(5432);
+  });
+
+  // A menu opened on a folder row makes a data source *in* that folder, which
+  // is the only way to file one without typing the name into the form.
+  it("opens filed into the folder the menu was opened on", async () => {
+    const view = form();
+    await view.open(undefined, "clickhouse", "mock-server");
+    expect(view.draft.value.folder).toBe("mock-server");
+    expect(view.draft.value.engine).toBe("clickhouse");
+
+    // The sidebar's own `+` names no folder, and the draft is unfiled.
+    await view.open(undefined, "postgresql");
+    expect(view.draft.value.folder).toBe("");
+
+    // Editing keeps the profile's own folder rather than taking the menu's.
+    await view.open(
+      { ...tunnelled, folder: "localhost" },
+      "postgresql",
+      "mock-server",
+    );
+    expect(view.draft.value.folder).toBe("localhost");
+  });
+
   it("clears a certificate that no longer has TLS to belong to", async () => {
     const view = form();
     await view.open();

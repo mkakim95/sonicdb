@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { ref, toRef, watch } from "vue";
+import { computed, ref, toRef, watch } from "vue";
 import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
   ConnectionDraft,
@@ -84,6 +84,13 @@ const {
 });
 void formDialog;
 
+// The engine was chosen in the New menu before this dialog opened, so the
+// heading says it back: the select below is there to correct the choice, not
+// to announce it.
+const engineLabel = computed(() =>
+  draft.value.engine === "postgresql" ? "PostgreSQL" : "ClickHouse",
+);
+
 // The timeouts live out of the way, so a complaint about one has to open the
 // place it is set rather than pointing at a section the user cannot see.
 const advancedOpen = ref(false);
@@ -104,7 +111,11 @@ defineExpose({ open });
     @cancel.prevent="closeForm"
   >
     <form novalidate @submit.prevent="save">
-      <h2>{{ original ? `Edit ${original.name}` : "Add connection" }}</h2>
+      <h2>
+        {{
+          original ? `Edit ${original.name}` : `Add ${engineLabel} connection`
+        }}
+      </h2>
       <p v-if="!desktop" class="connection-desktop-note">
         Connections are available in the desktop app.
       </p>

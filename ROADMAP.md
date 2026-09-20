@@ -338,8 +338,38 @@ so nothing is encoded in colour and shape alone. `npm run check:all` passes —
 frontend ones and one new WebKit one, and the sidebar was driven in WebKit with
 six seeded profiles and screenshotted open and closed. What it does not have is
 a native run, collapse remembered between launches, nested folders, a rename
-that moves a whole folder at once, or an empty folder — which follows from
-storing nothing. See [the tracker](docs/tasks/M2.md#folders-and-engine-icons--the-sidebar-reads-like-datagrips-2026-09-20).
+that moves a whole folder at once, or an empty folder — which followed from
+storing nothing, and is closed by the New menu below. See [the tracker](docs/tasks/M2.md#folders-and-engine-icons--the-sidebar-reads-like-datagrips-2026-09-20).
+
+**The sidebar's `+` is a menu now**, with the reference's shape and this app's
+contents — *"при нажатий на плюс должен быть только: Data Source, Folder.
+Только эти 2 сделай для NimbleDB. В Data Source должен быть: PostgreSQL,
+ClickHouse"*. DataGrip's own `+` carries a dozen entries this app has no
+feature behind, so the menu is the two things NimbleDB can make rather than
+that list with ten dead rows in it. The engine is picked before the dialog
+opens, the way a driver is in the reference, and the draft starts on that
+engine and its own port — 8123 for ClickHouse, not 5432 relabelled. `Folder`
+closes the one thing the folders slice recorded as the cost of storing
+nothing: a folder can now be made before the connection that will live in it.
+It is the sidebar's own state — a list of names in `localStorage`, merged with
+the folders the profiles name when the tree is grouped — so Rust is unchanged
+and a folder is still a field on a profile; a name a connection already uses
+is that folder rather than a second beside it, and only an empty folder can be
+deleted, because a folder holding connections is its connections. **A folder's
+own row carries the same menu on right-click** — *"внутри folder должен быть
+возможность создать Data Source"* — and what it makes is filed into that
+folder: the dialog opens on the engine, in the folder, and saving puts the
+connection where the menu was opened, which is the only way to file one
+without typing the folder's name into the form. Being menus rather than rows
+of buttons, both carry the roles and the keyboard: down into them, right into
+the submenu, left back out, Escape one level at a time with the focus handed
+back to whatever opened it. `npm run check:all` passes — 189 frontend, 208
+Rust and 93 WebKit tests — with six new frontend tests, four new WebKit ones
+and the eight existing specs routed through the menu the way a user reaches
+the dialog. What it does not have is a native run, a folder that travels with
+the profiles rather than the window, nested folders, a rename, `Set Color` or
+`Move`, or any way to move an existing connection except the form's own folder
+field. See [the tracker](docs/tasks/M2.md#the-new-menu--a-data-source-or-a-folder-2026-09-20).
 
 # STOP POINT
 

@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  useTemplateRef,
   watch,
 } from "vue";
 import {
@@ -29,9 +30,10 @@ import {
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import { explorerTargetChanged } from "../connections/form";
 import { groupProfiles, visibleProfiles } from "../connections/folders";
-import type { ConnectionProfile } from "../connections/types";
+import type { ConnectionProfile, Engine } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
 import TreeIcon from "./TreeIcon.vue";
+import FolderMenu from "./FolderMenu.vue";
 
 /**
  * One tree for the whole sidebar: every connection is a root row and its
@@ -42,6 +44,11 @@ import TreeIcon from "./TreeIcon.vue";
  */
 const props = defineProps<{
   profiles: ConnectionProfile[];
+  /**
+   * Folders made from the New menu. One no connection names is still drawn,
+   * empty, so a data source can be filed into it afterwards.
+   */
+  madeFolders: string[];
   states: Record<string, ConnectionState>;
   /** The connection the active SQL tab is bound to, or an empty string. */
   sessionProfileId: string;
@@ -50,6 +57,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   edit: [profile: ConnectionProfile];
   remove: [profile: ConnectionProfile];
+  /** An empty folder, which is the only kind the tree offers to delete. */
+  removeFolder: [name: string];
+  /** A new data source, filed into the folder its menu was opened on. */
+  newInFolder: [request: { folder: string; engine: Engine }];
   /** A table or view was double-clicked: open its rows. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
 }>();
@@ -127,7 +138,9 @@ function selected(row: SidebarRow): boolean {
 }
 
 /** The sidebar's top level: folders and unfiled connections in name order. */
-const entries = computed(() => groupProfiles(props.profiles));
+const entries = computed(() =>
+  groupProfiles(props.profiles, props.madeFolders),
+);
 /** The connections an open folder actually shows, in the order they are drawn. */
 const shown = computed(() =>
   visibleProfiles(entries.value, closedFolders.value),
@@ -338,6 +351,17 @@ function hitLabel(hit: MetadataSearchHit) {
     .join(".");
 }
 /** Open or close a folder. Nothing under it is forgotten by closing it. */
+/**
+ * One menu for every folder row rather than one per row: only one can be
+ * open, and a menu per row would build a popup for each folder the tree
+ * draws.
+ */
+const folderMenu =
+  useTemplateRef<InstanceType<typeof FolderMenu>>("folderMenu");
+function openFolderMenu(event: MouseEvent, name: string, held: number) {
+  void folderMenu.value?.openAt(event, name, held);
+}
+
 function toggleFolder(name: string) {
   if (closedFolders.value.has(name)) closedFolders.value.delete(name);
   else closedFolders.value.add(name);
@@ -453,22 +477,36 @@ async function reveal(hit: MetadataSearchHit) {
       aria-label="Connections and objects"
     >
       <template v-for="row in rows" :key="row.key">
-        <button
-          v-if="row.kind === 'folder'"
-          role="treeitem"
-          class="explorer-node folder-node"
-          :style="indent(0)"
-          :aria-level="1"
-          :aria-expanded="folderOpen(row.name)"
-          @click="toggleFolder(row.name)"
-        >
-          <span class="explorer-twisty" aria-hidden="true">{{
-            folderOpen(row.name) ? "▼" : "▶"
-          }}</span>
-          <TreeIcon kind="folder" label="Folder" />
-          <span class="explorer-name">{{ row.name }}</span>
-          <span class="explorer-detail">{{ row.held }}</span>
-        </button>
+        <div v-if="row.kind === 'folder'" class="connection-item" role="none">
+          <button
+            role="treeitem"
+            class="explorer-node folder-node"
+            :style="indent(0)"
+            :aria-level="1"
+            :aria-expanded="folderOpen(row.name)"
+            @click="toggleFolder(row.name)"
+            @contextmenu.prevent="openFolderMenu($event, row.name, row.held)"
+          >
+            <span class="explorer-twisty" aria-hidden="true">{{
+              folderOpen(row.name) ? "▼" : "▶"
+            }}</span>
+            <TreeIcon kind="folder" label="Folder" />
+            <span class="explorer-name">{{ row.name }}</span>
+            <span class="explorer-detail">{{ row.held }}</span>
+          </button>
+          <!-- Only while it stands empty: a folder holding connections is
+               those connections, and it goes when the last one is filed
+               elsewhere rather than by a button of its own. -->
+          <div v-if="!row.held" class="connection-item-actions">
+            <button
+              :aria-label="`Delete folder ${row.name}`"
+              title="Delete folder"
+              @click="emit('removeFolder', row.name)"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
         <template v-else-if="row.kind === 'connection'">
           <div class="connection-item" data-status-row role="none">
             <button
@@ -632,5 +670,10 @@ async function reveal(hit: MetadataSearchHit) {
       start a SQL session. Objects load from their own connection, so
       uncommitted DDL appears only once it commits.
     </div>
+    <FolderMenu
+      ref="folderMenu"
+      @data-source="(folder, engine) => emit('newInFolder', { folder, engine })"
+      @remove-folder="emit('removeFolder', $event)"
+    />
   </div>
 </template>

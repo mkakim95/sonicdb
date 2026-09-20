@@ -129,11 +129,21 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
   await page.goto("/");
 }
 
+/**
+ * The New menu's own path to the dialog: `+` ▸ Data Source ▸ an engine. The
+ * engine is picked before the dialog opens, the way DataGrip picks a driver.
+ */
+async function addDataSource(page: Page, engine = "PostgreSQL") {
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Data Source" }).click();
+  await page.getByRole("menuitem", { name: engine }).click();
+}
+
 test("browser preview explains that connections require the desktop app", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await expect(
     page.getByText("Connections are available in the desktop app.", {
       exact: true,
@@ -148,7 +158,7 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.getByText("Host is required")).toBeVisible();
   await page
@@ -192,7 +202,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await page.getByLabel("Use SSH tunnel").check();
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
@@ -258,7 +268,7 @@ test("a tunnel can log in with a password and never asks for a key", async ({
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await page.getByLabel("Use SSH tunnel").check();
   // Password is what a fresh tunnel offers, because it needs no file first.
   await expect(page.getByLabel("Authentication")).toHaveValue("password");
@@ -352,7 +362,10 @@ test("no typed field in the connection form is subject to WebKit correction", as
   const fields = page.locator(
     ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
-  await expect(fields).toHaveCount(9);
+  // Ten: the form's nine, and the New folder dialog's name beside them —
+  // both dialogs are in the page, and the guard covers whatever is typed
+  // into either.
+  await expect(fields).toHaveCount(10);
   const unguarded = await fields.evaluateAll((nodes) =>
     nodes
       .filter(
@@ -377,7 +390,7 @@ test("the tunnel switch is a checkbox beside its label, not a field", async ({
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   const checkbox = await page.getByLabel("Use SSH tunnel").boundingBox();
   const row = await page
     .locator("label", { hasText: "Use SSH tunnel" })
@@ -438,7 +451,7 @@ test("the native key chooser fills the path, and cancelling leaves it alone", as
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await page.getByLabel("Use SSH tunnel").check();
   await page.getByLabel("Authentication").selectOption("privateKey");
   const keyPath = page.getByRole("textbox", { name: /SSH private key/i });
@@ -499,7 +512,7 @@ test("a saved database password cannot be kept across a bastion change", async (
 
 test("test failure message identifies the failing hop", async ({ page }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   await page.getByLabel("Use SSH tunnel").check();
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
@@ -608,7 +621,7 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   page,
 }) => {
   await native(page);
-  await page.getByRole("button", { name: "Add connection" }).click();
+  await addDataSource(page);
   // No TLS is the default, and the certificate field only exists once TLS does.
   await expect(page.getByLabel("Use SSL")).not.toBeChecked();
   await expect(
@@ -871,4 +884,230 @@ test("folders group connections in the tree, and the form files one into them", 
   await expect(
     page.getByRole("combobox", { name: "Folder", exact: true }),
   ).toHaveValue("mock-server");
+});
+
+test("the New menu makes exactly the two things this app has", async ({
+  page,
+}) => {
+  await native(page);
+  // DataGrip's `+` carries a dozen entries — consoles, templates, drivers,
+  // imports. NimbleDB makes a data source and a folder, so the menu is those
+  // two rather than the reference's list with ten dead rows in it.
+  const trigger = page.getByRole("button", { name: "New", exact: true });
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "New" });
+  // The arrow that marks the submenu is decoration, and stays out of the name
+  // a screen reader reads.
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    /^Data Source/,
+    "Folder",
+  ]);
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+  // And the engines are behind Data Source, which is where a driver lives in
+  // the reference.
+  const dataSource = page.getByRole("menuitem", { name: "Data Source" });
+  await dataSource.click();
+  const engines = page.getByRole("menu", { name: "Data Source" });
+  await expect(engines.getByRole("menuitem")).toHaveText([
+    "PostgreSQL",
+    "ClickHouse",
+  ]);
+
+  // Escape closes the submenu, then the menu, and gives the `+` its focus
+  // back rather than leaving the keyboard nowhere.
+  await page.keyboard.press("Escape");
+  await expect(engines).toHaveCount(0);
+  await expect(dataSource).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  // The whole menu is reachable from the keyboard, which is what a menu owes
+  // over a row of buttons: down into it, right into the submenu, and Enter on
+  // the engine that opens the dialog.
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(dataSource).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "Folder" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByRole("menuitem", { name: "PostgreSQL" }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    page.getByRole("menuitem", { name: "ClickHouse" }),
+  ).toBeFocused();
+  // ArrowLeft leaves the submenu for the item it belongs to, rather than
+  // closing the menu out from under the keyboard.
+  await page.keyboard.press("ArrowLeft");
+  await expect(dataSource).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Add PostgreSQL connection" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(menu).toHaveCount(0);
+
+  // A click anywhere else is a dismissal.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.locator(".explorer-tree").click({ position: { x: 5, y: 5 } });
+  await expect(menu).toHaveCount(0);
+});
+
+test("the engine is chosen in the menu, and the dialog opens on it", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page, "ClickHouse");
+  // ClickHouse answers on its own port, so opening on the engine has to mean
+  // the port too — not PostgreSQL's with the engine relabelled.
+  await expect(
+    page.getByRole("heading", { name: "Add ClickHouse connection" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Engine")).toHaveValue("clickhouse");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8123",
+  );
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await addDataSource(page);
+  await expect(
+    page.getByRole("heading", { name: "Add PostgreSQL connection" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Engine")).toHaveValue("postgresql");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "5432",
+  );
+});
+
+test("a folder can be made empty, filed into, and deleted while empty", async ({
+  page,
+}) => {
+  await native(page, [{ ...profile, id: "p-loose", name: "Warehouse" }]);
+  const tree = page.locator(".explorer-tree");
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Folder" }).click();
+  // A folder the store knows nothing about: it is the sidebar's own, and it
+  // waits for the connection that will live in it.
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("  ");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await expect(page.getByText("Name the folder.")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill(" staging ");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  const folder = page.getByRole("treeitem", { name: "Folder staging" });
+  await expect(folder).toBeVisible();
+  await expect(folder).toHaveAttribute("aria-level", "1");
+
+  // It survives the window being reopened, which is the difference between a
+  // folder that was made and one that was only typed into a form.
+  await page.reload();
+  await expect(
+    page.getByRole("treeitem", { name: "Folder staging" }),
+  ).toBeVisible();
+
+  // The form offers it like any other folder, and filing into it is what
+  // makes it hold something.
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await expect(
+    page.locator("#connection-folders option[value='staging']"),
+  ).toHaveCount(1);
+  await page
+    .getByRole("combobox", { name: "Folder", exact: true })
+    .fill("staging");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    tree.getByRole("treeitem", { name: /^Warehouse/ }),
+  ).toHaveAttribute("aria-level", "2");
+  // A folder holding connections is those connections: there is nothing to
+  // delete while they are in it.
+  await expect(
+    page.getByRole("button", { name: "Delete folder staging" }),
+  ).toHaveCount(0);
+
+  // Emptied, it is deletable again — and deleting it takes it away for good.
+  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await page.getByRole("combobox", { name: "Folder", exact: true }).fill("");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await page.getByRole("button", { name: "Delete folder staging" }).click();
+  await expect(
+    page.getByRole("treeitem", { name: "Folder staging" }),
+  ).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByRole("treeitem", { name: "Folder staging" }),
+  ).toHaveCount(0);
+});
+
+test("a folder's own menu makes a data source inside it", async ({ page }) => {
+  // The reference opens `New ▸ Data Source ▸ PostgreSQL` on a folder row, and
+  // what it makes belongs to that folder. Here that is the only way to file a
+  // connection without typing the folder's name into the form.
+  await native(page, [
+    { ...profile, id: "p-filed", name: "Warehouse", folder: "mock-server" },
+  ]);
+  const tree = page.locator(".explorer-tree");
+  const folder = page.getByRole("treeitem", { name: "Folder mock-server" });
+  await folder.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Folder mock-server" });
+  // A folder holding connections is those connections: there is nothing to
+  // delete, so the menu does not offer it.
+  await expect(menu.getByRole("menuitem")).toHaveText([/^New Data Source/]);
+  await page.getByRole("menuitem", { name: "New Data Source" }).click();
+  await expect(
+    page.getByRole("menu", { name: "New Data Source" }).getByRole("menuitem"),
+  ).toHaveText(["PostgreSQL", "ClickHouse"]);
+  await page.getByRole("menuitem", { name: "ClickHouse" }).click();
+
+  // The dialog opens on the engine *and* in the folder, so saving puts the
+  // connection where the menu was opened.
+  await expect(
+    page.getByRole("heading", { name: "Add ClickHouse connection" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "Folder", exact: true }),
+  ).toHaveValue("mock-server");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Events CH");
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("clickhouse.test");
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("app");
+  await page.getByRole("textbox", { name: "Username", exact: true }).fill("me");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    tree.getByRole("treeitem", { name: /^Events CH/ }),
+  ).toHaveAttribute("aria-level", "2");
+
+  // An empty folder's menu offers the delete the tree also keeps on hover,
+  // and Escape leaves the menu without taking anything with it.
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Folder" }).click();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("staging");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  const empty = page.getByRole("treeitem", { name: "Folder staging" });
+  await empty.click({ button: "right" });
+  await expect(
+    page.getByRole("menu", { name: "Folder staging" }).getByRole("menuitem"),
+  ).toHaveText([/^New Data Source/, /Delete folder$/]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Folder staging" })).toHaveCount(
+    0,
+  );
+  await expect(empty).toBeVisible();
+  await empty.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete folder" }).click();
+  await expect(empty).toHaveCount(0);
 });

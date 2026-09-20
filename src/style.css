@@ -183,6 +183,72 @@ button:not(:disabled):hover {
 .icon-button:disabled {
   opacity: 0.4;
 }
+/* The New menu, the one behind DataGrip's `+`. It is drawn over the tree
+   rather than pushing it down, and it is positioned against the heading's
+   own button so it stays under the `+` at every sidebar width. */
+.add-menu {
+  position: relative;
+  display: flex;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--editor);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+/* A folder's own menu opens where the pointer is, fixed to the viewport so
+   the scrolling tree it belongs to cannot clip it. */
+.menu-at-pointer {
+  position: fixed;
+}
+/* Beside its parent item, the way a submenu opens in the reference. The
+   sidebar does not clip it: it is drawn over the workbench beside it. */
+.submenu {
+  top: -5px;
+  left: calc(100% - 2px);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: left;
+  color: var(--text);
+}
+.menu-item[aria-expanded="true"] {
+  background: var(--accent-soft);
+}
+.menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-arrow {
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--muted);
+}
+/* A glyph standing in for a mark, so an item without an icon still lines its
+   label up with the ones that have one. */
+.menu-glyph {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--secondary);
+}
 .connection-empty {
   margin: 48px 22px 0;
   text-align: center;
