@@ -11,6 +11,10 @@ struct RequestFailure {
     status: QueryStatus,
     message: String,
     session_confirmed: bool,
+    /// The exception the server named, when it named one. Kept as the number
+    /// it is so a caller can act on a particular refusal without reading the
+    /// message, which exists for the user and never carries server text.
+    code: Option<u32>,
 }
 impl From<String> for RequestFailure {
     fn from(message: String) -> Self {
@@ -18,6 +22,7 @@ impl From<String> for RequestFailure {
             status: QueryStatus::Failed,
             message,
             session_confirmed: false,
+            code: None,
         }
     }
 }
@@ -26,6 +31,16 @@ impl From<&str> for RequestFailure {
         message.to_string().into()
     }
 }
+
+/// How long the server is asked to keep this session alive while nothing is
+/// running. A result is read for minutes at a time, and a session that expires
+/// under the reader takes its temporary tables and its `USE` with it, so the
+/// next statement fails and the tab has to be disconnected. ClickHouse's own
+/// default ceiling is an hour, which is what this asks for.
+const SESSION_TIMEOUT_WANTED: u32 = 3600;
+/// What to ask for instead when the server's ceiling is lower than that. It is
+/// the value that shipped before, low enough that any ceiling admits it.
+const SESSION_TIMEOUT_FALLBACK: u32 = 60;
 
 /// What a request is allowed to send back, which decides both the output
 /// format asked for and how the body is consumed.
@@ -36,6 +51,25 @@ enum Reply<'a> {
     Rows(&'a Arc<QueryControl>),
     /// One short value this session reads for its own bookkeeping.
     Scalar(&'a mut String),
+    /// Whether the server tags a streamed body, asked once per session with
+    /// the parameters a typed result uses.
+    Probe(&'a mut bool),
+}
+
+/// How a typed result is read back, decided once per session.
+///
+/// A server that tags its streams announces a late exception inside the body,
+/// which is what makes it safe to decode rows as they arrive. A server without
+/// that tag cannot be read that way: untagged exception text at EOF is not
+/// distinguishable from rows. Such a server is asked to finish the query
+/// before it answers at all, so an exception arrives as an HTTP status and the
+/// body is either whole or absent — the same guarantee, bought by giving up
+/// incremental delivery and by letting the server hold the result while it
+/// works. Nothing else about the reply changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Streaming {
+    Tagged,
+    Buffered,
 }
 
 pub struct ClickHouseSession {
@@ -53,6 +87,13 @@ pub struct ClickHouseSession {
     /// Where the last statement was submitted, which is where it ran even if
     /// it was the `USE` that moved the session somewhere else.
     ran_in: Option<String>,
+    /// How this server's typed results can be read, answered when the session
+    /// opens. `None` before that, and a `None` here is read strictly: only a
+    /// session that has asked the server may relax the tag requirement.
+    streaming: Option<Streaming>,
+    /// The idle life this session asks the server for, lowered once if the
+    /// server's ceiling turns out to be below it.
+    session_timeout: u32,
 }
 impl ClickHouseSession {
     #[cfg(test)]
@@ -97,6 +138,8 @@ impl ClickHouseSession {
             established: false,
             database: None,
             ran_in: None,
+            streaming: None,
+            session_timeout: SESSION_TIMEOUT_WANTED,
         })
     }
     fn url(&self, query_id: &str, session: bool, check: bool) -> Result<reqwest::Url, String> {
@@ -127,7 +170,7 @@ impl ClickHouseSession {
             if session {
                 pairs
                     .append_pair("session_id", &self.session_id)
-                    .append_pair("session_timeout", "60")
+                    .append_pair("session_timeout", &self.session_timeout.to_string())
                     .append_pair("session_check", if check { "1" } else { "0" });
             }
         }
@@ -156,13 +199,38 @@ impl ClickHouseSession {
         // content replaces the parameters that suppress it.
         match &reply {
             Reply::Empty => {}
-            Reply::Rows(_) => replace_params(
+            Reply::Rows(_) => {
+                // Streaming asks the server to answer as it produces rows. A
+                // buffered server must instead finish the query before it
+                // answers at all: that is what keeps its exceptions in the HTTP
+                // status, where this side can see them, rather than at the end
+                // of a body that has already been accepted as a result. The
+                // server holds the whole result while it works, which is the
+                // price of reading one that carries no exception tag.
+                let wait = if self.streaming == Some(Streaming::Buffered) {
+                    "1"
+                } else {
+                    "0"
+                };
+                replace_params(
+                    &mut url,
+                    &[
+                        ("default_format", "RowBinaryWithNamesAndTypes"),
+                        ("wait_end_of_query", wait),
+                        ("max_result_rows", "1000000"),
+                        ("max_result_bytes", "268435456"),
+                    ],
+                )
+            }
+            // The probe has to look like the typed path it decides for, so it
+            // asks for the same format and streaming; only its size is small.
+            Reply::Probe(_) => replace_params(
                 &mut url,
                 &[
                     ("default_format", "RowBinaryWithNamesAndTypes"),
                     ("wait_end_of_query", "0"),
-                    ("max_result_rows", "1000000"),
-                    ("max_result_bytes", "268435456"),
+                    ("max_result_rows", "1"),
+                    ("max_result_bytes", &SCALAR_LIMIT.to_string()),
                 ],
             ),
             Reply::Scalar(_) => replace_params(
@@ -188,21 +256,32 @@ impl ClickHouseSession {
                     .and_then(|forwarder| forwarder.error())
                     .map_or_else(|| http_error(error), Into::into)
             })?;
-        if response
-            .headers()
-            .get("X-ClickHouse-Query-Id")
-            .and_then(|v| v.to_str().ok())
-            != Some(query_id)
-        {
-            return Err("The response could not be verified as this ClickHouse query.".into());
-        }
         let exception = response
             .headers()
             .get("X-ClickHouse-Exception-Code")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|code| *code != 0);
-        if !response.status().is_success() || exception.is_some() {
+        let failed = !response.status().is_success() || exception.is_some();
+        // The identity check guards a *result*: it is what stops another
+        // query's rows from being read as this one's. A response that carries
+        // no rows has nothing to confuse, and some of them cannot carry the
+        // header at all — a session the server has already expired is refused
+        // before the query is ever registered, so it answers with its code and
+        // no query id. Checking identity first turned every one of those into
+        // an unverifiable response and threw away the server's own account of
+        // what happened. Errors are therefore read for their code, and only a
+        // successful response has to prove which query it belongs to.
+        if !failed
+            && response
+                .headers()
+                .get("X-ClickHouse-Query-Id")
+                .and_then(|v| v.to_str().ok())
+                != Some(query_id)
+        {
+            return Err("The response could not be verified as this ClickHouse query.".into());
+        }
+        if failed {
             let http_status = response.status().as_u16();
             // Prove that this request finished; incomplete bodies never free a logical session.
             // Discard exception detail instead of reflecting SQL, values or secrets to the UI.
@@ -226,6 +305,10 @@ impl ClickHouseSession {
             let message=match exception {
                 Some(394)=>"ClickHouse confirmed query cancellation.".to_string(),
                 Some(159)=>"ClickHouse query timeout reached.".to_string(),
+                // 372 is the one a user meets by pausing rather than by doing
+                // anything wrong, so it says what happened instead of listing
+                // causes to check.
+                Some(372)=>"The ClickHouse session expired on the server while this tab was idle. Its state is gone; disconnect and run again.".to_string(),
                 Some(code)=>format!("ClickHouse rejected the query (code {code}). Check SQL, permissions and session expiration; disconnect before retrying."),
                 None=>format!("ClickHouse rejected the query (HTTP {http_status}). Completion is unverified; disconnect before retrying."),
             };
@@ -233,6 +316,7 @@ impl ClickHouseSession {
                 status,
                 message,
                 session_confirmed: matches!(exception, Some(394 | 159)),
+                code: exception,
             });
         }
 
@@ -255,29 +339,68 @@ impl ClickHouseSession {
                     .map_err(|_| "ClickHouse returned a value this session could not read.")?;
                 return Ok(0);
             }
+            Reply::Probe(tagged) => {
+                *tagged = exception_tag(&response).is_some();
+                // The answer is in the headers. The body is consumed anyway,
+                // and bounded like every other short read this session makes
+                // for itself, so the connection is left reusable.
+                let mut received = 0;
+                while let Some(chunk) = response.chunk().await.map_err(|error| {
+                    self.forwarder
+                        .as_ref()
+                        .and_then(|forwarder| forwarder.error())
+                        .map_or_else(|| http_error(error), Into::into)
+                })? {
+                    received += chunk.len();
+                    if received > SCALAR_LIMIT {
+                        return Err("ClickHouse returned more than this session asked for.".into());
+                    }
+                }
+                return Ok(0);
+            }
             Reply::Empty => None,
         };
         if let Some(control) = control {
-            let tag = response
-                .headers()
-                .get("X-ClickHouse-Exception-Tag")
-                .and_then(|v| v.to_str().ok())
-                .filter(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_alphanumeric()))
-                .map(str::to_owned);
+            let tag = exception_tag(&response);
             let format = response
                 .headers()
                 .get("X-ClickHouse-Format")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            let tag=tag.ok_or("ClickHouse server does not provide verified streaming exception tags. Typed results require X-ClickHouse-Exception-Tag support.")?;
+            // What the server says it produced. Under buffering this arrives
+            // with the headers, after the query has finished, which is what
+            // makes it worth checking the decoded rows against.
+            let reported = summary_result_rows(&response);
             if format
                 .as_deref()
                 .is_some_and(|v| v != "RowBinaryWithNamesAndTypes")
             {
                 return Err("Unsupported ClickHouse output format. Use RowBinaryWithNamesAndTypes or omit FORMAT.".into());
             }
-            let mut scanner = Some(ExceptionScanner::new(tag));
+            // A tag is scanned for whenever one is offered. Reading without
+            // one is allowed only where it is safe: a session that asked this
+            // server, was told it tags nothing, and therefore sent a request
+            // the server had to complete before answering. A session that has
+            // not asked, or one told otherwise, still refuses.
+            let mut scanner = match (tag, self.streaming) {
+                (Some(tag), _) => Some(ExceptionScanner::new(tag)),
+                (None, Some(Streaming::Buffered)) => None,
+                (None, _) => return Err("ClickHouse server does not provide verified streaming exception tags. Typed results require X-ClickHouse-Exception-Tag support.".into()),
+            };
             let mut decoder = binary::Decoder::default();
+            let mut emit = |event: binary::Event| {
+                let keep = match event {
+                    binary::Event::Columns(columns) => control.columns(columns),
+                    binary::Event::Row(row) => control.row(row),
+                };
+                if !keep || control.row_limit() {
+                    control.limit("Automatic row or decoded-memory limit reached.");
+                    control.stop_at_limit();
+                    false
+                } else {
+                    true
+                }
+            };
             while let Some(chunk) = response.chunk().await.map_err(|error| {
                 self.forwarder
                     .as_ref()
@@ -290,42 +413,48 @@ impl ClickHouseSession {
                 if format.as_deref() != Some("RowBinaryWithNamesAndTypes") {
                     return Err("Unsupported ClickHouse output format. Use RowBinaryWithNamesAndTypes or omit FORMAT.".into());
                 }
-                let scanner=scanner.as_mut().ok_or("ClickHouse server does not provide verified streaming exception tags. Typed results require a server with X-ClickHouse-Exception-Tag support.")?;
-                let safe = match scanner.feed(&chunk) {
-                    Ok(safe) => safe,
-                    Err(_) => return Err(drain_tagged_exception(&mut response, scanner).await),
-                };
-                decoder.feed(&safe, &mut |event| {
-                    let keep = match event {
-                        binary::Event::Columns(columns) => control.columns(columns),
-                        binary::Event::Row(row) => control.row(row),
-                    };
-                    if !keep || control.row_limit() {
-                        control.limit("Automatic row or decoded-memory limit reached.");
-                        control.stop_at_limit();
-                        false
-                    } else {
-                        true
+                match scanner.as_mut() {
+                    Some(scanner) => {
+                        let safe = match scanner.feed(&chunk) {
+                            Ok(safe) => safe,
+                            Err(_) => {
+                                return Err(drain_tagged_exception(&mut response, scanner).await)
+                            }
+                        };
+                        decoder.feed(&safe, &mut emit)?;
                     }
-                })?;
+                    // Nothing is held back to recognize a trailer, because a
+                    // body this session had the server complete before it
+                    // answered carries rows or nothing. Completed binary
+                    // framing below is what proves this one is whole.
+                    None => decoder.feed(&chunk, &mut emit)?,
+                }
             }
-            if let Some(scanner) = scanner {
-                decoder.feed(&scanner.tail, &mut |event| {
-                    let keep = match event {
-                        binary::Event::Columns(columns) => control.columns(columns),
-                        binary::Event::Row(row) => control.row(row),
-                    };
-                    if !keep || control.row_limit() {
-                        control.limit("Automatic row or decoded-memory limit reached.");
-                        control.stop_at_limit();
-                        false
-                    } else {
-                        true
-                    }
-                })?;
+            if let Some(scanner) = &scanner {
+                decoder.feed(&scanner.tail, &mut emit)?;
             }
             if format.is_some() {
                 decoder.finish()?;
+            }
+            // Without a tag, complete framing alone cannot tell a whole result
+            // from one the server stopped adding to, so the count it reports
+            // for itself is checked against what was decoded. Three things
+            // have to hold for that comparison to mean anything: the response
+            // declared a row format, because `result_rows` counts what the
+            // statement handled rather than what the body carries — an
+            // `INSERT` of one row reports one and sends none; the server
+            // reported a count at all; and this side read to the end, since a
+            // client-side truncation is expected to decode fewer.
+            if scanner.is_none() && format.is_some() && !control.is_limited() {
+                if let Some(reported) = reported {
+                    if reported != decoder.rows {
+                        return Err(format!(
+                            "ClickHouse sent {} of the {reported} rows it reported. The result is incomplete.",
+                            decoder.rows
+                        )
+                        .into());
+                    }
+                }
             }
             Ok(decoder.rows)
         } else {
@@ -369,12 +498,44 @@ impl ClickHouseSession {
     /// the session where it was, so the database has to be selected inside the
     /// session for the server to remember it — and for a later `USE` by the
     /// user to survive the next request. Runs once, before the first statement.
-    async fn open_session(&self) -> Result<(), RequestFailure> {
+    async fn open_session(&mut self) -> Result<Streaming, RequestFailure> {
         let id = uuid::Uuid::new_v4().to_string();
         // session_check is off: this request is what creates the session.
-        self.request("USE {nimbledb_database:Identifier}", &id, true, false)
-            .await?;
-        Ok(())
+        match self
+            .request("USE {nimbledb_database:Identifier}", &id, true, false)
+            .await
+        {
+            Ok(_) => {}
+            // The server caps how long an idle session may live and this asked
+            // for more. That is an answer rather than a failure, so it is asked
+            // again, once, for the value every cap admits.
+            Err(failure)
+                if failure.code == Some(374)
+                    && self.session_timeout != SESSION_TIMEOUT_FALLBACK =>
+            {
+                self.session_timeout = SESSION_TIMEOUT_FALLBACK;
+                let id = uuid::Uuid::new_v4().to_string();
+                self.request("USE {nimbledb_database:Identifier}", &id, true, false)
+                    .await?;
+            }
+            Err(failure) => return Err(failure),
+        }
+        // Ask the server once, with a statement that reads nothing, how its
+        // typed results can be read. A probe that cannot be completed says
+        // nothing about the server, and buffered reading is the answer that
+        // assumes least, so its failure picks that rather than refusing a
+        // session that is otherwise open.
+        let mut tagged = false;
+        let id = uuid::Uuid::new_v4().to_string();
+        let asked = self
+            .request_data("SELECT 1", &id, true, true, Reply::Probe(&mut tagged))
+            .await
+            .is_ok();
+        Ok(if asked && tagged {
+            Streaming::Tagged
+        } else {
+            Streaming::Buffered
+        })
     }
     /// What the server says the session's current database is. A `USE` leaves
     /// no trace in the response of the statement that ran it, and history has
@@ -435,9 +596,21 @@ impl ClickHouseSession {
                 _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled before execution.",false),
             };
             match opened {
-                Ok(Ok(())) => {
+                Ok(Ok(streaming)) => {
                     self.established = true;
                     self.database = Some(self.draft.database.clone());
+                    self.streaming = Some(streaming);
+                    // Say it once, where the user is looking, rather than let
+                    // the first large result silently arrive all at once.
+                    if streaming == Streaming::Buffered {
+                        control.messages.lock().unwrap().push(QueryMessage {
+                            kind: "notice",
+                            text: "This ClickHouse server does not tag streamed exceptions. Each result is completed by the server before it is sent, so rows arrive at once rather than progressively.".into(),
+                            sql_state: None,
+                            position: None,
+                            truncated: false,
+                        });
+                    }
                 }
                 Ok(Err(error)) => return summary(error.status, &error.message, false),
                 Err(_) => {
@@ -586,11 +759,13 @@ async fn drain_tagged_exception(
             status: QueryStatus::Cancelled,
             message: "ClickHouse confirmed query cancellation.".into(),
             session_confirmed: true,
+            code: Some(394),
         },
         Some(159) => RequestFailure {
             status: QueryStatus::TimedOut,
             message: "ClickHouse query timeout reached.".into(),
             session_confirmed: true,
+            code: Some(159),
         },
         _ => "ClickHouse reported a late streaming exception; the result is incomplete.".into(),
     }
@@ -652,6 +827,35 @@ fn may_change_database(sql: &str) -> bool {
             && (at == 0 || !part(bytes[at - 1]))
             && bytes.get(at + 3).is_none_or(|byte| !part(*byte))
     })
+}
+
+/// How many rows the server says the result has, from the summary it reports
+/// for itself. Absent, unparseable or not a row count at all means no answer
+/// rather than a failure: this is a check on a body, not the proof that it
+/// arrived, which is what the HTTP status the buffered reading relies on gives.
+fn summary_result_rows(response: &reqwest::Response) -> Option<u64> {
+    let summary = response
+        .headers()
+        .get("X-ClickHouse-Summary")?
+        .to_str()
+        .ok()?;
+    serde_json::from_str::<serde_json::Value>(summary)
+        .ok()?
+        .get("result_rows")?
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+/// The tag a server marks its streamed exceptions with, when it sends one at
+/// all. Anything but the exact 16-character alphanumeric shape is no tag.
+fn exception_tag(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get("X-ClickHouse-Exception-Tag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(str::to_owned)
 }
 
 fn http_error(error: reqwest::Error) -> String {

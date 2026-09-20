@@ -7,57 +7,84 @@ use tokio::{
     net::TcpListener,
 };
 
-async fn fixture(response: String) -> (ConnectionDraft, tokio::task::JoinHandle<String>) {
+/// A draft pointed at a listener of this test's own, which the fixtures below
+/// answer requests on.
+async fn listening() -> (ConnectionDraft, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut draft = crate::connections::model::example();
     draft.engine = crate::connections::model::Engine::ClickHouse;
     draft.host = "127.0.0.1".into();
     draft.port = listener.local_addr().unwrap().port();
     draft.tls_mode = TlsMode::Disable;
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buf = [0; 4096];
-        loop {
-            let n = socket.read(&mut buf).await.unwrap();
-            if n == 0 {
+    (draft, listener)
+}
+
+/// Answer one request with `response`, carrying over the query id it arrived
+/// with so the session accepts it. Returns the request as it was received.
+async fn serve_once(listener: &TcpListener, response: &str) -> String {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        let n = socket.read(&mut buf).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        request.extend_from_slice(&buf[..n]);
+        if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+            let len = headers
+                .lines()
+                .find_map(|x| x.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            if request.len() >= end + 4 + len {
                 break;
             }
-            request.extend_from_slice(&buf[..n]);
-            if let Some(end) = request.windows(4).position(|x| x == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
-                let len = headers
-                    .lines()
-                    .find_map(|x| x.strip_prefix("content-length: "))
-                    .unwrap()
-                    .parse::<usize>()
-                    .unwrap();
-                if request.len() >= end + 4 + len {
-                    break;
-                }
-            }
         }
-        let request_text = String::from_utf8_lossy(&request);
-        let target = request_text
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap();
-        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
-        let query_id = url
-            .query_pairs()
-            .find(|(k, _)| k == "query_id")
-            .unwrap()
-            .1
-            .to_string();
-        let response = response.replace(
-            "X-ClickHouse-Query-Id: fixture",
-            &format!("X-ClickHouse-Query-Id: {query_id}"),
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
-        String::from_utf8(request).unwrap()
+    }
+    let request_text = String::from_utf8_lossy(&request);
+    let target = request_text
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+    let query_id = url
+        .query_pairs()
+        .find(|(k, _)| k == "query_id")
+        .unwrap()
+        .1
+        .to_string();
+    let response = response.replace(
+        "X-ClickHouse-Query-Id: fixture",
+        &format!("X-ClickHouse-Query-Id: {query_id}"),
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+    String::from_utf8(request).unwrap()
+}
+
+async fn fixture(response: String) -> (ConnectionDraft, tokio::task::JoinHandle<String>) {
+    let (draft, listener) = listening().await;
+    let task = tokio::spawn(async move { serve_once(&listener, &response).await });
+    (draft, task)
+}
+
+/// A server for the paths that make more than one request, answering them in
+/// the order given.
+async fn fixture_many(
+    responses: Vec<String>,
+) -> (ConnectionDraft, tokio::task::JoinHandle<Vec<String>>) {
+    let (draft, listener) = listening().await;
+    let task = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for response in responses {
+            requests.push(serve_once(&listener, &response).await);
+        }
+        requests
     });
     (draft, task)
 }
@@ -379,6 +406,293 @@ async fn typed_stream_rejects_complete_http_late_exception_and_missing_tag() {
     }
 }
 #[tokio::test]
+async fn a_session_asks_once_how_this_server_lets_its_results_be_read() {
+    let tagged = "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";
+    let refused = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Query-Id: fixture\r\nX-ClickHouse-Exception-Code: 241\r\n\r\n";
+    for (probe, expected) in [
+        (response("", tagged), Streaming::Tagged),
+        (response("", ""), Streaming::Buffered),
+        // Nothing was learned, so the reading that assumes least is taken
+        // rather than the session being refused outright.
+        (refused.to_string(), Streaming::Buffered),
+    ] {
+        let (draft, server) = fixture_many(vec![response("", ""), probe]).await;
+        let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        assert_eq!(session.open_session().await.unwrap(), expected);
+        let requests = server.await.unwrap();
+        assert!(
+            requests[0].contains("USE "),
+            "the session is opened first: {}",
+            requests[0]
+        );
+        assert!(
+            requests[1].ends_with("SELECT 1"),
+            "the probe must read nothing of the user's: {}",
+            requests[1]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_untagged_server_is_read_by_having_it_finish_the_query_first() {
+    // One UInt8 column `x` holding 7, and no exception tag anywhere.
+    let body = "\u{1}\u{1}x\u{5}UInt8\u{7}";
+    let headers = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n";
+    let (draft, server) = fixture(response(body, headers)).await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let rows = session
+        .request_data("SELECT x", "fixture", true, true, Reply::Rows(&c))
+        .await
+        .expect("an untagged body the server completed first is a readable result");
+    assert_eq!(rows, 1);
+    let value = c
+        .results
+        .lock()
+        .unwrap()
+        .viewport(&c.result_id, 0, 0, 1, 0, 1)
+        .unwrap()
+        .rows[0][0]
+        .text
+        .clone();
+    assert_eq!(value, "7", "the row is decoded, not merely counted");
+    let request = server.await.unwrap();
+    let target = request
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+    assert!(
+        url.query_pairs()
+            .any(|(key, value)| key == "wait_end_of_query" && value == "1"),
+        "reading without a tag is only safe once the server has finished: {target}"
+    );
+}
+
+/// What the tag otherwise proves: that the body is the whole result and not
+/// one the server stopped adding to. Untagged, the server's own count is the
+/// only thing left to check it against.
+#[tokio::test]
+async fn an_untagged_body_must_carry_every_row_the_server_says_it_produced() {
+    let row = "\u{1}\u{1}x\u{5}UInt8\u{7}";
+    let format = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n";
+    let summary = |rows: u32| format!("X-ClickHouse-Summary: {{\"result_rows\":\"{rows}\"}}\r\n");
+    for (body, headers, whole) in [
+        (row, format!("{format}{}", summary(1)), true),
+        // One row short of what it claims, which framing alone cannot see.
+        (row, format!("{format}{}", summary(2)), false),
+        // No count to check against is not a failure; the HTTP status the
+        // buffered reading rests on is untouched either way.
+        (row, format.to_string(), true),
+        // `result_rows` counts what the statement handled, so a response that
+        // declares no row format — an INSERT — is not a body to check at all.
+        ("", summary(1), true),
+    ] {
+        let (draft, server) = fixture(response(body, &headers)).await;
+        let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        session.streaming = Some(Streaming::Buffered);
+        let read = session
+            .request_data("SELECT x", "fixture", true, true, Reply::Rows(&control()))
+            .await;
+        assert_eq!(read.is_ok(), whole, "{headers:?} -> {read:?}");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn only_a_session_told_this_server_tags_nothing_may_read_an_untagged_body() {
+    let body = "\u{1}\u{1}x\u{5}UInt8\u{7}";
+    let headers = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n";
+    for streaming in [None, Some(Streaming::Tagged)] {
+        let (draft, server) = fixture(response(body, headers)).await;
+        let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        session.streaming = streaming;
+        let failure = session
+            .request_data("SELECT x", "fixture", true, true, Reply::Rows(&control()))
+            .await
+            .expect_err("an untagged body is unreadable unless the server was asked");
+        assert!(!failure.session_confirmed);
+        server.await.unwrap();
+    }
+}
+
+/// What the native run found: a session the server had already expired answers
+/// with its code and no query id at all, and the identity check ran first and
+/// threw that away. Identity still has to hold for a result, because a result
+/// is what it guards.
+#[tokio::test]
+async fn an_error_is_read_for_its_code_while_a_result_still_proves_its_identity() {
+    let expired = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Exception-Code: 372\r\n\r\n";
+    let (draft, server) = fixture(expired.to_string()).await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let failure = session
+        .request("SELECT 1", "fixture", true, true)
+        .await
+        .expect_err("an expired session is a failure");
+    assert_eq!(failure.code, Some(372));
+    assert!(failure.message.contains("expired"), "{}", failure.message);
+    assert!(!failure.session_confirmed);
+    server.await.unwrap();
+
+    // A response that carries a result must still say which query it is for.
+    let stranger = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Query-Id: someone-elses-query\r\n\r\n";
+    let (draft, server) = fixture(stranger.to_string()).await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let failure = session
+        .request("SELECT 1", "fixture", true, true)
+        .await
+        .expect_err("a result that names another query is not this one's");
+    assert!(
+        failure.message.contains("could not be verified"),
+        "{}",
+        failure.message
+    );
+    server.await.unwrap();
+}
+
+/// A server may cap how long an idle session lives. That is its answer, not a
+/// refusal to work, so the session asks again for a value every cap admits.
+#[tokio::test]
+async fn a_lower_cap_on_an_idle_session_is_asked_again_rather_than_given_up_on() {
+    let capped = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Exception-Code: 374\r\n\r\n";
+    let (draft, server) =
+        fixture_many(vec![capped.to_string(), response("", ""), response("", "")]).await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session
+        .open_session()
+        .await
+        .expect("a capped server still opens a session");
+    assert_eq!(session.session_timeout, SESSION_TIMEOUT_FALLBACK);
+    let asked = |request: &str| {
+        let target = request
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        reqwest::Url::parse(&format!("http://localhost{target}"))
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "session_timeout")
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    let requests = server.await.unwrap();
+    assert_eq!(asked(&requests[0]), SESSION_TIMEOUT_WANTED.to_string());
+    assert_eq!(
+        asked(&requests[1]),
+        SESSION_TIMEOUT_FALLBACK.to_string(),
+        "the second ask is the one the cap admits"
+    );
+    assert_eq!(
+        asked(&requests[2]),
+        SESSION_TIMEOUT_FALLBACK.to_string(),
+        "and every request after it keeps that value"
+    );
+}
+
+/// The user's report, at the speed a test can run it: a session left idle past
+/// what the server agreed to keep, and the next statement in it.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_an_expired_session_says_that_it_expired() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    session.session_timeout = 2;
+    let first = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(first.status, QueryStatus::Completed, "{first:?}");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let second = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(second.status, QueryStatus::Failed, "{second:?}");
+    assert!(!second.reusable, "{second:?}");
+    assert!(
+        second.message.contains("expired"),
+        "the cause is named rather than discarded: {}",
+        second.message
+    );
+}
+
+/// Both readings are real servers, so this pins the pairing rather than one
+/// answer: 26.3 tags and takes the streamed path, a 24.x image tags nothing and
+/// takes the buffered one. Either way the result must be whole, the session
+/// reusable, and the user told exactly when the reading changed under them.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_reads_whole_results_from_a_server_that_tags_nothing() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    let c = control();
+    let result = session
+        .execute(
+            "SELECT number FROM numbers(3)",
+            &uuid::Uuid::new_v4().to_string(),
+            c.clone(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    assert!(
+        result.reusable,
+        "a whole result leaves the session usable: {result:?}"
+    );
+    assert_eq!(result.rows_seen, 3);
+    let told = c
+        .messages
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .any(|m| m.kind == "notice" && m.text.contains("does not tag streamed exceptions"));
+    assert_eq!(
+        session.streaming == Some(Streaming::Buffered),
+        told,
+        "the buffered reading is the one the user is told about, and only it: {:?}",
+        session.streaming
+    );
+}
+
+/// Written to reproduce a defect the native run found — the second statement
+/// of a session failing its query-id check — and kept because it does not: a
+/// directly reached server runs statement after statement in one session, each
+/// returning a whole result. What it does not cover is the route that fails,
+/// which is the same server behind an SSH tunnel.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_consecutive_statements_each_return_a_whole_result() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+        .await
+        .unwrap();
+    let sql = "SELECT number, toString(number) AS s, number*2 AS d, \
+               toDateTime64(number, 3) AS t FROM numbers(500)";
+    for attempt in 0..3 {
+        let result = session
+            .execute(sql, &uuid::Uuid::new_v4().to_string(), control())
+            .await;
+        assert_eq!(
+            result.status,
+            QueryStatus::Completed,
+            "attempt {attempt}: {result:?}"
+        );
+        assert_eq!(result.rows_seen, 500, "attempt {attempt}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
     let draft = live_draft();
@@ -643,6 +957,37 @@ async fn readiness_fence_checks_same_existing_session_and_rejects_missing_locked
         assert_eq!(pairs["default_format"], "Null");
         assert_eq!(pairs["wait_end_of_query"], "1");
         assert!(request.ends_with("SELECT 1 FORMAT Null"));
+    }
+}
+
+/// The defect the native run found, on the route it was found on: the same
+/// server behind a bastion, reached in plaintext the way the reporting profile
+/// reaches it. The first statement of a session has always worked; this is
+/// about every one after it.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_ssh_every_statement_of_a_session_completes() {
+    let mut draft = live_draft();
+    draft.host = "ch".into();
+    draft.port = 8123;
+    draft.tls_mode = TlsMode::Disable;
+    draft.ssh = Some(crate::ssh::live_tests::settings());
+    let mut session = ClickHouseSession::connect_with_tunnel(
+        &draft,
+        "nimbledb-test-only",
+        Some(crate::ssh::live_tests::lease().await),
+    )
+    .await
+    .unwrap();
+    for attempt in 0..3 {
+        let result = session
+            .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+            .await;
+        assert_eq!(
+            result.status,
+            QueryStatus::Completed,
+            "attempt {attempt}: {result:?}"
+        );
     }
 }
 
