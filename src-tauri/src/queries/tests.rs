@@ -5,7 +5,7 @@ fn snapshot_is_lazy_and_invalid_requests_never_create_sessions() {
     let manager = SessionManager::default();
     assert!(manager.snapshot("sql-1").is_none());
     assert!(manager
-        .reserve("sql-1", "bad-id", "bad-id", "SELECT 1")
+        .reserve("sql-1", "bad-id", "", "bad-id", "SELECT 1")
         .is_err());
     assert!(manager.snapshot("sql-1").is_none());
 }
@@ -16,12 +16,13 @@ fn one_operation_per_tab_and_stale_cancel_cannot_cancel_the_next_query() {
     let profile = uuid::Uuid::new_v4().to_string();
     let query = uuid::Uuid::new_v4().to_string();
     let (slot, control, _) = manager
-        .reserve("sql-1", &profile, &query, "SELECT 1")
+        .reserve("sql-1", &profile, "", &query, "SELECT 1")
         .unwrap();
     assert!(manager
         .reserve(
             "sql-1",
             &profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "SELECT 2"
         )
@@ -30,6 +31,7 @@ fn one_operation_per_tab_and_stale_cancel_cannot_cancel_the_next_query() {
         .reserve(
             "sql-2",
             &profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "SELECT 2"
         )
@@ -47,6 +49,7 @@ fn one_operation_per_tab_and_stale_cancel_cannot_cancel_the_next_query() {
         .reserve(
             "sql-1",
             &other_profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "SELECT 1"
         )
@@ -64,14 +67,15 @@ fn lost_sessions_require_explicit_disconnect_and_sql_is_bounded() {
         "x".repeat(1024 * 1024 + 1),
         "SELECT\0 1".to_string(),
     ] {
-        assert!(manager.reserve("sql-1", &profile, &query, &sql).is_err());
+        assert!(manager.reserve("sql-1", &profile, "", &query, &sql).is_err());
     }
-    let (slot, _, _) = manager.reserve("sql-1", &profile, &query, "BEGIN").unwrap();
+    let (slot, _, _) = manager.reserve("sql-1", &profile, "", &query, "BEGIN").unwrap();
     slot.state.lock().unwrap().activity = Activity::Idle;
     assert!(manager
         .reserve(
             "sql-1",
             &profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "COMMIT"
         )
@@ -84,7 +88,7 @@ async fn close_during_credential_load_cancels_without_opening_a_connection() {
     let profile = uuid::Uuid::new_v4().to_string();
     let query = uuid::Uuid::new_v4().to_string();
     let (slot, control, _) = manager
-        .reserve("sql-1", &profile, &query, "SELECT 1")
+        .reserve("sql-1", &profile, "", &query, "SELECT 1")
         .unwrap();
     let worker_manager = manager.clone();
     let worker = tokio::spawn(async move {
@@ -109,7 +113,7 @@ async fn failed_load_is_terminal_and_cannot_be_retried_implicitly() {
     let profile = uuid::Uuid::new_v4().to_string();
     let query = uuid::Uuid::new_v4().to_string();
     let (slot, control, _) = manager
-        .reserve("sql-1", &profile, &query, "SELECT 1")
+        .reserve("sql-1", &profile, "", &query, "SELECT 1")
         .unwrap();
     let result = manager
         .run(slot, control, query, "SELECT 1".into(), async {
@@ -122,6 +126,7 @@ async fn failed_load_is_terminal_and_cannot_be_retried_implicitly() {
         .reserve(
             "sql-1",
             &profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "SELECT 1"
         )
@@ -131,6 +136,7 @@ async fn failed_load_is_terminal_and_cannot_be_retried_implicitly() {
         .reserve(
             "sql-1",
             &profile,
+            "",
             &uuid::Uuid::new_v4().to_string(),
             "SELECT 1"
         )
@@ -443,4 +449,76 @@ fn a_change_a_savepoint_rescues_from_a_failed_statement_is_still_owed() {
             pending: false
         }
     );
+}
+
+/// A tab may be opened on a database other than the profile's own, because the
+/// tree browses the whole server. `run` connects only when it has no adapter,
+/// so a second database asked for on a live session would be ignored and its
+/// statement would run in the first one — that is refused rather than ignored.
+#[test]
+fn a_tab_binds_to_one_database_and_refuses_to_be_moved() {
+    let manager = SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let (slot, _, new) = manager
+        .reserve(
+            "sql-1",
+            &profile,
+            "reporting",
+            &uuid::Uuid::new_v4().to_string(),
+            "SELECT 1",
+        )
+        .unwrap();
+    assert!(new);
+    assert_eq!(*slot.requested_database.lock().unwrap(), "reporting");
+    slot.state.lock().unwrap().activity = Activity::Idle;
+    slot.state.lock().unwrap().connected = true;
+    assert_eq!(
+        manager
+            .reserve(
+                "sql-1",
+                &profile,
+                "analytics",
+                &uuid::Uuid::new_v4().to_string(),
+                "SELECT 1",
+            )
+            .err(),
+        Some("Disconnect this tab before changing its database.".to_string())
+    );
+    // The profile's own database is the empty string, so it is a change too.
+    assert!(manager
+        .reserve(
+            "sql-1",
+            &profile,
+            "",
+            &uuid::Uuid::new_v4().to_string(),
+            "SELECT 1",
+        )
+        .is_err());
+    assert!(manager
+        .reserve(
+            "sql-1",
+            &profile,
+            "reporting",
+            &uuid::Uuid::new_v4().to_string(),
+            "SELECT 1",
+        )
+        .is_ok());
+}
+
+#[test]
+fn an_unusable_database_name_never_creates_a_session() {
+    let manager = SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    for database in ["  ", "with\u{0}nul", "line\nbreak", &"x".repeat(257)] {
+        assert!(manager
+            .reserve(
+                "sql-1",
+                &profile,
+                database,
+                &uuid::Uuid::new_v4().to_string(),
+                "SELECT 1",
+            )
+            .is_err());
+    }
+    assert!(manager.snapshot("sql-1").is_none());
 }

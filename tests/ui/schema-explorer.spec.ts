@@ -31,6 +31,7 @@ async function native(page: Page) {
     const unit = String.fromCharCode(0x1f);
     const state = {
       calls: [] as { parentId: string | null; refresh: boolean }[],
+      queries: [] as string[],
       refreshes: 0,
       failNode: "",
       truncated: false,
@@ -101,6 +102,16 @@ async function native(page: Page) {
             expandable: true,
           },
         ]);
+      if (parentId === `n${unit}reporting${unit}marts`)
+        return reply([
+          {
+            id: `t${unit}reporting${unit}marts${unit}revenue`,
+            kind: "table",
+            name: "revenue",
+            detail: "",
+            expandable: true,
+          },
+        ]);
       if (parentId === `n${unit}analytics${unit}public`)
         return reply(
           [
@@ -150,7 +161,10 @@ async function native(page: Page) {
             return args.handler;
           }
           if (command === "list_connections") return [only];
-          if (command === "execute_query")
+          if (command === "execute_query") {
+            state.queries.push(
+              `${String(args.database ?? "")}|${String(args.sql ?? "")}`,
+            );
             return {
               queryId: args.queryId,
               status: "completed",
@@ -179,6 +193,7 @@ async function native(page: Page) {
               messages: [],
               messagesTruncated: false,
             };
+          }
           if (command === "close_session") {
             state.callbacks[state.listeners["metadata-disconnected"]]?.({
               payload: only.id,
@@ -239,9 +254,70 @@ const tree = (page: Page) =>
   page.getByRole("tree", { name: "Connections and objects" });
 const calls = (page: Page) =>
   page.evaluate(() => (window as any).__metadataTest.calls);
+const executed = (page: Page) =>
+  page.evaluate(() => (window as any).__metadataTest.queries as string[]);
 /** Open the database a profile connects to; its schemas are one level in. */
 const openDatabase = (page: Page) =>
   tree(page).getByRole("treeitem", { name: "analytics" }).click();
+
+test("double-clicking a table opens its first 500 rows in a tab of its own", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  await tree(page).getByRole("treeitem", { name: "orders" }).dblclick();
+
+  const tab = page.getByRole("tab", { name: "public.orders" });
+  await expect(tab).toBeVisible();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  // The statement is the tab's own text, so the 500 is an edit away.
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  );
+  // The profile already connects to analytics, so no database is sent.
+  await expect
+    .poll(() => executed(page))
+    .toEqual([`|SELECT * FROM "public"."orders" LIMIT 500`]);
+  // The two clicks toggled the node twice, so the tree is where it was.
+  await expect(tree(page).getByRole("treeitem", { name: "id" })).toBeHidden();
+});
+
+/**
+ * The tree browses every database on the server and a PostgreSQL session stays
+ * in the one it connected to, so the tab has to connect to the database the
+ * object lives in — the profile's own would name a schema in the wrong one.
+ */
+test("double-clicking a table in another database runs it in that database", async ({
+  page,
+}) => {
+  await native(page);
+  await tree(page).getByRole("treeitem", { name: "reporting" }).click();
+  await tree(page).getByRole("treeitem", { name: "marts" }).click();
+  await tree(page).getByRole("treeitem", { name: "revenue" }).dblclick();
+
+  await expect(page.getByRole("tab", { name: "marts.revenue" })).toBeVisible();
+  // The statement reaches `reporting`, not the profile's `analytics`.
+  await expect
+    .poll(() => executed(page))
+    .toEqual([`reporting|SELECT * FROM "marts"."revenue" LIMIT 500`]);
+  // Nothing else on screen would say which database this tab is in.
+  await expect(page.getByText("Database: reporting")).toBeVisible();
+});
+
+test("double-clicking a column or a schema opens nothing", async ({ page }) => {
+  await native(page);
+  await openDatabase(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  // A schema's two clicks toggle it twice, so it is still open afterwards.
+  await tree(page).getByRole("treeitem", { name: "public" }).dblclick();
+  await tree(page).getByRole("treeitem", { name: "orders" }).click();
+  await tree(page).getByRole("treeitem", { name: "id" }).dblclick();
+  const sqlTabs = page.getByRole("tablist", { name: "SQL tabs" });
+  await expect(sqlTabs.getByRole("tab", { name: "Query 1" })).toBeVisible();
+  expect(await sqlTabs.getByRole("tab").count()).toBe(1);
+  expect(await executed(page)).toEqual([]);
+});
 
 test("DDL invalidation reloads the open tree without clicking Refresh", async ({
   page,

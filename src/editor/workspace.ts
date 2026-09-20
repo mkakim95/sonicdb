@@ -25,12 +25,15 @@ export class Workspace {
   }
 
   /** `doc` opens the tab on text the user did not type, such as a recalled
-   *  statement. It is a new document, never an edit of the active one. */
-  add(doc = ""): SqlTab {
+   *  statement. It is a new document, never an edit of the active one.
+   *  `title` names a tab that stands for an object rather than for a query
+   *  the user is about to write; numbering still advances, so the next
+   *  untitled tab never reuses a number. */
+  add(doc = "", title = ""): SqlTab {
     const number = this.nextId++;
     const tab: SqlTab = {
       id: `sql-${number}`,
-      title: `Query ${number}`,
+      title: title || `Query ${number}`,
       state: this.createState(doc),
     };
     this.tabs.push(tab);

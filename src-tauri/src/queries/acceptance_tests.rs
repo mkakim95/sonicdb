@@ -31,7 +31,7 @@ fn draft(engine: Engine) -> ConnectionDraft {
 async fn execute(manager: &SessionManager, draft: &ConnectionDraft, sql: &str) -> QueryOutcome {
     let id = uuid::Uuid::new_v4().to_string();
     let (slot, control, _) = manager
-        .reserve("acceptance", draft.id.as_deref().unwrap(), &id, sql)
+        .reserve("acceptance", draft.id.as_deref().unwrap(), "", &id, sql)
         .unwrap();
     manager
         .run(slot, control, id, sql.into(), async {
@@ -244,7 +244,7 @@ async fn cancellation(manager: &SessionManager, draft: &ConnectionDraft) -> Valu
         )
     };
     let (slot, control, _) = manager
-        .reserve("acceptance", draft.id.as_deref().unwrap(), &query_id, &sql)
+        .reserve("acceptance", draft.id.as_deref().unwrap(), "", &query_id, &sql)
         .unwrap();
     let worker_manager = manager.clone();
     let worker_draft = draft.clone();

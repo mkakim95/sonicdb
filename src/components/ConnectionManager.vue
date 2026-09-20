@@ -4,6 +4,7 @@ import ConnectionForm from "./ConnectionForm.vue";
 import SchemaExplorer from "./SchemaExplorer.vue";
 import { useConnections } from "../connections/useConnections";
 import type { ConnectionProfile } from "../connections/types";
+import type { MetadataNode } from "../metadata/types";
 import type { ConnectionState } from "../queries/status";
 
 // The sessions belong to the workbench, not to this list; the state of each
@@ -26,7 +27,11 @@ const {
   databases,
   remove,
 } = useConnections();
-const emit = defineEmits<{ profiles: [profiles: ConnectionProfile[]] }>();
+const emit = defineEmits<{
+  profiles: [profiles: ConnectionProfile[]];
+  /** Forwarded from the tree: a table or view to open rows for. */
+  open: [request: { profile: ConnectionProfile; node: MetadataNode }];
+}>();
 watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
 const deleteDialog = ref<HTMLDialogElement | null>(null);
@@ -100,6 +105,7 @@ onMounted(load);
       :session-active="sessionActive"
       @edit="openForm"
       @remove="askDelete"
+      @open="emit('open', $event)"
     />
   </div>
   <ConnectionForm

@@ -95,6 +95,12 @@ const manualTransactions = computed(() =>
           ? "ClickHouse"
           : "SQL"
     }}</span>
+    <!-- Only when it is not the profile's own: a tab opened from the tree can
+         run in another database of the same server, and nothing else on
+         screen would say which one. -->
+    <span v-if="session.database" class="database-label"
+      >Database: {{ session.database }}</span
+    >
     <span role="status">{{ sessionLabel(sessionState(session)) }}</span>
     <div class="toolbar-right">
       <span v-if="!desktop" class="connection-hint"

@@ -207,7 +207,7 @@ test("refuses to carry a connection that no longer reaches the recorded database
   await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
   await expect(
     page.getByText(
-      "This statement ran on analytics, and Warehouse now connects to other_database.",
+      "This statement ran on analytics, and Warehouse connects to other_database. Running it here would reach a different database, so choose a connection to analytics first.",
       { exact: false },
     ),
   ).toBeVisible();
@@ -216,7 +216,7 @@ test("refuses to carry a connection that no longer reaches the recorded database
   await page.getByLabel("Query connection").selectOption("profile-1");
   await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
   await expect(
-    page.getByText("now connects to other_database", { exact: false }),
+    page.getByText("connects to other_database", { exact: false }),
   ).toHaveCount(0);
 });
 

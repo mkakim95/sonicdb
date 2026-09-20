@@ -37,6 +37,8 @@ export interface QueryApi {
     profileId: string,
     queryId: string,
     sql: string,
+    /** The database to run in, empty for the one the profile names. */
+    database: string,
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
@@ -47,6 +49,12 @@ export interface QueryApi {
 }
 export interface QueryTab {
   profileId: string;
+  /**
+   * The database this tab runs in, empty for the one the profile names. The
+   * tree browses a whole server, so a table opened from it may live in
+   * another database; the tab that opens it connects there instead.
+   */
+  database: string;
   bound: boolean;
   busy: boolean;
   closing: boolean;
@@ -125,6 +133,7 @@ export class QuerySessions {
       this.states[id] ??
       (this.states[id] = {
         profileId: "",
+        database: "",
         bound: false,
         busy: false,
         closing: false,
@@ -137,10 +146,16 @@ export class QuerySessions {
       })
     );
   }
-  select(id: string, profileId: string) {
+  /**
+   * Bind a tab to a connection, and optionally to one database of its server.
+   * Both are part of what the session connects with, so both are fixed once
+   * the tab is bound and both are chosen together here.
+   */
+  select(id: string, profileId: string, database = "") {
     const s = this.get(id);
     if (s.bound || s.closing) return;
     s.profileId = profileId;
+    s.database = database;
     // Choosing answers whatever the tab was left unbound for.
     s.notice = "";
   }
@@ -166,7 +181,7 @@ export class QuerySessions {
     const queryId = this.uuid();
     s.queryId = queryId;
     const work = this.api
-      .execute(id, s.profileId, queryId, sql)
+      .execute(id, s.profileId, queryId, sql, s.database)
       .then((outcome) => {
         if (
           this.states[id] === s &&

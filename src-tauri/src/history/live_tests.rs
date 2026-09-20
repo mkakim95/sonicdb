@@ -72,6 +72,7 @@ async fn run(
         profile.into(),
         query.clone(),
         sql.into(),
+        None,
     )
     .await
     .unwrap();

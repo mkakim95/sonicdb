@@ -758,7 +758,7 @@ async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
     let manager = crate::queries::SessionManager::default();
     let query = uuid::Uuid::new_v4().to_string();
     let (slot, control, _) = manager
-        .reserve("deadline", &profile, &query, "SELECT 1")
+        .reserve("deadline", &profile, "", &query, "SELECT 1")
         .unwrap();
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(

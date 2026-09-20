@@ -10,7 +10,7 @@ mod tests;
 
 use crate::connections::{
     self,
-    model::{validate_id, ConnectionDraft, Engine},
+    model::{validate_id, validate_identity, ConnectionDraft, Engine},
 };
 use model::*;
 use std::{
@@ -42,6 +42,12 @@ struct SessionSlot {
     // metadata connection cannot see until the transaction ends. It dies with
     // the session, whose transaction the server rolls back with it.
     uncommitted_schema_change: AtomicBool,
+    // The database this tab was asked to run in, empty for the one the profile
+    // itself names. A PostgreSQL session stays where it connected, so the tree
+    // can open a table from any database of the server only if the tab that
+    // opens it connects to that database; this is what it connects with, and
+    // it binds with the profile until the tab disconnects.
+    requested_database: Mutex<String>,
     // The database this session's connection actually reached. Editing the
     // profile does not move an open session, so history asks here rather than
     // asking the profile, which may already point elsewhere. `None` means the
@@ -67,11 +73,17 @@ impl SessionManager {
         &self,
         tab: &str,
         profile: &str,
+        database: &str,
         query: &str,
         sql: &str,
     ) -> Result<(Arc<SessionSlot>, Arc<QueryControl>, bool), String> {
         validate_id(profile)?;
         validate_id(query)?;
+        // Empty is the profile's own database, which is the ordinary case and
+        // the only one that existed before the tree could open a table.
+        if !database.is_empty() {
+            validate_identity("Database", database, 256)?;
+        }
         if tab.is_empty()
             || tab.len() > 128
             || !tab
@@ -110,6 +122,7 @@ impl SessionManager {
                     closing: AtomicBool::new(false),
                     done: Notify::new(),
                     uncommitted_schema_change: AtomicBool::new(false),
+                    requested_database: Mutex::new(database.into()),
                     database: Mutex::new(None),
                     target: Mutex::new(None),
                 })
@@ -124,6 +137,12 @@ impl SessionManager {
         }
         if state.profile_id != profile {
             return Err("Disconnect this tab before changing its connection profile.".into());
+        }
+        // A connection is already open on one database and `run` only connects
+        // when it has no adapter, so a second database asked for here would be
+        // silently ignored and its statement would run in the first one.
+        if *slot.requested_database.lock().unwrap() != database {
+            return Err("Disconnect this tab before changing its database.".into());
         }
         if !new && !state.connected {
             return Err("Session was lost. Disconnect explicitly before starting a new session; prior session state cannot be restored.".into());
@@ -433,8 +452,13 @@ pub async fn execute_query<R: tauri::Runtime>(
     profile_id: String,
     query_id: String,
     sql: String,
+    // The database to run in, when it is not the one the profile names. The
+    // tree browses a whole server, so a table opened from it may live
+    // elsewhere; `None` and an empty string both mean the profile's own.
+    database: Option<String>,
 ) -> Result<QueryOutcome, String> {
-    let (slot, control, _) = state.reserve(&tab_id, &profile_id, &query_id, &sql)?;
+    let wanted = database.unwrap_or_default();
+    let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
     let session = slot.clone();
     // Kept for history, which records what was submitted whatever becomes of
     // it. The submission is already bounded at 1 MiB by `reserve`.
@@ -453,8 +477,21 @@ pub async fn execute_query<R: tauri::Runtime>(
     let outcome = tauri::async_runtime::spawn(async move {
         let credentials = async move {
             let connection_state = app.state::<connections::ConnectionsState>();
-            connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
-                .await
+            let (mut draft, password, tunnel) = connections::session_credentials(
+                app.clone(),
+                connection_state.inner(),
+                profile_id,
+            )
+            .await?;
+            // Moved after the secret was resolved, never before: the password
+            // belongs to a role on a server, and its stored entry is found by
+            // the profile's own target. Reaching another database of that same
+            // server must not go looking for a different entry — which is the
+            // same thing the metadata tree already does to browse them.
+            if !wanted.is_empty() {
+                draft.database = wanted;
+            }
+            Ok((draft, password, tunnel))
         };
         manager.run(slot, control, query_id, sql, credentials).await
     })

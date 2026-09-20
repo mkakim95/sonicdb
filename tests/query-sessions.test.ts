@@ -222,3 +222,48 @@ it("refreshes eviction state when a result becomes visible again", async () => {
   await sessions.activate("a");
   expect(sessions.get("a").outcome?.result.status).toBe("evicted");
 });
+
+/**
+ * The tree browses a whole server and a PostgreSQL session stays where it
+ * connected, so a tab opened on a table from another database has to carry
+ * that database into the connection it makes.
+ */
+it("carries a chosen database into execution and keeps it out of a plain bind", async () => {
+  const { api, sessions, execution } = fixture();
+  sessions.select("a", "p", "reporting");
+  expect(sessions.get("a").database).toBe("reporting");
+  const run = sessions.run("a", "select 1");
+  expect(api.execute).toHaveBeenCalledWith(
+    "a",
+    "p",
+    "query-1",
+    "select 1",
+    "reporting",
+  );
+  execution.resolve({
+    queryId: "query-1",
+    session: snapshot,
+    status: "completed",
+    result: { resultId: "r", status: "completed" },
+  });
+  await run;
+  // Choosing a connection by hand means the database that profile names.
+  const plain = fixture();
+  plain.sessions.select("b", "p");
+  expect(plain.sessions.get("b").database).toBe("");
+});
+
+it("refuses to re-point a bound tab at another database", async () => {
+  const { sessions, execution } = fixture();
+  sessions.select("a", "p", "reporting");
+  const run = sessions.run("a", "select 1");
+  execution.resolve({
+    queryId: "query-1",
+    session: snapshot,
+    status: "completed",
+    result: { resultId: "r", status: "completed" },
+  });
+  await run;
+  sessions.select("a", "p", "analytics");
+  expect(sessions.get("a").database).toBe("reporting");
+});

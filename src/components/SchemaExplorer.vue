@@ -23,8 +23,10 @@ import {
 import {
   MAX_CHILDREN,
   MAX_ROWS,
+  type MetadataNode,
   type MetadataSearchHit,
 } from "../metadata/types";
+import { TABLE_DATA_ROWS } from "../metadata/tableData";
 import { explorerTargetChanged } from "../connections/form";
 import type { ConnectionProfile } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
@@ -45,6 +47,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   edit: [profile: ConnectionProfile];
   remove: [profile: ConnectionProfile];
+  /** A table or view was double-clicked: open its rows. */
+  open: [request: { profile: ConnectionProfile; node: MetadataNode }];
 }>();
 
 const desktop = metadataAvailable();
@@ -293,6 +297,18 @@ function activate(profileId: string, row: Extract<TreeRow, { kind: "node" }>) {
   tree.select(profileId, row.id);
   if (row.node.expandable) void tree.toggle(profileId, row.id);
 }
+/**
+ * Double-clicking a table or view opens its rows, as DataGrip's own explorer
+ * does. The two clicks underneath have already toggled this node twice, which
+ * leaves it exactly as it was found, so opening never also moves the tree.
+ */
+function openRows(profileId: string, node: MetadataNode) {
+  if (node.kind !== "table" && node.kind !== "view") return;
+  const profile = props.profiles.find(({ id }) => id === profileId);
+  if (profile) emit("open", { profile, node });
+}
+const opensRows = (node: MetadataNode) =>
+  node.kind === "table" || node.kind === "view";
 function retry(profileId: string, id: string) {
   void tree.expand(profileId, id, true);
 }
@@ -470,7 +486,13 @@ async function reveal(hit: MetadataSearchHit) {
             "
             :aria-selected="selected(row)"
             :aria-busy="row.row.state.loading || undefined"
+            :title="
+              opensRows(row.row.node)
+                ? `Double-click to open the first ${TABLE_DATA_ROWS} rows`
+                : undefined
+            "
             @click="activate(row.profileId, row.row)"
+            @dblclick="openRows(row.profileId, row.row.node)"
           >
             <span class="explorer-twisty" aria-hidden="true">{{
               row.row.node.expandable

@@ -228,6 +228,37 @@ not have is a native run, a search that covers more than the one connection
 the box names, or any connect and disconnect on the row itself. See
 [the tracker](../tasks/M2.md#one-tree--the-connection-holds-its-databases-2026-09-20).
 
+The usage period's fourth report moved the tree from browsing to reading:
+**double-clicking a table or a view opens its rows**, as DataGrip does.
+*"сделай так чтобы при нажатий 2 раза в таблицу выходили записи из таблицы... по
+умолчанию 500 записей"* — until then, looking inside a table meant reading the
+schema off the sidebar and typing the statement by hand. A tab now opens named
+after the object, `public.orders`, carrying
+`SELECT * FROM "public"."orders" LIMIT 500`, and runs it. The 500 is the
+statement's rather than a setting's, so changing it is an edit the user makes
+and sees; identifiers are always quoted on both engines, because a name that is
+a keyword or holds a dot is exactly the one an unquoted statement would read as
+another object; and a database, a schema or a column opens nothing at all.
+
+The first shape of it refused a table outside the session's own database, which
+is consistent with every boundary the stage had written down and was useless in
+practice: a native run on the user's own server had three data tabs open with
+`Run` greyed out on all of them, because the profile connects to `postgres` and
+every table worth opening lives elsewhere. **A tab now carries its own
+database.** `execute_query` takes the database to run in and the session binds
+it beside the profile — a live session refuses to be moved rather than silently
+ignoring it — the stored password is still resolved against the profile's own
+target before the draft is retargeted, and the toolbar prints
+`Database: reporting` whenever the tab is not where its profile connects.
+`npm run check:all` passes — 161 frontend, 195 Rust and 80 WebKit tests — with
+thirteen new frontend tests, two new Rust ones and three new WebKit ones, two of
+those watched failing first. What it does not have is DataGrip's pager — there
+is no `1-500 of 501+`, no next page and no count, so row 501 is an edit of the
+`LIMIT` away — a native run of the fix, a live run of the per-tab database, an
+`ORDER BY` to make the same 500 rows the same twice, a recall that rebinds a
+cross-database statement, or a keyboard path to the same thing. See
+[the tracker](../tasks/M2.md#usage-friction--a-tables-rows-were-a-statement-away-2026-09-20).
+
 # STOP POINT
 
 After M2:

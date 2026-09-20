@@ -79,4 +79,13 @@ describe("SQL workspace", () => {
     expect(ws.close("missing")).toBe(false);
     expect(ws.activate("missing")).toBe(false);
   });
+  // A tab opened for an object is named after it; the numbering behind the
+  // untitled ones still advances, so no two tabs can end up called Query 2.
+  it("names a tab after the object it was opened for", () => {
+    const ws = make();
+    const named = ws.add("SELECT * FROM t", "public.orders");
+    expect(named.title).toBe("public.orders");
+    expect(ws.add().title).toBe("Query 3");
+    expect(ws.add("SELECT 1", "").title).toBe("Query 4");
+  });
 });

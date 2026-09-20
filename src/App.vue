@@ -12,6 +12,8 @@ import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import type { ConnectionProfile } from "./connections/types";
+import type { MetadataNode } from "./metadata/types";
+import { tableData } from "./metadata/tableData";
 import type { HistoryEntry } from "./queries/history";
 import {
   connectionLabel,
@@ -111,7 +113,7 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   if (entry.database && profile.database !== entry.database)
     return sessions.note(
       tab.id,
-      `This statement ran on ${entry.database}, and ${profile.name} now connects to ${profile.database}. Choose a connection before running it.`,
+      `This statement ran on ${entry.database}, and ${profile.name} connects to ${profile.database}. Running it here would reach a different database, so choose a connection to ${entry.database} first.`,
     );
   if (!entry.targetKey || entry.targetKey !== profile.targetKey)
     return sessions.note(
@@ -119,6 +121,25 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
       "The original server and connection route could not be matched. Choose a connection before running this statement.",
     );
   sessions.select(tab.id, entry.profileId);
+}
+/**
+ * Double-clicking a table or view opens its rows in a tab of its own, named
+ * after the object, the way DataGrip's data editor does. The statement is the
+ * tab's text rather than something hidden: the row count is a `LIMIT` a user
+ * can change and run again. The tree browses a whole server, so the tab binds
+ * to the database the object actually lives in rather than to wherever the
+ * profile happens to connect.
+ */
+function openTableRows(request: {
+  profile: ConnectionProfile;
+  node: MetadataNode;
+}) {
+  const data = tableData(request.profile, request.node);
+  if (!data) return;
+  editor.value?.captureScroll();
+  const tab = add(data.sql, data.title);
+  sessions.select(tab.id, request.profile.id, data.database);
+  runQuery();
 }
 function activateTab(id: string) {
   if (id === activeId.value) return;
@@ -212,6 +233,7 @@ watch(
           :session-profile-id="session.profileId"
           :session-active="session.bound"
           @profiles="profiles = $event"
+          @open="openTableRows"
         />
       </aside>
       <ResizeHandle

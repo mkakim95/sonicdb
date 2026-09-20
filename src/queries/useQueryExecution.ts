@@ -64,9 +64,13 @@ export function useQueryExecution(options: {
   async function disconnect() {
     const id = activeId.value;
     const profileId = session.value.profileId;
+    // The database is part of what this tab connects with, so reconnecting
+    // keeps it: a tab opened on another database of the server would
+    // otherwise come back pointed at the profile's own.
+    const database = session.value.database;
     try {
       await sessions.close(id);
-      sessions.select(id, profileId);
+      sessions.select(id, profileId, database);
     } catch {
       /* Error is visible in session controls. */
     }

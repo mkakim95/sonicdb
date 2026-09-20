@@ -42,7 +42,8 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
     activeId,
     hasText,
     cursor,
-    add: (doc?: string) => mutate((workspace) => workspace.add(doc)),
+    add: (doc?: string, title?: string) =>
+      mutate((workspace) => workspace.add(doc, title)),
     activate: (id: string) => mutate((workspace) => workspace.activate(id)),
     close: (id: string, discard = false) =>
       mutate((workspace) => workspace.close(id, discard)),
