@@ -13,16 +13,40 @@ import {
   onMetadataInvalidated,
   onMetadataDisconnected,
 } from "../metadata/api";
-import { ROOT, SchemaTree, type TreeRow } from "../metadata/tree";
-import { MAX_CHILDREN, type MetadataSearchHit } from "../metadata/types";
+import {
+  boundRows,
+  ROOT,
+  SchemaTree,
+  SEPARATOR,
+  type TreeRow,
+} from "../metadata/tree";
+import {
+  MAX_CHILDREN,
+  MAX_ROWS,
+  type MetadataSearchHit,
+} from "../metadata/types";
 import { explorerTargetChanged } from "../connections/form";
 import type { ConnectionProfile } from "../connections/types";
+import { connectionLabel, type ConnectionState } from "../queries/status";
 
+/**
+ * One tree for the whole sidebar: every connection is a root row and its
+ * databases hang under it, the way DataGrip's Database Explorer holds a data
+ * source. The profiles and their states are handed down already derived; this
+ * component owns nothing but what is open and what was searched.
+ */
 const props = defineProps<{
-  profileId: string;
-  sessionActive: boolean;
   profiles: ConnectionProfile[];
+  states: Record<string, ConnectionState>;
+  /** The connection the active SQL tab is bound to, or an empty string. */
+  sessionProfileId: string;
+  sessionActive: boolean;
 }>();
+const emit = defineEmits<{
+  edit: [profile: ConnectionProfile];
+  remove: [profile: ConnectionProfile];
+}>();
+
 const desktop = metadataAvailable();
 const tree = new SchemaTree(metadataApi);
 const treeElement = ref<HTMLElement | null>(null);
@@ -30,25 +54,30 @@ const term = ref("");
 const cap = MAX_CHILDREN.toLocaleString("en-US");
 let debounce: ReturnType<typeof setTimeout> | undefined;
 let expiry: ReturnType<typeof setInterval> | undefined;
+/** Connections whose objects are open. Collapsing keeps the loaded tree. */
+const open = ref(new Set<string>());
 const pausedProfiles = ref(new Set<string>());
-const paused = computed(() => pausedProfiles.value.has(props.profileId));
+/** The connection the search box and the selection belong to. */
+const focused = ref("");
 let stopDisconnection: (() => void) | undefined;
 let stopInvalidation: (() => void) | undefined;
 let alive = true;
 const listenerError = ref("");
 
-// `rows` and `state` read the store without creating it; only the watchers
-// below, which run outside render, may add a profile.
+const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
+const paused = (id: string) => pausedProfiles.value.has(id);
+const opened = (id: string) => open.value.has(id);
+const rootOf = (id: string) => tree.profiles[id]?.nodes[ROOT];
+const engineLabel = (profile: ConnectionProfile) =>
+  profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse";
+
+/** Searches, hits and scope belong to one connection: the focused one. */
+const target = computed(() => focused.value || props.sessionProfileId || "");
 const state = computed(() =>
-  props.profileId ? tree.profiles[props.profileId] : undefined,
+  target.value ? tree.profiles[target.value] : undefined,
 );
-const rows = computed(() => tree.rows(props.profileId));
-const rootError = computed(() => state.value?.nodes[ROOT]?.error ?? "");
-const namespaceLabel = computed(() =>
-  props.profiles.find((profile) => profile.id === props.profileId)?.engine ===
-  "clickhouse"
-    ? "databases"
-    : "schemas",
+const targetName = computed(
+  () => props.profiles.find(({ id }) => id === target.value)?.name ?? "",
 );
 /**
  * What the last search actually covered, when that is less than the tree
@@ -61,25 +90,107 @@ const searchScope = computed(() => {
   return state.value?.term && scope.length ? scope.join(", ") : "";
 });
 
+/** A connection row, or one row of the tree that hangs under it. */
+type SidebarRow =
+  | {
+      kind: "connection";
+      key: string;
+      profileId: string;
+      profile: ConnectionProfile;
+    }
+  | { kind: "object"; key: string; profileId: string; row: TreeRow };
+
+function selected(row: SidebarRow): boolean {
+  const id = tree.profiles[row.profileId]?.selectedId;
+  return row.kind === "object"
+    ? id === row.row.id
+    : focused.value === row.profileId && id === ROOT;
+}
+
+const rows = computed<SidebarRow[]>(() => {
+  // Node ids are unique inside one server, not across two, so every key
+  // carries its profile: two connections to the same database would otherwise
+  // collide on every row.
+  const objects: SidebarRow[] = [];
+  for (const profile of props.profiles)
+    if (opened(profile.id))
+      for (const row of tree.openRows(profile.id, 1))
+        objects.push({
+          kind: "object",
+          key: `${profile.id}${SEPARATOR}${row.id}`,
+          profileId: profile.id,
+          row,
+        });
+  // The bound is the whole sidebar's, not one connection's — but it is spent
+  // on objects alone. Connection rows carry the twisty, Refresh, Edit and
+  // delete, so a window that dropped them would take away the controls a user
+  // needs to collapse whatever overran it.
+  const drawn =
+    objects.length <= MAX_ROWS
+      ? objects
+      : boundRows(
+          objects,
+          objects.findIndex(selected),
+          (hidden, above, neighbour): SidebarRow => ({
+            kind: "object",
+            key: above ? "#limit-above" : "#limit-below",
+            profileId: neighbour.profileId,
+            row: {
+              kind: "limit",
+              id: above ? "#limit-above" : "#limit-below",
+              depth: 1,
+              hidden,
+            },
+          }),
+        );
+  // Drawn rows stay grouped by profile and in order, so each connection takes
+  // the run of them that belongs to it.
+  const out: SidebarRow[] = [];
+  let index = 0;
+  for (const profile of props.profiles) {
+    out.push({
+      kind: "connection",
+      key: profile.id,
+      profileId: profile.id,
+      profile,
+    });
+    while (index < drawn.length && drawn[index]!.profileId === profile.id)
+      out.push(drawn[index++]!);
+  }
+  return out;
+});
+
+// Picking a connection for the active tab opens it, as choosing a data source
+// does in DataGrip: the tab's own objects are the ones a user just asked for.
 watch(
-  () => props.profileId,
+  () => props.sessionProfileId,
   (profileId) => {
-    term.value = "";
-    clearTimeout(debounce);
-    if (!desktop || !profileId || pausedProfiles.value.has(profileId)) return;
-    // Clears hits left from a previous term without reaching the server.
-    void tree.search(profileId, "");
-    void tree.revalidate(profileId);
+    if (!profileId) return;
+    focused.value = profileId;
+    if (!desktop || paused(profileId)) return;
+    const already = opened(profileId);
+    open.value.add(profileId);
+    if (already) void tree.revalidate(profileId);
+    else void tree.expand(profileId, ROOT);
   },
   { immediate: true },
 );
 
+watch(target, (profileId) => {
+  term.value = "";
+  clearTimeout(debounce);
+  // Clears hits left from a previous term without reaching the server.
+  if (desktop && profileId && !paused(profileId))
+    void tree.search(profileId, "");
+});
+
 watch(
   () => props.sessionActive,
   (active) => {
-    if (active && desktop && props.profileId && paused.value) {
-      pausedProfiles.value.delete(props.profileId);
-      void tree.revalidate(props.profileId);
+    const profileId = props.sessionProfileId;
+    if (active && desktop && profileId && paused(profileId)) {
+      pausedProfiles.value.delete(profileId);
+      void tree.revalidate(profileId);
     }
   },
 );
@@ -100,7 +211,7 @@ watch(
       const previous = targets.get(profile.id);
       if (previous && explorerTargetChanged(profile, previous)) {
         tree.forget(profile.id);
-        if (desktop && profile.id === props.profileId && !paused.value)
+        if (desktop && opened(profile.id) && !paused(profile.id))
           void tree.expand(profile.id, ROOT);
       }
       // A snapshot, because this watcher is deep: an edit applied to the
@@ -114,6 +225,9 @@ watch(
     for (const id of [...targets.keys()])
       if (!present.has(id)) {
         targets.delete(id);
+        open.value.delete(id);
+        pausedProfiles.value.delete(id);
+        if (focused.value === id) focused.value = "";
         tree.forget(id);
       }
   },
@@ -123,13 +237,14 @@ watch(
 onMounted(async () => {
   if (!desktop) return;
   expiry = setInterval(() => {
-    if (props.profileId && !paused.value) void tree.revalidate(props.profileId);
+    for (const profileId of open.value)
+      if (!paused(profileId)) void tree.revalidate(profileId);
   }, 30_000);
   try {
     const disconnected = await onMetadataDisconnected((profileId) => {
       pausedProfiles.value.add(profileId);
       tree.forget(profileId);
-      if (profileId === props.profileId) {
+      if (profileId === target.value) {
         clearTimeout(debounce);
         term.value = "";
       }
@@ -137,8 +252,8 @@ onMounted(async () => {
     if (!alive) disconnected();
     else stopDisconnection = disconnected;
     const stop = await onMetadataInvalidated((profileId) => {
-      if (pausedProfiles.value.has(profileId)) return;
-      if (profileId === props.profileId) void tree.refresh(profileId, false);
+      if (paused(profileId)) return;
+      if (opened(profileId)) void tree.refresh(profileId, false);
       else tree.forget(profileId);
     });
     if (!alive) stop();
@@ -165,36 +280,47 @@ function hitLabel(hit: MetadataSearchHit) {
     .filter(Boolean)
     .join(".");
 }
-function activate(row: Extract<TreeRow, { kind: "node" }>) {
-  tree.select(props.profileId, row.id);
-  if (row.node.expandable) void tree.toggle(props.profileId, row.id);
+/** Open or close a connection. Its tree survives a collapse. */
+function toggleConnection(profile: ConnectionProfile) {
+  focused.value = profile.id;
+  tree.select(profile.id, ROOT);
+  if (opened(profile.id)) return void open.value.delete(profile.id);
+  open.value.add(profile.id);
+  if (desktop && !paused(profile.id)) void tree.expand(profile.id, ROOT);
 }
-function retry(id: string) {
-  void tree.expand(props.profileId, id, true);
+function activate(profileId: string, row: Extract<TreeRow, { kind: "node" }>) {
+  focused.value = profileId;
+  tree.select(profileId, row.id);
+  if (row.node.expandable) void tree.toggle(profileId, row.id);
 }
-function refresh() {
-  if (props.profileId) {
-    pausedProfiles.value.delete(props.profileId);
-    void tree.refresh(props.profileId);
-  }
+function retry(profileId: string, id: string) {
+  void tree.expand(profileId, id, true);
+}
+function refresh(profile: ConnectionProfile) {
+  focused.value = profile.id;
+  pausedProfiles.value.delete(profile.id);
+  open.value.add(profile.id);
+  void tree.refresh(profile.id);
 }
 function onSearch(event: Event) {
   term.value = (event.target as HTMLInputElement).value;
   clearTimeout(debounce);
   debounce = setTimeout(() => {
-    if (props.profileId && !paused.value)
-      void tree.search(props.profileId, term.value);
+    const profileId = target.value;
+    if (profileId && !paused(profileId))
+      void tree.search(profileId, term.value);
   }, 180);
 }
 async function reveal(hit: MetadataSearchHit) {
-  const profileId = props.profileId;
+  const profileId = target.value;
+  open.value.add(profileId);
   const id = await tree.reveal(profileId, hit);
   await nextTick();
   if (
     !alive ||
     !id ||
-    props.profileId !== profileId ||
-    state.value?.selectedId !== id
+    target.value !== profileId ||
+    tree.profiles[profileId]?.selectedId !== id
   )
     return;
   treeElement.value
@@ -205,145 +331,209 @@ async function reveal(hit: MetadataSearchHit) {
 
 <template>
   <div class="schema-explorer">
-    <div class="sidebar-heading">
-      <span>OBJECTS</span>
-      <button
-        v-if="desktop && profileId"
-        class="icon-button"
-        aria-label="Refresh objects"
-        title="Refresh objects"
-        @click="refresh"
-      >
-        ↻
-      </button>
-    </div>
     <p v-if="!desktop" class="explorer-message">
       Object browsing is available in the desktop app.
     </p>
-    <p v-else-if="!profileId" class="explorer-message">
-      Select a connection to browse its objects.
+    <input
+      v-else-if="profiles.length"
+      class="explorer-search"
+      type="search"
+      aria-label="Search objects"
+      autocapitalize="off"
+      autocorrect="off"
+      spellcheck="false"
+      :placeholder="
+        targetName ? `Search ${targetName}` : 'Open a connection to search it'
+      "
+      :disabled="!target || paused(target)"
+      :value="term"
+      @input="onSearch"
+    />
+    <p v-if="searchScope" class="explorer-message" role="status">
+      Search covers {{ searchScope }}. Browse another database in the tree to
+      see its objects.
     </p>
-    <template v-else>
-      <input
-        class="explorer-search"
-        type="search"
-        aria-label="Search objects"
-        autocapitalize="off"
-        autocorrect="off"
-        spellcheck="false"
-        :placeholder="`Search ${namespaceLabel}, tables, columns`"
-        :disabled="paused"
-        :value="term"
-        @input="onSearch"
-      />
-      <p v-if="paused" class="explorer-message" role="status">
-        Objects disconnected. Refresh to reconnect.
-      </p>
-      <p v-else-if="searchScope" class="explorer-message" role="status">
-        Search covers {{ searchScope }}. Browse another database in the tree to
-        see its objects.
-      </p>
-      <p v-if="state?.warning" class="explorer-message" role="status">
-        {{ state.warning }}
-      </p>
-      <p v-if="listenerError" class="explorer-message" role="status">
-        {{ listenerError }}
-      </p>
-      <p v-if="state?.searchError" class="explorer-message" role="status">
-        {{ state.searchError }}
-      </p>
-      <div v-if="state?.hits.length" class="explorer-hits">
-        <button
-          v-for="hit in state.hits"
-          :key="hitLabel(hit)"
-          class="explorer-hit"
-          @click="reveal(hit)"
-        >
-          {{ hitLabel(hit) }}
-        </button>
-        <p v-if="state.hitsTruncated" class="explorer-marker">
-          More matches exist. Narrow the search.
-        </p>
-      </div>
-      <div v-if="rootError" class="explorer-error" role="alert">
-        <span>{{ rootError }}</span
-        ><button @click="retry(ROOT)">Retry</button>
-      </div>
-      <div
-        ref="treeElement"
-        class="explorer-tree"
-        role="tree"
-        aria-label="Schema objects"
+    <p v-if="listenerError" class="explorer-message" role="status">
+      {{ listenerError }}
+    </p>
+    <p v-if="state?.searchError" class="explorer-message" role="status">
+      {{ state.searchError }}
+    </p>
+    <div v-if="state?.hits.length" class="explorer-hits">
+      <button
+        v-for="hit in state.hits"
+        :key="hitLabel(hit)"
+        class="explorer-hit"
+        @click="reveal(hit)"
       >
-        <template v-for="row in rows" :key="row.id">
+        {{ hitLabel(hit) }}
+      </button>
+      <p v-if="state.hitsTruncated" class="explorer-marker">
+        More matches exist. Narrow the search.
+      </p>
+    </div>
+    <div
+      ref="treeElement"
+      class="explorer-tree"
+      role="tree"
+      aria-label="Connections and objects"
+    >
+      <template v-for="row in rows" :key="row.key">
+        <template v-if="row.kind === 'connection'">
+          <div class="connection-item" data-status-row role="none">
+            <button
+              role="treeitem"
+              class="explorer-node connection-node"
+              :class="{ selected: selected(row) }"
+              :style="indent(0)"
+              :aria-level="1"
+              :aria-expanded="desktop ? opened(row.profileId) : undefined"
+              :aria-selected="selected(row)"
+              :aria-busy="rootOf(row.profileId)?.loading || undefined"
+              @click="toggleConnection(row.profile)"
+            >
+              <span class="explorer-twisty" aria-hidden="true">{{
+                desktop ? (opened(row.profileId) ? "▼" : "▶") : ""
+              }}</span>
+              <span class="connection-item-main"
+                ><strong>{{ row.profile.name }}</strong
+                ><small
+                  ><span
+                    class="status-dot"
+                    :data-state="stateOf(row.profileId)"
+                  />{{ connectionLabel(stateOf(row.profileId)) }} ·
+                  {{ engineLabel(row.profile) }} · {{ row.profile.host }}</small
+                ></span
+              ><span
+                v-if="rootOf(row.profileId)?.loading"
+                class="explorer-spinner"
+                aria-hidden="true"
+              />
+            </button>
+            <div class="connection-item-actions">
+              <button
+                v-if="desktop"
+                :aria-label="`Refresh ${row.profile.name}`"
+                title="Refresh objects"
+                @click="refresh(row.profile)"
+              >
+                ↻</button
+              ><button
+                :aria-label="`Edit ${row.profile.name}`"
+                title="Edit profile"
+                @click="emit('edit', row.profile)"
+              >
+                Edit</button
+              ><button
+                :aria-label="`Delete ${row.profile.name}`"
+                title="Delete profile"
+                @click="emit('remove', row.profile)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="opened(row.profileId) && paused(row.profileId)"
+            class="explorer-message"
+            role="status"
+          >
+            Objects disconnected. Refresh to reconnect.
+          </p>
+          <p
+            v-if="tree.profiles[row.profileId]?.warning"
+            class="explorer-message"
+            role="status"
+          >
+            {{ tree.profiles[row.profileId]?.warning }}
+          </p>
+          <div
+            v-if="opened(row.profileId) && rootOf(row.profileId)?.error"
+            class="explorer-error"
+            role="alert"
+            :style="indent(1)"
+          >
+            <span>{{ rootOf(row.profileId)?.error }}</span
+            ><button @click="retry(row.profileId, ROOT)">Retry</button>
+          </div>
+        </template>
+        <template v-else>
           <button
-            v-if="row.kind === 'node'"
+            v-if="row.row.kind === 'node'"
             role="treeitem"
             class="explorer-node"
-            :class="{ selected: state?.selectedId === row.id }"
-            :style="indent(row.depth)"
-            :aria-level="row.depth + 1"
+            :class="{ selected: selected(row) }"
+            :style="indent(row.row.depth)"
+            :aria-level="row.row.depth + 1"
             :aria-expanded="
-              row.node.expandable ? row.state.expanded : undefined
+              row.row.node.expandable ? row.row.state.expanded : undefined
             "
-            :aria-selected="state?.selectedId === row.id"
-            :aria-busy="row.state.loading || undefined"
-            @click="activate(row)"
+            :aria-selected="selected(row)"
+            :aria-busy="row.row.state.loading || undefined"
+            @click="activate(row.profileId, row.row)"
           >
             <span class="explorer-twisty" aria-hidden="true">{{
-              row.node.expandable ? (row.state.expanded ? "▼" : "▶") : ""
+              row.row.node.expandable
+                ? row.row.state.expanded
+                  ? "▼"
+                  : "▶"
+                : ""
             }}</span>
-            <span class="explorer-name">{{ row.node.name }}</span>
-            <span v-if="row.node.detail" class="explorer-detail">{{
-              row.node.detail
+            <span class="explorer-name">{{ row.row.node.name }}</span>
+            <span v-if="row.row.node.detail" class="explorer-detail">{{
+              row.row.node.detail
             }}</span>
             <span
-              v-if="row.state.loading"
+              v-if="row.row.state.loading"
               class="explorer-spinner"
               aria-hidden="true"
             />
           </button>
           <p
-            v-else-if="row.kind === 'truncated'"
+            v-else-if="row.row.kind === 'truncated'"
             role="none"
             class="explorer-marker"
-            :style="indent(row.depth)"
+            :style="indent(row.row.depth)"
           >
             Only the first {{ cap }} are listed. Use search to find the rest.
           </p>
           <p
-            v-else-if="row.kind === 'limit'"
+            v-else-if="row.row.kind === 'limit'"
             role="status"
             class="explorer-marker"
-            :style="indent(row.depth)"
+            :style="indent(row.row.depth)"
           >
-            {{ row.hidden.toLocaleString("en-US") }} more rows are open but not
-            drawn. Collapse a branch, or use search.
+            {{ row.row.hidden.toLocaleString("en-US") }} more rows are open but
+            not drawn. Collapse a branch, or use search.
           </p>
           <p
             v-else
             role="none"
             class="explorer-marker"
-            :style="indent(row.depth)"
+            :style="indent(row.row.depth)"
           >
             Nothing here.
           </p>
           <div
-            v-if="row.kind === 'node' && row.state.expanded && row.state.error"
+            v-if="
+              row.row.kind === 'node' &&
+              row.row.state.expanded &&
+              row.row.state.error
+            "
             class="explorer-error"
             role="alert"
-            :style="indent(row.depth + 1)"
+            :style="indent(row.row.depth + 1)"
           >
-            <span>{{ row.state.error }}</span
-            ><button @click="retry(row.id)">Retry</button>
+            <span>{{ row.row.state.error }}</span
+            ><button @click="retry(row.profileId, row.row.id)">Retry</button>
           </div>
         </template>
-      </div>
-      <div class="sidebar-note">
-        <span class="small-dot" />Objects load from their own connection, so
-        uncommitted DDL appears only once it commits. Queries run in the
-        database the connection names, whatever you open here.
-      </div>
-    </template>
+      </template>
+    </div>
+    <div v-if="profiles.length" class="sidebar-note">
+      <span class="small-dot" />Opening a connection browses it; it does not
+      start a SQL session. Objects load from their own connection, so
+      uncommitted DDL appears only once it commits.
+    </div>
   </div>
 </template>

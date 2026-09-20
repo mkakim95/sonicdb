@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, useTemplateRef, watch } from "vue";
+import { nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
+import SchemaExplorer from "./SchemaExplorer.vue";
 import { useConnections } from "../connections/useConnections";
 import type { ConnectionProfile } from "../connections/types";
-import { connectionLabel, type ConnectionState } from "../queries/status";
+import type { ConnectionState } from "../queries/status";
 
 // The sessions belong to the workbench, not to this list; the state of each
-// profile is handed down already derived.
-const props = defineProps<{ states: Record<string, ConnectionState> }>();
-const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
+// profile is handed down already derived. This component owns the profiles
+// and their dialogs; the tree below draws them and everything under them.
+defineProps<{
+  states: Record<string, ConnectionState>;
+  sessionProfileId: string;
+  sessionActive: boolean;
+}>();
 const {
   desktop,
   profiles,
@@ -88,44 +93,14 @@ onMounted(load);
       <h2>No connections yet</h2>
       <p>Add a PostgreSQL or ClickHouse profile to get started.</p>
     </div>
-    <ul v-else class="connection-list">
-      <li
-        v-for="profile in profiles"
-        :key="profile.id"
-        class="connection-item"
-        data-status-row
-      >
-        <div class="connection-item-main">
-          <strong>{{ profile.name }}</strong
-          ><small
-            ><span class="status-dot" :data-state="stateOf(profile.id)" />{{
-              connectionLabel(stateOf(profile.id))
-            }}
-            ·
-            {{ profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse" }}
-            · {{ profile.host }}</small
-          >
-        </div>
-        <div class="connection-item-actions">
-          <button
-            :aria-label="`Edit ${profile.name}`"
-            title="Edit profile"
-            @click="openForm(profile)"
-          >
-            Edit</button
-          ><button
-            :aria-label="`Delete ${profile.name}`"
-            title="Delete profile"
-            @click="askDelete(profile)"
-          >
-            ×
-          </button>
-        </div>
-      </li>
-    </ul>
-    <div class="sidebar-note">
-      <span class="small-dot" />Profiles do not open SQL sessions.
-    </div>
+    <SchemaExplorer
+      :profiles="profiles"
+      :states="states"
+      :session-profile-id="sessionProfileId"
+      :session-active="sessionActive"
+      @edit="openForm"
+      @remove="askDelete"
+    />
   </div>
   <ConnectionForm
     ref="form"

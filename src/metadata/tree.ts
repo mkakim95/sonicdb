@@ -130,6 +130,41 @@ function emptyTree(): ProfileTree {
   };
 }
 
+/** Names what the render bound left out, above or below the drawn window. */
+const limitRow = (hidden: number, above: boolean): TreeRow => ({
+  kind: "limit",
+  id: above ? "#limit-above" : "#limit-below",
+  depth: 0,
+  hidden,
+});
+
+/**
+ * Draw at most `MAX_ROWS` of `rows`, keeping the selected one and naming how
+ * many were left out on each side. `limit` builds that marker row and is
+ * handed the drawn row next to it, so a caller whose rows belong to different
+ * owners can say which one the marker sits under.
+ */
+export function boundRows<T>(
+  rows: T[],
+  selected: number,
+  limit: (hidden: number, above: boolean, neighbour: T) => T,
+): T[] {
+  if (rows.length <= MAX_ROWS) return rows;
+  // Drawn from the top unless the selection lies past the bound, in which
+  // case the window moves to hold it rather than leaving it undrawn.
+  const start =
+    selected < MAX_ROWS
+      ? 0
+      : Math.min(rows.length - MAX_ROWS, selected - Math.floor(MAX_ROWS / 2));
+  const end = start + MAX_ROWS;
+  const drawn: T[] = [];
+  if (start > 0) drawn.push(limit(start, true, rows[start]!));
+  drawn.push(...rows.slice(start, end));
+  if (rows.length > end)
+    drawn.push(limit(rows.length - end, false, rows[end - 1]!));
+  return drawn;
+}
+
 /**
  * Expansion state and node storage for the schema explorer, kept out of the
  * component so both can be tested without a DOM. State is held per profile, so
@@ -155,17 +190,32 @@ export class SchemaTree {
   }
 
   /**
-   * The visible nodes, flattened depth-first, with markers for the tail and a
-   * bound on how many are drawn at once. Flattening every open branch is
-   * cheap; handing all of it to the DOM is not, and the per-listing cap does
-   * not bound their sum. The window keeps the selected row, so revealing a
-   * search hit in a large tree still shows it.
+   * One profile's visible nodes, bounded on their own. The sidebar draws every
+   * connection at once and bounds their sum instead — see `boundRows` — so
+   * this is the single-profile case the model is tested through.
    */
   rows(profileId: string): TreeRow[] {
     const profile = this.profiles[profileId];
     if (!profile) return [];
+    const out = this.openRows(profileId);
+    if (out.length <= MAX_ROWS) return out;
+    const selected = profile.selectedId
+      ? out.findIndex((row) => row.id === profile.selectedId)
+      : -1;
+    return boundRows(out, selected, limitRow);
+  }
+
+  /**
+   * Every open row of one profile, flattened depth-first and unbounded, with
+   * markers for a listing that stopped at the cap or holds nothing. `depth`
+   * offsets the whole tree, so a profile drawn under its connection row in the
+   * sidebar starts one level in.
+   */
+  openRows(profileId: string, depth = 0): TreeRow[] {
+    const profile = this.profiles[profileId];
+    if (!profile) return [];
     const out: TreeRow[] = [];
-    const walk = (id: string, depth: number) => {
+    const walk = (id: string, level: number) => {
       const state = profile.nodes[id];
       if (!state || !state.children) return;
       for (const childId of state.children) {
@@ -174,56 +224,29 @@ export class SchemaTree {
         out.push({
           kind: "node",
           id: childId,
-          depth,
+          depth: level,
           node: child.node,
           state: child,
         });
-        if (child.expanded) walk(childId, depth + 1);
+        if (child.expanded) walk(childId, level + 1);
       }
       if (state.truncated)
         out.push({
           kind: "truncated",
           id: `${id}${SEPARATOR}#truncated`,
-          depth,
+          depth: level,
           parentId: id,
         });
       else if (!state.children.length)
         out.push({
           kind: "empty",
           id: `${id}${SEPARATOR}#empty`,
-          depth,
+          depth: level,
           parentId: id,
         });
     };
-    walk(ROOT, 0);
-    if (out.length <= MAX_ROWS) return out;
-
-    // Drawn from the top unless the selection lies past the bound, in which
-    // case the window moves to hold it rather than leaving it undrawn.
-    const selected = profile.selectedId
-      ? out.findIndex((row) => row.id === profile.selectedId)
-      : -1;
-    const start =
-      selected < MAX_ROWS
-        ? 0
-        : Math.min(out.length - MAX_ROWS, selected - Math.floor(MAX_ROWS / 2));
-    const drawn: TreeRow[] = out.slice(start, start + MAX_ROWS);
-    if (start > 0)
-      drawn.unshift({
-        kind: "limit",
-        id: "#limit-above",
-        depth: 0,
-        hidden: start,
-      });
-    const below = out.length - start - MAX_ROWS;
-    if (below > 0)
-      drawn.push({
-        kind: "limit",
-        id: "#limit-below",
-        depth: 0,
-        hidden: below,
-      });
-    return drawn;
+    walk(ROOT, depth);
+    return out;
   }
 
   toggle(profileId: string, id: string): Promise<void> {

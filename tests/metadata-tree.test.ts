@@ -469,6 +469,9 @@ describe("schema tree model", () => {
     await tree.expand("p1", publicNs);
 
     const drawn = tree.rows("p1");
+    // The sidebar draws every connection at once and bounds their sum, so the
+    // model hands it all of them and keeps the bound for the single-tree case.
+    expect(tree.openRows("p1").length).toBe(MAX_ROWS + 502);
     // The bound's worth of rows, and one marker for everything past them.
     expect(drawn.length).toBe(MAX_ROWS + 1);
     const marker = drawn.at(-1)!;
@@ -486,5 +489,20 @@ describe("schema tree model", () => {
     expect(moved[0]!.kind === "limit" && moved[0]!.hidden).toBe(502);
     // The window is still the same size, so the bound still holds.
     expect(moved.filter((row) => row.kind === "node").length).toBe(MAX_ROWS);
+  });
+
+  it("offsets an open tree to the depth the sidebar draws it at", async () => {
+    const tree = new SchemaTree(stub({ children: schema() }));
+    await openDatabase(tree);
+    await tree.expand("p1", publicNs);
+    // Under a connection row the whole tree moves one level in, so the
+    // indent and `aria-level` of every node follow the row it hangs from.
+    expect(tree.openRows("p1", 1).map((row) => [row.id, row.depth])).toEqual([
+      [shop, 1],
+      [publicNs, 2],
+      [orders, 3],
+      [salesNs, 2],
+    ]);
+    expect(tree.openRows("p1").map((row) => row.depth)).toEqual([0, 1, 2, 1]);
   });
 });

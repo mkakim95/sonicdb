@@ -235,7 +235,8 @@ async function native(page: Page) {
   await page.getByLabel("Query connection").selectOption(profile.id);
 }
 
-const tree = (page: Page) => page.getByRole("tree", { name: "Schema objects" });
+const tree = (page: Page) =>
+  page.getByRole("tree", { name: "Connections and objects" });
 const calls = (page: Page) =>
   page.evaluate(() => (window as any).__metadataTest.calls);
 /** Open the database a profile connects to; its schemas are one level in. */
@@ -486,8 +487,9 @@ test("the tree draws a bounded number of rows however much is expanded", async (
   await expect(
     objects.getByRole("treeitem", { name: "column_999" }).first(),
   ).toBeVisible();
-  // The database, its schema, ten tables and a thousand columns.
-  expect(await rows.count()).toBe(1012);
+  // The connection, the database, its schema, ten tables and a thousand
+  // columns.
+  expect(await rows.count()).toBe(1013);
   await expect(bound).toBeHidden();
 
   // A second one crosses it: the drawn rows stop at the bound and the rest
@@ -495,7 +497,9 @@ test("the tree draws a bounded number of rows however much is expanded", async (
   await objects.getByRole("treeitem", { name: "table_1" }).click();
   await expect(bound).toBeVisible();
   await expect(bound).toContainText("12 more rows");
-  expect(await rows.count()).toBe(2000);
+  // The bound is spent on objects; the connection row is drawn whatever the
+  // window holds, so its controls never leave with the rows it cut.
+  expect(await rows.count()).toBe(2001);
   expect(await drawn(page)).toBeLessThan(11_000);
 });
 
@@ -523,7 +527,7 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
   const revealed = objects.getByRole("treeitem", { name: "column_999" }).last();
   await expect(revealed).toBeVisible();
   await expect(revealed).toHaveAttribute("aria-selected", "true");
-  expect(await objects.getByRole("treeitem").count()).toBe(2000);
+  expect(await objects.getByRole("treeitem").count()).toBe(2001);
   // A DOM-visible row can still be thousands of pixels outside the scroller.
   // A pixel of slack, because a scroller whose height is fractional aligns the
   // last row to within a fraction of one — what this guards against is a row
@@ -573,7 +577,8 @@ test("expands one namespace without loading its sibling and reopens it without a
   await objects.getByRole("treeitem", { name: "public" }).click();
   const orders = objects.getByRole("treeitem", { name: "orders" });
   await expect(orders).toBeVisible();
-  await expect(orders).toHaveAttribute("aria-level", "3");
+  // The connection is the tree's first level, so a table sits at the fourth.
+  await expect(orders).toHaveAttribute("aria-level", "4");
   // Only the opened database and namespace were read; their siblings were
   // left alone.
   expect(await calls(page)).toEqual([
@@ -611,7 +616,7 @@ test("reveals a searched column by opening its ancestors", async ({ page }) => {
   const column = tree(page).getByRole("treeitem", { name: "id" });
   await expect(column).toBeVisible();
   await expect(column).toHaveAttribute("aria-selected", "true");
-  await expect(column).toHaveAttribute("aria-level", "4");
+  await expect(column).toHaveAttribute("aria-level", "5");
 });
 
 test("refresh discards the cached tree and loads it from the server again", async ({
@@ -626,7 +631,7 @@ test("refresh discards the cached tree and loads it from the server again", asyn
   await page.evaluate(() => {
     (window as any).__metadataTest.extraTable = true;
   });
-  await page.getByRole("button", { name: "Refresh objects" }).click();
+  await page.getByRole("button", { name: "Refresh Warehouse" }).click();
   await expect(
     objects.getByRole("treeitem", { name: "shipments" }),
   ).toBeVisible();
@@ -683,7 +688,7 @@ test("leaves the column level lazy until its table is opened", async ({
   ).toContain(ORDERS);
 });
 
-test("a wide table keeps connection controls inside their visible panel", async ({
+test("a wide table keeps connection controls inside the tree they share", async ({
   page,
 }) => {
   await huge(page);
@@ -691,14 +696,16 @@ test("a wide table keeps connection controls inside their visible panel", async 
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public", exact: true }).click();
   await objects.getByRole("treeitem", { name: "table_0", exact: true }).click();
-  await expect(objects.getByRole("treeitem")).toHaveCount(1012);
-  const list = await page.locator(".connection-list").boundingBox();
+  await expect(objects.getByRole("treeitem")).toHaveCount(1013);
+  // One scroller holds the connection and everything under it, so a thousand
+  // columns can push its row out of view but can never overlap or squash it.
+  const box = await objects.boundingBox();
+  // The row's own controls, revealed the way a user reaches them.
+  await page.locator(".connection-item").first().hover();
   const edit = page.getByRole("button", { name: "Edit Warehouse" });
   const button = await edit.boundingBox();
-  expect(button!.y).toBeGreaterThanOrEqual(list!.y);
-  expect(button!.y + button!.height).toBeLessThanOrEqual(
-    list!.y + list!.height,
-  );
+  expect(button!.y).toBeGreaterThanOrEqual(box!.y);
+  expect(button!.y + button!.height).toBeLessThanOrEqual(box!.y + box!.height);
   await edit.click({ trial: true });
   await page
     .getByRole("button", { name: "Delete Warehouse" })
@@ -726,7 +733,7 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
   const disconnectedCalls = await calls(page);
   await page.clock.fastForward(16 * 60 * 1000);
   expect(await calls(page)).toEqual(disconnectedCalls);
-  await page.getByRole("button", { name: "Refresh objects" }).click();
+  await page.getByRole("button", { name: "Refresh Warehouse" }).click();
   await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
@@ -764,4 +771,125 @@ test("narrowing a profile's databases reloads the tree without asking for the pa
   await expect(
     objects.getByRole("treeitem", { name: "reporting" }),
   ).toBeHidden();
+});
+
+/** Two profiles, so the tree has to keep each server's objects to itself. */
+async function pair(page: Page) {
+  await page.addInitScript(() => {
+    const unit = String.fromCharCode(0x1f);
+    const state = {
+      calls: [] as { profileId: string; parentId: string | null }[],
+      callbacks: {} as Record<number, (event: unknown) => void>,
+      listeners: {} as Record<string, number>,
+    };
+    Object.assign(window, { __metadataTest: state });
+    Object.assign(window, { isTauri: true });
+    const base = {
+      engine: "postgresql",
+      port: 5432,
+      username: "analyst",
+      tlsMode: "verify-full",
+      caCertificatePem: null,
+      connectTimeoutSeconds: 10,
+      queryTimeoutSeconds: 30,
+      hasPassword: true,
+      ssh: null,
+      databases: [],
+    };
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "plugin:event|listen") return args.handler;
+          if (command === "list_connections")
+            return [
+              {
+                ...base,
+                id: "primary",
+                name: "Primary",
+                host: "one.example.test",
+                database: "analytics",
+              },
+              {
+                ...base,
+                id: "secondary",
+                name: "Secondary",
+                host: "two.example.test",
+                database: "billing",
+              },
+            ];
+          if (command === "metadata_children") {
+            const profileId = String(args.profileId);
+            const parentId = (args.parentId as string | null) ?? null;
+            state.calls.push({ profileId, parentId });
+            // Each server answers with a database only it has.
+            const database = profileId === "primary" ? "analytics" : "billing";
+            return {
+              nodes:
+                parentId === null
+                  ? [
+                      {
+                        id: `d${unit}${database}`,
+                        kind: "database",
+                        name: database,
+                        detail: "queries run here",
+                        expandable: true,
+                      },
+                    ]
+                  : [],
+              truncated: false,
+              source: "server",
+              loadedAtMs: Date.now(),
+              warning: null,
+            };
+          }
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto("/");
+}
+
+test("each connection holds its own databases and is read only once opened", async ({
+  page,
+}) => {
+  await pair(page);
+  const objects = tree(page);
+  const secondary = objects.getByRole("treeitem", { name: "Secondary" });
+  // Both servers are rows of the same tree, and neither was read to draw them.
+  await expect(
+    objects.getByRole("treeitem", { name: "Primary" }),
+  ).toBeVisible();
+  await expect(secondary).toBeVisible();
+  await expect(secondary).toHaveAttribute("aria-expanded", "false");
+  expect(await calls(page)).toEqual([]);
+
+  await secondary.click();
+  await expect(
+    objects.getByRole("treeitem", { name: "billing" }),
+  ).toBeVisible();
+  // The database sits under the connection that has it, one level in.
+  await expect(
+    objects.getByRole("treeitem", { name: "billing" }),
+  ).toHaveAttribute("aria-level", "2");
+  await expect(secondary).toHaveAttribute("aria-expanded", "true");
+  // Opening one server never speaks to the other.
+  expect(await calls(page)).toEqual([
+    { profileId: "secondary", parentId: null },
+  ]);
+  await expect(
+    objects.getByRole("treeitem", { name: "analytics" }),
+  ).toBeHidden();
+
+  // Collapsing keeps what was loaded: reopening costs no second read.
+  await secondary.click();
+  await expect(objects.getByRole("treeitem", { name: "billing" })).toBeHidden();
+  await secondary.click();
+  await expect(
+    objects.getByRole("treeitem", { name: "billing" }),
+  ).toBeVisible();
+  expect(await calls(page)).toEqual([
+    { profileId: "secondary", parentId: null },
+  ]);
 });

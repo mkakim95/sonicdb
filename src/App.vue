@@ -23,7 +23,6 @@ import brandLogo from "./assets/nimbledb-logo.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
-import SchemaExplorer from "./components/SchemaExplorer.vue";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
@@ -207,15 +206,12 @@ watch(
       </div>
     </header>
     <div class="workspace-body">
-      <aside class="sidebar" aria-label="Connections and objects">
+      <aside class="sidebar" aria-label="Database explorer">
         <ConnectionManager
           :states="connectionStates"
-          @profiles="profiles = $event"
-        />
-        <SchemaExplorer
-          :profile-id="session.profileId"
-          :profiles="profiles"
+          :session-profile-id="session.profileId"
           :session-active="session.bound"
+          @profiles="profiles = $event"
         />
       </aside>
       <ResizeHandle

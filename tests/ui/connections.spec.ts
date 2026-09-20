@@ -162,7 +162,7 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await page.getByLabel("Password", { exact: true }).fill("secret");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(
-    page.locator(".connection-list").getByText("Local PG", { exact: true }),
+    page.locator(".explorer-tree").getByText("Local PG", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Edit Local PG" }).click();
   // A stored password is an empty field that says what is behind it, and one
@@ -180,7 +180,7 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Delete Local PG" }).click();
   await expect(
-    page.locator(".connection-list").getByText("Local PG", { exact: true }),
+    page.locator(".explorer-tree").getByText("Local PG", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Delete profile" }).click();
   await expect(page.getByText("No connections yet")).toBeVisible();
@@ -215,7 +215,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
     .fill("/Users/me/.ssh/id_ed25519");
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(
-    page.locator(".connection-list").getByText("SSH Direct", { exact: true }),
+    page.locator(".explorer-tree").getByText("SSH Direct", { exact: true }),
   ).toBeVisible();
 });
 
@@ -421,7 +421,7 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.locator("dialog.connection-dialog")).toBeHidden();
   await expect(
-    page.locator(".connection-list").getByText("SSH Profile", { exact: true }),
+    page.locator(".explorer-tree").getByText("SSH Profile", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Edit SSH Profile" }).click();
   await expect(

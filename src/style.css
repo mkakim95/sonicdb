@@ -624,26 +624,34 @@ p {
 
 .connection-manager {
   display: flex;
-  /* Sized by its own content: the tree below needs the leftover space. */
-  flex: 0 1 auto;
+  /* The sidebar is one column now: heading, then the tree that fills it. */
+  flex: 1 1 auto;
   min-height: 0;
   flex-direction: column;
 }
-.connection-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 8px;
-  overflow: auto;
-}
+/* A connection is a root row of the tree, the way DataGrip's Database
+   Explorer holds a data source: its databases hang under it rather than in a
+   panel of their own, and the row keeps the indicator, Refresh, Edit and
+   delete that a panel used to carry. */
 .connection-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
-  border-radius: 6px;
-  padding: 7px 5px 7px 9px;
 }
-.connection-item:hover {
+.connection-item:hover,
+.connection-item:focus-within {
   background: var(--accent-soft);
+}
+.connection-node {
+  /* Indented by the tree like any other node, and sized by the row rather
+     than by `.explorer-node`'s full width, which the actions share. */
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  padding-right: 0;
 }
 .connection-item-main {
   min-width: 0;
@@ -666,15 +674,35 @@ p {
   color: var(--secondary);
   font-size: 10px;
 }
+/* Over the row's tail rather than beside it: the state, the engine and the
+   host are what a connection is read for, and three buttons holding their own
+   column would cut the line short at every sidebar width. */
 .connection-item-actions {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  bottom: 2px;
   display: flex;
   align-items: center;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  /* Hidden by fade rather than by `display` or `pointer-events`: the pointer
+     is over the row before it can reach a button, so the controls are always
+     drawn by the time a click can land on one. */
+  opacity: 0;
+}
+.connection-item:hover .connection-item-actions,
+.connection-item:focus-within .connection-item-actions {
+  opacity: 1;
 }
 .connection-item-actions button {
   padding: 5px;
   border-radius: 4px;
   color: var(--secondary);
   font-size: 10px;
+}
+.connection-item-actions button:not(:disabled):hover {
+  background: var(--selection);
 }
 .connection-item-actions button:last-child {
   font-size: 16px;
@@ -1266,7 +1294,6 @@ p {
   flex: 1 1 0;
   min-height: 0;
   flex-direction: column;
-  border-top: 1px solid var(--border);
 }
 .explorer-message {
   padding: 2px 17px 10px;
