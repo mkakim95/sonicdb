@@ -84,6 +84,7 @@ describe("opening a table's rows", () => {
       ),
     ).toEqual({
       from: `"public"."orders"`,
+      engine: "postgresql",
       title: "public.orders",
       database: "",
     });
@@ -104,6 +105,7 @@ describe("opening a table's rows", () => {
       ),
     ).toEqual({
       from: "`analytics`.`events`",
+      engine: "clickhouse",
       title: "analytics.events",
       database: "",
     });

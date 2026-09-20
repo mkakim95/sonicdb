@@ -8,7 +8,9 @@ import {
   knownTotal,
   lastOffset,
   newPage,
+  nextSort,
   pageLabel,
+  pagesMayShift,
   pageSql,
   readCount,
   totalAfterPage,
@@ -18,6 +20,7 @@ import type { TableSource } from "../src/metadata/tableData";
 
 const orders: TableSource = {
   from: `"public"."orders"`,
+  engine: "postgresql",
   title: "public.orders",
   database: "",
 };
@@ -32,10 +35,10 @@ describe("the statements a pager writes", () => {
   // The first page reads as the plain statement a user would write, which is
   // also the one the tree opened before paging existed.
   it("leaves OFFSET out of the first page and puts it in every other", () => {
-    expect(pageSql(orders, 500, 0)).toBe(
+    expect(pageSql(page({ offset: 0 }))).toBe(
       `SELECT * FROM "public"."orders" LIMIT 500`,
     );
-    expect(pageSql(orders, 500, 1000)).toBe(
+    expect(pageSql(page({ offset: 1000 }))).toBe(
       `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 1000`,
     );
     expect(countSql(orders)).toBe(`SELECT count(*) FROM "public"."orders"`);
@@ -46,10 +49,68 @@ describe("the statements a pager writes", () => {
       source: orders,
       size: 500,
       offset: 0,
+      sort: null,
       rows: -1,
       total: -1,
       sql: `SELECT * FROM "public"."orders" LIMIT 500`,
     });
+  });
+  // The column is quoted for its own engine, because a header may be named
+  // anything the server accepts, `order` and `Name` included.
+  it("orders by the clicked column, quoted for its engine", () => {
+    expect(
+      pageSql(page({ sort: { column: "created at", direction: "asc" } })),
+    ).toBe(
+      `SELECT * FROM "public"."orders" ORDER BY "created at" ASC LIMIT 500`,
+    );
+    expect(
+      pageSql(page({ offset: 500, sort: { column: "id", direction: "desc" } })),
+    ).toBe(
+      `SELECT * FROM "public"."orders" ORDER BY "id" DESC LIMIT 500 OFFSET 500`,
+    );
+    expect(
+      pageSql({
+        ...page({ sort: { column: "ts", direction: "asc" } }),
+        source: { ...orders, from: "`logs`.`access`", engine: "clickhouse" },
+      }),
+    ).toBe("SELECT * FROM `logs`.`access` ORDER BY `ts` ASC LIMIT 500");
+  });
+  // A count does not care how the rows are ordered.
+  it("leaves the sort out of the count", () => {
+    expect(countSql(orders)).toBe(`SELECT count(*) FROM "public"."orders"`);
+  });
+});
+
+describe("what a header click does", () => {
+  it("cycles ascending, descending, off, and starts over on another column", () => {
+    const first = nextSort(null, "id");
+    expect(first).toEqual({ column: "id", direction: "asc" });
+    const second = nextSort(first, "id");
+    expect(second).toEqual({ column: "id", direction: "desc" });
+    expect(nextSort(second, "id")).toBeNull();
+    expect(nextSort(second, "name")).toEqual({
+      column: "name",
+      direction: "asc",
+    });
+  });
+  /**
+   * `LIMIT`/`OFFSET` over an unordered relation may hand the same row to two
+   * pages and no page to another, so the warning is said exactly where it can
+   * bite: with one page there is no other page for a row to move to.
+   */
+  it("warns about shifting pages only where another page exists", () => {
+    expect(pagesMayShift(page({ offset: 0, rows: 42 }))).toBe(false);
+    expect(pagesMayShift(page({ offset: 0, rows: 500 }))).toBe(true);
+    expect(pagesMayShift(page({ offset: 500, rows: 3 }))).toBe(true);
+    expect(
+      pagesMayShift(
+        page({
+          offset: 500,
+          rows: 3,
+          sort: { column: "id", direction: "asc" },
+        }),
+      ),
+    ).toBe(false);
   });
 });
 

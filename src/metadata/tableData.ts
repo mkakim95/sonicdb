@@ -41,6 +41,9 @@ export function quoteIdentifier(engine: Engine, name: string): string {
 export interface TableSource {
   /** The relation, quoted for its engine and ready to interpolate. */
   from: string;
+  /** Kept so a column can be quoted later, for an `ORDER BY` the tree
+   *  knows nothing about when it opens the table. */
+  engine: Engine;
   /** The tab's name: the object as the tree spells it. */
   title: string;
   /**
@@ -67,6 +70,7 @@ export function tableSource(
     from: [ref.namespace, ref.relation]
       .map((part) => quoteIdentifier(profile.engine, part))
       .join("."),
+    engine: profile.engine,
     title: `${ref.namespace}.${ref.relation}`,
     database: connectTo(profile, ref),
   };

@@ -1087,6 +1087,14 @@ p {
   font-size: 10px;
   color: var(--accent) !important;
 }
+.pager-unsorted {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--syntax-number);
+  font-size: 10px;
+  cursor: help;
+}
 .pager-size {
   display: flex;
   align-items: center;
@@ -1144,14 +1152,33 @@ p {
   position: absolute;
   top: 0;
   height: 100%;
-  padding: 3px 9px;
   border-right: 1px solid var(--border);
   overflow: hidden;
   white-space: nowrap;
+}
+/* A button where the header sorts and a span where it does not, so the two
+   read the same; only one of them is a control. */
+.grid-column-label {
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 1px;
+  width: 100%;
+  height: 100%;
+  padding: 3px 9px;
+  overflow: hidden;
+  text-align: left;
+}
+button.grid-column-label {
+  padding-right: 18px;
+}
+.grid-sort-arrow {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 8px;
+  color: var(--accent) !important;
 }
 .grid-column strong {
   font-weight: 600;

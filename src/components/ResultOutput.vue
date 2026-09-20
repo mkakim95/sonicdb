@@ -8,6 +8,7 @@ import {
   knownTotal,
   lastOffset,
   pageLabel,
+  pagesMayShift,
   PAGE_SIZES,
   type PageState,
 } from "../queries/paging";
@@ -29,6 +30,8 @@ const emit = defineEmits<{
   resize: [size: number];
   /** Ask the server for the exact row count; `last` also jumps to the end. */
   count: [last: boolean];
+  /** Cycle the sort on this column: ascending, descending, none. */
+  sort: [column: string];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 const panel = ref<"results" | "messages">("results");
@@ -175,6 +178,9 @@ async function exportResult(format: "csv" | "json") {
             :result="result"
             :set-index="setIndex"
             :row-offset="page && setIndex === 0 ? page.offset : 0"
+            :sortable="!!page && setIndex === 0"
+            :sort="setIndex === 0 ? (page?.sort ?? null) : null"
+            @sort="emit('sort', $event)"
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid
                scrolls underneath it, so nothing is permanently covered. -->
@@ -195,6 +201,15 @@ async function exportResult(format: "csv" | "json") {
               ‹
             </button>
             <span class="pager-range">{{ pageLabel(page) }}</span>
+            <!-- Said only where it can bite: with one page there is no other
+                 page for a row to move to. -->
+            <span
+              v-if="pagesMayShift(page)"
+              class="pager-unsorted"
+              role="status"
+              title="Without a sort the server may return a row on two pages and on neither. Click a column header to sort."
+              >unsorted</span
+            >
             <!-- The `+` is a lower bound the pager got for free. Making it
                  exact costs a count over the whole relation, so it is asked
                  for rather than run behind the user's back. -->

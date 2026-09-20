@@ -20,9 +20,11 @@ import {
   countSql,
   lastOffset,
   newPage,
+  nextSort,
   pageSql,
   readCount,
   totalAfterPage,
+  type ColumnSort,
   type PageState,
 } from "./queries/paging";
 import { resultApi } from "./queries/results";
@@ -175,12 +177,18 @@ function openTableRows(request: {
 }
 
 /** Write a page's statement into the tab, run it, and record what came back. */
-async function runPage(id: string, size: number, offset: number) {
+async function runPage(
+  id: string,
+  size: number,
+  offset: number,
+  sort?: ColumnSort | null,
+) {
   const page = pages[id];
   if (!page) return;
   page.size = size;
   page.offset = offset;
-  page.sql = pageSql(page.source, size, offset);
+  if (sort !== undefined) page.sort = sort;
+  page.sql = pageSql(page);
   editor.value?.setText(page.sql);
   await runQuery();
   if (pages[id] !== page) return;
@@ -189,6 +197,8 @@ async function runPage(id: string, size: number, offset: number) {
   const outcome = sessions.get(id).outcome;
   if (outcome?.status === "failed") return;
   const rows = outcome?.result?.sets?.[0]?.rowCount ?? 0;
+  // A sort changes nothing about how many rows there are, so a count already
+  // paid for survives it; only a short page can teach a new one.
   page.total = totalAfterPage(page, rows);
   page.rows = rows;
 }
@@ -236,6 +246,16 @@ function resizePage(size: number) {
   if (page) void runPage(id, size, alignOffset(page.offset, size));
 }
 // Pressing the last page before anything is counted means both, in order.
+/**
+ * Sorting starts the relation over: the row that was on page three is not on
+ * page three of a different order, so staying there would show rows the user
+ * never asked to skip to.
+ */
+function sortPage(column: string) {
+  const id = activeId.value;
+  const page = pages[id];
+  if (page) void runPage(id, page.size, 0, nextSort(page.sort, column));
+}
 function countPage(last: boolean) {
   const id = activeId.value;
   const page = pages[id];
@@ -433,6 +453,7 @@ watch(
           @goto="goToPage"
           @resize="resizePage"
           @count="countPage"
+          @sort="sortPage"
         />
       </section>
     </div>

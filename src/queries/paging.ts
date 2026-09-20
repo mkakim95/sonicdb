@@ -1,4 +1,4 @@
-import type { TableSource } from "../metadata/tableData";
+import { quoteIdentifier, type TableSource } from "../metadata/tableData";
 
 /**
  * The page sizes the pager offers. DataGrip opens on 500 and so does this;
@@ -8,10 +8,22 @@ import type { TableSource } from "../metadata/tableData";
 export const PAGE_SIZES = [100, 500, 1000, 5000];
 export const DEFAULT_PAGE_SIZE = 500;
 
+export interface ColumnSort {
+  /** The column, spelled as the result reported it. */
+  column: string;
+  direction: "asc" | "desc";
+}
+
 export interface PageState {
   source: TableSource;
   size: number;
   offset: number;
+  /**
+   * What the statement orders by, or null. Paging an unordered relation is
+   * not paging: `LIMIT`/`OFFSET` may hand the same row to two pages and no
+   * page to another, so a sort is what makes the pages mean anything.
+   */
+  sort: ColumnSort | null;
   /** Rows the page on screen returned, -1 until one has landed. */
   rows: number;
   /** The exact row count, -1 while only a lower bound is known. */
@@ -24,25 +36,49 @@ export function newPage(
   source: TableSource,
   size = DEFAULT_PAGE_SIZE,
 ): PageState {
-  return {
+  const page: PageState = {
     source,
     size,
     offset: 0,
+    sort: null,
     rows: -1,
     total: -1,
-    sql: pageSql(source, size, 0),
+    sql: "",
   };
+  page.sql = pageSql(page);
+  return page;
 }
 
 // `OFFSET 0` is left out so the first page reads as the plain statement a user
 // would write, which is also the one the tree opened before paging existed.
-export function pageSql(
-  source: TableSource,
-  size: number,
-  offset: number,
-): string {
-  return `SELECT * FROM ${source.from} LIMIT ${size}${offset > 0 ? ` OFFSET ${offset}` : ""}`;
+export function pageSql(page: PageState): string {
+  const order = page.sort
+    ? ` ORDER BY ${quoteIdentifier(page.source.engine, page.sort.column)} ${page.sort.direction === "asc" ? "ASC" : "DESC"}`
+    : "";
+  const offset = page.offset > 0 ? ` OFFSET ${page.offset}` : "";
+  return `SELECT * FROM ${page.source.from}${order} LIMIT ${page.size}${offset}`;
 }
+
+/**
+ * What clicking a column header does next, which is DataGrip's own cycle:
+ * ascending, then descending, then no sort at all. A different column starts
+ * that cycle over on itself.
+ */
+export function nextSort(
+  current: ColumnSort | null,
+  column: string,
+): ColumnSort | null {
+  if (current?.column !== column) return { column, direction: "asc" };
+  return current.direction === "asc" ? { column, direction: "desc" } : null;
+}
+
+/**
+ * Whether the pages on either side of this one can be trusted to be different
+ * rows. An unordered relation is free to return a row on two pages and on
+ * none, so the first page is the only one that means anything on its own.
+ */
+export const pagesMayShift = (page: PageState) =>
+  !page.sort && (page.offset > 0 || canNext(page));
 
 export function countSql(source: TableSource): string {
   return `SELECT count(*) FROM ${source.from}`;

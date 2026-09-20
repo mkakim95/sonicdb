@@ -22,6 +22,7 @@ import {
   HEADER_HEIGHT,
   ROW_LABEL_WIDTH,
 } from "../queries/window";
+import type { ColumnSort } from "../queries/paging";
 import ValueInspector from "./ValueInspector.vue";
 const props = withDefaults(
   defineProps<{
@@ -33,9 +34,19 @@ const props = withDefaults(
      * that is the whole of its own result.
      */
     rowOffset?: number;
+    /**
+     * Headers sort only where something owns the statement and may rewrite
+     * it — a tab opened from the tree. A result of SQL a user typed is read,
+     * never reordered.
+     */
+    sortable?: boolean;
+    sort?: ColumnSort | null;
   }>(),
-  { rowOffset: 0 },
+  { rowOffset: 0, sortable: false, sort: null },
 );
+const emit = defineEmits<{ sort: [column: string] }>();
+const sortOf = (name: string) =>
+  props.sort?.column === name ? props.sort.direction : "";
 const host = useTemplateRef<HTMLDivElement>("scroller");
 const left = ref(0),
   top = ref(0),
@@ -241,6 +252,15 @@ function move(event: KeyboardEvent) {
             :key="column"
             role="columnheader"
             :aria-colindex="column + 1"
+            :aria-sort="
+              !sortable
+                ? undefined
+                : sortOf(columns[column]!.name) === 'asc'
+                  ? 'ascending'
+                  : sortOf(columns[column]!.name) === 'desc'
+                    ? 'descending'
+                    : 'none'
+            "
             class="grid-column"
             :title="`${columns[column]!.name} · ${columns[column]!.nativeType}`"
             :style="{
@@ -248,8 +268,25 @@ function move(event: KeyboardEvent) {
               width: `${widths[column]}px`,
             }"
           >
-            <strong>{{ columns[column]!.name }}</strong
-            ><span>{{ columns[column]!.nativeType }}</span>
+            <!-- A button only where it does something, so the keyboard gets
+                 the sort for free and a read-only header is not a control. -->
+            <component
+              :is="sortable ? 'button' : 'span'"
+              class="grid-column-label"
+              :aria-label="
+                sortable ? `Sort by ${columns[column]!.name}` : undefined
+              "
+              @click="sortable && emit('sort', columns[column]!.name)"
+            >
+              <strong>{{ columns[column]!.name }}</strong
+              ><span>{{ columns[column]!.nativeType }}</span
+              ><span
+                v-if="sortOf(columns[column]!.name)"
+                class="grid-sort-arrow"
+                aria-hidden="true"
+                >{{ sortOf(columns[column]!.name) === "asc" ? "▲" : "▼" }}</span
+              >
+            </component>
           </div>
         </div>
         <div

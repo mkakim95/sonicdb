@@ -32,7 +32,10 @@ async function native(page: Page, rows: number) {
         sql: [] as string[],
         // Every result the mock has handed out, by id, so a viewport read can
         // answer for the page or the count it belongs to.
-        results: {} as Record<string, { count: boolean; from: number }>,
+        results: {} as Record<
+          string,
+          { count: boolean; from: number; descending: boolean }
+        >,
       };
       Object.assign(window, {
         __pagerTest: state,
@@ -97,7 +100,11 @@ async function native(page: Page, rows: number) {
               ? 1
               : Math.max(0, Math.min(limit, (total as number) - from));
             const resultId = String(args.queryId);
-            state.results[resultId] = { count, from };
+            state.results[resultId] = {
+              count,
+              from,
+              descending: / DESC /.test(sql),
+            };
             return {
               queryId: args.queryId,
               status: "completed",
@@ -149,10 +156,19 @@ async function native(page: Page, rows: number) {
                 {
                   // A count answers its total; a page answers the absolute
                   // row number, so the grid says which rows are on screen.
+                  // Ascending numbers the relation from 1; descending counts
+                  // back from its last row, so the grid says which order
+                  // actually reached the server.
                   text: entry?.count
                     ? String(total)
                     : String(
-                        (entry?.from ?? 0) + Number(args.rowStart) + row + 1,
+                        entry?.descending
+                          ? (total as number) -
+                              ((entry?.from ?? 0) + Number(args.rowStart) + row)
+                          : (entry?.from ?? 0) +
+                              Number(args.rowStart) +
+                              row +
+                              1,
                       ),
                   isNull: false,
                   truncated: false,
@@ -291,4 +307,77 @@ test("a relation shorter than one page is exact from the first read", async ({
   await expect(
     pager(page).getByRole("button", { name: "Count rows" }),
   ).toBeHidden();
+});
+
+/**
+ * A header click is the only thing that makes paging mean anything:
+ * `LIMIT`/`OFFSET` over an unordered relation may hand the same row to two
+ * pages and no page to another.
+ */
+test("a column header sorts, reverses, and clears, starting from the first page", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1000");
+  const header = page.getByRole("button", { name: "Sort by id" });
+
+  await header.click();
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    `SELECT * FROM "public"."orders" ORDER BY "id" ASC LIMIT 500`,
+  );
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1");
+
+  // Reversing turns the relation around: the first row is now its last.
+  await header.click();
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "descending",
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1203");
+
+  await header.click();
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    `SELECT * FROM "public"."orders" ORDER BY "id" ASC LIMIT 500`,
+    `SELECT * FROM "public"."orders" ORDER BY "id" DESC LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  ]);
+});
+
+test("the pager says a relation is unsorted only while that can cost a row", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(pager(page).getByText("unsorted")).toBeVisible();
+  await page.getByRole("button", { name: "Sort by id" }).click();
+  await expect(pager(page).getByText("unsorted")).toBeHidden();
+});
+
+test("a relation of one page is never called unsorted, and never sorts a typed query", async ({
+  page,
+}) => {
+  await native(page, 42);
+  await openOrders(page);
+  // One page: there is no other page for a row to move to.
+  await expect(pager(page).getByText("unsorted")).toBeHidden();
+
+  // A tab the user wrote themselves is read, never reordered.
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.type(" ");
+  await expect(pager(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Sort by id" })).toBeHidden();
+  await expect(page.getByRole("columnheader")).not.toHaveAttribute("aria-sort");
 });

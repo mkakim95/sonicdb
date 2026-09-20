@@ -277,11 +277,31 @@ frontend, 195 Rust and 85 WebKit tests — with thirteen new frontend tests on t
 arithmetic and five new WebKit ones, all five watched failing first, driving a
 simulated relation of 1,203 rows. Nothing in `src-tauri` changed and no IPC
 command was added: a page is an ordinary statement. What it does not have is a
-native or live run, an `ORDER BY` — so `LIMIT`/`OFFSET` over an unordered
-relation may show a row twice or not at all across pages, which DataGrip shares
-and sorting would fix — a page-number jump, a reload button, or a history list
-that does not record the counts. See
+native or live run, a page-number jump, a reload button, or a history list that
+does not record the counts. See
 [the tracker](../tasks/M2.md#the-pager--paging-a-relation-the-way-datagrip-does-2026-09-20).
+
+**Clicking a column header sorts**, which is what makes those pages slices of
+anything — *"теперь сделай сортировку по клику на заголовок колонки"*.
+Ascending, then descending, then not at all, DataGrip's own cycle, with the
+arrow and `aria-sort` on the header and
+`SELECT * FROM "public"."orders" ORDER BY "id" ASC LIMIT 500` in the tab. A sort
+returns to the first page, because the row that was on page three is not on page
+three of a different order; the column is quoted for its engine; and only a tab
+that owns its statement sorts at all — a header is a button where clicking it
+does something and a span where it does not, which is the same rule that retires
+the pager when the text is edited, and which gives the sort a keyboard path the
+pager still lacks. The pager now says `unsorted` exactly where that can cost a
+row: not on a relation of one page, and not once a sort is on. A count already
+paid for survives a sort, since the order does not change how many rows there
+are. `npm run check:all` passes — 178 frontend, 195 Rust and 88 WebKit tests —
+with four new frontend tests and three new WebKit ones, two of them watched
+failing first against a mock relation that now honours `ORDER BY`. Nothing in
+`src-tauri` changed. What it does not have is more than one sort column at a
+time, stable ties — `ORDER BY` on one column leaves equal values in whatever
+order the engine returns, and the unique key that would fix it is DESIGN's L4,
+outside M2 — or any measurement of what a sort costs on an unindexed column. See
+[the tracker](../tasks/M2.md#sorting--a-column-header-makes-a-page-mean-something-2026-09-20).
 
 # STOP POINT
 
