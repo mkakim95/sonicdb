@@ -1,0 +1,307 @@
+import { describe, expect, it } from "vitest";
+import { reactive, ref } from "vue";
+import { databaseId, relationId } from "../src/metadata/tree";
+import type { MetadataKind, MetadataNode } from "../src/metadata/types";
+import type { ConnectionProfile, Engine } from "../src/connections/types";
+import type { QueryOutcome } from "../src/queries/sessions";
+import { useTableBrowser } from "../src/queries/useTableBrowser";
+
+const node = (
+  id: string,
+  kind: MetadataKind = "table",
+  name = "orders",
+): MetadataNode => ({ id, kind, name, detail: "", expandable: true });
+
+const profile = (
+  engine: Engine = "postgresql",
+  database = "postgres",
+): ConnectionProfile => ({
+  id: "p1",
+  name: "Warehouse",
+  engine,
+  host: "db.example.test",
+  port: engine === "postgresql" ? 5432 : 8123,
+  database,
+  username: "analyst",
+  tlsMode: "disable",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  ssh: null,
+  historyEnabled: true,
+  databases: [],
+  hasPassword: true,
+});
+
+const orders = node(relationId("analytics", "public", "orders"));
+
+/** What a `LIMIT`/`OFFSET` page of a relation of `total` rows comes back with. */
+function rowsFor(sql: string, total: number): number {
+  const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
+  const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+  return Math.max(0, Math.min(limit, total - offset));
+}
+
+/**
+ * The pager over a relation of a known size — 1,203 rows, so the third page of
+ * 500 is short — with an editor, a workspace and a session store that do only
+ * what the pager asks of them. Every submission lands in `submitted`, in
+ * order, and that list is what the pager's decisions are read from.
+ */
+function browser(options: { rows?: number; failing?: RegExp } = {}) {
+  const total = options.rows ?? 1203;
+  const activeId = ref("");
+  // Reactive, because the real editor's text is: the pager stops drawing as
+  // soon as the tab no longer holds the statement it wrote.
+  const tabs = reactive<Record<string, { title: string; text: string }>>({});
+  const outcomes: Record<string, QueryOutcome | null> = {};
+  const bound: Record<string, { profileId: string; database: string }> = {};
+  const counts: Record<string, number> = {};
+  const submitted: string[] = [];
+  let tabCount = 0;
+  let resultCount = 0;
+
+  function submit(id: string, sql: string) {
+    submitted.push(sql);
+    if (options.failing?.test(sql)) {
+      outcomes[id] = { status: "failed" } as QueryOutcome;
+      return;
+    }
+    const resultId = `result-${++resultCount}`;
+    const counting = /count\(\*\)/.test(sql);
+    if (counting) counts[resultId] = total;
+    outcomes[id] = {
+      status: "completed",
+      result: {
+        resultId,
+        sets: [{ rowCount: counting ? 1 : rowsFor(sql, total) }],
+      },
+    } as QueryOutcome;
+  }
+
+  const pager = useTableBrowser({
+    activeId,
+    activeText: () => tabs[activeId.value]?.text ?? "",
+    sessions: {
+      select: (id, profileId, database = "") => {
+        bound[id] = { profileId, database };
+      },
+      run: async (id, sql) => submit(id, sql),
+      get: (id) => ({ outcome: outcomes[id] ?? null }),
+    },
+    openTab: (sql, title) => {
+      const id = `tab-${++tabCount}`;
+      tabs[id] = { title, text: sql };
+      activeId.value = id;
+      return id;
+    },
+    setText: (sql) => {
+      tabs[activeId.value].text = sql;
+    },
+    runQuery: async () => submit(activeId.value, tabs[activeId.value].text),
+    readCell: async (resultId) =>
+      resultId in counts ? String(counts[resultId]) : undefined,
+  });
+
+  return {
+    ...pager,
+    activeId,
+    tabs,
+    bound,
+    submitted,
+    /** The statement the tab in front is holding, pager-written or not. */
+    text: () => tabs[activeId.value].text,
+    type: (sql: string) => {
+      tabs[activeId.value].text = sql;
+    },
+  };
+}
+
+describe("opening a relation from the tree", () => {
+  it("opens a tab named after the object, bound to its database, and reads the first page", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+
+    expect(pager.tabs[pager.activeId.value].title).toBe("public.orders");
+    expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
+    expect(pager.submitted).toEqual([pager.text()]);
+    // The tree browses a whole server, so the tab connects where the object
+    // lives rather than where the profile happens to.
+    expect(pager.bound[pager.activeId.value]).toEqual({
+      profileId: "p1",
+      database: "analytics",
+    });
+    expect(pager.activePage.value).toMatchObject({
+      offset: 0,
+      size: 500,
+      rows: 500,
+      total: -1,
+    });
+  });
+
+  it("asks for no second database when the object is in the profile's own", async () => {
+    const pager = browser();
+    await pager.openTableRows({
+      profile: profile("postgresql", "analytics"),
+      node: orders,
+    });
+    expect(pager.bound[pager.activeId.value].database).toBe("");
+  });
+
+  it("opens nothing for a node that is not a relation", async () => {
+    const pager = browser();
+    await pager.openTableRows({
+      profile: profile(),
+      node: node(databaseId("analytics"), "database", "analytics"),
+    });
+    expect(pager.submitted).toEqual([]);
+    expect(pager.activeId.value).toBe("");
+  });
+
+  // The pager owns the statement it wrote and nothing else. Text typed over it
+  // is the user's, and the tab goes back to being an ordinary SQL tab.
+  it("stops drawing the pager once the statement has been edited", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.activePage.value).not.toBeNull();
+    pager.type("SELECT 1");
+    expect(pager.activePage.value).toBeNull();
+    await pager.goToPage(500);
+    expect(pager.submitted).toHaveLength(1);
+    expect(pager.text()).toBe("SELECT 1");
+  });
+
+  it("forgets the relation a closed tab was paging through", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    pager.closePage(pager.activeId.value);
+    expect(pager.activePage.value).toBeNull();
+    await pager.goToPage(500);
+    expect(pager.submitted).toHaveLength(1);
+  });
+});
+
+describe("paging", () => {
+  it("writes the offset into the statement the tab shows, and never below zero", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.goToPage(500);
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    );
+    await pager.goToPage(-200);
+    expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
+    expect(pager.activePage.value?.offset).toBe(0);
+  });
+
+  // A short page is the end of the relation: an exact count the pager got for
+  // free, and one that has to survive going back to the first page.
+  it("learns the exact total from a short page and keeps it", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.activePage.value?.total).toBe(-1);
+    await pager.goToPage(1000);
+    expect(pager.activePage.value).toMatchObject({ rows: 203, total: 1203 });
+    await pager.goToPage(0);
+    expect(pager.activePage.value).toMatchObject({ rows: 500, total: 1203 });
+  });
+
+  it("keeps the offset on a page boundary when the size changes under it", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.goToPage(1000);
+    await pager.resizePage(100);
+    expect(pager.activePage.value).toMatchObject({ size: 100, offset: 1000 });
+    await pager.resizePage(1000);
+    expect(pager.activePage.value).toMatchObject({ size: 1000, offset: 1000 });
+    await pager.resizePage(5000);
+    expect(pager.activePage.value).toMatchObject({ size: 5000, offset: 0 });
+  });
+
+  it("starts the relation over on every step of a column's sort cycle", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.goToPage(500);
+    await pager.sortPage("placed at");
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" ORDER BY "placed at" ASC LIMIT 500`,
+    );
+    expect(pager.activePage.value?.offset).toBe(0);
+    await pager.sortPage("placed at");
+    expect(pager.text()).toContain(`ORDER BY "placed at" DESC`);
+    await pager.sortPage("placed at");
+    expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
+    expect(pager.activePage.value?.sort).toBeNull();
+  });
+
+  // Nothing was read, so nothing is known: a failure must not read as a
+  // relation that has just run out of rows.
+  it("leaves the pager where it was when a page fails", async () => {
+    const pager = browser({ failing: /OFFSET 500/ });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.goToPage(500);
+    expect(pager.activePage.value).toMatchObject({
+      offset: 500,
+      rows: 500,
+      total: -1,
+    });
+  });
+});
+
+describe("counting", () => {
+  it("counts, then draws the last page", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.countPage(true);
+    expect(pager.submitted).toEqual([
+      `SELECT * FROM "public"."orders" LIMIT 500`,
+      `SELECT count(*) FROM "public"."orders"`,
+      `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 1000`,
+    ]);
+    expect(pager.activePage.value).toMatchObject({
+      total: 1203,
+      offset: 1000,
+      rows: 203,
+    });
+  });
+
+  it("stays on the page it is counting when the last page was not asked for", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.goToPage(500);
+    await pager.countPage(false);
+    expect(pager.activePage.value).toMatchObject({ total: 1203, offset: 500 });
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    );
+  });
+
+  // The count is an extra: it can fail or come back unreadable, and the page
+  // on screen has to survive that untouched.
+  it("keeps the lower bound and redraws the page when the count fails", async () => {
+    const pager = browser({ failing: /count/ });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.countPage(true);
+    expect(pager.activePage.value).toMatchObject({
+      total: -1,
+      offset: 0,
+      rows: 500,
+    });
+    // The count replaced the tab's result, so the page is drawn again.
+    expect(pager.submitted).toHaveLength(3);
+    expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
+  });
+});
+
+describe("engines", () => {
+  it("quotes and connects the way the engine needs", async () => {
+    const pager = browser();
+    await pager.openTableRows({
+      profile: profile("clickhouse", "default"),
+      node: node(relationId(null, "logs", "events"), "table", "events"),
+    });
+    expect(pager.text()).toBe("SELECT * FROM `logs`.`events` LIMIT 500");
+    // ClickHouse reaches its whole server on one connection.
+    expect(pager.bound[pager.activeId.value].database).toBe("");
+  });
+});

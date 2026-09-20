@@ -4,7 +4,6 @@ import {
   computed,
   defineAsyncComponent,
   nextTick,
-  reactive,
   ref,
   useTemplateRef,
   watch,
@@ -13,21 +12,7 @@ import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import type { ConnectionProfile } from "./connections/types";
-import type { MetadataNode } from "./metadata/types";
-import { tableSource } from "./metadata/tableData";
-import {
-  alignOffset,
-  countSql,
-  lastOffset,
-  newPage,
-  nextSort,
-  pageSql,
-  readCount,
-  totalAfterPage,
-  type ColumnSort,
-  type PageState,
-} from "./queries/paging";
-import { resultApi } from "./queries/results";
+import { useTableBrowser } from "./queries/useTableBrowser";
 import type { HistoryEntry } from "./queries/history";
 import {
   connectionLabel,
@@ -137,133 +122,29 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   sessions.select(tab.id, entry.profileId);
 }
 /**
- * The relation each tab opened from the tree is paging through. A tab the user
- * opened themselves has no entry and never gets one: the pager owns the
- * statement it writes, and nothing may rewrite SQL somebody typed.
+ * Paging through a relation the tree opened. The pager owns the statement in
+ * those tabs and everything behind it; the workbench only hands it the editor
+ * it writes through and the sessions it runs on.
  */
-const pages = reactive<Record<string, PageState>>({});
-/**
- * The pager is drawn only while the tab still holds the statement the pager
- * wrote. Editing that text makes the tab an ordinary SQL tab, because the
- * pager can no longer claim to know what is on screen.
- */
-const activePage = computed(() => {
-  const page = pages[activeId.value];
-  return page && page.sql === activeTab.value.state.doc.toString()
-    ? page
-    : null;
+const {
+  activePage,
+  openTableRows,
+  goToPage,
+  resizePage,
+  sortPage,
+  countPage,
+  closePage,
+} = useTableBrowser({
+  activeId,
+  activeText: () => activeTab.value.state.doc.toString(),
+  sessions,
+  openTab: (sql, title) => {
+    editor.value?.captureScroll();
+    return add(sql, title).id;
+  },
+  setText: (sql) => editor.value?.setText(sql),
+  runQuery,
 });
-
-/**
- * Double-clicking a table or view opens its rows in a tab of its own, named
- * after the object, the way DataGrip's data editor does. The statement is the
- * tab's text rather than something hidden: the page is a `LIMIT` and an
- * `OFFSET` a user can read, change and run again. The tree browses a whole
- * server, so the tab binds to the database the object actually lives in rather
- * than to wherever the profile happens to connect.
- */
-function openTableRows(request: {
-  profile: ConnectionProfile;
-  node: MetadataNode;
-}) {
-  const source = tableSource(request.profile, request.node);
-  if (!source) return;
-  editor.value?.captureScroll();
-  const page = newPage(source);
-  const tab = add(page.sql, source.title);
-  pages[tab.id] = page;
-  sessions.select(tab.id, request.profile.id, source.database);
-  void runPage(tab.id, page.size, 0);
-}
-
-/** Write a page's statement into the tab, run it, and record what came back. */
-async function runPage(
-  id: string,
-  size: number,
-  offset: number,
-  sort?: ColumnSort | null,
-) {
-  const page = pages[id];
-  if (!page) return;
-  page.size = size;
-  page.offset = offset;
-  if (sort !== undefined) page.sort = sort;
-  page.sql = pageSql(page);
-  editor.value?.setText(page.sql);
-  await runQuery();
-  if (pages[id] !== page) return;
-  // A failed page leaves the pager where it was rather than claiming zero
-  // rows: nothing was read, so nothing is known.
-  const outcome = sessions.get(id).outcome;
-  if (outcome?.status === "failed") return;
-  const rows = outcome?.result?.sets?.[0]?.rowCount ?? 0;
-  // A sort changes nothing about how many rows there are, so a count already
-  // paid for survives it; only a short page can teach a new one.
-  page.total = totalAfterPage(page, rows);
-  page.rows = rows;
-}
-
-/**
- * Ask the server for the exact row count, then draw `offset`. The count is a
- * submission of its own and a submission replaces the tab's result, so the
- * page is drawn again afterwards rather than being kept — which is also why
- * this is only ever run when the user asks for it.
- */
-async function countRows(id: string, offset: (total: number) => number) {
-  const page = pages[id];
-  if (!page) return;
-  await sessions.run(id, countSql(page.source));
-  if (pages[id] !== page) return;
-  const outcome = sessions.get(id).outcome;
-  const resultId = outcome?.result?.resultId;
-  if (outcome?.status !== "failed" && resultId) {
-    try {
-      const view = await resultApi.viewport(resultId, 0, 0, 1, 0, 1);
-      page.total = readCount(view.rows[0]?.[0]?.text);
-    } catch {
-      // The count is an extra, never the page: an unreadable one leaves the
-      // lower bound the pager already had.
-    }
-  }
-  if (pages[id] !== page) return;
-  await runPage(
-    id,
-    page.size,
-    page.total < 0 ? page.offset : offset(page.total),
-  );
-}
-
-function goToPage(offset: number) {
-  const id = activeId.value;
-  const page = pages[id];
-  if (page) void runPage(id, page.size, Math.max(0, offset));
-}
-// Resizing keeps the first row of the page in view where it can: the row a
-// user is looking at should not move because the page around it grew.
-function resizePage(size: number) {
-  const id = activeId.value;
-  const page = pages[id];
-  if (page) void runPage(id, size, alignOffset(page.offset, size));
-}
-// Pressing the last page before anything is counted means both, in order.
-/**
- * Sorting starts the relation over: the row that was on page three is not on
- * page three of a different order, so staying there would show rows the user
- * never asked to skip to.
- */
-function sortPage(column: string) {
-  const id = activeId.value;
-  const page = pages[id];
-  if (page) void runPage(id, page.size, 0, nextSort(page.sort, column));
-}
-function countPage(last: boolean) {
-  const id = activeId.value;
-  const page = pages[id];
-  if (page)
-    void countRows(id, (total) =>
-      last ? lastOffset(total, page.size) : page.offset,
-    );
-}
 function activateTab(id: string) {
   if (id === activeId.value) return;
   editor.value?.captureScroll();
@@ -272,7 +153,7 @@ function activateTab(id: string) {
 async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
-  delete pages[id];
+  closePage(id);
   close(id, discard);
 }
 const {
