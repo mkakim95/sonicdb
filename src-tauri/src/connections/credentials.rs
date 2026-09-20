@@ -6,6 +6,11 @@ pub trait CredentialStore: Send + Sync {
 
 pub struct OsCredentialStore;
 
+/// What the user is told when nothing is saved for a connection. Shared, so
+/// the development store and the keychain cannot drift apart on it.
+#[cfg(any(target_os = "macos", debug_assertions))]
+const MISSING_PASSWORD: &str = "No password is saved for this connection. Enter it again.";
+
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "com.nimbledb.app.connections";
 
@@ -119,9 +124,7 @@ fn read_with_confirmation(reference: &str) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 fn explain(failure: ReadFailure) -> String {
     match failure {
-        ReadFailure::Status(status::ITEM_NOT_FOUND) => {
-            "No password is saved for this connection. Enter it again.".into()
-        }
+        ReadFailure::Status(status::ITEM_NOT_FOUND) => MISSING_PASSWORD.into(),
         ReadFailure::Status(status::USER_CANCELED | status::AUTH_FAILED) => {
             "macOS did not allow NimbleDB to use the saved password. Try again and allow it, or enter the password again.".into()
         }
@@ -181,6 +184,157 @@ impl CredentialStore for OsCredentialStore {
     fn delete(&self, _: &str) -> Result<(), String> {
         Err("Credential storage is currently supported on macOS only.".into())
     }
+}
+
+/// Where a development build keeps connection passwords instead of the OS
+/// keychain.
+///
+/// An ad-hoc developer build has no stable code identity — macOS knows it by
+/// the hash of the binary — so every rebuild reads as a different application
+/// and the system asks again for access to entries the previous build saved.
+/// A debug build therefore keeps its passwords beside the profiles instead,
+/// where a rebuild costs nothing. The code is compiled only into debug builds,
+/// because the secrets are plain text behind nothing but file permissions.
+#[cfg(debug_assertions)]
+pub struct DevCredentialStore {
+    file: std::path::PathBuf,
+}
+
+#[cfg(debug_assertions)]
+const DEV_WARNING: &str =
+    "NimbleDB development build. These passwords are plain text, not keychain entries.";
+
+#[cfg(debug_assertions)]
+const DEV_UNAVAILABLE: &str = "Could not reach the development credential file.";
+
+#[cfg(debug_assertions)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct DevSecrets {
+    // Carried in the file itself, so opening it says what it is without a
+    // reader having to find this module first.
+    warning: String,
+    secrets: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(debug_assertions)]
+impl DevCredentialStore {
+    pub fn new(directory: &std::path::Path) -> Self {
+        Self {
+            file: directory.join("dev-credentials.json"),
+        }
+    }
+
+    fn load(&self) -> Result<DevSecrets, String> {
+        match std::fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                format!(
+                    "The development credential file at {} cannot be read. Delete it and enter the passwords again.",
+                    self.file.display()
+                )
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DevSecrets::default()),
+            Err(_) => Err(DEV_UNAVAILABLE.into()),
+        }
+    }
+
+    /// Write through a temporary name, so an interrupted save cannot leave a
+    /// half-written file where every saved password used to be.
+    fn save(&self, secrets: &DevSecrets) -> Result<(), String> {
+        use std::io::Write;
+        let directory = self.file.parent().ok_or(DEV_UNAVAILABLE)?;
+        std::fs::create_dir_all(directory).map_err(|_| DEV_UNAVAILABLE)?;
+        let json = serde_json::to_vec_pretty(secrets).map_err(|_| DEV_UNAVAILABLE)?;
+        let temporary = self.file.with_extension("json.tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary).map_err(|_| DEV_UNAVAILABLE)?;
+        file.write_all(&json).map_err(|_| DEV_UNAVAILABLE)?;
+        file.sync_all().map_err(|_| DEV_UNAVAILABLE)?;
+        drop(file);
+        // A file that already exists keeps its own mode, and the rename below
+        // carries the replacement's: set it there, not on the final name.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| DEV_UNAVAILABLE)?;
+        }
+        std::fs::rename(&temporary, &self.file).map_err(|_| DEV_UNAVAILABLE.into())
+    }
+}
+
+#[cfg(debug_assertions)]
+impl CredentialStore for DevCredentialStore {
+    fn get(&self, reference: &str) -> Result<String, String> {
+        super::model::validate_id(reference)?;
+        self.load()?
+            .secrets
+            .get(reference)
+            .cloned()
+            .ok_or_else(|| MISSING_PASSWORD.into())
+    }
+    fn set(&self, reference: &str, password: &str) -> Result<(), String> {
+        super::model::validate_id(reference)?;
+        let mut stored = self.load()?;
+        stored.warning = DEV_WARNING.into();
+        stored
+            .secrets
+            .insert(reference.to_string(), password.to_string());
+        self.save(&stored)
+    }
+    fn delete(&self, reference: &str) -> Result<(), String> {
+        super::model::validate_id(reference)?;
+        let mut stored = self.load()?;
+        // A password that is already gone is not a failure, which is what the
+        // keychain store reports for an entry it cannot find.
+        if stored.secrets.remove(reference).is_none() {
+            return Ok(());
+        }
+        stored.warning = DEV_WARNING.into();
+        self.save(&stored)
+    }
+}
+
+/// Whether this build should use the OS keychain although it is a development
+/// build. The real path has to stay reachable without a release build, since
+/// that is the only way to exercise it by hand.
+#[cfg(debug_assertions)]
+fn keychain_requested(setting: Option<&std::ffi::OsStr>) -> bool {
+    setting.is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+#[cfg(debug_assertions)]
+fn announce_once(file: &std::path::Path) {
+    static ANNOUNCED: std::sync::Once = std::sync::Once::new();
+    ANNOUNCED.call_once(|| {
+        eprintln!(
+            "NimbleDB development build: connection passwords are stored as plain text in {} instead of the OS keychain. Set NIMBLEDB_KEYCHAIN=1 to use the keychain.",
+            file.display()
+        );
+    });
+}
+
+/// The credential store this build uses.
+#[cfg(debug_assertions)]
+pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+    if keychain_requested(std::env::var_os("NIMBLEDB_KEYCHAIN").as_deref()) {
+        return std::sync::Arc::new(OsCredentialStore);
+    }
+    let store = DevCredentialStore::new(directory);
+    announce_once(&store.file);
+    std::sync::Arc::new(store)
+}
+
+/// A shipped build has a stable code identity and stores passwords where they
+/// belong; the development store is not compiled into it at all.
+#[cfg(not(debug_assertions))]
+pub(super) fn vault(_directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+    std::sync::Arc::new(OsCredentialStore)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -254,5 +408,90 @@ mod tests {
         assert_eq!(read.unwrap(), "nimbledb-test-only-credential");
         deleted.unwrap();
         assert!(vault.get(&key).is_err());
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod development_tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, DevCredentialStore) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = DevCredentialStore::new(directory.path());
+        (directory, store)
+    }
+
+    #[test]
+    fn a_password_a_development_build_saved_comes_back_and_a_deleted_one_does_not() {
+        let (_directory, vault) = store();
+        let one = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        vault.set(&one, "first-secret").unwrap();
+        vault.set(&other, "second-secret").unwrap();
+        assert_eq!(vault.get(&one).unwrap(), "first-secret");
+        vault.set(&one, "replaced").unwrap();
+        assert_eq!(vault.get(&one).unwrap(), "replaced");
+        vault.delete(&one).unwrap();
+        assert_eq!(vault.get(&one).unwrap_err(), MISSING_PASSWORD);
+        // One reference going away leaves the others where they were.
+        assert_eq!(vault.get(&other).unwrap(), "second-secret");
+    }
+
+    // The store the user meets after a rebuild must send them to the same
+    // place the keychain would, or the form would have two vocabularies for
+    // one situation.
+    #[test]
+    fn a_reference_with_nothing_saved_reports_the_missing_password_the_keychain_reports() {
+        let (_directory, vault) = store();
+        assert_eq!(
+            vault.get(&uuid::Uuid::new_v4().to_string()).unwrap_err(),
+            MISSING_PASSWORD
+        );
+    }
+
+    #[test]
+    fn deleting_a_password_that_was_never_saved_is_not_a_failure() {
+        let (_directory, vault) = store();
+        vault.delete(&uuid::Uuid::new_v4().to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_reference_that_is_not_an_identifier_reaches_no_file() {
+        let (directory, vault) = store();
+        assert!(vault.set("../escape", "secret").is_err());
+        assert!(vault.get("../escape").is_err());
+        assert!(vault.delete("../escape").is_err());
+        assert!(!directory.path().join("dev-credentials.json").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_file_holding_plain_text_passwords_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (directory, vault) = store();
+        let reference = uuid::Uuid::new_v4().to_string();
+        vault.set(&reference, "secret").unwrap();
+        // Saved twice: the second write goes through a rename over an existing
+        // file, which is where a mode is easiest to lose.
+        vault.set(&reference, "secret-again").unwrap();
+        let file = directory.path().join("dev-credentials.json");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(written.contains(DEV_WARNING), "{written}");
+        assert!(
+            !directory.path().join("dev-credentials.json.tmp").exists(),
+            "the temporary file must not outlive the save"
+        );
+    }
+
+    #[test]
+    fn a_development_build_uses_the_keychain_only_when_it_is_asked_to() {
+        use std::ffi::OsStr;
+        assert!(!keychain_requested(None));
+        assert!(!keychain_requested(Some(OsStr::new(""))));
+        assert!(!keychain_requested(Some(OsStr::new("0"))));
+        assert!(keychain_requested(Some(OsStr::new("1"))));
+        assert!(keychain_requested(Some(OsStr::new("yes"))));
     }
 }

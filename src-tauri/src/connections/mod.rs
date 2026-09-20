@@ -32,8 +32,7 @@ async fn with_store<R: tauri::Runtime, T: Send + 'static>(
             .app_data_dir()
             .map_err(|_| "Application data directory is unavailable.")?
             .join("connections");
-        let store =
-            store::ProfileStore::open(&directory, Arc::new(credentials::OsCredentialStore))?;
+        let store = store::ProfileStore::open(&directory, credentials::vault(&directory))?;
         action(store)
     })
     .await
