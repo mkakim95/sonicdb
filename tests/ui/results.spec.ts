@@ -209,11 +209,13 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     expect(c.rowCount).toBeLessThanOrEqual(200);
     expect(c.columnCount).toBeLessThanOrEqual(64);
   }
-  await page.getByRole("button", { name: "Export CSV" }).click();
+  // One button; the format next to it says which file it writes.
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await expect(page.getByText("Exported 100000 retained rows.")).toBeVisible();
   // The same status line, and the renaming a JSON document had to do is
   // stated rather than left for the reader to discover in the file.
-  await page.getByRole("button", { name: "Export JSON" }).click();
+  await page.getByLabel("Export format").selectOption("json");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await expect(
     page.getByText(
       "Exported 100000 retained rows. 2 duplicate or empty column names were renamed.",

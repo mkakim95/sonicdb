@@ -1045,9 +1045,15 @@ p {
   padding: 4px;
 }
 .result-actions button {
-  margin-left: auto;
   font-size: 11px;
   padding: 5px 9px;
+}
+/* The right corner, where DataGrip keeps the export action. */
+.result-export {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 /* Floating over the grid, where DataGrip keeps its own pager. It sits above
    the horizontal scrollbar so it never covers the control under it. */

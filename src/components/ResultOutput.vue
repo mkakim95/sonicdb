@@ -38,6 +38,8 @@ const panel = ref<"results" | "messages">("results");
 const setIndex = ref(0),
   exporting = ref(false),
   exportMessage = ref("");
+/** Kept across queries: a format is a habit, not a property of one result. */
+const format = ref<"csv" | "json">("csv");
 let generation = 0;
 watch(
   () => props.outcome?.queryId,
@@ -60,7 +62,7 @@ const hasData = computed(
 const incomplete = computed(
   () => !!props.outcome && props.outcome.status !== "completed",
 );
-async function exportResult(format: "csv" | "json") {
+async function exportResult() {
   if (!result.value || exporting.value) return;
   const token = generation;
   const id = result.value.resultId;
@@ -69,7 +71,7 @@ async function exportResult(format: "csv" | "json") {
   exportMessage.value = "";
   try {
     const outcome =
-      format === "csv"
+      format.value === "csv"
         ? await resultApi.exportCsv(id, set)
         : await resultApi.exportJson(id, set);
     if (token === generation)
@@ -158,20 +160,27 @@ async function exportResult(format: "csv" | "json") {
             </select></label
           >
           <span>{{ result.sets[setIndex]?.columns.length }} columns</span>
-          <button
-            class="secondary-button"
-            :disabled="exporting"
-            @click="exportResult('csv')"
-          >
-            {{ exporting ? "Exporting…" : "Export CSV" }}</button
-          ><button
-            class="secondary-button"
-            :disabled="exporting"
-            @click="exportResult('json')"
-          >
-            {{ exporting ? "Exporting…" : "Export JSON" }}
-          </button>
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
+          <div class="result-export">
+            <label
+              >Format
+              <select
+                v-model="format"
+                aria-label="Export format"
+                :disabled="exporting"
+              >
+                <option value="csv">CSV</option>
+                <option value="json">JSON</option>
+              </select></label
+            >
+            <button
+              class="secondary-button"
+              :disabled="exporting"
+              @click="exportResult()"
+            >
+              {{ exporting ? "Exporting…" : "Export" }}
+            </button>
+          </div>
         </div>
         <div class="grid-panel" role="tabpanel" aria-label="Results">
           <ResultGrid
