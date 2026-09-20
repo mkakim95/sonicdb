@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseRelationId,
   quoteIdentifier,
-  tableData,
-  TABLE_DATA_ROWS,
+  tableSource,
 } from "../src/metadata/tableData";
 import { columnId, databaseId, relationId } from "../src/metadata/tree";
 import type { MetadataKind, MetadataNode } from "../src/metadata/types";
@@ -77,35 +76,35 @@ describe("identifier quoting", () => {
 });
 
 describe("opening a table's rows", () => {
-  it("reads the first 500 rows of a table in the session's own database", () => {
-    const data = tableData(
-      profile("postgresql", "shop"),
-      node(relationId("shop", "public", "orders"), "table", "orders"),
-    );
-    expect(data).toEqual({
+  it("reads a table in the session's own database", () => {
+    expect(
+      tableSource(
+        profile("postgresql", "shop"),
+        node(relationId("shop", "public", "orders"), "table", "orders"),
+      ),
+    ).toEqual({
+      from: `"public"."orders"`,
       title: "public.orders",
-      sql: `SELECT * FROM "public"."orders" LIMIT 500`,
       database: "",
     });
-    expect(TABLE_DATA_ROWS).toBe(500);
   });
   it("opens a view the same way", () => {
     expect(
-      tableData(
+      tableSource(
         profile("postgresql", "shop"),
         node(relationId("shop", "sales", "monthly"), "view", "monthly"),
-      )?.sql,
-    ).toBe(`SELECT * FROM "sales"."monthly" LIMIT 500`);
+      )?.from,
+    ).toBe(`"sales"."monthly"`);
   });
   it("names a ClickHouse database as the level above the table", () => {
     expect(
-      tableData(
+      tableSource(
         profile("clickhouse", "default"),
         node(relationId(null, "analytics", "events"), "table", "events"),
       ),
     ).toEqual({
+      from: "`analytics`.`events`",
       title: "analytics.events",
-      sql: "SELECT * FROM `analytics`.`events` LIMIT 500",
       database: "",
     });
   });
@@ -113,7 +112,7 @@ describe("opening a table's rows", () => {
   // the tree is never a database the tab has to be moved to.
   it("never moves a ClickHouse tab, whatever the profile connects to", () => {
     expect(
-      tableData(
+      tableSource(
         profile("clickhouse", "default"),
         node(relationId(null, "logs", "access"), "table", "access"),
       )?.database,
@@ -126,20 +125,20 @@ describe("opening a table's rows", () => {
    * in the wrong database — an error, or another table of the same name.
    */
   it("moves a PostgreSQL tab to the database the table is in", () => {
-    const data = tableData(
+    const source = tableSource(
       profile("postgresql", "shop"),
       node(relationId("reporting", "marts", "orders"), "table", "orders"),
     );
-    expect(data?.sql).toBe(`SELECT * FROM "marts"."orders" LIMIT 500`);
-    expect(data?.database).toBe("reporting");
+    expect(source?.from).toBe(`"marts"."orders"`);
+    expect(source?.database).toBe("reporting");
   });
   it("opens nothing for a level that is not a table or a view", () => {
     const pg = profile("postgresql", "shop");
-    expect(tableData(pg, node(databaseId("shop"), "database", "shop"))).toBe(
+    expect(tableSource(pg, node(databaseId("shop"), "database", "shop"))).toBe(
       null,
     );
     expect(
-      tableData(
+      tableSource(
         pg,
         node(columnId("shop", "public", "orders", "id"), "column", "id"),
       ),
@@ -148,7 +147,7 @@ describe("opening a table's rows", () => {
   // A table node whose id does not decode is a contract break, not a table.
   it("opens nothing when the node id is not a relation id", () => {
     expect(
-      tableData(profile("postgresql", "shop"), node("t", "table", "orders")),
+      tableSource(profile("postgresql", "shop"), node("t", "table", "orders")),
     ).toBeNull();
   });
 });

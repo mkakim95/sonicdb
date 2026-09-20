@@ -54,11 +54,12 @@ export function useQueryExecution(options: {
     if (range && range.from === errorPosition.value?.from) revealActiveError();
   }
 
-  function runQuery() {
-    if (desktop) {
-      const origin = captureExecution(activeTab.value.state);
-      void sessions.run(activeId.value, origin.sql, origin);
-    }
+  // Returns the submission so a caller that owns the statement — the pager —
+  // can read what came back before deciding what to draw.
+  function runQuery(): Promise<void> {
+    if (!desktop) return Promise.resolve();
+    const origin = captureExecution(activeTab.value.state);
+    return sessions.run(activeId.value, origin.sql, origin);
   }
 
   async function disconnect() {

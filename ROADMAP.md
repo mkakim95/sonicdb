@@ -269,6 +269,30 @@ is no `1-500 of 501+`, no next page and no count, so row 501 is an edit of the
 cross-database statement, or a keyboard path to the same thing. See
 [the tracker](docs/tasks/M2.md#usage-friction--a-tables-rows-were-a-statement-away-2026-09-20).
 
+The same friction closed the rest of the way: **a table opened from the tree
+has a pager**, as DataGrip's data editor does — *"теперь сделай пейджер как в
+DataGrip"*. First, previous, the range, next, last and the page size float over
+the grid, opening on 500. The pager owns the statement and says so by writing
+it: pressing `>` replaces the tab's text with `... LIMIT 500 OFFSET 500` and
+runs that, so nothing is paged behind the user's back — and editing that text
+retires the pager, because rewriting SQL somebody typed is not something this
+app may do. `of 501+` is a lower bound the pager got for free; a page that comes
+back short is the end of the relation, so the count becomes exact at no cost and
+is remembered across a page back. An exact count over the whole relation is the
+classic way to hang a SQL client, so it runs only when the user presses `count`
+or `>|`, which does both in order; a count too large for a double reports no
+exact total rather than a wrong one. The `#` gutter counts from the page's
+offset, so the second page starts at 501. `npm run check:all` passes — 174
+frontend, 195 Rust and 85 WebKit tests — with thirteen new frontend tests on the
+arithmetic and five new WebKit ones, all five watched failing first, driving a
+simulated relation of 1,203 rows. Nothing in `src-tauri` changed and no IPC
+command was added: a page is an ordinary statement. What it does not have is a
+native or live run, an `ORDER BY` — so `LIMIT`/`OFFSET` over an unordered
+relation may show a row twice or not at all across pages, which DataGrip shares
+and sorting would fix — a page-number jump, a reload button, or a history list
+that does not record the counts. See
+[the tracker](docs/tasks/M2.md#the-pager--paging-a-relation-the-way-datagrip-does-2026-09-20).
+
 # STOP POINT
 
 After M2:

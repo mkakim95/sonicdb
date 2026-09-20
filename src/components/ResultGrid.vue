@@ -23,7 +23,19 @@ import {
   ROW_LABEL_WIDTH,
 } from "../queries/window";
 import ValueInspector from "./ValueInspector.vue";
-const props = defineProps<{ result: ResultDescriptor; setIndex: number }>();
+const props = withDefaults(
+  defineProps<{
+    result: ResultDescriptor;
+    setIndex: number;
+    /**
+     * The row this result starts at in the relation behind it, so a paged
+     * table numbers its rows where they actually are. Zero for a statement
+     * that is the whole of its own result.
+     */
+    rowOffset?: number;
+  }>(),
+  { rowOffset: 0 },
+);
 const host = useTemplateRef<HTMLDivElement>("scroller");
 const left = ref(0),
   top = ref(0),
@@ -254,7 +266,7 @@ function move(event: KeyboardEvent) {
           <span
             class="grid-row-number"
             :style="{ width: `${ROW_LABEL_WIDTH}px` }"
-            >{{ row + 1 }}</span
+            >{{ rowOffset + row + 1 }}</span
           >
           <button
             v-for="column in visibleColumns"

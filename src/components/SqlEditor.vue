@@ -59,7 +59,25 @@ function revealError() {
 function captureScroll() {
   if (view) emit("scroll", view.scrollSnapshot());
 }
-defineExpose({ revealError, captureScroll, focus: () => view?.focus() });
+/**
+ * Replace the whole document, for the pager, which owns the statement of a tab
+ * opened from the tree. It goes through a transaction rather than a new state,
+ * so the change reaches the workspace the same way a keystroke does and stays
+ * on the undo stack.
+ */
+function setText(text: string) {
+  if (!view || view.state.doc.toString() === text) return;
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: text },
+    selection: { anchor: text.length },
+  });
+}
+defineExpose({
+  revealError,
+  captureScroll,
+  setText,
+  focus: () => view?.focus(),
+});
 onBeforeUnmount(() => {
   view?.destroy();
   view = undefined;

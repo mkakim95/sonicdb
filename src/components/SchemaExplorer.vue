@@ -26,7 +26,7 @@ import {
   type MetadataNode,
   type MetadataSearchHit,
 } from "../metadata/types";
-import { TABLE_DATA_ROWS } from "../metadata/tableData";
+import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import { explorerTargetChanged } from "../connections/form";
 import type { ConnectionProfile } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
@@ -488,7 +488,7 @@ async function reveal(hit: MetadataSearchHit) {
             :aria-busy="row.row.state.loading || undefined"
             :title="
               opensRows(row.row.node)
-                ? `Double-click to open the first ${TABLE_DATA_ROWS} rows`
+                ? `Double-click to open the first ${DEFAULT_PAGE_SIZE} rows`
                 : undefined
             "
             @click="activate(row.profileId, row.row)"

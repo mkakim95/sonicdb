@@ -2,14 +2,6 @@ import type { ConnectionProfile, Engine } from "../connections/types";
 import type { MetadataNode } from "./types";
 import { SEPARATOR } from "./tree";
 
-/**
- * How many rows opening a table from the tree asks for. DataGrip's data editor
- * opens on a page of 500 and this matches it. The number is written into the
- * statement the tab shows, so changing it is an edit a user can make and see
- * rather than a setting hidden behind a dialog.
- */
-export const TABLE_DATA_ROWS = 500;
-
 export interface RelationRef {
   /** Null on an engine whose databases are the `namespace` level. */
   database: string | null;
@@ -45,10 +37,12 @@ export function quoteIdentifier(engine: Engine, name: string): string {
     : `"${name.replace(/"/g, '""')}"`;
 }
 
-export interface TableData {
+/** Everything a tab needs to read a relation, and to keep reading it. */
+export interface TableSource {
+  /** The relation, quoted for its engine and ready to interpolate. */
+  from: string;
   /** The tab's name: the object as the tree spells it. */
   title: string;
-  sql: string;
   /**
    * The database the tab has to connect to, empty when the profile's own
    * connection already reaches this object.
@@ -57,23 +51,23 @@ export interface TableData {
 }
 
 /**
- * The statement that opens a table or view the tree is showing, or null when
- * the node is not one. The caller opens a tab on it and binds that tab to the
- * connection the object was opened from, in the database named here.
+ * What a table or view the tree is showing is read from, or null when the
+ * node is not one. The caller opens a tab on a statement built from it and
+ * binds that tab to the connection the object was opened from, in the
+ * database named here; the pager rebuilds the statement from the same source.
  */
-export function tableData(
+export function tableSource(
   profile: ConnectionProfile,
   node: MetadataNode,
-): TableData | null {
+): TableSource | null {
   if (node.kind !== "table" && node.kind !== "view") return null;
   const ref = parseRelationId(node.id);
   if (!ref) return null;
-  const quoted = [ref.namespace, ref.relation]
-    .map((part) => quoteIdentifier(profile.engine, part))
-    .join(".");
   return {
+    from: [ref.namespace, ref.relation]
+      .map((part) => quoteIdentifier(profile.engine, part))
+      .join("."),
     title: `${ref.namespace}.${ref.relation}`,
-    sql: `SELECT * FROM ${quoted} LIMIT ${TABLE_DATA_ROWS}`,
     database: connectTo(profile, ref),
   };
 }
