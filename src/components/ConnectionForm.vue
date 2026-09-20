@@ -12,6 +12,8 @@ import type {
 const props = defineProps<{
   desktop: boolean;
   busy: boolean;
+  /** The folders that already exist, offered beside the one being typed. */
+  folders: string[];
   saveProfile: (
     draft: ConnectionDraft,
     password: PasswordChange,
@@ -117,6 +119,22 @@ defineExpose({ open });
             autocorrect="off"
             spellcheck="false"
         /></label>
+        <label class="connection-wide"
+          >Folder<input
+            v-model="draft.folder"
+            name="folder"
+            list="connection-folders"
+            placeholder="Optional — groups connections in the sidebar"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false" /><datalist id="connection-folders">
+            <option
+              v-for="name in folders"
+              :key="name"
+              :value="name"
+            /></datalist
+        ></label>
         <label class="connection-wide"
           >Engine<select v-model="draft.engine" @change="changeEngine">
             <option value="postgresql">PostgreSQL</option>

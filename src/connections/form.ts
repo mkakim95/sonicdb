@@ -51,6 +51,8 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     // Empty is every database the account can open: a new profile shows the
     // whole server until its owner narrows it.
     databases: [],
+    // Empty is the tree's top level, where an unfiled connection sits.
+    folder: "",
   };
 }
 
@@ -78,6 +80,9 @@ export function draftFromProfile(profile?: ConnectionProfile): ConnectionDraft {
         // edits the draft in place, and a shared array would edit the saved
         // profile with it.
         databases: [...(profile.databases ?? [])],
+        // A profile filed before folders existed has none, which is the top
+        // level it is already drawn at.
+        folder: profile.folder ?? "",
       }
     : emptyDraft("postgresql");
 }
@@ -271,6 +276,10 @@ export function connectionPayload(
       ...draft,
       name: connectionName(draft),
       databases: chosenDatabases(draft),
+      // Trimmed rather than sent as typed: a folder is only a name in the
+      // tree, and " mock-server" beside "mock-server" would read as one
+      // folder and group as two.
+      folder: (draft.folder ?? "").trim(),
       ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,

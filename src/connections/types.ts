@@ -34,6 +34,12 @@ export interface ConnectionDraft {
    * same thing: the whole server.
    */
   databases: string[];
+  /**
+   * The sidebar folder this connection is filed under, empty for the tree's
+   * top level. Absent in profiles saved before folders existed, which is the
+   * top level they were already drawn at.
+   */
+  folder: string;
 }
 
 export interface ConnectionProfile extends ConnectionDraft {

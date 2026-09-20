@@ -1440,6 +1440,22 @@ button.grid-column-label {
 .explorer-node.selected {
   background: var(--selection);
 }
+/* Engine and folder marks, sized to the row's text rather than to a box of
+   their own: the name is what a row is read for, and an icon that grew with
+   the sidebar would push it out. */
+.tree-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+/* A folder groups connections without being one, so it is drawn in the tree's
+   own text colour and keeps the quieter outline mark. */
+.folder-node {
+  color: var(--secondary);
+}
+.folder-node:hover {
+  background: var(--accent-soft);
+}
 .explorer-twisty {
   /* Solid triangles: the outline glyphs read as one faint dot at this size,
      leaving open and closed nodes indistinguishable. */

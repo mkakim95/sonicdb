@@ -14,6 +14,7 @@ const profile = {
   queryTimeoutSeconds: 30,
   hasPassword: true,
   hasSshPassphrase: false,
+  folder: "",
 };
 
 const tunnelProfile = {
@@ -30,6 +31,7 @@ const tunnelProfile = {
   queryTimeoutSeconds: 30,
   hasPassword: true,
   hasSshPassphrase: true,
+  folder: "",
   ssh: {
     host: "bastion.example.test",
     port: 22,
@@ -350,7 +352,7 @@ test("no typed field in the connection form is subject to WebKit correction", as
   const fields = page.locator(
     ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
-  await expect(fields).toHaveCount(8);
+  await expect(fields).toHaveCount(9);
   const unguarded = await fields.evaluateAll((nodes) =>
     nodes
       .filter(
@@ -794,4 +796,79 @@ test("a database listing that fails is reported beside the list, not instead of 
         ).databases,
     ),
   ).toEqual(["analytics"]);
+});
+
+test("folders group connections in the tree, and the form files one into them", async ({
+  page,
+}) => {
+  // The sidebar DataGrip draws: a folder holding its data sources, unfiled
+  // connections beside it, and one name order over both.
+  await native(page, [
+    { ...profile, id: "p-loose", name: "@172.17.10.31", folder: "" },
+    {
+      ...profile,
+      id: "p-filed",
+      name: "postgres@172.17.10.32",
+      folder: "mock-server",
+    },
+    {
+      ...profile,
+      id: "p-ch",
+      name: "DICTIONARY@172.17.10.32",
+      engine: "clickhouse",
+      folder: "mock-server",
+    },
+  ]);
+  const tree = page.locator(".explorer-tree");
+  const folder = page.getByRole("treeitem", { name: "Folder mock-server" });
+  await expect(folder).toBeVisible();
+  // Folders and loose connections share one level; what a folder holds is one
+  // level in, which is the indent a user reads the grouping from.
+  await expect(folder).toHaveAttribute("aria-level", "1");
+  await expect(
+    tree.getByRole("treeitem", { name: /^@172\.17\.10\.31/ }),
+  ).toHaveAttribute("aria-level", "1");
+  await expect(
+    tree.getByRole("treeitem", { name: /^postgres@172\.17\.10\.32/ }),
+  ).toHaveAttribute("aria-level", "2");
+  // Each engine carries its own mark, so two connections to one host are told
+  // apart without reading the line under the name.
+  await expect(
+    tree.locator('[aria-level="2"]').first().locator(".tree-icon path").first(),
+  ).toHaveAttribute("fill", "#f7ce46");
+  await expect(
+    tree.locator('[aria-level="2"]').last().locator(".tree-icon path"),
+  ).toHaveAttribute("fill", "#5090bf");
+
+  // Closing a folder takes away what it holds and nothing else.
+  await folder.click();
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    tree.getByRole("treeitem", { name: /^postgres@172\.17\.10\.32/ }),
+  ).toHaveCount(0);
+  await expect(
+    tree.getByRole("treeitem", { name: /^@172\.17\.10\.31/ }),
+  ).toBeVisible();
+  await folder.click();
+  await expect(
+    tree.getByRole("treeitem", { name: /^postgres@172\.17\.10\.32/ }),
+  ).toBeVisible();
+
+  // Filing a connection is one field in the form, offering the folders that
+  // already exist rather than asking the user to remember them.
+  await page.getByRole("button", { name: "Edit @172.17.10.31" }).click();
+  const field = page.getByRole("combobox", { name: "Folder", exact: true });
+  await expect(
+    page.locator("#connection-folders option[value='mock-server']"),
+  ).toHaveCount(1);
+  await field.fill("mock-server");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    tree.getByRole("treeitem", { name: /^@172\.17\.10\.31/ }),
+  ).toHaveAttribute("aria-level", "2");
+  // And the folder it left is gone, because nothing stores one of its own.
+  await page.getByRole("button", { name: "Edit @172.17.10.31" }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Folder", exact: true }),
+  ).toHaveValue("mock-server");
 });

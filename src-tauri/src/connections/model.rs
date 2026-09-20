@@ -40,6 +40,14 @@ pub struct ConnectionDraft {
     /// picker existed has, which is the tree they already had.
     #[serde(default)]
     pub databases: Vec<String>,
+    /// The sidebar folder this connection is filed under, empty for the top
+    /// level — the folders DataGrip's Database Explorer groups data sources
+    /// into. Absent in every profile stored before folders existed, which is
+    /// the top level they were already drawn at. It names nothing on the
+    /// server, so it is deliberately outside `target_key` and `same_target`:
+    /// filing a connection must not invalidate its cache or its password.
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// A selection no larger than one listing: the tree caps a level at
@@ -159,6 +167,11 @@ impl ConnectionDraft {
         if let Some(ssh) = &self.ssh {
             ssh.validate()?;
         }
+        // Empty is the top level. Anything else is a name a user reads in
+        // the tree, held to the same rule as every other identity.
+        if !self.folder.is_empty() {
+            validate_identity("Folder", &self.folder, 128)?;
+        }
         if self.databases.len() > MAX_SELECTED_DATABASES {
             return Err(format!(
                 "Choose at most {MAX_SELECTED_DATABASES} databases."
@@ -246,6 +259,8 @@ pub(crate) fn example() -> ConnectionDraft {
         // Empty: every database the account can open, which is what a profile
         // that has never been told otherwise shows.
         databases: Vec::new(),
+        // Empty: the tree's top level, where an unfiled connection sits.
+        folder: String::new(),
     }
 }
 
@@ -282,6 +297,37 @@ mod tests {
                 databases.first()
             );
         }
+    }
+
+    #[test]
+    fn a_folder_names_the_tree_and_never_the_target() {
+        // Unfiled is what every profile written before folders existed has.
+        let mut draft = example();
+        assert!(draft.folder.is_empty());
+        assert!(draft.validate().is_ok());
+        draft.folder = "mock-server".into();
+        assert!(draft.validate().is_ok());
+
+        // Filing a connection must not move the target its saved password and
+        // its cached tree belong to, or every folder change would demand the
+        // password again and throw the tree away.
+        assert!(example().same_target(&draft));
+        assert_eq!(example().target_key(), draft.target_key());
+
+        for folder in ["   ", "mock\nserver", &"f".repeat(129)] {
+            let mut draft = example();
+            draft.folder = folder.into();
+            assert!(draft.validate().is_err(), "accepted {folder:?}");
+        }
+
+        // What a profile stored before folders existed looks like on disk.
+        let mut json = serde_json::to_value(example()).unwrap();
+        json.as_object_mut().unwrap().remove("folder");
+        let decoded: ConnectionDraft = serde_json::from_value(json).unwrap();
+        assert!(
+            decoded.folder.is_empty(),
+            "an older profile stays at the top level rather than failing to load"
+        );
     }
 
     #[test]

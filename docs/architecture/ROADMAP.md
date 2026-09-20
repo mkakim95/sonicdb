@@ -303,6 +303,34 @@ order the engine returns, and the unique key that would fix it is DESIGN's L4,
 outside M2 — or any measurement of what a sort costs on an unindexed column. See
 [the tracker](../tasks/M2.md#sorting--a-column-header-makes-a-page-mean-something-2026-09-20).
 
+**The sidebar groups connections into folders and marks each one by its
+engine**, which is how the user's own Database Explorer looks — *"здесь есть
+папки: localhost, mock-server. нужно для nimbleDB реализовать такой же
+функционал. И иконки тоже сделай такими же"*. A profile names a folder or none;
+folders and unfiled connections share one name order, so `@172.17.10.31` sits
+above `localhost` and `mock-server` the way the screenshot shows. A folder is
+a field on the profile and nothing else — it exists exactly as long as a
+connection names it, so there is nothing to migrate, delete or orphan, and it
+sits outside `target_key` and `same_target` on purpose: filing a connection
+must not ask for its password again or throw its cached tree away. Closing one
+is remembered rather than opening, so a folder that appears because a
+connection was just filed into it shows what it holds; a closed folder's
+connections never reach the layout at all, so the sidebar's row bound is spent
+only on what is visible. The form files a connection with one text field and a
+`datalist` of the folders that already exist, which both picks an existing one
+and makes a new one. The marks are inline SVG traced from the same screenshot:
+the ClickHouse columns exactly, the PostgreSQL elephant redrawn and checked
+against the reference at 14, 28 and 56 px, each a single path whose holes are
+cut by `evenodd` so the selected row's blue shows through rather than a fill
+that only matches an unselected one. The engine stays in words under the name,
+so nothing is encoded in colour and shape alone. `npm run check:all` passes —
+183 frontend, 196 Rust and 89 WebKit tests — with one new Rust test, five new
+frontend ones and one new WebKit one, and the sidebar was driven in WebKit with
+six seeded profiles and screenshotted open and closed. What it does not have is
+a native run, collapse remembered between launches, nested folders, a rename
+that moves a whole folder at once, or an empty folder — which follows from
+storing nothing. See [the tracker](../tasks/M2.md#folders-and-engine-icons--the-sidebar-reads-like-datagrips-2026-09-20).
+
 # STOP POINT
 
 After M2:

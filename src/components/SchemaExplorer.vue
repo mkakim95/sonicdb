@@ -28,14 +28,17 @@ import {
 } from "../metadata/types";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import { explorerTargetChanged } from "../connections/form";
+import { groupProfiles, visibleProfiles } from "../connections/folders";
 import type { ConnectionProfile } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
+import TreeIcon from "./TreeIcon.vue";
 
 /**
  * One tree for the whole sidebar: every connection is a root row and its
  * databases hang under it, the way DataGrip's Database Explorer holds a data
- * source. The profiles and their states are handed down already derived; this
- * component owns nothing but what is open and what was searched.
+ * source, and a connection that names a folder hangs under that folder
+ * instead. The profiles and their states are handed down already derived;
+ * this component owns nothing but what is open and what was searched.
  */
 const props = defineProps<{
   profiles: ConnectionProfile[];
@@ -60,6 +63,12 @@ let debounce: ReturnType<typeof setTimeout> | undefined;
 let expiry: ReturnType<typeof setInterval> | undefined;
 /** Connections whose objects are open. Collapsing keeps the loaded tree. */
 const open = ref(new Set<string>());
+/**
+ * Folders the user has closed, rather than the ones they have opened: a
+ * folder that has just appeared — because a connection was filed into it —
+ * has to show what it now holds, or filing one would look like losing it.
+ */
+const closedFolders = ref(new Set<string>());
 const pausedProfiles = ref(new Set<string>());
 /** The connection the search box and the selection belong to. */
 const focused = ref("");
@@ -71,6 +80,7 @@ const listenerError = ref("");
 const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
 const paused = (id: string) => pausedProfiles.value.has(id);
 const opened = (id: string) => open.value.has(id);
+const folderOpen = (name: string) => !closedFolders.value.has(name);
 const rootOf = (id: string) => tree.profiles[id]?.nodes[ROOT];
 const engineLabel = (profile: ConnectionProfile) =>
   profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse";
@@ -94,31 +104,55 @@ const searchScope = computed(() => {
   return state.value?.term && scope.length ? scope.join(", ") : "";
 });
 
-/** A connection row, or one row of the tree that hangs under it. */
+/** A folder row, a connection row, or one row of the tree under a connection. */
 type SidebarRow =
+  | { kind: "folder"; key: string; name: string; held: number }
   | {
       kind: "connection";
       key: string;
       profileId: string;
       profile: ConnectionProfile;
+      depth: number;
     }
   | { kind: "object"; key: string; profileId: string; row: TreeRow };
+/** The rows the sidebar's bound is spent on: everything under a connection. */
+type ObjectRow = Extract<SidebarRow, { kind: "object" }>;
 
 function selected(row: SidebarRow): boolean {
+  if (row.kind === "folder") return false;
   const id = tree.profiles[row.profileId]?.selectedId;
   return row.kind === "object"
     ? id === row.row.id
     : focused.value === row.profileId && id === ROOT;
 }
 
+/** The sidebar's top level: folders and unfiled connections in name order. */
+const entries = computed(() => groupProfiles(props.profiles));
+/** The connections an open folder actually shows, in the order they are drawn. */
+const shown = computed(() =>
+  visibleProfiles(entries.value, closedFolders.value),
+);
+/** A connection filed in a folder is drawn one level in, and so are its objects. */
+const depthOf = computed(() => {
+  const depths: Record<string, number> = {};
+  for (const entry of entries.value) {
+    if (entry.kind === "connection") depths[entry.profile.id] = 0;
+    else for (const profile of entry.profiles) depths[profile.id] = 1;
+  }
+  return depths;
+});
+
 const rows = computed<SidebarRow[]>(() => {
   // Node ids are unique inside one server, not across two, so every key
   // carries its profile: two connections to the same database would otherwise
   // collide on every row.
-  const objects: SidebarRow[] = [];
-  for (const profile of props.profiles)
+  const objects: ObjectRow[] = [];
+  for (const profile of shown.value)
     if (opened(profile.id))
-      for (const row of tree.openRows(profile.id, 1))
+      for (const row of tree.openRows(
+        profile.id,
+        (depthOf.value[profile.id] ?? 0) + 1,
+      ))
         objects.push({
           kind: "object",
           key: `${profile.id}${SEPARATOR}${row.id}`,
@@ -135,14 +169,16 @@ const rows = computed<SidebarRow[]>(() => {
       : boundRows(
           objects,
           objects.findIndex(selected),
-          (hidden, above, neighbour): SidebarRow => ({
+          (hidden, above, neighbour): ObjectRow => ({
             kind: "object",
             key: above ? "#limit-above" : "#limit-below",
             profileId: neighbour.profileId,
             row: {
               kind: "limit",
               id: above ? "#limit-above" : "#limit-below",
-              depth: 1,
+              // The depth of the row it sits against, so the marker lines up
+              // under a connection filed in a folder as well as a loose one.
+              depth: neighbour.row.depth,
               hidden,
             },
           }),
@@ -151,15 +187,32 @@ const rows = computed<SidebarRow[]>(() => {
   // the run of them that belongs to it.
   const out: SidebarRow[] = [];
   let index = 0;
-  for (const profile of props.profiles) {
+  const pushConnection = (profile: ConnectionProfile) => {
     out.push({
       kind: "connection",
       key: profile.id,
       profileId: profile.id,
       profile,
+      depth: depthOf.value[profile.id] ?? 0,
     });
     while (index < drawn.length && drawn[index]!.profileId === profile.id)
       out.push(drawn[index++]!);
+  };
+  for (const entry of entries.value) {
+    if (entry.kind === "connection") {
+      pushConnection(entry.profile);
+      continue;
+    }
+    out.push({
+      kind: "folder",
+      key: `#folder${SEPARATOR}${entry.name}`,
+      name: entry.name,
+      held: entry.profiles.length,
+    });
+    // A closed folder draws nothing under it, and costs nothing: its
+    // connections never reach `shown`, so their objects are never laid out.
+    if (folderOpen(entry.name))
+      for (const profile of entry.profiles) pushConnection(profile);
   }
   return out;
 });
@@ -284,6 +337,11 @@ function hitLabel(hit: MetadataSearchHit) {
     .filter(Boolean)
     .join(".");
 }
+/** Open or close a folder. Nothing under it is forgotten by closing it. */
+function toggleFolder(name: string) {
+  if (closedFolders.value.has(name)) closedFolders.value.delete(name);
+  else closedFolders.value.add(name);
+}
 /** Open or close a connection. Its tree survives a collapse. */
 function toggleConnection(profile: ConnectionProfile) {
   focused.value = profile.id;
@@ -395,14 +453,30 @@ async function reveal(hit: MetadataSearchHit) {
       aria-label="Connections and objects"
     >
       <template v-for="row in rows" :key="row.key">
-        <template v-if="row.kind === 'connection'">
+        <button
+          v-if="row.kind === 'folder'"
+          role="treeitem"
+          class="explorer-node folder-node"
+          :style="indent(0)"
+          :aria-level="1"
+          :aria-expanded="folderOpen(row.name)"
+          @click="toggleFolder(row.name)"
+        >
+          <span class="explorer-twisty" aria-hidden="true">{{
+            folderOpen(row.name) ? "▼" : "▶"
+          }}</span>
+          <TreeIcon kind="folder" label="Folder" />
+          <span class="explorer-name">{{ row.name }}</span>
+          <span class="explorer-detail">{{ row.held }}</span>
+        </button>
+        <template v-else-if="row.kind === 'connection'">
           <div class="connection-item" data-status-row role="none">
             <button
               role="treeitem"
               class="explorer-node connection-node"
               :class="{ selected: selected(row) }"
-              :style="indent(0)"
-              :aria-level="1"
+              :style="indent(row.depth)"
+              :aria-level="row.depth + 1"
               :aria-expanded="desktop ? opened(row.profileId) : undefined"
               :aria-selected="selected(row)"
               :aria-busy="rootOf(row.profileId)?.loading || undefined"
@@ -411,6 +485,7 @@ async function reveal(hit: MetadataSearchHit) {
               <span class="explorer-twisty" aria-hidden="true">{{
                 desktop ? (opened(row.profileId) ? "▼" : "▶") : ""
               }}</span>
+              <TreeIcon :kind="row.profile.engine" />
               <span class="connection-item-main"
                 ><strong>{{ row.profile.name }}</strong
                 ><small
@@ -467,7 +542,7 @@ async function reveal(hit: MetadataSearchHit) {
             v-if="opened(row.profileId) && rootOf(row.profileId)?.error"
             class="explorer-error"
             role="alert"
-            :style="indent(1)"
+            :style="indent(row.depth + 1)"
           >
             <span>{{ rootOf(row.profileId)?.error }}</span
             ><button @click="retry(row.profileId, ROOT)">Retry</button>

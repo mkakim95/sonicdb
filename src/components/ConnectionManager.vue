@@ -3,6 +3,7 @@ import { nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
 import SchemaExplorer from "./SchemaExplorer.vue";
 import { useConnections } from "../connections/useConnections";
+import { folderNames } from "../connections/folders";
 import type { ConnectionProfile } from "../connections/types";
 import type { MetadataNode } from "../metadata/types";
 import type { ConnectionState } from "../queries/status";
@@ -112,6 +113,7 @@ onMounted(load);
     ref="form"
     :desktop="desktop"
     :busy="busy"
+    :folders="folderNames(profiles)"
     :save-profile="save"
     :test-profile="test"
     :list-databases="databases"
