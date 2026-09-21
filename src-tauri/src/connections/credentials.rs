@@ -300,6 +300,95 @@ impl CredentialStore for DevCredentialStore {
     }
 }
 
+/// A development build's credential store: the plain-text file beside the
+/// profiles, with the OS keychain still behind it.
+///
+/// Two stores over one list of profiles is how a saved password reads as
+/// forgotten. `profiles.sqlite3` keeps a reference, not a secret, and the
+/// reference stays valid across the switch — it simply names an entry the
+/// other store holds, and the store that does not hold it answers
+/// "no password is saved". A read that finds nothing locally therefore asks
+/// the keychain once and keeps what it gets, so that reference is settled for
+/// good instead of being asked again after every rebuild. A write goes to
+/// both, so a password entered here is also the one a release build finds.
+#[cfg(debug_assertions)]
+pub struct MigratingCredentialStore {
+    local: std::sync::Arc<dyn CredentialStore>,
+    keychain: std::sync::Arc<dyn CredentialStore>,
+}
+
+#[cfg(debug_assertions)]
+impl MigratingCredentialStore {
+    pub fn new(
+        local: std::sync::Arc<dyn CredentialStore>,
+        keychain: std::sync::Arc<dyn CredentialStore>,
+    ) -> Self {
+        Self { local, keychain }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl CredentialStore for MigratingCredentialStore {
+    fn get(&self, reference: &str) -> Result<String, String> {
+        let missing = match self.local.get(reference) {
+            Ok(secret) => return Ok(secret),
+            // Only "nothing is saved here" is a question the other store can
+            // answer. An unreadable file or a reference that is not an
+            // identifier is about this store and carries its own instruction.
+            Err(error) if error == MISSING_PASSWORD => error,
+            Err(error) => return Err(error),
+        };
+        match self.keychain.get(reference) {
+            Ok(secret) => {
+                // Kept, so the keychain is asked once for this reference
+                // rather than once per rebuild. The password is already in
+                // hand; a copy that fails costs another question later, not
+                // this connection.
+                if let Err(error) = self.local.set(reference, &secret) {
+                    eprintln!(
+                        "NimbleDB development build: a password recovered from the keychain could not be written to the development credential file ({error})."
+                    );
+                }
+                Ok(secret)
+            }
+            // Neither store has it. The file is the one this build writes, so
+            // its sentence is the one that matches what the user has to do.
+            Err(error) if error == MISSING_PASSWORD => Err(missing),
+            // The entry is there and the system has something else to say
+            // about it — a locked keychain, a refused access. That is what to
+            // act on, not the empty file in front of it.
+            Err(error) => Err(error),
+        }
+    }
+
+    fn set(&self, reference: &str, password: &str) -> Result<(), String> {
+        self.local.set(reference, password)?;
+        // Best effort. This build already has what it needs; a keychain that
+        // refuses only means a release build will ask for this password once.
+        if let Err(error) = self.keychain.set(reference, password) {
+            eprintln!(
+                "NimbleDB development build: the password was saved for this build, but not in the keychain a release build reads ({error})."
+            );
+        }
+        Ok(())
+    }
+
+    fn delete(&self, reference: &str) -> Result<(), String> {
+        let removed = self.local.delete(reference);
+        // A reference this build is finished with is finished with in both
+        // stores, or the keychain keeps an entry nothing will ever name again.
+        // Best effort for the same reason as `set`: an ad-hoc build is often
+        // not on an old entry's access list, and nothing the user does here
+        // changes that.
+        if let Err(error) = self.keychain.delete(reference) {
+            eprintln!(
+                "NimbleDB development build: an old keychain entry could not be removed ({error})."
+            );
+        }
+        removed
+    }
+}
+
 /// Whether this build should use the OS keychain although it is a development
 /// build. The real path has to stay reachable without a release build, since
 /// that is the only way to exercise it by hand.
@@ -327,7 +416,17 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
     }
     let store = DevCredentialStore::new(directory);
     announce_once(&store.file);
-    std::sync::Arc::new(store)
+    let local = std::sync::Arc::new(store);
+    // The keychain belongs behind the file only where it can hold an entry at
+    // all; elsewhere `OsCredentialStore` refuses every call and would answer a
+    // missing password with a notice about the platform.
+    #[cfg(target_os = "macos")]
+    return std::sync::Arc::new(MigratingCredentialStore::new(
+        local,
+        std::sync::Arc::new(OsCredentialStore),
+    ));
+    #[cfg(not(target_os = "macos"))]
+    return local;
 }
 
 /// A shipped build has a stable code identity and stores passwords where they
@@ -493,5 +592,219 @@ mod development_tests {
         assert!(!keychain_requested(Some(OsStr::new("0"))));
         assert!(keychain_requested(Some(OsStr::new("1"))));
         assert!(keychain_requested(Some(OsStr::new("yes"))));
+    }
+
+    /// A store that answers from memory, so the two-store behaviour can be
+    /// driven without a keychain: what it holds, what it was asked, and a
+    /// failure it can be told to report instead.
+    struct Fake {
+        held: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+        reads: std::sync::Mutex<usize>,
+        refuses: Option<String>,
+    }
+    impl Fake {
+        fn empty() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                held: Default::default(),
+                reads: Default::default(),
+                refuses: None,
+            })
+        }
+        fn refusing(reason: &str) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                held: Default::default(),
+                reads: Default::default(),
+                refuses: Some(reason.into()),
+            })
+        }
+        fn holding(reference: &str, secret: &str) -> std::sync::Arc<Self> {
+            let store = Self::empty();
+            store.set(reference, secret).unwrap();
+            store
+        }
+        fn reads(&self) -> usize {
+            *self.reads.lock().unwrap()
+        }
+        fn peek(&self, reference: &str) -> Option<String> {
+            self.held.lock().unwrap().get(reference).cloned()
+        }
+    }
+    impl CredentialStore for Fake {
+        fn get(&self, reference: &str) -> Result<String, String> {
+            *self.reads.lock().unwrap() += 1;
+            if let Some(reason) = &self.refuses {
+                return Err(reason.clone());
+            }
+            self.held
+                .lock()
+                .unwrap()
+                .get(reference)
+                .cloned()
+                .ok_or_else(|| MISSING_PASSWORD.into())
+        }
+        fn set(&self, reference: &str, password: &str) -> Result<(), String> {
+            if let Some(reason) = &self.refuses {
+                return Err(reason.clone());
+            }
+            self.held
+                .lock()
+                .unwrap()
+                .insert(reference.into(), password.into());
+            Ok(())
+        }
+        fn delete(&self, reference: &str) -> Result<(), String> {
+            if let Some(reason) = &self.refuses {
+                return Err(reason.clone());
+            }
+            self.held.lock().unwrap().remove(reference);
+            Ok(())
+        }
+    }
+
+    // The profile saved before the development store existed: its reference is
+    // good and the secret behind it is in the keychain. Reading it must not
+    // send the user back to the password field, and must not ask the system a
+    // second time afterwards — that second question is the one that arrives
+    // after every rebuild and reads as a password the app keeps forgetting.
+    #[test]
+    fn a_password_only_the_keychain_holds_is_found_and_kept_for_next_time() {
+        let reference = uuid::Uuid::new_v4().to_string();
+        let local = Fake::empty();
+        let keychain = Fake::holding(&reference, "saved-before-the-switch");
+        let vault = MigratingCredentialStore::new(local.clone(), keychain.clone());
+
+        assert_eq!(vault.get(&reference).unwrap(), "saved-before-the-switch");
+        assert_eq!(
+            local.peek(&reference).as_deref(),
+            Some("saved-before-the-switch"),
+            "the recovered password has to be kept, or it is asked for again"
+        );
+        assert_eq!(vault.get(&reference).unwrap(), "saved-before-the-switch");
+        assert_eq!(keychain.reads(), 1, "the keychain is asked once, not twice");
+    }
+
+    #[test]
+    fn a_reference_neither_store_holds_still_reports_the_missing_password() {
+        let vault = MigratingCredentialStore::new(Fake::empty(), Fake::empty());
+        assert_eq!(
+            vault.get(&uuid::Uuid::new_v4().to_string()).unwrap_err(),
+            MISSING_PASSWORD
+        );
+    }
+
+    // A refusal is not an absence. "Enter it again" would be the wrong thing
+    // to do about a keychain that is locked or has not been allowed yet.
+    #[test]
+    fn a_keychain_with_something_else_to_say_says_it_instead() {
+        let vault = MigratingCredentialStore::new(
+            Fake::empty(),
+            Fake::refusing("macOS did not allow NimbleDB to use the saved password."),
+        );
+        assert_eq!(
+            vault.get(&uuid::Uuid::new_v4().to_string()).unwrap_err(),
+            "macOS did not allow NimbleDB to use the saved password."
+        );
+    }
+
+    #[test]
+    fn a_local_failure_that_is_not_an_absence_never_reaches_the_keychain() {
+        let keychain = Fake::empty();
+        let vault = MigratingCredentialStore::new(
+            Fake::refusing("The file cannot be read."),
+            keychain.clone(),
+        );
+        assert_eq!(
+            vault.get(&uuid::Uuid::new_v4().to_string()).unwrap_err(),
+            "The file cannot be read."
+        );
+        assert_eq!(keychain.reads(), 0);
+    }
+
+    // Entered once means entered once for both builds: the development file is
+    // what this build reads, and the keychain is what a release build reads.
+    #[test]
+    fn a_password_entered_in_a_development_build_is_saved_for_a_release_one_too() {
+        let reference = uuid::Uuid::new_v4().to_string();
+        let local = Fake::empty();
+        let keychain = Fake::empty();
+        let vault = MigratingCredentialStore::new(local.clone(), keychain.clone());
+
+        vault.set(&reference, "typed-once").unwrap();
+        assert_eq!(local.peek(&reference).as_deref(), Some("typed-once"));
+        assert_eq!(keychain.peek(&reference).as_deref(), Some("typed-once"));
+    }
+
+    #[test]
+    fn a_keychain_that_refuses_the_write_does_not_lose_the_password() {
+        let reference = uuid::Uuid::new_v4().to_string();
+        let local = Fake::empty();
+        let vault =
+            MigratingCredentialStore::new(local.clone(), Fake::refusing("Keychain is locked."));
+        vault.set(&reference, "typed-once").unwrap();
+        assert_eq!(local.peek(&reference).as_deref(), Some("typed-once"));
+    }
+
+    #[test]
+    fn a_password_that_is_replaced_leaves_no_entry_behind_in_either_store() {
+        let reference = uuid::Uuid::new_v4().to_string();
+        let local = Fake::holding(&reference, "old");
+        let keychain = Fake::holding(&reference, "old");
+        let vault = MigratingCredentialStore::new(local.clone(), keychain.clone());
+
+        vault.delete(&reference).unwrap();
+        assert!(local.peek(&reference).is_none());
+        assert!(keychain.peek(&reference).is_none());
+    }
+
+    // The mechanism against the real thing: an entry the keychain holds and
+    // the development file does not is exactly the profile saved before the
+    // switch, and the only way to see that the two real stores meet is to use
+    // them. The entry is this test's own, so no password of the user's is
+    // read or written.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "uses the real macOS Keychain; creates and removes one temporary NimbleDB entry"]
+    fn live_a_keychain_entry_is_recovered_into_the_development_file_and_outlives_it_there() {
+        let directory = tempfile::tempdir().unwrap();
+        let reference = uuid::Uuid::new_v4().to_string();
+        let keychain = std::sync::Arc::new(OsCredentialStore);
+        keychain
+            .set(&reference, "nimbledb-test-only-credential")
+            .unwrap();
+        let file = DevCredentialStore::new(directory.path());
+        assert_eq!(file.get(&reference).unwrap_err(), MISSING_PASSWORD);
+
+        let vault = MigratingCredentialStore::new(
+            std::sync::Arc::new(DevCredentialStore::new(directory.path())),
+            keychain.clone(),
+        );
+        let recovered = vault.get(&reference);
+        // Removed first, so a failed assertion cannot leave the entry behind.
+        keychain.delete(&reference).unwrap();
+
+        assert_eq!(recovered.unwrap(), "nimbledb-test-only-credential");
+        assert_eq!(
+            file.get(&reference).unwrap(),
+            "nimbledb-test-only-credential",
+            "the keychain is read once and the file keeps the answer"
+        );
+        // The keychain no longer has it and the store still answers: what a
+        // rebuild meets from now on is the file, not a system dialog.
+        assert_eq!(
+            vault.get(&reference).unwrap(),
+            "nimbledb-test-only-credential"
+        );
+    }
+
+    #[test]
+    fn a_keychain_that_will_not_give_up_an_old_entry_does_not_fail_the_delete() {
+        let reference = uuid::Uuid::new_v4().to_string();
+        let local = Fake::holding(&reference, "old");
+        let vault = MigratingCredentialStore::new(
+            local.clone(),
+            Fake::refusing("Could not remove the password from macOS Keychain."),
+        );
+        vault.delete(&reference).unwrap();
+        assert!(local.peek(&reference).is_none());
     }
 }
