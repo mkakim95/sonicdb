@@ -41,6 +41,13 @@ const SESSION_TIMEOUT_WANTED: u32 = 3600;
 /// What to ask for instead when the server's ceiling is lower than that. It is
 /// the value that shipped before, low enough that any ceiling admits it.
 const SESSION_TIMEOUT_FALLBACK: u32 = 60;
+/// The refusals that are about the session rather than about the statement:
+/// ClickHouse's own session error band — not found, locked, empty id, and a
+/// timeout the server will not grant. Two of them are met here and measured:
+/// 372 when a session expires under an idle tab, and 374 when a server caps how
+/// long an idle session may live. A refusal in this band leaves nothing to
+/// reuse. Every other refusal leaves the session where the statement found it.
+const SESSION_CODES: [u32; 4] = [372, 373, 374, 375];
 
 /// What a request is allowed to send back, which decides both the output
 /// format asked for and how the body is consumed.
@@ -302,20 +309,32 @@ impl ClickHouseSession {
                 Some(159) => QueryStatus::TimedOut,
                 _ => QueryStatus::Failed,
             };
-            let message=match exception {
-                Some(394)=>"ClickHouse confirmed query cancellation.".to_string(),
-                Some(159)=>"ClickHouse query timeout reached.".to_string(),
+            // A refusal the server named, in a body read to its end, is a
+            // request the server finished: it releases the logical session with
+            // its `USE` and its temporary tables intact, the way a rejected
+            // statement leaves a PostgreSQL connection usable. Rejecting a
+            // statement is the commonest thing a database does, and closing the
+            // session over it made the user reconnect to fix a typo. What still
+            // takes the session with it is a refusal about the session itself,
+            // and a response the server named no code in, which proves nothing.
+            let session_lost = exception.is_some_and(|code| SESSION_CODES.contains(&code));
+            let message = match exception {
+                Some(394) => "ClickHouse confirmed query cancellation.".to_string(),
+                Some(159) => "ClickHouse query timeout reached.".to_string(),
                 // 372 is the one a user meets by pausing rather than by doing
                 // anything wrong, so it says what happened instead of listing
                 // causes to check.
-                Some(372)=>"The ClickHouse session expired on the server while this tab was idle. Its state is gone; disconnect and run again.".to_string(),
-                Some(code)=>format!("ClickHouse rejected the query (code {code}). Check SQL, permissions and session expiration; disconnect before retrying."),
-                None=>format!("ClickHouse rejected the query (HTTP {http_status}). Completion is unverified; disconnect before retrying."),
+                Some(372) => "The ClickHouse session expired on the server while this tab was idle. Its state is gone; disconnect and run again.".to_string(),
+                Some(code) if session_lost => format!("ClickHouse refused this session (code {code}). Its state is gone; disconnect and run again."),
+                // The session outlived the refusal, so what is worth checking is
+                // the statement rather than the connection.
+                Some(code) => format!("ClickHouse rejected the query (code {code}). Check the SQL and permissions, then run it again."),
+                None => format!("ClickHouse rejected the query (HTTP {http_status}). Completion is unverified; disconnect before retrying."),
             };
             return Err(RequestFailure {
                 status,
                 message,
-                session_confirmed: matches!(exception, Some(394 | 159)),
+                session_confirmed: exception.is_some() && !session_lost,
                 code: exception,
             });
         }

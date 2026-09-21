@@ -554,6 +554,85 @@ async fn an_error_is_read_for_its_code_while_a_result_still_proves_its_identity(
     server.await.unwrap();
 }
 
+/// A statement the server rejects is not a session that broke. ClickHouse
+/// answers a bad statement with its code and a complete body, which is a
+/// request it finished and a session it released, so the tab stays connected
+/// and the user fixes the SQL instead of reconnecting. Only the session band —
+/// expired, locked, empty id, a timeout the server will not grant — and a
+/// refusal the server named no code in still cost the session.
+#[tokio::test]
+async fn a_rejected_statement_keeps_the_session_and_only_a_session_refusal_ends_it() {
+    for (code, survives) in [
+        // No supertype for the comparison: the refusal a typo produces.
+        (386, true),
+        // Unknown table, and access denied.
+        (60, true),
+        (497, true),
+        (372, false),
+        (373, false),
+        (374, false),
+        (375, false),
+    ] {
+        let refused = format!("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Exception-Code: {code}\r\n\r\n");
+        let (draft, server) = fixture(refused).await;
+        let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        let failure = session
+            .request("SELECT 1", "fixture", true, true)
+            .await
+            .expect_err("a refusal is a failure whatever it costs");
+        assert_eq!(failure.status, QueryStatus::Failed);
+        assert_eq!(failure.code, Some(code));
+        assert_eq!(
+            failure.session_confirmed, survives,
+            "code {code}: {}",
+            failure.message
+        );
+        // Only a session that is actually gone asks the user to disconnect.
+        assert_eq!(
+            failure.message.contains("disconnect"),
+            !survives,
+            "code {code}: {}",
+            failure.message
+        );
+        server.await.unwrap();
+    }
+    // A refusal the server named no code in proves nothing about the session.
+    let (draft, server) = fixture(
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+    )
+    .await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let failure = session
+        .request("SELECT 1", "fixture", true, true)
+        .await
+        .expect_err("an unnamed refusal is a failure");
+    assert!(!failure.session_confirmed, "{}", failure.message);
+    server.await.unwrap();
+}
+
+/// The same fact where the user sees it: a rejected statement leaves the
+/// session reusable, which is what keeps the tab out of `Lost` and its banner
+/// off the editor.
+#[tokio::test]
+async fn a_rejected_statement_leaves_the_session_reusable() {
+    let refused = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Exception-Code: 386\r\n\r\n";
+    let (draft, server) = fixture_many(vec![
+        // `USE`, then the streaming probe, then the statement itself.
+        response("", ""),
+        response("", ""),
+        refused.to_string(),
+    ])
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let result = session
+        .execute("SELECT 1", &uuid::Uuid::new_v4().to_string(), control())
+        .await;
+    assert_eq!(result.status, QueryStatus::Failed, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    assert!(!result.message.contains("disconnect"), "{result:?}");
+    server.await.unwrap();
+}
+
 /// A server may cap how long an idle session lives. That is its answer, not a
 /// refusal to work, so the session asks again for a value every cap admits.
 #[tokio::test]
