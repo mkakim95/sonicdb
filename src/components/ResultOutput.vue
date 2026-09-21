@@ -7,11 +7,13 @@ import {
   canPrevious,
   knownTotal,
   lastOffset,
+  orderSort,
   pageLabel,
   pagesMayShift,
   PAGE_SIZES,
   type PageState,
 } from "../queries/paging";
+import ClauseBar from "./ClauseBar.vue";
 import ResultGrid from "./ResultGrid.vue";
 const props = defineProps<{
   outcome: QueryOutcome | null;
@@ -32,8 +34,14 @@ const emit = defineEmits<{
   count: [last: boolean];
   /** Cycle the sort on this column: ascending, descending, none. */
   sort: [column: string];
+  /** Run the relation again with this `WHERE`, or this `ORDER BY`. */
+  filter: [clause: string];
+  order: [clause: string];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
+/** The arrow a header may draw, which is the `ORDER BY` in effect whenever
+ *  that clause is one plain column. */
+const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
 const panel = ref<"results" | "messages">("results");
 const setIndex = ref(0),
   exporting = ref(false),
@@ -182,13 +190,23 @@ async function exportResult() {
             </button>
           </div>
         </div>
+        <!-- Filtering and ordering belong to a tab whose statement the pager
+             owns; a statement the user typed is read, never rewritten. -->
+        <ClauseBar
+          v-if="page"
+          :filter="page.filter"
+          :order="page.order"
+          :busy="busy"
+          @filter="emit('filter', $event)"
+          @order="emit('order', $event)"
+        />
         <div class="grid-panel" role="tabpanel" aria-label="Results">
           <ResultGrid
             :result="result"
             :set-index="setIndex"
             :row-offset="page && setIndex === 0 ? page.offset : 0"
             :sortable="!!page && setIndex === 0"
-            :sort="setIndex === 0 ? (page?.sort ?? null) : null"
+            :sort="setIndex === 0 ? sort : null"
             @sort="emit('sort', $event)"
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid

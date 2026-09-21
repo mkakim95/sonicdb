@@ -113,7 +113,11 @@ async function fixture(page: Page) {
                       ? "18446744073709551615"
                       : args.rowStart + r === 0 && args.columnStart + c === 2
                         ? "long prefix"
-                        : `r${args.rowStart + r}c${args.columnStart + c}`,
+                        : // A value no default column width can show, in the
+                          // script the user's own titles are written in.
+                          args.columnStart + c === 1 && args.rowStart + r > 0
+                          ? "Запрос на недавно зарегистрированные устройства"
+                          : `r${args.rowStart + r}c${args.columnStart + c}`,
                   isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
                   truncated:
                     args.rowStart + r === 0 && args.columnStart + c === 2,
@@ -318,4 +322,92 @@ test("discards late inspector responses across cell changes and query replacemen
   await expect(page.getByRole("gridcell").first()).toHaveText(
     "18446744073709551615",
   );
+});
+
+test("widens a column by drag, keyboard and a fit, and keeps the width across tabs", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const header = grid.getByRole("columnheader", { name: "column_1 String" });
+  const neighbour = grid.getByRole("columnheader", { name: "column_2 String" });
+  const cell = grid.getByRole("gridcell", { name: "Row 2, column_1" });
+  const grip = grid.getByRole("separator", {
+    name: "Resize column column_1",
+    exact: true,
+  });
+  const width = (target: typeof header) =>
+    target.evaluate((e) => e.getBoundingClientRect().width);
+  /** What the column is not showing of the value it holds. The laid-out text
+   *  is measured rather than `scrollWidth`, which rounds a cell's overflow to
+   *  whole pixels and reports none at all for the fraction of one that still
+   *  costs the tail of a value and an ellipsis. */
+  const clipped = (target: typeof cell) =>
+    target.evaluate((e) => {
+      const style = getComputedStyle(e);
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return (
+        range.getBoundingClientRect().width -
+        (e.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight))
+      );
+    });
+  const canvas = () => width(grid.locator(".grid-canvas"));
+  const drag = async (by: number) => {
+    const box = (await grip.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + by, y, { steps: 6 });
+    await page.mouse.up();
+  };
+  await expect(cell).toHaveText(
+    "Запрос на недавно зарегистрированные устройства",
+  );
+  const opened = await width(header);
+  expect(await clipped(cell)).toBeGreaterThan(0);
+  // Dragging the border widens that column and nothing else: the neighbour
+  // keeps its width, and the canvas grows by exactly what the column gained,
+  // which is what the horizontal scrollbar is measured against.
+  const beside = await width(neighbour);
+  const total = await canvas();
+  await drag(140);
+  const gained = (await width(header)) - opened;
+  expect(gained).toBeGreaterThan(120);
+  expect(await width(neighbour)).toBe(beside);
+  expect(await canvas()).toBe(total + gained);
+  // The keyboard reaches the same handle, a step at a time, and an arrow
+  // spent on a grip does not also walk the grid's selection sideways.
+  const dragged = await width(header);
+  await grip.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  expect(await width(header)).toBe(dragged + 32);
+  await page.keyboard.press("ArrowLeft");
+  expect(await width(header)).toBe(dragged + 16);
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+  // A double-click on the border fits the column to the widest value it is
+  // holding, which is the whole of what the user was trying to read.
+  await drag(-(await width(header)) + 80);
+  expect(await clipped(cell)).toBeGreaterThan(0);
+  await grip.dblclick();
+  await expect.poll(() => clipped(cell)).toBeLessThanOrEqual(0);
+  const fitted = await width(header);
+  expect(fitted).toBeGreaterThan(opened);
+  // The width belongs to the result, not to the component that drew it: a
+  // walk to another tab and back finds the column where it was left.
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await expect(grid).toHaveCount(0);
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(grid).toBeVisible();
+  expect(await width(header)).toBe(fitted);
+  expect(await clipped(cell)).toBeLessThanOrEqual(0);
+  // Narrowing is bounded too: a column cannot be dragged out of existence.
+  await drag(-600);
+  expect(await width(header)).toBe(56);
 });

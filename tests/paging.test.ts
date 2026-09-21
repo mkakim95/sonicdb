@@ -3,12 +3,15 @@ import {
   alignOffset,
   canNext,
   canPrevious,
+  clauseText,
   countSql,
   DEFAULT_PAGE_SIZE,
   knownTotal,
   lastOffset,
   newPage,
   nextSort,
+  orderSort,
+  orderText,
   pageLabel,
   pagesMayShift,
   pageSql,
@@ -41,7 +44,7 @@ describe("the statements a pager writes", () => {
     expect(pageSql(page({ offset: 1000 }))).toBe(
       `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 1000`,
     );
-    expect(countSql(orders)).toBe(`SELECT count(*) FROM "public"."orders"`);
+    expect(countSql(page())).toBe(`SELECT count(*) FROM "public"."orders"`);
   });
   it("opens on DataGrip's own page size", () => {
     expect(DEFAULT_PAGE_SIZE).toBe(500);
@@ -49,7 +52,8 @@ describe("the statements a pager writes", () => {
       source: orders,
       size: 500,
       offset: 0,
-      sort: null,
+      filter: "",
+      order: "",
       rows: -1,
       total: -1,
       sql: `SELECT * FROM "public"."orders" LIMIT 500`,
@@ -58,26 +62,100 @@ describe("the statements a pager writes", () => {
   // The column is quoted for its own engine, because a header may be named
   // anything the server accepts, `order` and `Name` included.
   it("orders by the clicked column, quoted for its engine", () => {
-    expect(
-      pageSql(page({ sort: { column: "created at", direction: "asc" } })),
-    ).toBe(
+    expect(orderText(orders, { column: "created at", direction: "asc" })).toBe(
+      `"created at" ASC`,
+    );
+    expect(pageSql(page({ order: `"created at" ASC` }))).toBe(
       `SELECT * FROM "public"."orders" ORDER BY "created at" ASC LIMIT 500`,
     );
-    expect(
-      pageSql(page({ offset: 500, sort: { column: "id", direction: "desc" } })),
-    ).toBe(
+    expect(pageSql(page({ offset: 500, order: `"id" DESC` }))).toBe(
       `SELECT * FROM "public"."orders" ORDER BY "id" DESC LIMIT 500 OFFSET 500`,
     );
+    const clickhouse = {
+      ...orders,
+      from: "`logs`.`access`",
+      engine: "clickhouse",
+    } as const;
+    expect(orderText(clickhouse, { column: "ts", direction: "asc" })).toBe(
+      "`ts` ASC",
+    );
     expect(
-      pageSql({
-        ...page({ sort: { column: "ts", direction: "asc" } }),
-        source: { ...orders, from: "`logs`.`access`", engine: "clickhouse" },
-      }),
+      pageSql({ ...page({ order: "`ts` ASC" }), source: clickhouse }),
     ).toBe("SELECT * FROM `logs`.`access` ORDER BY `ts` ASC LIMIT 500");
+    expect(orderText(orders, null)).toBe("");
+  });
+  // The filter is the user's own SQL, written where they can read it, and the
+  // count is about the rows it selects rather than about the whole relation.
+  it("filters the page and the count with the same clause", () => {
+    const filtered = page({ filter: "status = 'paid' and total > 10" });
+    expect(pageSql(filtered)).toBe(
+      `SELECT * FROM "public"."orders" WHERE status = 'paid' and total > 10 LIMIT 500`,
+    );
+    expect(countSql(filtered)).toBe(
+      `SELECT count(*) FROM "public"."orders" WHERE status = 'paid' and total > 10`,
+    );
+    expect(
+      pageSql(page({ filter: "id > 3", order: `"id" ASC`, offset: 500 })),
+    ).toBe(
+      `SELECT * FROM "public"."orders" WHERE id > 3 ORDER BY "id" ASC LIMIT 500 OFFSET 500`,
+    );
   });
   // A count does not care how the rows are ordered.
-  it("leaves the sort out of the count", () => {
-    expect(countSql(orders)).toBe(`SELECT count(*) FROM "public"."orders"`);
+  it("leaves the order out of the count", () => {
+    expect(countSql(page({ order: `"id" DESC` }))).toBe(
+      `SELECT count(*) FROM "public"."orders"`,
+    );
+  });
+});
+
+describe("what a clause box hands the pager", () => {
+  it("drops the keyword its own label says, and a trailing semicolon", () => {
+    expect(clauseText("where", "  id = 1  ")).toBe("id = 1");
+    expect(clauseText("where", "WHERE id = 1")).toBe("id = 1");
+    expect(clauseText("where", "where  id = 1;")).toBe("id = 1");
+    expect(clauseText("order", "ORDER BY id desc")).toBe("id desc");
+    expect(clauseText("order", "order   by id, ts;  ")).toBe("id, ts");
+    // Only the keyword the box stands for, and only at the front.
+    expect(clauseText("where", "id = 1 order by ts")).toBe(
+      "id = 1 order by ts",
+    );
+    expect(clauseText("order", "where_column")).toBe("where_column");
+    expect(clauseText("where", "note = 'a;b'")).toBe("note = 'a;b'");
+    expect(clauseText("where", "")).toBe("");
+  });
+  /**
+   * An arrow on a header is a claim about the whole order. It is drawn only
+   * where the clause is one plain column, so a hand-written order of two is
+   * in effect and shown in the box while no header pretends to own it.
+   */
+  it("reads a header's arrow back out of the order, and only when it is one column", () => {
+    expect(orderSort(`"created at" ASC`)).toEqual({
+      column: "created at",
+      direction: "asc",
+    });
+    expect(orderSort(`"id" DESC`)).toEqual({ column: "id", direction: "desc" });
+    expect(orderSort("`ts` asc")).toEqual({ column: "ts", direction: "asc" });
+    expect(orderSort("id")).toEqual({ column: "id", direction: "asc" });
+    expect(orderSort("")).toBeNull();
+    expect(orderSort("id, ts")).toBeNull();
+    expect(orderSort("lower(name) asc")).toBeNull();
+    expect(orderSort("id asc nulls last")).toBeNull();
+    // A quote doubled inside a name is that name, not two.
+    expect(orderSort(`"say ""hi""" DESC`)).toEqual({
+      column: 'say "hi"',
+      direction: "desc",
+    });
+  });
+  // The cycle a header click walks, applied to what the box already holds.
+  it("cycles the sort of the column the order already names", () => {
+    const first = orderText(orders, nextSort(orderSort(""), "id"));
+    expect(first).toBe(`"id" ASC`);
+    const second = orderText(orders, nextSort(orderSort(first), "id"));
+    expect(second).toBe(`"id" DESC`);
+    expect(orderText(orders, nextSort(orderSort(second), "id"))).toBe("");
+    expect(orderText(orders, nextSort(orderSort(second), "name"))).toBe(
+      `"name" ASC`,
+    );
   });
 });
 
@@ -103,13 +181,11 @@ describe("what a header click does", () => {
     expect(pagesMayShift(page({ offset: 0, rows: 500 }))).toBe(true);
     expect(pagesMayShift(page({ offset: 500, rows: 3 }))).toBe(true);
     expect(
-      pagesMayShift(
-        page({
-          offset: 500,
-          rows: 3,
-          sort: { column: "id", direction: "asc" },
-        }),
-      ),
+      pagesMayShift(page({ offset: 500, rows: 3, order: `"id" ASC` })),
+    ).toBe(false);
+    // A hand-written order is an order: the pages are stable under it too.
+    expect(
+      pagesMayShift(page({ offset: 500, rows: 3, order: "id, ts desc" })),
     ).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { QueryTab } from "../queries/sessions";
 import {
+  canRunQuery,
   DEFAULT_WARN_AFTER_SECONDS,
   sessionLabel,
   sessionState,
@@ -26,6 +27,11 @@ const emit = defineEmits<{
   history: [];
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
+// The same predicate the keyboard runs on, so the shortcut and the button are
+// available at exactly the same moments.
+const canRun = computed(() =>
+  canRunQuery(props.session, props.desktop, props.hasSql),
+);
 const now = ref(Date.now());
 // WebKit can cache missing inherited theme variables when a native select
 // is created in a detached subtree. Insert it once the workbench is mounted.
@@ -132,14 +138,8 @@ const manualTransactions = computed(() =>
       <button
         class="run-button"
         aria-label="Run query"
-        :disabled="
-          !desktop ||
-          !session.profileId ||
-          !hasSql ||
-          session.busy ||
-          (session.bound && session.snapshot?.connected === false) ||
-          session.closing
-        "
+        title="Run query (⌘/Ctrl+Enter)"
+        :disabled="!canRun"
         @click="emit('run')"
       >
         ▶ Run

@@ -19,11 +19,18 @@ export interface PageState {
   size: number;
   offset: number;
   /**
-   * What the statement orders by, or null. Paging an unordered relation is
-   * not paging: `LIMIT`/`OFFSET` may hand the same row to two pages and no
-   * page to another, so a sort is what makes the pages mean anything.
+   * What the statement filters by, spelled as the user typed it and without
+   * the `WHERE` its own label supplies. Empty is the whole relation.
    */
-  sort: ColumnSort | null;
+  filter: string;
+  /**
+   * What the statement orders by, without its keyword, or empty. Paging an
+   * unordered relation is not paging: `LIMIT`/`OFFSET` may hand the same row
+   * to two pages and no page to another, so an order is what makes the pages
+   * mean anything. A header click writes here as well, so the box over the
+   * grid and the arrows in it can never disagree about what is in effect.
+   */
+  order: string;
   /** Rows the page on screen returned, -1 until one has landed. */
   rows: number;
   /** The exact row count, -1 while only a lower bound is known. */
@@ -40,7 +47,8 @@ export function newPage(
     source,
     size,
     offset: 0,
-    sort: null,
+    filter: "",
+    order: "",
     rows: -1,
     total: -1,
     sql: "",
@@ -52,11 +60,59 @@ export function newPage(
 // `OFFSET 0` is left out so the first page reads as the plain statement a user
 // would write, which is also the one the tree opened before paging existed.
 export function pageSql(page: PageState): string {
-  const order = page.sort
-    ? ` ORDER BY ${quoteIdentifier(page.source.engine, page.sort.column)} ${page.sort.direction === "asc" ? "ASC" : "DESC"}`
-    : "";
+  const where = page.filter ? ` WHERE ${page.filter}` : "";
+  const order = page.order ? ` ORDER BY ${page.order}` : "";
   const offset = page.offset > 0 ? ` OFFSET ${page.offset}` : "";
-  return `SELECT * FROM ${page.source.from}${order} LIMIT ${page.size}${offset}`;
+  return `SELECT * FROM ${page.source.from}${where}${order} LIMIT ${page.size}${offset}`;
+}
+
+/**
+ * What a clause box hands the pager: trimmed, without the keyword its own
+ * label already says, and without a trailing `;`, so pasting `WHERE id = 1`
+ * cannot write `WHERE WHERE id = 1` and a clause cannot end the statement it
+ * belongs to. Everything else is the user's own SQL, kept exactly as typed —
+ * it goes into the tab's text, where they can read what will run.
+ */
+export function clauseText(kind: "where" | "order", typed: string): string {
+  return typed
+    .trim()
+    .replace(/;+\s*$/, "")
+    .replace(kind === "where" ? /^where\b\s*/i : /^order\s+by\b\s*/i, "")
+    .trim();
+}
+
+/** One column, optionally quoted, optionally with a direction — the whole of
+ *  what a header click can write and the whole of what it can read back. */
+const ONE_COLUMN =
+  /^(?:"((?:[^"]|"")+)"|`((?:[^`\\]|\\.)+)`|([A-Za-z_][\w$]*))(?:\s+(asc|desc))?$/i;
+
+/**
+ * The sort a header can draw an arrow for, read back out of the order text.
+ * An order of two columns or of an expression is in effect and shown in the
+ * box, but no header claims it, because no single arrow would be true.
+ */
+export function orderSort(order: string): ColumnSort | null {
+  const match = ONE_COLUMN.exec(order.trim());
+  if (!match) return null;
+  const [, quoted, escaped, bare, direction] = match;
+  const column =
+    quoted !== undefined
+      ? quoted.replace(/""/g, '"')
+      : escaped !== undefined
+        ? escaped.replace(/\\(.)/g, "$1")
+        : bare!;
+  return { column, direction: /desc/i.test(direction ?? "") ? "desc" : "asc" };
+}
+
+/** How the pager spells a sort it was asked for, quoted for its own engine:
+ *  a header may be named anything the server accepts, `order` included. */
+export function orderText(
+  source: TableSource,
+  sort: ColumnSort | null,
+): string {
+  return sort
+    ? `${quoteIdentifier(source.engine, sort.column)} ${sort.direction === "asc" ? "ASC" : "DESC"}`
+    : "";
 }
 
 /**
@@ -78,10 +134,12 @@ export function nextSort(
  * none, so the first page is the only one that means anything on its own.
  */
 export const pagesMayShift = (page: PageState) =>
-  !page.sort && (page.offset > 0 || canNext(page));
+  !page.order && (page.offset > 0 || canNext(page));
 
-export function countSql(source: TableSource): string {
-  return `SELECT count(*) FROM ${source.from}`;
+/** The count counts what the page is paging through, filter included: a total
+ *  that ignored the `WHERE` would be a number about another relation. */
+export function countSql(page: PageState): string {
+  return `SELECT count(*) FROM ${page.source.from}${page.filter ? ` WHERE ${page.filter}` : ""}`;
 }
 
 /**

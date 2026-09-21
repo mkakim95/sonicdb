@@ -44,6 +44,27 @@ export function connectionLabel(state: ConnectionState): string {
   return CONNECTION_LABELS[state];
 }
 
+/**
+ * Whether this tab can submit what it holds right now. One derivation, so the
+ * `▶ Run` button and the keyboard cannot disagree about it: a shortcut that
+ * ran a statement the button refuses would reach a session whose state is
+ * gone, which is the one case the store itself does not catch.
+ */
+export function canRunQuery(
+  tab: QueryTab,
+  desktop: boolean,
+  hasSql: boolean,
+): boolean {
+  return (
+    desktop &&
+    !!tab.profileId &&
+    hasSql &&
+    !tab.busy &&
+    !tab.closing &&
+    !(tab.bound && tab.snapshot?.connected === false)
+  );
+}
+
 export function sessionState(tab: QueryTab): SessionState {
   if (tab.closing) return "disconnecting";
   if (tab.busy) {

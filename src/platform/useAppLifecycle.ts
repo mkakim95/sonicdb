@@ -14,6 +14,9 @@ interface LifecycleOptions {
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   addTab: () => void;
   closeTab: (id: string, discard?: boolean) => void | Promise<void>;
+  /** Submit the tab in front, for ⌘/Ctrl+Enter. The caller decides whether
+   *  the statement may run at all; the shortcut only asks. */
+  runQuery?: () => void;
   needsProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
@@ -93,11 +96,21 @@ export function useAppLifecycle(options: LifecycleOptions) {
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     if (!(mac ? event.metaKey : event.ctrlKey)) return;
     const key = event.key.toLowerCase();
-    if (key !== "t" && key !== "w") return;
+    if (key !== "t" && key !== "w" && key !== "enter") return;
+    // A field that submits on Enter keeps its own: the clause boxes over the
+    // grid run the relation they filter, not whatever the editor holds. The
+    // editor itself is a `contenteditable` rather than a field, so the
+    // shortcut still reaches it where it is meant to.
+    if (
+      key === "enter" &&
+      (event.target as HTMLElement | null)?.closest("input, textarea, select")
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
     if (pendingClose.value) return;
     if (key === "t") options.addTab();
+    else if (key === "enter") options.runQuery?.();
     else requestTabClose(options.activeId.value);
   }
   function beforeUnload(event: BeforeUnloadEvent) {

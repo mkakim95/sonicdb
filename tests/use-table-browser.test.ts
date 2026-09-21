@@ -35,7 +35,9 @@ const profile = (
 
 const orders = node(relationId("analytics", "public", "orders"));
 
-/** What a `LIMIT`/`OFFSET` page of a relation of `total` rows comes back with. */
+/** What a `LIMIT`/`OFFSET` page of a relation of `total` rows comes back with.
+ *  A statement with a `WHERE` is reading a smaller relation, which is how the
+ *  filter is observed here rather than interpreted. */
 function rowsFor(sql: string, total: number): number {
   const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
   const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
@@ -48,8 +50,13 @@ function rowsFor(sql: string, total: number): number {
  * what the pager asks of them. Every submission lands in `submitted`, in
  * order, and that list is what the pager's decisions are read from.
  */
-function browser(options: { rows?: number; failing?: RegExp } = {}) {
+function browser(
+  options: { rows?: number; filtered?: number; failing?: RegExp } = {},
+) {
   const total = options.rows ?? 1203;
+  /** How many rows a filtered statement selects, whatever the filter says. */
+  const filtered = options.filtered ?? 42;
+  const relation = (sql: string) => (/\bWHERE\b/.test(sql) ? filtered : total);
   const activeId = ref("");
   // Reactive, because the real editor's text is: the pager stops drawing as
   // soon as the tab no longer holds the statement it wrote.
@@ -69,12 +76,12 @@ function browser(options: { rows?: number; failing?: RegExp } = {}) {
     }
     const resultId = `result-${++resultCount}`;
     const counting = /count\(\*\)/.test(sql);
-    if (counting) counts[resultId] = total;
+    if (counting) counts[resultId] = relation(sql);
     outcomes[id] = {
       status: "completed",
       result: {
         resultId,
-        sets: [{ rowCount: counting ? 1 : rowsFor(sql, total) }],
+        sets: [{ rowCount: counting ? 1 : rowsFor(sql, relation(sql)) }],
       },
     } as QueryOutcome;
   }
@@ -231,7 +238,124 @@ describe("paging", () => {
     expect(pager.text()).toContain(`ORDER BY "placed at" DESC`);
     await pager.sortPage("placed at");
     expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
-    expect(pager.activePage.value?.sort).toBeNull();
+    expect(pager.activePage.value?.order).toBe("");
+  });
+
+  // The box over the grid and the arrows in the header are one clause, so a
+  // click continues the cycle from whatever the box already holds.
+  it("cycles a hand-written order from the column it already names", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.orderPage("placed_at");
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" ORDER BY placed_at LIMIT 500`,
+    );
+    await pager.sortPage("placed_at");
+    expect(pager.activePage.value?.order).toBe(`"placed_at" DESC`);
+    // An order no single arrow could describe is in effect all the same.
+    await pager.orderPage("ORDER BY placed_at desc, id");
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" ORDER BY placed_at desc, id LIMIT 500`,
+    );
+  });
+
+  /**
+   * A filter is the relation the pager is paging: the rows it selects are not
+   * the rows the current page holds, so the page starts over, and a count
+   * taken without it is given up rather than shown against a smaller table.
+   */
+  it("filters the relation from the first page and counts what the filter selects", async () => {
+    const pager = browser({ rows: 1203, filtered: 42 });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.countPage(false);
+    expect(pager.activePage.value?.total).toBe(1203);
+    await pager.goToPage(1000);
+    await pager.filterPage("WHERE status = 'paid'");
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" WHERE status = 'paid' LIMIT 500`,
+    );
+    expect(pager.activePage.value).toMatchObject({
+      offset: 0,
+      filter: "status = 'paid'",
+      rows: 42,
+      // A short page is the end of the filtered relation, so the count it
+      // hands back for free is about the filter too.
+      total: 42,
+    });
+    await pager.countPage(false);
+    expect(pager.submitted.at(-2)).toBe(
+      `SELECT count(*) FROM "public"."orders" WHERE status = 'paid'`,
+    );
+    expect(pager.activePage.value?.total).toBe(42);
+    // Emptying the box is the whole relation again.
+    await pager.filterPage("   ");
+    expect(pager.text()).toBe(`SELECT * FROM "public"."orders" LIMIT 500`);
+    expect(pager.activePage.value).toMatchObject({ filter: "", rows: 500 });
+  });
+
+  // Enter on a clause that is already in effect is a reload, and a reload
+  // stays on the page the user is reading.
+  it("keeps the page when the clause submitted is the one already running", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.filterPage("id > 0");
+    await pager.goToPage(500);
+    const before = pager.submitted.length;
+    await pager.filterPage("id > 0");
+    expect(pager.activePage.value?.offset).toBe(500);
+    expect(pager.submitted.length).toBe(before + 1);
+    await pager.orderPage("");
+    expect(pager.activePage.value?.offset).toBe(500);
+  });
+
+  // A relation is not longer or shorter for being read in another order.
+  it("keeps a count already paid for when only the order changes", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.countPage(false);
+    expect(pager.activePage.value?.total).toBe(1203);
+    await pager.orderPage("id desc");
+    expect(pager.activePage.value).toMatchObject({
+      offset: 0,
+      order: "id desc",
+      total: 1203,
+    });
+  });
+
+  // The pager refuses every verb on a tab whose text the user has edited,
+  // because it can no longer claim to know what is on screen.
+  it("filters and orders nothing once the statement has been edited", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    pager.type("SELECT 1");
+    await pager.filterPage("id > 0");
+    await pager.orderPage("id");
+    expect(pager.text()).toBe("SELECT 1");
+    expect(pager.activePage.value).toBeNull();
+  });
+
+  /**
+   * A filter the server refuses is a filter the user has to correct, so it
+   * stays in the clause it was typed into and in the statement the tab shows.
+   * Nothing is known about the rows, because none were read.
+   */
+  it("keeps a refused filter where it can be corrected", async () => {
+    const pager = browser({ failing: /stats/ });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.filterPage("stats = 'paid'");
+    expect(pager.text()).toBe(
+      `SELECT * FROM "public"."orders" WHERE stats = 'paid' LIMIT 500`,
+    );
+    expect(pager.activePage.value).toMatchObject({
+      filter: "stats = 'paid'",
+      rows: -1,
+      total: -1,
+    });
+    await pager.filterPage("status = 'paid'");
+    expect(pager.activePage.value).toMatchObject({
+      filter: "status = 'paid'",
+      rows: 42,
+    });
   });
 
   // Nothing was read, so nothing is known: a failure must not read as a

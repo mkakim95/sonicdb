@@ -371,6 +371,68 @@ the profiles rather than the window, nested folders, a rename, `Set Color` or
 `Move`, or any way to move an existing connection except the form's own folder
 field. See [the tracker](docs/tasks/M2.md#the-new-menu--a-data-source-or-a-folder-2026-09-20).
 
+**A result column resizes**, because a type's allowance is not a promise that
+a value fits inside it — *"для колонки title я не вижу полностью текст. сделай
+чтобы я мог расширять длину колонок. чтобы я мог видеть весь текст"*. Every
+column was drawn at the width its type implied, so a `title varchar` of Russian
+sentences read `Запрос на недавно зарегистрированные устройст…` at 224 px and
+the rest of it was reachable only by clicking the cell open, one cell at a time.
+The header's own border is a grip now: drag it, arrow it 16 px a step, or
+double-click it to fit the column to the widest value the grid is holding —
+measured in a canvas with the fonts read off the drawn cells, with room left for
+the `…` and `hex` markers a value carries, and bounded at 56 px so a column
+cannot be parked out of existence and at 1200 px so one value cannot push the
+row off the screen. It is the same `ResizeHandle` the sidebar and the results
+pane are split with, so the keys and the `role="separator"` came with it. A
+width outlives the grid that drew it: results are keyed on the active tab and
+rebuilt on every switch, so widths are held against the result's shape — its
+column names, their types and their order — and survive paging, sorting,
+re-running and a walk to another tab and back, in a store bounded to 32 shapes
+and held per column index, because two columns of one name are ordinary.
+`npm run check:all` passes — 229 frontend, 218 Rust and 94 WebKit tests — with
+six new frontend tests and one new WebKit one, observed failing three times
+before it passed: once for the missing grip, once for an arrow key that widened
+the column and walked the grid's selection sideways at the same time, and once
+for a fit that landed 0.26 px short and left the ellipsis it was drawn to
+remove. Nothing in `src-tauri` changed; a column width is not a property of a
+result. What it does not have is a native run, widths kept between launches, a
+*fit every column* or a reset to the type's default, or a fit that measures
+past the rows already read. See
+[the tracker](docs/tasks/M2.md#columns-resize-and-a-double-click-fits-one-to-its-widest-value-2026-09-21).
+
+**A table tab filters and orders from its own header, and ⌘/Ctrl+Enter runs
+what a tab holds** — *"видишь в header-е есть WHERE, ORDER BY где можно сразу
+написать и нажать enter и выполниться запрос. И в DataGrip запрос можно
+выполнить через Command+Enter"*. Over the grid of a tab the tree opened there
+are now two clause boxes, each beside the keyword it stands for, each running
+the relation again on Enter and writing what it runs into the tab:
+`SELECT * FROM "public"."orders" WHERE id > 700 ORDER BY id desc LIMIT 500`.
+The order is one clause and not two — `sort` is gone from the page, a header
+click writes into the same `ORDER BY` the box shows, and the arrow a header
+draws is read back out of that text, so a click continues the cycle a typed
+`id desc` started and an order no single arrow could describe is in effect with
+no header claiming it. A changed clause starts the relation over, because page
+three of a relation is not page three of the rows a filter selects; the same
+clause again keeps the page, which is the reload the pager never had. The count
+now counts what the filter selects, a filter gives up a count already paid for
+while an order keeps it, a refused clause stays in the box where it can be
+corrected, and Escape puts a box back to what is actually running. ⌘/Ctrl+Enter
+joins ⌘T and ⌘W and answers to the same predicate as `▶ Run`, so the keyboard
+can never reach a session the button greys out; a field that submits on Enter
+keeps its own, so in a clause box the chord applies that clause instead of
+re-running the statement it has not changed yet. `npm run check:all` passes —
+240 frontend, 218 Rust and 97 WebKit tests — with eleven new frontend tests and
+three new WebKit ones, each of the three observed failing first: no box to type
+into, ⌘Enter in a clause box running the unfiltered statement, and a count that
+reported `1-500 of 1203` over the 503 rows a filter had selected. Nothing in
+`src-tauri` changed; a clause is part of an ordinary statement. What it does
+not have is a native run, validation or binding of a clause the user writes,
+clauses remembered once the pager retires, completion inside the boxes, or a
+`Statements` popup for the statement under the caret — this app does not split
+a tab into statements, so selecting one is still how a tab of several says
+which to run, exactly as it was for `▶ Run`. See
+[the tracker](docs/tasks/M2.md#where-order-by-and-commandenter-2026-09-21).
+
 # STOP POINT
 
 After M2:

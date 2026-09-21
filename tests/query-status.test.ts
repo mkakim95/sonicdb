@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRunQuery,
   connectionState,
   connectionLabel,
   elapsedLabel,
@@ -394,5 +395,33 @@ describe("the warning threshold", () => {
   it("falls back to sixty for anything that is not one", () => {
     for (const raw of [null, undefined, "", "   ", "0", "-5", "abc", "NaN"])
       expect(warnAfterSeconds(raw)).toBe(60);
+  });
+});
+
+/**
+ * The one predicate behind both the `▶ Run` button and ⌘/Ctrl+Enter. The
+ * session store already refuses a busy, closing, unbound or empty
+ * submission; the state it does not catch is a bound session the server has
+ * since dropped, which is exactly what the button greys out for.
+ */
+describe("whether a tab can submit what it holds", () => {
+  it("answers the same for the button and the keyboard", () => {
+    expect(canRunQuery(tab(), true, true)).toBe(true);
+    expect(canRunQuery(tab(), false, true)).toBe(false);
+    expect(canRunQuery(tab(), true, false)).toBe(false);
+    expect(canRunQuery(tab({ profileId: "" }), true, true)).toBe(false);
+    expect(canRunQuery(tab({ busy: true }), true, true)).toBe(false);
+    expect(canRunQuery(tab({ closing: true }), true, true)).toBe(false);
+    // A session that was lost has to be disconnected before anything runs.
+    expect(
+      canRunQuery(
+        tab({ bound: true, snapshot: snapshot({ connected: false }) }),
+        true,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canRunQuery(tab({ bound: true, snapshot: snapshot() }), true, true),
+    ).toBe(true);
   });
 });

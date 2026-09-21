@@ -34,7 +34,14 @@ async function native(page: Page, rows: number) {
         // answer for the page or the count it belongs to.
         results: {} as Record<
           string,
-          { count: boolean; from: number; descending: boolean }
+          {
+            count: boolean;
+            from: number;
+            descending: boolean;
+            /** The lowest id the statement's own `WHERE` let through. */
+            floor: number;
+            rows: number;
+          }
         >,
       };
       Object.assign(window, {
@@ -96,14 +103,21 @@ async function native(page: Page, rows: number) {
             const count = sql.startsWith("SELECT count(*)");
             const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
             const from = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+            // The only filter this mock understands, which is enough to
+            // observe that the clause reached the server: `id` runs 1..total,
+            // so `WHERE id > n` is the relation without its first n rows.
+            const floor = Number(/WHERE id > (\d+)/.exec(sql)?.[1] ?? 0);
+            const rows = (total as number) - floor;
             const rowCount = count
               ? 1
-              : Math.max(0, Math.min(limit, (total as number) - from));
+              : Math.max(0, Math.min(limit, rows - from));
             const resultId = String(args.queryId);
             state.results[resultId] = {
               count,
               from,
-              descending: / DESC /.test(sql),
+              descending: /\bDESC\b/i.test(sql),
+              floor,
+              rows,
             };
             return {
               queryId: args.queryId,
@@ -160,12 +174,13 @@ async function native(page: Page, rows: number) {
                   // back from its last row, so the grid says which order
                   // actually reached the server.
                   text: entry?.count
-                    ? String(total)
+                    ? String(entry.rows)
                     : String(
                         entry?.descending
                           ? (total as number) -
                               ((entry?.from ?? 0) + Number(args.rowStart) + row)
-                          : (entry?.from ?? 0) +
+                          : (entry?.floor ?? 0) +
+                              (entry?.from ?? 0) +
                               Number(args.rowStart) +
                               row +
                               1,
@@ -380,4 +395,117 @@ test("a relation of one page is never called unsorted, and never sorts a typed q
   await expect(pager(page)).toBeHidden();
   await expect(page.getByRole("button", { name: "Sort by id" })).toBeHidden();
   await expect(page.getByRole("columnheader")).not.toHaveAttribute("aria-sort");
+});
+
+test("the WHERE and ORDER BY boxes over the grid run the relation again", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  const order = page.getByLabel("ORDER BY clause");
+  const editor = page.getByLabel("SQL editor");
+  // A filter starts the relation over, because page three of 1,203 rows is
+  // not page three of the rows the filter selects.
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1000");
+  await where.fill("id > 1200");
+  await where.press("Enter");
+  await expect(editor).toContainText(
+    `SELECT * FROM "public"."orders" WHERE id > 1200 LIMIT 500`,
+  );
+  await expect(pager(page)).toContainText("1-3 of 3");
+  await expect(page.getByRole("gridcell").first()).toHaveText("1201");
+  // The order is its own clause and keeps the filter beside it.
+  await order.fill("id desc");
+  await order.press("Enter");
+  await expect(editor).toContainText(
+    `WHERE id > 1200 ORDER BY id desc LIMIT 500`,
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1203");
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "descending",
+  );
+  // A header click writes into that same box and continues the cycle from
+  // what the box already holds: descending by hand, so one click turns the
+  // sort off and the next starts it over ascending.
+  const header = page.getByRole("button", { name: "Sort by id" });
+  await header.click();
+  await expect(order).toHaveValue("");
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  await header.click();
+  await expect(order).toHaveValue(`"id" ASC`);
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
+  // An order no single arrow could describe is in effect all the same, and
+  // no header claims it.
+  await order.fill("id desc, id");
+  await order.press("Enter");
+  await expect(editor).toContainText(`ORDER BY id desc, id LIMIT 500`);
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  // Escape puts a box back to the clause that is actually running.
+  await where.fill("nonsense");
+  await expect(where).toHaveValue("nonsense");
+  await where.press("Escape");
+  await expect(where).toHaveValue("id > 1200");
+  // Emptying the box is the whole relation again.
+  await where.fill("");
+  await where.press("Enter");
+  await expect(editor).not.toContainText("WHERE");
+  await expect(pager(page)).toContainText("1-500 of 500+");
+});
+
+test("the count counts the rows the filter selects, not the relation", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id > 700");
+  await where.press("Enter");
+  // A full first page proves nothing about the end, so the count is offered.
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  await pager(page).getByRole("button", { name: "Count rows" }).click();
+  await expect(pager(page)).toContainText("1-500 of 503");
+  expect(await statements(page)).toContain(
+    `SELECT count(*) FROM "public"."orders" WHERE id > 700`,
+  );
+});
+
+test("a statement runs from the keyboard, and a clause box keeps its own Enter", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  // ⌘/Ctrl+Enter in the editor submits what the tab holds.
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.press(`${modifier}+Enter`);
+  await expect.poll(async () => (await statements(page)).length).toBe(2);
+  expect((await statements(page))[1]).toBe(
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  );
+  // The editor keeps its text: the shortcut runs the statement rather than
+  // inserting the blank line its own default binding would.
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  );
+  // In a clause box the same chord applies the clause it was typed into,
+  // rather than running the statement the box has not changed yet.
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id > 1200");
+  await where.press(`${modifier}+Enter`);
+  await expect(page.getByLabel("SQL editor")).toContainText(`WHERE id > 1200`);
+  expect((await statements(page)).at(-1)).toBe(
+    `SELECT * FROM "public"."orders" WHERE id > 1200 LIMIT 500`,
+  );
 });

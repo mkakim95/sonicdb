@@ -4,14 +4,16 @@ import type { MetadataNode } from "../metadata/types";
 import { tableSource } from "../metadata/tableData";
 import {
   alignOffset,
+  clauseText,
   countSql,
   lastOffset,
   newPage,
   nextSort,
+  orderSort,
+  orderText,
   pageSql,
   readCount,
   totalAfterPage,
-  type ColumnSort,
   type PageState,
 } from "./paging";
 import { resultApi } from "./results";
@@ -102,13 +104,20 @@ export function useTableBrowser(options: TableBrowserOptions) {
     id: string,
     size: number,
     offset: number,
-    sort?: ColumnSort | null,
+    clauses?: { filter?: string; order?: string },
   ) {
     const page = pages[id];
     if (!page) return;
     page.size = size;
     page.offset = offset;
-    if (sort !== undefined) page.sort = sort;
+    // A filter changes which rows exist, so a count taken without it is a
+    // number about another relation and is given up rather than shown.
+    if (clauses?.filter !== undefined && clauses.filter !== page.filter) {
+      page.filter = clauses.filter;
+      page.total = -1;
+      page.rows = -1;
+    }
+    if (clauses?.order !== undefined) page.order = clauses.order;
     page.sql = pageSql(page);
     setText(page.sql);
     await runQuery();
@@ -133,7 +142,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
   async function countRows(id: string, offset: (total: number) => number) {
     const page = pages[id];
     if (!page) return;
-    await sessions.run(id, countSql(page.source));
+    await sessions.run(id, countSql(page));
     if (pages[id] !== page) return;
     const outcome = sessions.get(id).outcome;
     const resultId = outcome?.result?.resultId;
@@ -181,12 +190,42 @@ export function useTableBrowser(options: TableBrowserOptions) {
     /**
      * Sorting starts the relation over: the row that was on page three is not
      * on page three of a different order, so staying there would show rows the
-     * user never asked to skip to.
+     * user never asked to skip to. A click writes into the same `ORDER BY` the
+     * box over the grid shows, so the two are one clause and not two.
      */
     sortPage: (column: string) =>
       onActivePage((id, page) =>
-        runPage(id, page.size, 0, nextSort(page.sort, column)),
+        runPage(id, page.size, 0, {
+          order: orderText(
+            page.source,
+            nextSort(orderSort(page.order), column),
+          ),
+        }),
       ),
+    /**
+     * The `WHERE` and `ORDER BY` boxes over the grid, which is how DataGrip's
+     * data editor is filtered and sorted. A clause the user changed starts the
+     * relation over, because the rows it selects are not the rows the current
+     * page holds; the same clause again is a reload of the page on screen, and
+     * keeps it.
+     */
+    filterPage: (typed: string) =>
+      onActivePage((id, page) => {
+        const filter = clauseText("where", typed);
+        return runPage(
+          id,
+          page.size,
+          filter === page.filter ? page.offset : 0,
+          { filter },
+        );
+      }),
+    orderPage: (typed: string) =>
+      onActivePage((id, page) => {
+        const order = clauseText("order", typed);
+        return runPage(id, page.size, order === page.order ? page.offset : 0, {
+          order,
+        });
+      }),
     // Pressing the last page before anything is counted means both, in order.
     countPage: (last: boolean) =>
       onActivePage((id, page) =>

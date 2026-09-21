@@ -15,6 +15,7 @@ import type { ConnectionProfile } from "./connections/types";
 import { useTableBrowser } from "./queries/useTableBrowser";
 import type { HistoryEntry } from "./queries/history";
 import {
+  canRunQuery,
   connectionLabel,
   connectionState,
   worstConnectionState,
@@ -99,6 +100,16 @@ function addTab() {
   editor.value?.captureScroll();
   add();
 }
+const activeSql = computed(() => activeTab.value.state.doc.toString());
+/**
+ * ⌘/Ctrl+Enter runs what the tab in front holds, which is how a statement is
+ * submitted in DataGrip. It answers to the same predicate as the `▶ Run`
+ * button, so the keyboard can never reach a session the button refuses.
+ */
+function runFromKeyboard() {
+  if (canRunQuery(session.value, desktop, !!activeSql.value.trim()))
+    void runQuery();
+}
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
@@ -132,6 +143,8 @@ const {
   goToPage,
   resizePage,
   sortPage,
+  filterPage,
+  orderPage,
   countPage,
   closePage,
 } = useTableBrowser({
@@ -171,6 +184,7 @@ const {
   keepButton,
   addTab,
   closeTab,
+  runQuery: runFromKeyboard,
   needsProtection: (id) => sessions.needsProtection(id),
   closeSessions: () => sessions.closeAll(),
   focusEditor: () => editor.value?.focus(),
@@ -298,7 +312,7 @@ watch(
           :session="session"
           :profiles="profiles"
           :desktop="desktop"
-          :has-sql="!!activeTab.state.doc.toString().trim()"
+          :has-sql="!!activeSql.trim()"
           @select="sessions.select(activeId, $event)"
           @run="runQuery"
           @cancel="sessions.cancel(activeId)"
@@ -335,6 +349,8 @@ watch(
           @resize="resizePage"
           @count="countPage"
           @sort="sortPage"
+          @filter="filterPage"
+          @order="orderPage"
         />
       </section>
     </div>

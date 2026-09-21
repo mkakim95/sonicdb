@@ -1114,6 +1114,58 @@ p {
   font-size: 11px;
   padding: 5px 9px;
 }
+/* The clause boxes above the grid, as DataGrip's data editor has them: the
+   keyword stands to the left of the field it belongs to, and the two share
+   the row. */
+.clause-bar {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.clause {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  min-width: 0;
+  flex: 1;
+}
+.clause + .clause {
+  border-left: 1px solid var(--border);
+}
+.clause span {
+  color: var(--muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.clause input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+}
+.clause input:hover:not(:disabled) {
+  border-color: var(--border);
+}
+.clause input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--editor);
+}
+/* Typed and not yet run: the clause on screen is not the clause in effect,
+   and Enter is what closes that gap. */
+.clause input.clause-pending {
+  border-color: var(--border);
+  background: var(--active-line);
+}
 /* The right corner, where DataGrip keeps the export action. */
 .result-export {
   margin-left: auto;
@@ -1227,6 +1279,15 @@ p {
   border-right: 1px solid var(--border);
   overflow: hidden;
   white-space: nowrap;
+}
+/* The column grip is the shared resize handle placed on the header's own
+   border: absolute in the header strip, full height, and above the header
+   cell so a drag can start on the border itself. */
+.resize-handle.column-grip {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  z-index: 5;
 }
 /* A button where the header sorts and a span where it does not, so the two
    read the same; only one of them is a control. */
