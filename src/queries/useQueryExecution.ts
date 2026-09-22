@@ -7,6 +7,7 @@ import { queryApi, queriesAvailable } from "./api";
 export function useQueryExecution(options: {
   activeId: Ref<string>;
   activeTab: Ref<{ state: EditorState }>;
+  getState: (id: string) => EditorState | undefined;
   revealActiveError?: () => void;
 }) {
   const { activeId, activeTab } = options;
@@ -56,10 +57,18 @@ export function useQueryExecution(options: {
 
   // Returns the submission so a caller that owns the statement — the pager —
   // can read what came back before deciding what to draw.
-  function runQuery(): Promise<void> {
-    if (!desktop) return Promise.resolve();
-    const origin = captureExecution(activeTab.value.state);
-    return sessions.run(activeId.value, origin.sql, origin);
+  async function runQuery(id: string, fullDocument = false) {
+    const state = options.getState(id);
+    if (!desktop || !state) return;
+    const origin = fullDocument
+      ? { document: state.doc, sql: state.doc.toString(), from: 0 }
+      : captureExecution(state);
+    await sessions.run(id, origin.sql, origin);
+    // A refused, superseded or closing submission must not publish another
+    // query's result to the pager. Do not recreate a closed session here.
+    const session = sessions.states[id];
+    if (!session || session.closing || sessions.origin(id) !== origin) return;
+    return { sql: origin.sql, outcome: session.outcome };
   }
 
   async function disconnect() {

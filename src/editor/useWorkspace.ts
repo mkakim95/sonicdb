@@ -47,6 +47,17 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
     activate: (id: string) => mutate((workspace) => workspace.activate(id)),
     close: (id: string, discard = false) =>
       mutate((workspace) => workspace.close(id, discard)),
+    getState: (id: string) =>
+      model.value.tabs.find((tab) => tab.id === id)?.state,
+    setText: (id: string, text: string) =>
+      mutate((workspace) => {
+        const tab = workspace.tabs.find((tab) => tab.id === id);
+        if (!tab || tab.state.doc.toString() === text) return;
+        tab.state = tab.state.update({
+          changes: { from: 0, to: tab.state.doc.length, insert: text },
+          selection: { anchor: text.length },
+        }).state;
+      }),
     update: (state: EditorState) =>
       mutate((workspace) => workspace.update(state)),
     // Scroll is read only when switching editors, not rendered by Vue.

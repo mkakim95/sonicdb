@@ -80,6 +80,7 @@ function browser(
     outcomes[id] = {
       status: "completed",
       result: {
+        status: "completed",
         resultId,
         sets: [{ rowCount: counting ? 1 : rowsFor(sql, relation(sql)) }],
       },
@@ -88,7 +89,7 @@ function browser(
 
   const pager = useTableBrowser({
     activeId,
-    activeText: () => tabs[activeId.value]?.text ?? "",
+    text: (id) => tabs[id]?.text,
     sessions: {
       select: (id, profileId, database = "") => {
         bound[id] = { profileId, database };
@@ -102,10 +103,14 @@ function browser(
       activeId.value = id;
       return id;
     },
-    setText: (sql) => {
-      tabs[activeId.value].text = sql;
+    setText: (id, sql) => {
+      tabs[id].text = sql;
     },
-    runQuery: async () => submit(activeId.value, tabs[activeId.value].text),
+    runQuery: async (id) => {
+      const sql = tabs[id].text;
+      submit(id, sql);
+      return { sql, outcome: outcomes[id] };
+    },
     readCell: async (resultId) =>
       resultId in counts ? String(counts[resultId]) : undefined,
   });

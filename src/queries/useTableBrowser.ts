@@ -27,20 +27,27 @@ import type { QueryOutcome } from "./sessions";
 export interface TableBrowserSessions {
   select(id: string, profileId: string, database?: string): void;
   run(id: string, sql: string): Promise<void>;
-  get(id: string): { outcome: QueryOutcome | null };
+  get(id: string): {
+    outcome: QueryOutcome | null;
+    busy?: boolean;
+    closing?: boolean;
+  };
 }
 
 export interface TableBrowserOptions {
   activeId: Ref<string>;
-  /** The text the tab in front holds right now, the user's edits included. */
-  activeText: () => string;
+  /** Current text by tab, including edits made while a count is pending. */
+  text: (id: string) => string | undefined;
   sessions: TableBrowserSessions;
   /** Open a tab on a statement and return the id it was given. */
   openTab: (sql: string, title: string) => string;
   /** Write the pager's statement into the tab it belongs to. */
-  setText: (sql: string) => void;
+  setText: (id: string, sql: string) => void;
   /** Submit what that tab holds — the same path the Run button takes. */
-  runQuery: () => Promise<void>;
+  runQuery: (
+    id: string,
+    fullDocument?: boolean,
+  ) => Promise<{ sql: string; outcome: QueryOutcome | null } | undefined>;
   /** The first cell of a result, which is how `count(*)` becomes a number. */
   readCell?: (resultId: string) => Promise<string | undefined>;
 }
@@ -55,12 +62,10 @@ async function firstCell(resultId: string): Promise<string | undefined> {
  * the tab and the arithmetic behind it; the view binds buttons to the four
  * verbs below and renders `activePage`.
  *
- * Every verb acts on the tab in front, because the pager only ever draws for
- * that one: `runPage` writes into the active editor and submits it.
+ * A verb starts on the tab in front and keeps that identity across awaits.
  */
 export function useTableBrowser(options: TableBrowserOptions) {
-  const { activeId, activeText, sessions, openTab, setText, runQuery } =
-    options;
+  const { activeId, text, sessions, openTab, setText, runQuery } = options;
   const readCell = options.readCell ?? firstCell;
   /**
    * The relation each tab opened from the tree is paging through. A tab the
@@ -68,6 +73,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
    * the statement it writes, and nothing may rewrite SQL somebody typed.
    */
   const pages = reactive<Record<string, PageState>>({});
+  const displayedSql = reactive<Record<string, string>>({});
   /**
    * The pager is drawn only while the tab still holds the statement the pager
    * wrote. Editing that text makes the tab an ordinary SQL tab, because the
@@ -75,8 +81,34 @@ export function useTableBrowser(options: TableBrowserOptions) {
    */
   const activePage = computed(() => {
     const page = pages[activeId.value];
-    return page && page.sql === activeText() ? page : null;
+    return page &&
+      page.sql === text(activeId.value) &&
+      (!displayedSql[activeId.value] ||
+        displayedSql[activeId.value] === page.sql)
+      ? page
+      : null;
   });
+
+  /** Both Run and pager actions reconcile the result with the SQL submitted. */
+  async function execute(id: string, fullDocument = false) {
+    const page = pages[id];
+    const sql = page?.sql;
+    const result = await runQuery(id, fullDocument);
+    if (!page || pages[id] !== page || page.sql !== sql || !result) return;
+    displayedSql[id] = result.sql;
+    if (result.sql !== sql || text(id) !== sql) return;
+    const outcome = result.outcome;
+    if (!outcome || outcome.status === "failed") return;
+    const rows = outcome.result?.sets?.[0]?.rowCount;
+    if (rows === undefined) return;
+    // Explicit Run refreshes the data: a previously counted end may have
+    // grown. Navigation and sorting still retain their relation's count.
+    if (!fullDocument) page.total = -1;
+    page.complete =
+      outcome.status === "completed" && outcome.result.status === "completed";
+    if (page.complete) page.total = totalAfterPage(page, rows);
+    page.rows = rows;
+  }
 
   /**
    * Double-clicking a table or view opens its rows in a tab of its own, named
@@ -119,18 +151,8 @@ export function useTableBrowser(options: TableBrowserOptions) {
     }
     if (clauses?.order !== undefined) page.order = clauses.order;
     page.sql = pageSql(page);
-    setText(page.sql);
-    await runQuery();
-    if (pages[id] !== page) return;
-    // A failed page leaves the pager where it was rather than claiming zero
-    // rows: nothing was read, so nothing is known.
-    const outcome = sessions.get(id).outcome;
-    if (outcome?.status === "failed") return;
-    const rows = outcome?.result?.sets?.[0]?.rowCount ?? 0;
-    // A sort changes nothing about how many rows there are, so a count already
-    // paid for survives it; only a short page can teach a new one.
-    page.total = totalAfterPage(page, rows);
-    page.rows = rows;
+    setText(id, page.sql);
+    await execute(id, true);
   }
 
   /**
@@ -142,19 +164,33 @@ export function useTableBrowser(options: TableBrowserOptions) {
   async function countRows(id: string, offset: (total: number) => number) {
     const page = pages[id];
     if (!page) return;
+    const sql = page.sql;
+    const current = () =>
+      pages[id] === page &&
+      page.sql === sql &&
+      text(id) === sql &&
+      !sessions.get(id).closing;
     await sessions.run(id, countSql(page));
-    if (pages[id] !== page) return;
+    if (!current()) return;
     const outcome = sessions.get(id).outcome;
     const resultId = outcome?.result?.resultId;
-    if (outcome?.status !== "failed" && resultId) {
+    let total = page.total;
+    if (outcome?.status === "completed" && resultId) {
       try {
-        page.total = readCount(await readCell(resultId));
+        const counted = readCount(await readCell(resultId));
+        if (counted >= 0) total = counted;
       } catch {
         // The count is an extra, never the page: an unreadable one leaves the
         // lower bound the pager already had.
       }
     }
-    if (pages[id] !== page) return;
+    if (
+      !current() ||
+      sessions.get(id).busy ||
+      sessions.get(id).outcome !== outcome
+    )
+      return;
+    page.total = total;
     await runPage(
       id,
       page.size,
@@ -173,12 +209,16 @@ export function useTableBrowser(options: TableBrowserOptions) {
     act: (id: string, page: PageState) => Promise<void>,
   ): Promise<void> {
     const page = activePage.value;
-    return page ? act(activeId.value, page) : Promise.resolve();
+    const session = sessions.get(activeId.value);
+    return page && !session.busy && !session.closing
+      ? act(activeId.value, page)
+      : Promise.resolve();
   }
 
   return {
     activePage,
     openTableRows,
+    runQuery: () => execute(activeId.value),
     goToPage: (offset: number) =>
       onActivePage((id, page) => runPage(id, page.size, Math.max(0, offset))),
     // Resizing keeps the first row of the page in view where it can: the row a
@@ -236,6 +276,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
     /** A closed tab pages through nothing; its relation goes with it. */
     closePage: (id: string) => {
       delete pages[id];
+      delete displayedSql[id];
     },
   };
 }

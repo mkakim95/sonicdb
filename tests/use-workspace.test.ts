@@ -10,6 +10,38 @@ const make = () =>
   );
 
 describe("workspace presentation state", () => {
+  it("edits a background tab with its own undo history and leaves the active tab intact", () => {
+    const ws = make();
+    const first = ws.activeId.value;
+    ws.update(
+      ws.activeTab.value.state.update({
+        changes: { from: 0, insert: "unsaved SQL" },
+      }).state,
+    );
+    const saved = ws.activeTab.value.state;
+    const table = ws.add("SELECT * FROM orders LIMIT 500").id;
+    ws.activate(first);
+    ws.setText(table, "SELECT * FROM orders LIMIT 500 OFFSET 500");
+    expect(ws.activeTab.value.state).toBe(saved);
+    ws.activate(table);
+    undo({
+      state: ws.activeTab.value.state,
+      dispatch: (tr) => ws.update(tr.state),
+    });
+    expect(ws.activeTab.value.state.doc.toString()).toBe(
+      "SELECT * FROM orders LIMIT 500",
+    );
+    expect(
+      undo({
+        state: ws.activeTab.value.state,
+        dispatch: (tr) => ws.update(tr.state),
+      }),
+    ).toBe(false);
+    ws.close(table, true);
+    ws.setText(table, "late background write");
+    expect(ws.activeTab.value.state).toBe(saved);
+    expect(ws.getState(table)).toBeUndefined();
+  });
   it("updates cursor and dirty indicators without a separate refresh call", () => {
     const ws = make();
     expect(ws.cursor.value).toBe("Ln 1, Col 1");

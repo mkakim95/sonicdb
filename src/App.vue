@@ -46,6 +46,8 @@ const {
   close,
   update,
   saveScroll,
+  getState,
+  setText,
 } = useWorkspace(createSqlState);
 const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
   useWorkbenchLayout();
@@ -64,11 +66,12 @@ const {
   canNavigate,
   errorPosition,
   navigateError,
-  runQuery,
+  runQuery: executeQuery,
   disconnect,
 } = useQueryExecution({
   activeId,
   activeTab,
+  getState,
   revealActiveError: () => editor.value?.revealError(),
 });
 
@@ -147,16 +150,17 @@ const {
   orderPage,
   countPage,
   closePage,
+  runQuery,
 } = useTableBrowser({
   activeId,
-  activeText: () => activeTab.value.state.doc.toString(),
+  text: (id) => getState(id)?.doc.toString(),
   sessions,
   openTab: (sql, title) => {
     editor.value?.captureScroll();
     return add(sql, title).id;
   },
-  setText: (sql) => editor.value?.setText(sql),
-  runQuery,
+  setText,
+  runQuery: executeQuery,
 });
 function activateTab(id: string) {
   if (id === activeId.value) return;

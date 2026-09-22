@@ -31,6 +31,7 @@ const orders: TableSource = {
 const page = (over: Partial<PageState> = {}): PageState => ({
   ...newPage(orders),
   rows: 500,
+  complete: true,
   ...over,
 });
 
@@ -55,6 +56,7 @@ describe("the statements a pager writes", () => {
       filter: "",
       order: "",
       rows: -1,
+      complete: false,
       total: -1,
       sql: `SELECT * FROM "public"."orders" LIMIT 500`,
     });
@@ -191,6 +193,14 @@ describe("what a header click does", () => {
 });
 
 describe("what the pager knows about the size of a relation", () => {
+  it("keeps partial pages inexact without discarding a separately known count", () => {
+    const partial = page({ offset: 500, rows: 17, complete: false });
+    expect(pageLabel(partial)).toBe("501-517 of 517+");
+    expect(canNext(partial)).toBe(true);
+    expect(pageLabel({ ...partial, total: 1203 })).toBe("501-517 of 1203");
+    expect(pageLabel({ ...partial, rows: 0 })).toBe("0 of 500+");
+    expect(canNext({ ...partial, rows: 0 })).toBe(true);
+  });
   /**
    * A full page proves only that many rows exist, which is the `+`; a short
    * one is the end of the relation, so the count is exact and cost nothing.

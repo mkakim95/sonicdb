@@ -30,6 +30,7 @@ async function native(page: Page, rows: number) {
       const unit = String.fromCharCode(0x1f);
       const state = {
         sql: [] as string[],
+        tabIds: [] as string[],
         // Every result the mock has handed out, by id, so a viewport read can
         // answer for the page or the count it belongs to.
         results: {} as Record<
@@ -100,6 +101,7 @@ async function native(page: Page, rows: number) {
           if (command === "execute_query") {
             const sql = String(args.sql ?? "");
             state.sql.push(sql);
+            state.tabIds.push(String(args.tabId));
             const count = sql.startsWith("SELECT count(*)");
             const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
             const from = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
@@ -509,3 +511,176 @@ test("a statement runs from the keyboard, and a clause box keeps its own Enter",
     `SELECT * FROM "public"."orders" WHERE id > 1200 LIMIT 500`,
   );
 });
+
+async function holdCount(page: Page) {
+  await page.evaluate(() => {
+    const internal = (window as any).__TAURI_INTERNALS__;
+    const invoke = internal.invoke;
+    internal.invoke = async (command: string, args: any = {}) => {
+      if (
+        command === "execute_query" &&
+        String(args.sql).startsWith("SELECT count(*)")
+      ) {
+        (window as any).__countStarted = true;
+        await new Promise<void>(
+          (resolve) => ((window as any).__finishCount = resolve),
+        );
+      }
+      return invoke(command, args);
+    };
+  });
+  await pager(page).getByRole("button", { name: "Count rows" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__countStarted))
+    .toBe(true);
+}
+
+test("count completion preserves SQL edited while waiting", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await holdCount(page);
+  await page.getByLabel("SQL editor").fill("SELECT 'edited while counting'");
+  await page.evaluate(() => (window as any).__finishCount());
+  await expect(
+    page.getByRole("button", { name: "Run query", exact: true }),
+  ).toBeEnabled();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'edited while counting'",
+  );
+  await expect(pager(page)).toBeHidden();
+  expect(await statements(page)).toEqual([
+    'SELECT * FROM "public"."orders" LIMIT 500',
+    'SELECT count(*) FROM "public"."orders"',
+  ]);
+});
+
+test("running a selected fragment hides the table pager until a full rerun", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const editor = page.getByLabel("SQL editor");
+  await editor.click();
+  await page.keyboard.press("Meta+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Meta+Enter");
+  await expect.poll(async () => (await statements(page)).length).toBe(2);
+  await expect(pager(page)).toBeHidden();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Meta+Enter");
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  expect((await statements(page))[1]).toBe("S");
+});
+
+test("count completion must not overwrite a different active tab", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await page.getByLabel("SQL editor").fill("SELECT 'my unsaved query'");
+  await openOrders(page);
+  await holdCount(page);
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'my unsaved query'",
+  );
+  await page.evaluate(() => (window as any).__finishCount());
+  await expect
+    .poll(async () => (await statements(page)).length)
+    .toBeGreaterThanOrEqual(3);
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'my unsaved query'",
+  );
+  const tabIds = await page.evaluate(() => (window as any).__pagerTest.tabIds);
+  expect(tabIds).toEqual(["sql-2", "sql-2", "sql-2"]);
+  await page.getByRole("tab", { name: "public.orders", exact: true }).click();
+  await expect(pager(page)).toContainText("1-500 of 1203");
+});
+
+test("a new table tab must not inherit another tab's undo history", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await page.getByLabel("SQL editor").fill("SELECT 'previous tab SQL'");
+  // Separate the editor undo groups, as a user pausing before opening a table does.
+  await page.waitForTimeout(800);
+  await openOrders(page);
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.press("Meta+z");
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    'SELECT * FROM "public"."orders" LIMIT 500',
+  );
+});
+
+for (const status of ["cancelled", "timedOut", "truncated"] as const) {
+  test(`${status} must not turn a partial page into an exact total`, async ({
+    page,
+  }) => {
+    await native(page, ROWS);
+    await openOrders(page);
+    await page.evaluate((status) => {
+      const internal = (window as any).__TAURI_INTERNALS__;
+      const invoke = internal.invoke;
+      internal.invoke = async (command: string, args: any = {}) => {
+        const result = await invoke(command, args);
+        if (
+          command === "execute_query" &&
+          String(args.sql).includes("OFFSET 500")
+        ) {
+          result.status = status;
+          result.result.status = status;
+          result.result.sets[0].rowCount = 17;
+          result.result.rowsRetained = 17;
+        }
+        return result;
+      };
+    }, status);
+    await pager(page).getByRole("button", { name: "Next page" }).click();
+    await expect(pager(page)).toContainText("501-517");
+    await expect(pager(page)).toContainText("501-517 of 517+");
+    await expect(
+      pager(page).getByRole("button", { name: "Next page" }),
+    ).toBeEnabled();
+  });
+}
+
+for (const trigger of ["Run", "keyboard"] as const) {
+  for (const change of [
+    { initial: ROWS, rows: 17, label: "1-17 of 17", name: "shrinks" },
+    { initial: 17, rows: 500, label: "1-500 of 500+", name: "grows" },
+  ]) {
+    test(`${trigger} must refresh the pager after the result ${change.name}`, async ({
+      page,
+    }) => {
+      await native(page, change.initial);
+      await openOrders(page);
+      await page.evaluate((rows) => {
+        const internal = (window as any).__TAURI_INTERNALS__;
+        const invoke = internal.invoke;
+        internal.invoke = async (command: string, args: any = {}) => {
+          const result = await invoke(command, args);
+          if (command === "execute_query") {
+            result.result.sets[0].rowCount = rows;
+            result.result.rowsRetained = rows;
+            result.rowsSeen = String(rows);
+          }
+          return result;
+        };
+      }, change.rows);
+      if (trigger === "Run") {
+        await page
+          .getByRole("button", { name: "Run query", exact: true })
+          .click();
+      } else {
+        await page.getByLabel("SQL editor").click();
+        await page.keyboard.press("Meta+Enter");
+      }
+      await expect.poll(async () => (await statements(page)).length).toBe(2);
+      await expect(
+        page.getByRole("button", { name: "Run query", exact: true }),
+      ).toBeEnabled();
+      await expect(pager(page)).toContainText(change.label);
+    });
+  }
+}

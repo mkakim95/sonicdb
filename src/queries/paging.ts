@@ -33,6 +33,8 @@ export interface PageState {
   order: string;
   /** Rows the page on screen returned, -1 until one has landed. */
   rows: number;
+  /** Only a fully read page can establish the end of the relation. */
+  complete: boolean;
   /** The exact row count, -1 while only a lower bound is known. */
   total: number;
   /** The statement the pager last wrote into the tab. */
@@ -50,6 +52,7 @@ export function newPage(
     filter: "",
     order: "",
     rows: -1,
+    complete: false,
     total: -1,
     sql: "",
   };
@@ -150,7 +153,10 @@ export function countSql(page: PageState): string {
 export function knownTotal(page: PageState): { rows: number; exact: boolean } {
   if (page.total >= 0) return { rows: page.total, exact: true };
   const seen = page.offset + Math.max(0, page.rows);
-  return { rows: seen, exact: page.rows >= 0 && page.rows < page.size };
+  return {
+    rows: seen,
+    exact: page.complete && page.rows >= 0 && page.rows < page.size,
+  };
 }
 
 export function pageLabel(page: PageState): string {
@@ -175,10 +181,9 @@ export const canPrevious = (page: PageState) => page.offset > 0;
 
 export function canNext(page: PageState): boolean {
   const { rows, exact } = knownTotal(page);
-  // Without an exact count a full page is the only evidence of another one,
-  // so a relation of exactly one page offers a next page that comes back
-  // empty. That is one press, and it corrects the count for good.
-  return exact ? page.offset + page.size < rows : page.rows === page.size;
+  // A full or interrupted page cannot establish the end. Keep Next available
+  // until a complete short page or an explicit count actually establishes it.
+  return exact ? page.offset + page.size < rows : page.rows >= 0;
 }
 
 export function lastOffset(total: number, size: number): number {
