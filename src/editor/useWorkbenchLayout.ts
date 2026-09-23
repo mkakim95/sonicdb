@@ -1,15 +1,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 const LAYOUT_STORAGE_KEY = "sonicdb:workbench-layout:v1";
-const PREVIOUS_LAYOUT_STORAGE_KEY = "nimbledb:workbench-layout:v1";
 
 type SavedLayout = { sidebarWidth: number; resultsHeight: number };
 
 function readSavedLayout(): Partial<SavedLayout> {
   try {
-    const raw =
-      localStorage.getItem(LAYOUT_STORAGE_KEY) ??
-      localStorage.getItem(PREVIOUS_LAYOUT_STORAGE_KEY);
+    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
     if (!raw) return {};
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return {};

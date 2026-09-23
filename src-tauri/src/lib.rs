@@ -3,7 +3,6 @@ mod diagnostics;
 mod history;
 mod lifecycle;
 mod metadata;
-mod migration;
 mod queries;
 mod ssh;
 #[cfg(test)]
@@ -179,7 +178,6 @@ pub fn run_with_native_main_start(
     let app = builder
         .invoke_handler(tauri::generate_handler![
             editor_ready,
-            migration::previous_ui_settings,
             diagnostics_snapshot,
             lifecycle::confirm_app_close,
             connections::list_connections,
@@ -211,7 +209,6 @@ pub fn run_with_native_main_start(
             history::query_history_clear
         ])
         .setup(|app| {
-            migration::import_previous_data(app.handle())?;
             lifecycle::install(app.handle())?;
             // Browsing connections expire on their own, so a closed panel stops
             // holding one open rather than waiting for the next expansion.

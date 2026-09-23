@@ -32,7 +32,7 @@ futures-util = "0.3"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "socks"] }
-rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 # SSH tunnelling. The `ring` backend is deliberate: the default `aws-lc-rs`
 # needs a cmake/C toolchain this build otherwise does not. `rsa` is kept
 # because an RSA bastion host key we cannot verify is a connection we must

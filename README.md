@@ -65,10 +65,6 @@ npm run build:desktop
 
 macOS app output: `src-tauri/target/release/bundle/macos/SonicDB.app` (local development bundle; not notarized for distribution).
 
-### Upgrade from NimbleDB
-
-SonicDB uses the bundle identifier `com.sonicdb.app`. On first launch it imports the previous app's connection profiles, query history, and metadata cache from `com.nimbledb.app` using SQLite snapshots. It does not overwrite SonicDB files or delete NimbleDB files. A development build also imports its local credential file; a release build keeps passwords in Keychain. When a saved connection first needs a password, SonicDB reads its old `com.nimbledb.app.connections` Keychain entry and copies it to `com.sonicdb.app.connections`. If an old development build saved a password only in `dev-credentials.json`, a release build can recover it there and copy it to Keychain on first use. macOS may ask for access to the old Keychain entry. Close the old app before switching so changes made there afterward are not left behind. The saved panel dimensions, sidebar folders and transaction warning threshold are imported from the old WebKit storage when SonicDB has no value for them.
-
 ## Editor
 
 - New tab: Cmd+T on macOS, Ctrl+T on Windows.
