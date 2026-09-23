@@ -12,7 +12,9 @@ pub struct OsCredentialStore;
 const MISSING_PASSWORD: &str = "No password is saved for this connection. Enter it again.";
 
 #[cfg(target_os = "macos")]
-const SERVICE: &str = "com.nimbledb.app.connections";
+const SERVICE: &str = "com.sonicdb.app.connections";
+#[cfg(target_os = "macos")]
+const PREVIOUS_SERVICE: &str = "com.nimbledb.app.connections";
 
 /// How long a read may stand in front of the system's Keychain confirmation
 /// dialog. The dialog outlives the wait, so an answer given after it still
@@ -36,7 +38,7 @@ static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "macos")]
 fn gate() -> Result<std::sync::MutexGuard<'static, ()>, String> {
     GATE.lock()
-        .map_err(|_| "Keychain access is unavailable. Restart NimbleDB.".into())
+        .map_err(|_| "Keychain access is unavailable. Restart SonicDB.".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -59,9 +61,9 @@ fn with_keychain<T>(action: impl FnOnce() -> Result<T, String>) -> Result<T, Str
     action()
 }
 #[cfg(target_os = "macos")]
-fn entry(reference: &str) -> Result<keyring::Entry, String> {
+fn entry(service: &str, reference: &str) -> Result<keyring::Entry, String> {
     super::model::validate_id(reference)?;
-    keyring::Entry::new(SERVICE, reference)
+    keyring::Entry::new(service, reference)
         .map_err(|_| "Could not open macOS Keychain. Unlock it and try again.".into())
 }
 
@@ -74,7 +76,7 @@ enum ReadFailure {
 }
 
 #[cfg(target_os = "macos")]
-fn read(reference: &str) -> Result<String, ReadFailure> {
+fn read(service: &str, reference: &str) -> Result<String, ReadFailure> {
     use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
     use security_framework::os::macos::passwords::find_generic_password;
     // The keychain and the call `set` writes through, so a read cannot miss an
@@ -82,7 +84,7 @@ fn read(reference: &str) -> Result<String, ReadFailure> {
     // collapsing every cause into a single message.
     let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
         .map_err(|error| ReadFailure::Status(error.code()))?;
-    let (secret, _item) = find_generic_password(Some(&[keychain]), SERVICE, reference)
+    let (secret, _item) = find_generic_password(Some(&[keychain]), service, reference)
         .map_err(|error| ReadFailure::Status(error.code()))?;
     String::from_utf8(secret.to_vec()).map_err(|_| ReadFailure::NotText)
 }
@@ -104,20 +106,20 @@ fn needs_confirmation(failure: &ReadFailure) -> bool {
 /// policy, and off this thread, so a dialog nobody answers cannot hold the
 /// caller for longer than `CONFIRMATION_WAIT`.
 #[cfg(target_os = "macos")]
-fn read_with_confirmation(reference: &str) -> Result<String, String> {
+fn read_with_confirmation(service: &'static str, reference: &str) -> Result<String, String> {
     let _gate = gate()?;
     let (answer, wait) = std::sync::mpsc::channel();
     let wanted = reference.to_string();
     std::thread::Builder::new()
         .name("keychain-confirmation".into())
         .spawn(move || {
-            let _ = answer.send(read(&wanted));
+            let _ = answer.send(read(service, &wanted));
         })
         .map_err(|_| "Could not ask macOS for access to the saved password.")?;
     match wait.recv_timeout(CONFIRMATION_WAIT) {
         Ok(Ok(secret)) => Ok(secret),
         Ok(Err(failure)) => Err(explain(failure)),
-        Err(_) => Err("macOS asked whether NimbleDB may use the saved password and the request is still unanswered. Answer it — Always Allow settles it for this build — or enter the password again.".into()),
+        Err(_) => Err("macOS asked whether SonicDB may use the saved password and the request is still unanswered. Answer it — Always Allow settles it for this build — or enter the password again.".into()),
     }
 }
 
@@ -126,7 +128,7 @@ fn explain(failure: ReadFailure) -> String {
     match failure {
         ReadFailure::Status(status::ITEM_NOT_FOUND) => MISSING_PASSWORD.into(),
         ReadFailure::Status(status::USER_CANCELED | status::AUTH_FAILED) => {
-            "macOS did not allow NimbleDB to use the saved password. Try again and allow it, or enter the password again.".into()
+            "macOS did not allow SonicDB to use the saved password. Try again and allow it, or enter the password again.".into()
         }
         ReadFailure::Status(code) => format!(
             "macOS Keychain did not return the saved password (error {code}). Unlock the Keychain and try again, or enter the password again."
@@ -141,22 +143,42 @@ fn explain(failure: ReadFailure) -> String {
 impl CredentialStore for OsCredentialStore {
     fn get(&self, reference: &str) -> Result<String, String> {
         super::model::validate_id(reference)?;
-        match with_keychain(|| Ok(read(reference)))? {
+        match with_keychain(|| Ok(read(SERVICE, reference)))? {
             Ok(secret) => Ok(secret),
+            Err(ReadFailure::Status(status::ITEM_NOT_FOUND)) => {
+                // A profile imported from the old app still names its old
+                // Keychain entry. Copy it only when first used, so launch
+                // does not trigger a prompt for every saved connection.
+                let secret = match with_keychain(|| Ok(read(PREVIOUS_SERVICE, reference)))? {
+                    Ok(secret) => secret,
+                    Err(failure) if needs_confirmation(&failure) => {
+                        read_with_confirmation(PREVIOUS_SERVICE, reference)?
+                    }
+                    Err(failure) => return Err(explain(failure)),
+                };
+                if let Err(error) = self.set(reference, &secret) {
+                    eprintln!("SonicDB: could not copy a legacy Keychain password: {error}");
+                }
+                Ok(secret)
+            }
             // The password is there, and the system has a question about it
             // worth putting to the user: answered once, a saved password
             // survives the rebuild that invalidated this build's access, where
             // a prompt-free refusal sent them back to the password field after
             // every rebuild.
-            Err(failure) if needs_confirmation(&failure) => read_with_confirmation(reference),
+            Err(failure) if needs_confirmation(&failure) => {
+                read_with_confirmation(SERVICE, reference)
+            }
             Err(failure) => Err(explain(failure)),
         }
     }
     fn set(&self, reference: &str, password: &str) -> Result<(), String> {
         with_keychain(|| {
-            entry(reference)?.set_password(password).map_err(|_| {
-                "Could not save the password in macOS Keychain. Unlock it and try again.".into()
-            })
+            entry(SERVICE, reference)?
+                .set_password(password)
+                .map_err(|_| {
+                    "Could not save the password in macOS Keychain. Unlock it and try again.".into()
+                })
         })
     }
     fn delete(&self, reference: &str) -> Result<(), String> {
@@ -202,7 +224,7 @@ pub struct DevCredentialStore {
 
 #[cfg(debug_assertions)]
 const DEV_WARNING: &str =
-    "NimbleDB development build. These passwords are plain text, not keychain entries.";
+    "SonicDB development build. These passwords are plain text, not keychain entries.";
 
 #[cfg(debug_assertions)]
 const DEV_UNAVAILABLE: &str = "Could not reach the development credential file.";
@@ -346,7 +368,7 @@ impl CredentialStore for MigratingCredentialStore {
                 // this connection.
                 if let Err(error) = self.local.set(reference, &secret) {
                     eprintln!(
-                        "NimbleDB development build: a password recovered from the keychain could not be written to the development credential file ({error})."
+                        "SonicDB development build: a password recovered from the keychain could not be written to the development credential file ({error})."
                     );
                 }
                 Ok(secret)
@@ -367,7 +389,7 @@ impl CredentialStore for MigratingCredentialStore {
         // refuses only means a release build will ask for this password once.
         if let Err(error) = self.keychain.set(reference, password) {
             eprintln!(
-                "NimbleDB development build: the password was saved for this build, but not in the keychain a release build reads ({error})."
+                "SonicDB development build: the password was saved for this build, but not in the keychain a release build reads ({error})."
             );
         }
         Ok(())
@@ -382,7 +404,7 @@ impl CredentialStore for MigratingCredentialStore {
         // changes that.
         if let Err(error) = self.keychain.delete(reference) {
             eprintln!(
-                "NimbleDB development build: an old keychain entry could not be removed ({error})."
+                "SonicDB development build: an old keychain entry could not be removed ({error})."
             );
         }
         removed
@@ -402,7 +424,7 @@ fn announce_once(file: &std::path::Path) {
     static ANNOUNCED: std::sync::Once = std::sync::Once::new();
     ANNOUNCED.call_once(|| {
         eprintln!(
-            "NimbleDB development build: connection passwords are stored as plain text in {} instead of the OS keychain. Set NIMBLEDB_KEYCHAIN=1 to use the keychain.",
+            "SonicDB development build: connection passwords are stored as plain text in {} instead of the OS keychain. Set SONICDB_KEYCHAIN=1 to use the keychain.",
             file.display()
         );
     });
@@ -411,7 +433,9 @@ fn announce_once(file: &std::path::Path) {
 /// The credential store this build uses.
 #[cfg(debug_assertions)]
 pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
-    if keychain_requested(std::env::var_os("NIMBLEDB_KEYCHAIN").as_deref()) {
+    let keychain_setting =
+        std::env::var_os("SONICDB_KEYCHAIN").or_else(|| std::env::var_os("NIMBLEDB_KEYCHAIN"));
+    if keychain_requested(keychain_setting.as_deref()) {
         return std::sync::Arc::new(OsCredentialStore);
     }
     let store = DevCredentialStore::new(directory);
@@ -432,8 +456,74 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
 /// A shipped build has a stable code identity and stores passwords where they
 /// belong; the development store is not compiled into it at all.
 #[cfg(not(debug_assertions))]
-pub(super) fn vault(_directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
-    std::sync::Arc::new(OsCredentialStore)
+pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+    #[cfg(target_os = "macos")]
+    {
+        let previous = directory
+            .parent()
+            .and_then(std::path::Path::parent)
+            .map(|base| base.join("com.nimbledb.app/connections/dev-credentials.json"));
+        return std::sync::Arc::new(ReleaseCredentialStore { previous });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = directory;
+        std::sync::Arc::new(OsCredentialStore)
+    }
+}
+
+/// A release build can recover a password that a prior unsigned development
+/// build saved only to its local file. It never writes a new plain-text file.
+#[cfg(all(not(debug_assertions), target_os = "macos"))]
+struct ReleaseCredentialStore {
+    previous: Option<std::path::PathBuf>,
+}
+
+#[cfg(all(not(debug_assertions), target_os = "macos"))]
+impl CredentialStore for ReleaseCredentialStore {
+    fn get(&self, reference: &str) -> Result<String, String> {
+        match OsCredentialStore.get(reference) {
+            Ok(secret) => Ok(secret),
+            Err(error) if error == MISSING_PASSWORD => {
+                let Some(path) = &self.previous else {
+                    return Err(error);
+                };
+                let bytes = match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(read_error) if read_error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(error)
+                    }
+                    Err(_) => {
+                        return Err("Could not read the previous development credentials.".into())
+                    }
+                };
+                let stored: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| "Could not parse the previous development credentials.")?;
+                let Some(secret) = stored
+                    .get("secrets")
+                    .and_then(|secrets| secrets.get(reference))
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return Err(error);
+                };
+                if let Err(write_error) = OsCredentialStore.set(reference, secret) {
+                    eprintln!(
+                        "SonicDB: could not copy a development password to Keychain: {write_error}"
+                    );
+                }
+                Ok(secret.to_string())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn set(&self, reference: &str, password: &str) -> Result<(), String> {
+        OsCredentialStore.set(reference, password)
+    }
+
+    fn delete(&self, reference: &str) -> Result<(), String> {
+        OsCredentialStore.delete(reference)
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -497,14 +587,14 @@ mod tests {
         );
     }
     #[test]
-    #[ignore = "requires unlocked macOS Keychain; uses only a temporary NimbleDB test entry"]
+    #[ignore = "requires unlocked macOS Keychain; uses only a temporary SonicDB test entry"]
     fn live_keychain_roundtrip() {
         let key = uuid::Uuid::new_v4().to_string();
         let vault = OsCredentialStore;
-        vault.set(&key, "nimbledb-test-only-credential").unwrap();
+        vault.set(&key, "sonicdb-test-only-credential").unwrap();
         let read = vault.get(&key);
         let deleted = vault.delete(&key);
-        assert_eq!(read.unwrap(), "nimbledb-test-only-credential");
+        assert_eq!(read.unwrap(), "sonicdb-test-only-credential");
         deleted.unwrap();
         assert!(vault.get(&key).is_err());
     }
@@ -698,11 +788,11 @@ mod development_tests {
     fn a_keychain_with_something_else_to_say_says_it_instead() {
         let vault = MigratingCredentialStore::new(
             Fake::empty(),
-            Fake::refusing("macOS did not allow NimbleDB to use the saved password."),
+            Fake::refusing("macOS did not allow SonicDB to use the saved password."),
         );
         assert_eq!(
             vault.get(&uuid::Uuid::new_v4().to_string()).unwrap_err(),
-            "macOS did not allow NimbleDB to use the saved password."
+            "macOS did not allow SonicDB to use the saved password."
         );
     }
 
@@ -763,13 +853,13 @@ mod development_tests {
     // read or written.
     #[test]
     #[cfg(target_os = "macos")]
-    #[ignore = "uses the real macOS Keychain; creates and removes one temporary NimbleDB entry"]
+    #[ignore = "uses the real macOS Keychain; creates and removes one temporary SonicDB entry"]
     fn live_a_keychain_entry_is_recovered_into_the_development_file_and_outlives_it_there() {
         let directory = tempfile::tempdir().unwrap();
         let reference = uuid::Uuid::new_v4().to_string();
         let keychain = std::sync::Arc::new(OsCredentialStore);
         keychain
-            .set(&reference, "nimbledb-test-only-credential")
+            .set(&reference, "sonicdb-test-only-credential")
             .unwrap();
         let file = DevCredentialStore::new(directory.path());
         assert_eq!(file.get(&reference).unwrap_err(), MISSING_PASSWORD);
@@ -782,17 +872,17 @@ mod development_tests {
         // Removed first, so a failed assertion cannot leave the entry behind.
         keychain.delete(&reference).unwrap();
 
-        assert_eq!(recovered.unwrap(), "nimbledb-test-only-credential");
+        assert_eq!(recovered.unwrap(), "sonicdb-test-only-credential");
         assert_eq!(
             file.get(&reference).unwrap(),
-            "nimbledb-test-only-credential",
+            "sonicdb-test-only-credential",
             "the keychain is read once and the file keeps the answer"
         );
         // The keychain no longer has it and the store still answers: what a
         // rebuild meets from now on is the file, not a system dialog.
         assert_eq!(
             vault.get(&reference).unwrap(),
-            "nimbledb-test-only-credential"
+            "sonicdb-test-only-credential"
         );
     }
 

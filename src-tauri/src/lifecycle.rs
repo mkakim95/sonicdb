@@ -61,8 +61,8 @@ mod macos_termination {
             .ok_or_else(|| "Tao macOS application delegate is missing".to_string())?;
         let delegate_object = AsRef::<AnyObject>::as_ref(&*delegate);
         let tao_delegate_class = delegate_object.class();
-        let mut subclass = ClassBuilder::new(c"NimbleDBTaoAppDelegate", tao_delegate_class)
-            .ok_or_else(|| "NimbleDB macOS delegate subclass already exists".to_string())?;
+        let mut subclass = ClassBuilder::new(c"SonicDBTaoAppDelegate", tao_delegate_class)
+            .ok_or_else(|| "SonicDB macOS delegate subclass already exists".to_string())?;
         unsafe {
             subclass.add_method(
                 sel!(applicationShouldTerminate:),
@@ -109,7 +109,7 @@ struct ProtectedQuitMenuSpec {
 #[cfg(target_os = "macos")]
 const fn protected_quit_menu_spec() -> ProtectedQuitMenuSpec {
     ProtectedQuitMenuSpec {
-        id: "nimbledb.quit",
+        id: "sonicdb.quit",
         accelerator: "CmdOrCtrl+Q",
     }
 }
@@ -227,7 +227,7 @@ mod tests {
         use super::protected_quit_menu_spec;
 
         let spec = protected_quit_menu_spec();
-        assert_eq!(spec.id, "nimbledb.quit");
+        assert_eq!(spec.id, "sonicdb.quit");
         assert_eq!(spec.accelerator, "CmdOrCtrl+Q");
     }
 }

@@ -891,7 +891,7 @@ test("the New menu makes exactly the two things this app has", async ({
 }) => {
   await native(page);
   // DataGrip's `+` carries a dozen entries — consoles, templates, drivers,
-  // imports. NimbleDB makes a data source and a folder, so the menu is those
+  // imports. SonicDB makes a data source and a folder, so the menu is those
   // two rather than the reference's list with ten dead rows in it.
   const trigger = page.getByRole("button", { name: "New", exact: true });
   await trigger.click();

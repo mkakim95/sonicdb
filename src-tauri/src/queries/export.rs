@@ -924,6 +924,6 @@ mod export_cost {
                 "save_ms": timings(&mut json_disk),
             },
         });
-        println!("NIMBLEDB_EXPORT_COST {report}");
+        println!("SONICDB_EXPORT_COST {report}");
     }
 }

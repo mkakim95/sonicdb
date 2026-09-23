@@ -204,7 +204,7 @@ impl ClickHouseCatalog {
             })? {
                 if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
                     return Err(
-                        "ClickHouse returned more metadata than NimbleDB reads at once.".into(),
+                        "ClickHouse returned more metadata than SonicDB reads at once.".into(),
                     );
                 }
                 body.extend_from_slice(&chunk);
@@ -615,11 +615,11 @@ mod tests {
         let mut draft = example();
         draft.engine = crate::connections::model::Engine::ClickHouse;
         draft.host = "127.0.0.1".into();
-        draft.port = std::env::var("NIMBLEDB_TEST_CH_PORT")
+        draft.port = std::env::var("SONICDB_TEST_CH_PORT")
             .unwrap()
             .parse()
             .unwrap();
-        draft.username = "nimbledb".into();
+        draft.username = "sonicdb".into();
         draft.database = "default".into();
         draft.tls_mode = TlsMode::Disable;
         draft
@@ -632,7 +632,7 @@ mod tests {
             .unwrap()
             .post(format!("http://127.0.0.1:{}/", draft.port))
             .header("X-ClickHouse-User", &draft.username)
-            .header("X-ClickHouse-Key", "nimbledb-test-only")
+            .header("X-ClickHouse-Key", "sonicdb-test-only")
             .body(sql.to_string())
             .send()
             .await
@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
     async fn live_clickhouse_tree_reads_system_tables_and_binds_identifiers() {
         let draft = live_draft();
         execute(&draft, "DROP DATABASE IF EXISTS meta_probe").await;
@@ -659,7 +659,7 @@ mod tests {
         .await;
         execute(&draft, "CREATE VIEW meta_probe.recent AS SELECT 1 AS one").await;
 
-        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+        let catalog = ClickHouseCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
         let (namespaces, truncated) = catalog.children(&Expansion::Databases).await.unwrap();
@@ -733,7 +733,7 @@ mod tests {
             let response = client
                 .post(format!("http://127.0.0.1:{}/", draft.port))
                 .header("X-ClickHouse-User", &draft.username)
-                .header("X-ClickHouse-Key", "nimbledb-test-only")
+                .header("X-ClickHouse-Key", "sonicdb-test-only")
                 .body(sql.clone())
                 .send()
                 .await
@@ -748,7 +748,7 @@ mod tests {
     }
 
     fn report(engine: &str, body: serde_json::Value) {
-        if let Ok(directory) = std::env::var("NIMBLEDB_METADATA_OUTPUT") {
+        if let Ok(directory) = std::env::var("SONICDB_METADATA_OUTPUT") {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
                 std::path::Path::new(&directory).join(format!("{engine}.json")),
@@ -756,10 +756,7 @@ mod tests {
             )
             .unwrap();
         }
-        println!(
-            "NIMBLEDB_METADATA {}",
-            serde_json::to_string(&body).unwrap()
-        );
+        println!("SONICDB_METADATA {}", serde_json::to_string(&body).unwrap());
     }
 
     fn timings(samples: &mut [f64]) -> serde_json::Value {
@@ -770,9 +767,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
     async fn live_large_schema_expansion_stays_bounded() {
-        let Ok(scale) = std::env::var("NIMBLEDB_METADATA_SCALE") else {
+        let Ok(scale) = std::env::var("SONICDB_METADATA_SCALE") else {
             return;
         };
         // ClickHouse creates each table in its own request, so its fixture is
@@ -806,7 +803,7 @@ mod tests {
         )
         .await;
 
-        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+        let catalog = ClickHouseCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
         let mut namespaces = Vec::new();
@@ -880,7 +877,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
     async fn live_clickhouse_search_matches_objects_and_columns() {
         let draft = live_draft();
         execute(&draft, "DROP DATABASE IF EXISTS meta_search").await;
@@ -891,7 +888,7 @@ mod tests {
         )
         .await;
 
-        let catalog = ClickHouseCatalog::connect(&draft, "nimbledb-test-only")
+        let catalog = ClickHouseCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
         let result = catalog.search("ORDER_R").await.unwrap();

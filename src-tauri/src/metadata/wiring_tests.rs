@@ -15,19 +15,19 @@ fn live_draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
     draft.engine = Engine::PostgreSql;
     draft.host = "127.0.0.1".into();
-    draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+    draft.port = std::env::var("SONICDB_TEST_PG_PORT")
         .unwrap()
         .parse()
         .unwrap();
-    draft.username = "nimbledb".into();
-    draft.database = "nimbledb".into();
+    draft.username = "sonicdb".into();
+    draft.database = "sonicdb".into();
     draft.tls_mode = TlsMode::Disable;
     draft.id = None;
     draft
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl() {
     let mock = mock_app();
     let app = mock.app.as_ref().unwrap().handle().clone();
@@ -43,7 +43,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         app.state(),
         live_draft(),
         PasswordChange::Replace {
-            value: "nimbledb-test-only".into(),
+            value: "sonicdb-test-only".into(),
         },
         None,
     )
@@ -53,11 +53,11 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     // The root lists the server's databases now, so the schema level is
     // reached through the database the profile itself connects to.
     let database = NodeId::Database {
-        database: "nimbledb".into(),
+        database: "sonicdb".into(),
     }
     .encode();
     let public = NodeId::Namespace {
-        database: Some("nimbledb".into()),
+        database: Some("sonicdb".into()),
         namespace: "public".into(),
     }
     .encode();
@@ -74,7 +74,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     .await
     .unwrap();
     assert!(
-        offered.contains(&"nimbledb".to_string())
+        offered.contains(&"sonicdb".to_string())
             && !offered.iter().any(|name| name.starts_with("template")),
         "the picker offers what the tree would show: {offered:?}"
     );
@@ -94,7 +94,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         degraded
             .nodes
             .iter()
-            .any(|node| node.name == "nimbledb" && node.detail == "queries run here"),
+            .any(|node| node.name == "sonicdb" && node.detail == "queries run here"),
         "the root lists the server's databases and says which one queries reach"
     );
     // The schemas of one of them are a level further in, and are the listing
@@ -252,7 +252,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
 
 async fn ssh_wiring(engine: Engine) {
     let manager = crate::ssh::SshManager::with_known_hosts(
-        std::env::var("NIMBLEDB_TEST_SSH_KNOWN_HOSTS")
+        std::env::var("SONICDB_TEST_SSH_KNOWN_HOSTS")
             .unwrap()
             .into(),
     );
@@ -273,25 +273,25 @@ async fn ssh_wiring(engine: Engine) {
     };
     draft.tls_mode = TlsMode::VerifyFull;
     draft.ca_certificate_pem =
-        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+        Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
     draft.database = if engine == Engine::PostgreSql {
-        "nimbledb"
+        "sonicdb"
     } else {
         "default"
     }
     .into();
     let mut ssh = crate::ssh::live_tests::settings();
-    ssh.private_key_path = std::env::var("NIMBLEDB_TEST_SSH_KEY_ENCRYPTED").unwrap();
+    ssh.private_key_path = std::env::var("SONICDB_TEST_SSH_KEY_ENCRYPTED").unwrap();
     draft.ssh = Some(ssh);
     let saved = crate::connections::save_connection(
         app.clone(),
         app.state(),
         draft,
         PasswordChange::Replace {
-            value: "nimbledb-test-only".into(),
+            value: "sonicdb-test-only".into(),
         },
         Some(PasswordChange::Replace {
-            value: std::env::var("NIMBLEDB_TEST_SSH_PASSPHRASE").unwrap(),
+            value: std::env::var("SONICDB_TEST_SSH_PASSPHRASE").unwrap(),
         }),
     )
     .await
@@ -365,7 +365,7 @@ async fn live_ssh_clickhouse_test_and_metadata_use_saved_profile() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_disconnect_releases_metadata_connection() {
     let mock = mock_app();
     let app = mock.handle();
@@ -374,7 +374,7 @@ async fn live_review_disconnect_releases_metadata_connection() {
         app.state(),
         live_draft(),
         PasswordChange::Replace {
-            value: "nimbledb-test-only".into(),
+            value: "sonicdb-test-only".into(),
         },
         None,
     )

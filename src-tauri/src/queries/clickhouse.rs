@@ -163,7 +163,7 @@ impl ClickHouseSession {
         {
             let mut pairs = url.query_pairs_mut();
             pairs
-                .append_pair("param_nimbledb_database", &self.draft.database)
+                .append_pair("param_sonicdb_database", &self.draft.database)
                 .append_pair("default_format", "Null")
                 .append_pair("wait_end_of_query", "1")
                 .append_pair("buffer_size", "65536")
@@ -243,7 +243,7 @@ impl ClickHouseSession {
         let id = uuid::Uuid::new_v4().to_string();
         // session_check is off: this request is what creates the session.
         match self
-            .request("USE {nimbledb_database:Identifier}", &id, true, false)
+            .request("USE {sonicdb_database:Identifier}", &id, true, false)
             .await
         {
             Ok(_) => {}
@@ -256,7 +256,7 @@ impl ClickHouseSession {
             {
                 self.session_timeout = SESSION_TIMEOUT_FALLBACK;
                 let id = uuid::Uuid::new_v4().to_string();
-                self.request("USE {nimbledb_database:Identifier}", &id, true, false)
+                self.request("USE {sonicdb_database:Identifier}", &id, true, false)
                     .await?;
             }
             Err(failure) => return Err(failure),

@@ -84,7 +84,7 @@ impl russh::client::Handler for Handler {
         };
         let russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             return refuse(format!(
-                "The SSH host {} authenticated with a certificate, which NimbleDB does not verify.",
+                "The SSH host {} authenticated with a certificate, which SonicDB does not verify.",
                 self.host
             ));
         };
@@ -171,12 +171,14 @@ impl SshSession {
         // A password login has nothing to fall back on, so the absence of the
         // credential is reported here rather than as a refusal by the server.
         let password = match settings.auth {
-            SshAuth::Password => Some(secret.filter(|value| !value.is_empty()).ok_or_else(|| {
-                format!(
-                    "No password is saved for {}@{}. Enter it and try again.",
-                    settings.username, settings.host
-                )
-            })?),
+            SshAuth::Password => {
+                Some(secret.filter(|value| !value.is_empty()).ok_or_else(|| {
+                    format!(
+                        "No password is saved for {}@{}. Enter it and try again.",
+                        settings.username, settings.host
+                    )
+                })?)
+            }
             SshAuth::PrivateKey => None,
         };
         let rejection = Arc::new(Mutex::new(None));
@@ -302,7 +304,10 @@ mod refusal_tests {
 
         // The same answer for a key the host will not take.
         let error = refusal(&super::super::model::example(), &["password"]);
-        assert!(error.contains("does not accept publickey logins"), "{error}");
+        assert!(
+            error.contains("does not accept publickey logins"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -311,10 +316,16 @@ mod refusal_tests {
         // `password` for every account, so a locked account refuses the secret
         // rather than the method.
         let error = refusal(&password(), &["publickey", "password"]);
-        assert!(error.contains("refused the password for user tunnel"), "{error}");
+        assert!(
+            error.contains("refused the password for user tunnel"),
+            "{error}"
+        );
 
         let error = refusal(&super::super::model::example(), &["publickey"]);
-        assert!(error.contains("refused this key for user tunnel"), "{error}");
+        assert!(
+            error.contains("refused this key for user tunnel"),
+            "{error}"
+        );
 
         // A host that suggests nothing at all cannot be second-guessed.
         let error = refusal(&password(), &[]);

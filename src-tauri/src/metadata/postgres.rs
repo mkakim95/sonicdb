@@ -158,7 +158,7 @@ impl PostgresCatalog {
             .port(draft.port)
             .user(&draft.username)
             .password(password)
-            .application_name("NimbleDB metadata")
+            .application_name("SonicDB metadata")
             .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
             // The catalog connection never runs user SQL, so its statement
             // timeout is the metadata budget rather than the profile's.
@@ -462,21 +462,21 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     fn live_draft() -> ConnectionDraft {
         let mut draft = crate::connections::model::example();
         draft.host = "127.0.0.1".into();
-        draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+        draft.port = std::env::var("SONICDB_TEST_PG_PORT")
             .unwrap()
             .parse()
             .unwrap();
-        draft.username = "nimbledb".into();
-        draft.database = "nimbledb".into();
+        draft.username = "sonicdb".into();
+        draft.database = "sonicdb".into();
         draft.tls_mode = TlsMode::Disable;
         draft
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_root_lists_the_servers_databases_and_each_one_is_browsed_on_its_own_connection() {
         let draft = live_draft();
-        let mut catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
         // CREATE/DROP DATABASE cannot run inside a transaction block, and the
@@ -484,11 +484,11 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // statement is sent on its own.
         let mut ddl = vec![
             "DROP DATABASE IF EXISTS meta_other WITH (FORCE)".to_string(),
-            "DROP ROLE IF EXISTS nimbledb_db_reader".to_string(),
+            "DROP ROLE IF EXISTS sonicdb_db_reader".to_string(),
             "CREATE DATABASE meta_other".to_string(),
             // A role that is not a superuser: every privilege test passes for
             // one, so only a plain role can show what CONNECT filters out.
-            "CREATE ROLE nimbledb_db_reader LOGIN PASSWORD 'nimbledb-test-only'".to_string(),
+            "CREATE ROLE sonicdb_db_reader LOGIN PASSWORD 'sonicdb-test-only'".to_string(),
             "REVOKE CONNECT ON DATABASE meta_other FROM PUBLIC".to_string(),
         ];
         // More databases than one profile keeps connections to.
@@ -514,7 +514,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .iter()
             .all(|node| node.kind == MetadataKind::Database && node.expandable));
         let names: Vec<&str> = databases.iter().map(|node| node.name.as_str()).collect();
-        assert!(names.contains(&"nimbledb") && names.contains(&"meta_other"));
+        assert!(names.contains(&"sonicdb") && names.contains(&"meta_other"));
         // A template is not a database to browse, and one that refuses
         // connections cannot be read at all.
         assert!(
@@ -529,19 +529,19 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
                 .filter(|node| !node.detail.is_empty())
                 .map(|node| (node.name.as_str(), node.detail.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("nimbledb", "queries run here")]
+            vec![("sonicdb", "queries run here")]
         );
 
         // A role without CONNECT does not get a node it could never open.
         let mut reader_draft = draft.clone();
-        reader_draft.username = "nimbledb_db_reader".into();
-        let mut reader = PostgresCatalog::connect(&reader_draft, "nimbledb-test-only")
+        reader_draft.username = "sonicdb_db_reader".into();
+        let mut reader = PostgresCatalog::connect(&reader_draft, "sonicdb-test-only")
             .await
             .unwrap();
         let (visible, _) = reader.children(&Expansion::Databases).await.unwrap();
         let visible: Vec<&str> = visible.iter().map(|node| node.name.as_str()).collect();
         assert!(
-            visible.contains(&"nimbledb") && !visible.contains(&"meta_other"),
+            visible.contains(&"sonicdb") && !visible.contains(&"meta_other"),
             "a database this role cannot open was listed: {visible:?}"
         );
         drop(reader);
@@ -594,7 +594,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // listing, and the tree must not answer one with the other.
         let (own, _) = catalog
             .children(&Expansion::Namespaces {
-                database: "nimbledb".into(),
+                database: "sonicdb".into(),
             })
             .await
             .unwrap();
@@ -626,7 +626,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // again when it is asked for.
         let (own, _) = catalog
             .children(&Expansion::Namespaces {
-                database: "nimbledb".into(),
+                database: "sonicdb".into(),
             })
             .await
             .unwrap();
@@ -640,7 +640,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             "meta_pool_1".into(),
             "meta_gone".into(),
         ];
-        let mut picker = PostgresCatalog::connect(&narrowed, "nimbledb-test-only")
+        let mut picker = PostgresCatalog::connect(&narrowed, "sonicdb-test-only")
             .await
             .unwrap();
         let (chosen, truncated) = picker.children(&Expansion::Databases).await.unwrap();
@@ -658,13 +658,13 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         picker.list_every_database();
         let (offered, _) = picker.children(&Expansion::Databases).await.unwrap();
         assert!(offered.len() > chosen.len());
-        assert!(offered.iter().any(|node| node.name == "nimbledb"));
+        assert!(offered.iter().any(|node| node.name == "sonicdb"));
         drop(picker);
 
         drop(fixture);
         let mut cleanup = vec![
             "DROP DATABASE meta_other WITH (FORCE)".to_string(),
-            "DROP ROLE nimbledb_db_reader".to_string(),
+            "DROP ROLE sonicdb_db_reader".to_string(),
         ];
         for index in 1..=MAX_OPEN_DATABASES {
             cleanup.push(format!("DROP DATABASE meta_pool_{index} WITH (FORCE)"));
@@ -681,9 +681,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_tree_is_lazy_exact_and_bound() {
-        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
             .await
             .unwrap();
         catalog
@@ -701,7 +701,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (namespaces, truncated) = catalog
             .children(&Expansion::Namespaces {
-                database: "nimbledb".into(),
+                database: "sonicdb".into(),
             })
             .await
             .unwrap();
@@ -713,7 +713,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (relations, _) = catalog
             .children(&Expansion::Relations {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "meta_probe".into(),
             })
             .await
@@ -732,7 +732,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (columns, _) = catalog
             .children(&Expansion::Columns {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "meta_probe".into(),
                 relation: "or ders".into(),
             })
@@ -750,7 +750,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // A hostile name is data, so it simply matches nothing.
         let (none, _) = catalog
             .children(&Expansion::Relations {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "meta_probe'; DROP SCHEMA meta_probe CASCADE; --".into(),
             })
             .await
@@ -758,7 +758,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert!(none.is_empty());
         assert!(!catalog
             .children(&Expansion::Relations {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "meta_probe".into()
             })
             .await
@@ -784,9 +784,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .host(&draft.host)
             .port(draft.port)
             .user(&draft.username)
-            .password("nimbledb-test-only")
+            .password("sonicdb-test-only")
             .dbname(&draft.database)
-            .application_name("NimbleDB metadata fixture")
+            .application_name("SonicDB metadata fixture")
             .ssl_mode(SslMode::Disable);
         let (client, connection) = config.connect(tokio_postgres::NoTls).await.unwrap();
         (client, ConnectionTask(tokio::spawn(connection)))
@@ -796,7 +796,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     /// process. What is asserted is that every level stays bounded no matter how
     /// large the schema is, which is what keeps the tree usable.
     fn report(engine: &str, body: serde_json::Value) {
-        if let Ok(directory) = std::env::var("NIMBLEDB_METADATA_OUTPUT") {
+        if let Ok(directory) = std::env::var("SONICDB_METADATA_OUTPUT") {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
                 std::path::Path::new(&directory).join(format!("{engine}.json")),
@@ -804,10 +804,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             )
             .unwrap();
         }
-        println!(
-            "NIMBLEDB_METADATA {}",
-            serde_json::to_string(&body).unwrap()
-        );
+        println!("SONICDB_METADATA {}", serde_json::to_string(&body).unwrap());
     }
 
     /// Milliseconds for five repetitions, as median and worst case.
@@ -819,15 +816,15 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_large_schema_expansion_stays_bounded() {
-        let Ok(scale) = std::env::var("NIMBLEDB_METADATA_SCALE") else {
+        let Ok(scale) = std::env::var("SONICDB_METADATA_SCALE") else {
             return;
         };
         let tables: usize = scale.parse().unwrap_or(4_000);
         const CHUNK: usize = 500;
         let draft = live_draft();
-        let mut catalog = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
         // Building the fixture is not measured; only reading it is.
@@ -877,7 +874,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Namespaces {
-                    database: "nimbledb".into(),
+                    database: "sonicdb".into(),
                 })
                 .await
                 .unwrap();
@@ -888,7 +885,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Relations {
-                    database: Some("nimbledb".into()),
+                    database: Some("sonicdb".into()),
                     namespace: "scale_probe".into(),
                 })
                 .await
@@ -901,7 +898,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             let start = std::time::Instant::now();
             let (nodes, truncated) = catalog
                 .children(&Expansion::Columns {
-                    database: Some("nimbledb".into()),
+                    database: Some("sonicdb".into()),
                     namespace: "scale_probe".into(),
                     relation: "wide".into(),
                 })
@@ -958,9 +955,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() {
-        let mut admin = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut admin = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
             .await
             .unwrap();
         admin
@@ -969,20 +966,20 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .unwrap()
             .batch_execute(
                 "DROP SCHEMA IF EXISTS grant_probe CASCADE; \
-                 DROP ROLE IF EXISTS nimbledb_column_reader; \
+                 DROP ROLE IF EXISTS sonicdb_column_reader; \
                  CREATE SCHEMA grant_probe; \
                  CREATE TABLE grant_probe.payroll (id bigint, salary numeric, note text); \
                  CREATE TABLE grant_probe.ungranted (id bigint); \
-                 CREATE ROLE nimbledb_column_reader LOGIN PASSWORD 'nimbledb-test-only'; \
-                 GRANT USAGE ON SCHEMA grant_probe TO nimbledb_column_reader; \
-                 GRANT SELECT (id, salary) ON grant_probe.payroll TO nimbledb_column_reader;",
+                 CREATE ROLE sonicdb_column_reader LOGIN PASSWORD 'sonicdb-test-only'; \
+                 GRANT USAGE ON SCHEMA grant_probe TO sonicdb_column_reader; \
+                 GRANT SELECT (id, salary) ON grant_probe.payroll TO sonicdb_column_reader;",
             )
             .await
             .unwrap();
 
         let mut draft = live_draft();
-        draft.username = "nimbledb_column_reader".into();
-        let mut reader = PostgresCatalog::connect(&draft, "nimbledb-test-only")
+        draft.username = "sonicdb_column_reader".into();
+        let mut reader = PostgresCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
 
@@ -990,7 +987,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // object this role can query.
         let (relations, _) = reader
             .children(&Expansion::Relations {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "grant_probe".into(),
             })
             .await
@@ -1007,7 +1004,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // The columns it cannot read stay hidden.
         let (columns, _) = reader
             .children(&Expansion::Columns {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "grant_probe".into(),
                 relation: "payroll".into(),
             })
@@ -1036,15 +1033,15 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .client(None)
             .await
             .unwrap()
-            .batch_execute("DROP SCHEMA grant_probe CASCADE; DROP ROLE nimbledb_column_reader;")
+            .batch_execute("DROP SCHEMA grant_probe CASCADE; DROP ROLE sonicdb_column_reader;")
             .await
             .unwrap();
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
-        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
             .await
             .unwrap();
         catalog
@@ -1088,9 +1085,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_listing_is_capped_and_reports_truncation() {
-        let mut catalog = PostgresCatalog::connect(&live_draft(), "nimbledb-test-only")
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
             .await
             .unwrap();
         let mut ddl = String::from(
@@ -1112,7 +1109,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
         let (nodes, truncated) = catalog
             .children(&Expansion::Relations {
-                database: Some("nimbledb".into()),
+                database: Some("sonicdb".into()),
                 namespace: "meta_wide".into(),
             })
             .await

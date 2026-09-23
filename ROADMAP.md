@@ -10,11 +10,11 @@ M0 covers macOS only. Windows was removed from its scope on 2026-09-11 by decisi
 
 ---
 
-# NimbleDB Roadmap
+# SonicDB Roadmap
 
 The roadmap is intentionally short.
 
-NimbleDB should be used on real databases before advanced features are planned in detail.
+SonicDB should be used on real databases before advanced features are planned in detail.
 
 # M0 — Shell + Performance Harness
 
@@ -80,7 +80,7 @@ Two M1 items changed by decision on 2026-09-12, not by evidence. Arrow is deferr
 
 # M2 — Real Database Usability
 
-Goal: make NimbleDB practical on real production-like environments.
+Goal: make SonicDB practical on real production-like environments.
 
 Deliverables:
 
@@ -169,7 +169,7 @@ over the tunnel.
 
 The third piece of friction is that **the tree had no databases at all**: the
 user's DataGrip shows the 25 databases of the same server as rows, and
-NimbleDB showed schemas only — *"Я сейчас не вижу список баз данных."* DESIGN
+SonicDB showed schemas only — *"Я сейчас не вижу список баз данных."* DESIGN
 section 8 has said `L1 databases/schemas` since M2 was planned, and M2.1
 delivered the schema half of it, which is as far as one connection reaches. The
 explorer now starts at the server: the root lists every database the account
@@ -343,9 +343,9 @@ storing nothing, and is closed by the New menu below. See [the tracker](docs/tas
 
 **The sidebar's `+` is a menu now**, with the reference's shape and this app's
 contents — *"при нажатий на плюс должен быть только: Data Source, Folder.
-Только эти 2 сделай для NimbleDB. В Data Source должен быть: PostgreSQL,
+Только эти 2 сделай для SonicDB. В Data Source должен быть: PostgreSQL,
 ClickHouse"*. DataGrip's own `+` carries a dozen entries this app has no
-feature behind, so the menu is the two things NimbleDB can make rather than
+feature behind, so the menu is the two things SonicDB can make rather than
 that list with ten dead rows in it. The engine is picked before the dialog
 opens, the way a driver is in the reference, and the draft starts on that
 engine and its own port — 8123 for ClickHouse, not 5432 relabelled. `Folder`
@@ -437,7 +437,7 @@ which to run, exactly as it was for `▶ Run`. See
 
 After M2:
 
-> Use NimbleDB as the primary SQL client for 2–3 weeks.
+> Use SonicDB as the primary SQL client for 2–3 weeks.
 
 Do not implement M3 until concrete friction is observed.
 
@@ -497,4 +497,4 @@ Do not schedule unless product direction changes:
 
 # Scope Rule
 
-If a feature does not solve a problem observed during real NimbleDB usage, it does not enter the roadmap by default.
+If a feature does not solve a problem observed during real SonicDB usage, it does not enter the roadmap by default.

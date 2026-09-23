@@ -8,7 +8,7 @@ import type { Engine } from "../connections/types";
  * The sidebar's New menu, the one behind DataGrip's `+`: a data source of a
  * named engine, or a folder to file data sources into. DataGrip's own menu
  * carries a dozen more entries — consoles, templates, drivers, imports — and
- * none of them exist here, so the menu is the two things NimbleDB can
+ * none of them exist here, so the menu is the two things SonicDB can
  * actually make rather than a copy of the reference with ten dead rows.
  *
  * The engine is chosen here rather than inside the dialog because it is what

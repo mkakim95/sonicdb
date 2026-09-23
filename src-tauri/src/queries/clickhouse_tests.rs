@@ -113,7 +113,7 @@ async fn query_transport_is_bounded_authenticated_and_session_checked() {
     // this one query and undo whatever `USE` left in the session. It travels
     // only as the name `USE` substitutes when the session is opened.
     assert!(!pairs.contains_key("database"));
-    assert_eq!(pairs["param_nimbledb_database"], "db & query=bad");
+    assert_eq!(pairs["param_sonicdb_database"], "db & query=bad");
     assert!(first.contains("session_id="));
     assert!(first.contains("session_check=1"));
     assert!(first.contains("default_format=Null"));
@@ -169,12 +169,12 @@ fn live_draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
     draft.engine = crate::connections::model::Engine::ClickHouse;
     draft.host = "127.0.0.1".into();
-    draft.port = std::env::var("NIMBLEDB_TEST_CH_PORT")
+    draft.port = std::env::var("SONICDB_TEST_CH_PORT")
         .expect("disposable CH port")
         .parse()
         .unwrap();
     draft.tls_mode = TlsMode::Disable;
-    draft.username = "nimbledb".into();
+    draft.username = "sonicdb".into();
     draft.database = "default".into();
     draft
 }
@@ -182,7 +182,7 @@ fn live_draft() -> ConnectionDraft {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_session_state_and_expiration_detection() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     for sql in [
@@ -195,7 +195,7 @@ async fn live_clickhouse_session_state_and_expiration_detection() {
             .await;
         assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
     }
-    let mut separate = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut separate = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let result = separate
@@ -241,7 +241,7 @@ fn only_a_use_statement_is_read_as_a_database_change() {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_use_survives_the_next_submission() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let opened = session
@@ -284,7 +284,7 @@ async fn live_clickhouse_use_survives_the_next_submission() {
 async fn live_clickhouse_missing_profile_database_refuses_the_session() {
     let mut draft = live_draft();
     draft.database = "no_such_database_here".into();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let result = session
@@ -303,7 +303,7 @@ async fn live_clickhouse_missing_profile_database_refuses_the_session() {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_cancel_timeout_and_reuse() {
     let mut draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let initial = session
@@ -331,7 +331,7 @@ async fn live_clickhouse_cancel_timeout_and_reuse() {
         .await;
     assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
     draft.query_timeout_seconds = 1;
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let result = session
@@ -683,7 +683,7 @@ async fn a_lower_cap_on_an_idle_session_is_asked_again_rather_than_given_up_on()
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_an_expired_session_says_that_it_expired() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     session.session_timeout = 2;
@@ -712,7 +712,7 @@ async fn live_clickhouse_an_expired_session_says_that_it_expired() {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_reads_whole_results_from_a_server_that_tags_nothing() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let c = control();
@@ -753,7 +753,7 @@ async fn live_clickhouse_reads_whole_results_from_a_server_that_tags_nothing() {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_consecutive_statements_each_return_a_whole_result() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let sql = "SELECT number, toString(number) AS s, number*2 AS d, \
@@ -775,7 +775,7 @@ async fn live_clickhouse_consecutive_statements_each_return_a_whole_result() {
 #[ignore = "requires disposable ClickHouse"]
 async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
     let draft = live_draft();
-    let mut session = ClickHouseSession::connect(&draft, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
     let c = control();
@@ -1053,7 +1053,7 @@ async fn live_clickhouse_ssh_every_statement_of_a_session_completes() {
     draft.ssh = Some(crate::ssh::live_tests::settings());
     let mut session = ClickHouseSession::connect_with_tunnel(
         &draft,
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(crate::ssh::live_tests::lease().await),
     )
     .await
@@ -1078,11 +1078,11 @@ async fn live_clickhouse_ssh_cancel_timeout_and_reuse() {
     draft.port = 8443;
     draft.tls_mode = TlsMode::VerifyFull;
     draft.ca_certificate_pem =
-        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+        Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
     draft.ssh = Some(crate::ssh::live_tests::settings());
     let mut session = ClickHouseSession::connect_with_tunnel(
         &draft,
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(crate::ssh::live_tests::lease().await),
     )
     .await
@@ -1114,7 +1114,7 @@ async fn live_clickhouse_ssh_cancel_timeout_and_reuse() {
     draft.query_timeout_seconds = 1;
     let mut session = ClickHouseSession::connect_with_tunnel(
         &draft,
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(crate::ssh::live_tests::lease().await),
     )
     .await
@@ -1153,7 +1153,7 @@ async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
     let temp = tempfile::tempdir().unwrap();
     let known_hosts = temp.path().join("known_hosts");
     let recorded =
-        std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_SSH_KNOWN_HOSTS").unwrap()).unwrap();
+        std::fs::read_to_string(std::env::var("SONICDB_TEST_SSH_KNOWN_HOSTS").unwrap()).unwrap();
     std::fs::write(
         &known_hosts,
         recorded.replace(
@@ -1165,7 +1165,7 @@ async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
     let mut draft = live_draft();
     // An unused address on the harness-owned /24: SYN cannot complete, so the
     // first remote channel consumes whatever remains after SSH authentication.
-    let address = std::env::var("NIMBLEDB_TEST_CH_IP").unwrap();
+    let address = std::env::var("SONICDB_TEST_CH_IP").unwrap();
     draft.host = format!("{}.254", address.rsplit_once('.').unwrap().0);
     draft.port = 8123;
     draft.connect_timeout_seconds = 2;
@@ -1188,7 +1188,7 @@ async fn live_clickhouse_ssh_auth_and_first_channel_share_connect_budget() {
     let outcome = tokio::time::timeout(
         Duration::from_secs(8),
         manager.run(slot, control, query, "SELECT 1".into(), async {
-            Ok((draft, "nimbledb-test-only".into(), Some(request)))
+            Ok((draft, "sonicdb-test-only".into(), Some(request)))
         }),
     )
     .await;
@@ -1223,7 +1223,7 @@ async fn live_tunnel_latency_against_direct() {
     secured.port = 8443;
     secured.tls_mode = TlsMode::VerifyFull;
     secured.ca_certificate_pem =
-        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
+        Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
 
     let mut connect_direct = Vec::new();
     let mut connect_cold = Vec::new();
@@ -1234,7 +1234,7 @@ async fn live_tunnel_latency_against_direct() {
     drop(bastion::lease_on(&warm, &profile).await);
     for _ in 0..rounds {
         let (session, elapsed) =
-            bastion::timed(ClickHouseSession::connect(&direct, "nimbledb-test-only")).await;
+            bastion::timed(ClickHouseSession::connect(&direct, "sonicdb-test-only")).await;
         drop(session.unwrap());
         connect_direct.push(elapsed);
 
@@ -1242,7 +1242,7 @@ async fn live_tunnel_latency_against_direct() {
         let cold_profile = uuid::Uuid::new_v4().to_string();
         let (session, elapsed) = bastion::timed(async {
             let lease = bastion::lease_on(&cold, &cold_profile).await;
-            ClickHouseSession::connect_with_tunnel(&tunnelled, "nimbledb-test-only", Some(lease))
+            ClickHouseSession::connect_with_tunnel(&tunnelled, "sonicdb-test-only", Some(lease))
                 .await
         })
         .await;
@@ -1255,7 +1255,7 @@ async fn live_tunnel_latency_against_direct() {
         ] {
             let (session, elapsed) = bastion::timed(async {
                 let lease = bastion::lease_on(&warm, &profile).await;
-                ClickHouseSession::connect_with_tunnel(draft, "nimbledb-test-only", Some(lease))
+                ClickHouseSession::connect_with_tunnel(draft, "sonicdb-test-only", Some(lease))
                     .await
             })
             .await;
@@ -1267,7 +1267,7 @@ async fn live_tunnel_latency_against_direct() {
     let mut query_direct = Vec::new();
     let mut query_tunnel = Vec::new();
     let mut query_secured = Vec::new();
-    let mut session = ClickHouseSession::connect(&direct, "nimbledb-test-only")
+    let mut session = ClickHouseSession::connect(&direct, "sonicdb-test-only")
         .await
         .unwrap();
     for _ in 0..rounds {
@@ -1286,7 +1286,7 @@ async fn live_tunnel_latency_against_direct() {
     ] {
         let lease = bastion::lease_on(&warm, &profile).await;
         let mut session =
-            ClickHouseSession::connect_with_tunnel(draft, "nimbledb-test-only", Some(lease))
+            ClickHouseSession::connect_with_tunnel(draft, "sonicdb-test-only", Some(lease))
                 .await
                 .unwrap();
         for _ in 0..rounds {

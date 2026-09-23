@@ -9,19 +9,19 @@ use crate::queries::SessionManager;
 use crate::test_app::{mock_app, MockApp};
 use tauri::Manager;
 
-const PASSWORD: &str = "nimbledb-test-only";
+const PASSWORD: &str = "sonicdb-test-only";
 
 fn live_draft(engine: Engine) -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
     draft.host = "127.0.0.1".into();
     draft.tls_mode = TlsMode::Disable;
-    draft.username = "nimbledb".into();
+    draft.username = "sonicdb".into();
     draft.id = None;
     match engine {
         Engine::PostgreSql => {
             draft.engine = Engine::PostgreSql;
-            draft.database = "nimbledb".into();
-            draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+            draft.database = "sonicdb".into();
+            draft.port = std::env::var("SONICDB_TEST_PG_PORT")
                 .expect("disposable PostgreSQL port")
                 .parse()
                 .unwrap();
@@ -29,7 +29,7 @@ fn live_draft(engine: Engine) -> ConnectionDraft {
         Engine::ClickHouse => {
             draft.engine = Engine::ClickHouse;
             draft.database = "default".into();
-            draft.port = std::env::var("NIMBLEDB_TEST_CH_PORT")
+            draft.port = std::env::var("SONICDB_TEST_CH_PORT")
                 .expect("disposable ClickHouse port")
                 .parse()
                 .unwrap();
@@ -148,7 +148,7 @@ async fn records_and_exports(engine: Engine, tab: &str, sql: &str) {
     assert_eq!(
         entry.database,
         if engine == Engine::PostgreSql {
-            "nimbledb"
+            "sonicdb"
         } else {
             "default"
         }
@@ -257,7 +257,7 @@ async fn live_duplicate_output_column_names_are_renamed_by_the_json_export() {
             .iter()
             .map(|column| column.name.clone())
             .collect();
-        println!("NIMBLEDB_DUPLICATE_COLUMNS engine={engine:?} columns={names:?}");
+        println!("SONICDB_DUPLICATE_COLUMNS engine={engine:?} columns={names:?}");
         assert_eq!(names, ["dup", "dup"], "{engine:?} kept both names as given");
 
         let (csv, json, renamed) = exported(&mock, &query);
@@ -321,7 +321,7 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
         "{}",
         outcome.message
     );
-    assert_eq!(only_cell(&mock, &first, "current_database"), "nimbledb");
+    assert_eq!(only_cell(&mock, &first, "current_database"), "sonicdb");
 
     // Point the saved profile at another database. The password has to be
     // restated because the target changed, exactly as the form requires.
@@ -351,7 +351,7 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     );
     assert_eq!(
         only_cell(&mock, &second, "current_database"),
-        "nimbledb",
+        "sonicdb",
         "an edited profile does not move a session that is already connected"
     );
     let page =
@@ -384,7 +384,7 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
         .collect();
     assert_eq!(
         named,
-        ["postgres", "nimbledb", "nimbledb"],
+        ["postgres", "sonicdb", "sonicdb"],
         "history records where a statement ran, not where its profile points now"
     );
 

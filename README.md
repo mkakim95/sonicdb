@@ -1,4 +1,4 @@
-# NimbleDB
+# SonicDB
 
 A focused desktop SQL workbench for PostgreSQL and ClickHouse.
 
@@ -63,7 +63,11 @@ npm run build:desktop
 
 `npm run check:all` runs frontend checks, Rust tests and WebKit UI checks in order. This is the provider-independent CI entry point; no remote CI service is configured. UI checks require a graphical/WebKit-capable environment.
 
-macOS app output: `src-tauri/target/release/bundle/macos/nimbledb.app` (local development bundle; not notarized for distribution).
+macOS app output: `src-tauri/target/release/bundle/macos/SonicDB.app` (local development bundle; not notarized for distribution).
+
+### Upgrade from NimbleDB
+
+SonicDB uses the bundle identifier `com.sonicdb.app`. On first launch it imports the previous app's connection profiles, query history, and metadata cache from `com.nimbledb.app` using SQLite snapshots. It does not overwrite SonicDB files or delete NimbleDB files. A development build also imports its local credential file; a release build keeps passwords in Keychain. When a saved connection first needs a password, SonicDB reads its old `com.nimbledb.app.connections` Keychain entry and copies it to `com.sonicdb.app.connections`. If an old development build saved a password only in `dev-credentials.json`, a release build can recover it there and copy it to Keychain on first use. macOS may ask for access to the old Keychain entry. Close the old app before switching so changes made there afterward are not left behind. The saved panel dimensions, sidebar folders and transaction warning threshold are imported from the old WebKit storage when SonicDB has no value for them.
 
 ## Editor
 
@@ -86,7 +90,7 @@ Use **+** in the connection sidebar to add PostgreSQL or ClickHouse. Choose the 
 
 Non-secret profiles live in an application-private SQLite file. A released build stores passwords only in macOS Keychain and never returns them to the form. Browser preview displays the form but explains that Test/Save require the desktop app. Credential storage in a released build is macOS-only. Keychain access failures return an error instead of waiting on a system dialog; unlock Keychain or re-enter the password.
 
-A development build does not read Keychain for a password it already has. An ad-hoc signed binary has no stable code identity, so macOS knew each rebuild as a different application and asked again for access to every entry the previous build had saved. Debug builds therefore keep passwords in `dev-credentials.json` beside the profiles, owner-readable but plain text, and both that file and the code that writes it exist only in a debug build. A password is still written to Keychain as well, so one entered in a development build is the one a released build finds; and a reference the file does not hold — every profile saved before this file existed — is read from Keychain once and kept in the file, so the system is asked for it once rather than once per rebuild. Set `NIMBLEDB_KEYCHAIN=1` to put a development build back on Keychain alone, which is how the real path is exercised without a release build.
+A development build does not read Keychain for a password it already has. An ad-hoc signed binary has no stable code identity, so macOS knew each rebuild as a different application and asked again for access to every entry the previous build had saved. Debug builds therefore keep passwords in `dev-credentials.json` beside the profiles, owner-readable but plain text, and both that file and the code that writes it exist only in a debug build. A password is still written to Keychain as well, so one entered in a development build is the one a released build finds; and a reference the file does not hold — every profile saved before this file existed — is read from Keychain once and kept in the file, so the system is asked for it once rather than once per rebuild. Set `SONICDB_KEYCHAIN=1` to put a development build back on Keychain alone, which is how the real path is exercised without a release build.
 
 Connection timeout is 1–120 seconds; query timeout is 1–3600 seconds. PostgreSQL applies these to connection establishment and its test query separately. ClickHouse limits connection establishment and server execution separately, with an overall HTTP test deadline of their sum.
 
@@ -96,7 +100,7 @@ To repeat the live integration checks on macOS with Docker Desktop running:
 bash scripts/test-connections-live.sh
 ```
 
-The runner starts disposable PostgreSQL/ClickHouse containers on random loopback ports, generates a temporary TLS certificate, checks authentication and CA/hostname verification, and removes its containers on exit. The Keychain test creates, reads and deletes one temporary NimbleDB entry. These live tests (profiles, TLS, Keychain, session persistence, transactions, query cancellation and timeouts) are separate from `npm run check:all`; the regular suite uses local protocol fixtures and isolated profile storage.
+The runner starts disposable PostgreSQL/ClickHouse containers on random loopback ports, generates a temporary TLS certificate, checks authentication and CA/hostname verification, and removes its containers on exit. The Keychain test creates, reads and deletes one temporary SonicDB entry. These live tests (profiles, TLS, Keychain, session persistence, transactions, query cancellation and timeouts) are separate from `npm run check:all`; the regular suite uses local protocol fixtures and isolated profile storage.
 
 ## Query sessions (M1.2)
 

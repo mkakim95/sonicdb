@@ -32,7 +32,7 @@ pub fn mock_app_with_ssh(ssh: crate::ssh::SshManager) -> MockApp {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     // The identifier is what `app_data_dir` is built from. A unique one per run
     // keeps this test out of every other directory, the real app's included.
-    context.config_mut().identifier = format!("dev.nimbledb.wiring.{}", uuid::Uuid::new_v4());
+    context.config_mut().identifier = format!("dev.sonicdb.wiring.{}", uuid::Uuid::new_v4());
     let app = tauri::test::mock_builder()
         .manage(crate::connections::ConnectionsState::default())
         .manage(crate::queries::SessionManager::default())

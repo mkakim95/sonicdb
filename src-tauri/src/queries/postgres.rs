@@ -77,7 +77,7 @@ impl PostgresSession {
             .user(&draft.username)
             .password(password)
             .dbname(&draft.database)
-            .application_name("NimbleDB")
+            .application_name("SonicDB")
             .options(format!(
                 "-c statement_timeout={}",
                 draft.query_timeout_seconds * 1000

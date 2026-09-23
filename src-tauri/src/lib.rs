@@ -3,6 +3,7 @@ mod diagnostics;
 mod history;
 mod lifecycle;
 mod metadata;
+mod migration;
 mod queries;
 mod ssh;
 #[cfg(test)]
@@ -95,7 +96,7 @@ async fn editor_ready(
 ) -> Result<DiagnosticSnapshot, String> {
     state.lifecycle.mark_editor_ready(Instant::now());
     if state.mode.benchmark_output.is_some() {
-        eprintln!("[nimbledb-benchmark] editor_ready command received");
+        eprintln!("[sonicdb-benchmark] editor_ready command received");
     }
     schedule_benchmark_report(&app, state.inner(), tab_count);
 
@@ -133,13 +134,13 @@ fn schedule_benchmark_report(app: &tauri::AppHandle, state: &DiagnosticsState, t
         match result {
             Ok(()) => {
                 eprintln!(
-                    "[nimbledb-benchmark] report written to {}",
+                    "[sonicdb-benchmark] report written to {}",
                     output_path.display()
                 );
                 app.exit(0);
             }
             Err(error) => {
-                eprintln!("NimbleDB benchmark failed: {error}");
+                eprintln!("SonicDB benchmark failed: {error}");
                 app.exit(2);
             }
         }
@@ -162,7 +163,7 @@ pub fn run_with_native_main_start(
         // hides another process's environment. Announcing it here lets a
         // timed-out run be ended precisely instead of by matching the
         // executable path, which would also hit instances a person opened.
-        eprintln!("[nimbledb-benchmark] pid {}", std::process::id());
+        eprintln!("[sonicdb-benchmark] pid {}", std::process::id());
     }
     let builder = tauri::Builder::default()
         .manage(diagnostics)
@@ -178,6 +179,7 @@ pub fn run_with_native_main_start(
     let app = builder
         .invoke_handler(tauri::generate_handler![
             editor_ready,
+            migration::previous_ui_settings,
             diagnostics_snapshot,
             lifecycle::confirm_app_close,
             connections::list_connections,
@@ -209,6 +211,7 @@ pub fn run_with_native_main_start(
             history::query_history_clear
         ])
         .setup(|app| {
+            migration::import_previous_data(app.handle())?;
             lifecycle::install(app.handle())?;
             // Browsing connections expire on their own, so a closed panel stops
             // holding one open rather than waiting for the next expansion.
@@ -229,7 +232,7 @@ pub fn run_with_native_main_start(
             let state = app.state::<DiagnosticsState>();
             let window_shown_ms = state.lifecycle.mark_window_shown(Instant::now());
             if state.mode.benchmark_output.is_some() {
-                eprintln!("[nimbledb-benchmark] native window shown at {window_shown_ms} ms");
+                eprintln!("[sonicdb-benchmark] native window shown at {window_shown_ms} ms");
             }
             Ok(())
         })

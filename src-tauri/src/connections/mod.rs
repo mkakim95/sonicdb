@@ -27,7 +27,7 @@ async fn with_store<R: tauri::Runtime, T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = gate
             .lock()
-            .map_err(|_| "Connection storage is unavailable. Restart NimbleDB.")?;
+            .map_err(|_| "Connection storage is unavailable. Restart SonicDB.")?;
         let directory = app
             .path()
             .app_data_dir()

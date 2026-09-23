@@ -21,7 +21,7 @@ import {
   worstConnectionState,
   type ConnectionState,
 } from "./queries/status";
-import brandLogo from "./assets/nimbledb-logo.png";
+import brandLogo from "./assets/sonicdb-header-mark.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
@@ -238,7 +238,7 @@ watch(
     <header class="app-header">
       <div class="brand">
         <img class="brand-mark" :src="brandLogo" alt="" />
-        <strong>Nimble<span>DB</span></strong>
+        <strong>Sonic<span>DB</span></strong>
       </div>
       <div class="workspace-label">
         Workspace <span class="tag">LOCAL</span>
@@ -403,7 +403,7 @@ watch(
           {{
             pendingClose?.kind === "tab"
               ? `Close ${pendingClose.title}?`
-              : "Close NimbleDB?"
+              : "Close SonicDB?"
           }}
         </h2>
         <p>

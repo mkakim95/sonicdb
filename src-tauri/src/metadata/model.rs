@@ -232,7 +232,7 @@ pub struct MetadataSearchResult {
 }
 
 const UNADDRESSABLE: &str =
-    "The server reported an object name NimbleDB cannot address. Use search to reach it.";
+    "The server reported an object name SonicDB cannot address. Use search to reach it.";
 const MALFORMED: &str = "Invalid metadata node identifier.";
 
 impl NodeId {

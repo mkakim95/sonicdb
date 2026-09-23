@@ -12,14 +12,14 @@ const positiveCount = (name, fallback) => {
     throw new Error(`${name} must be 1..100`);
   return value;
 };
-const count = positiveCount("NIMBLEDB_BENCHMARK_RUNS", 20);
-const memoryCount = positiveCount("NIMBLEDB_BENCHMARK_MEMORY_RUNS", 5);
+const count = positiveCount("SONICDB_BENCHMARK_RUNS", 20);
+const memoryCount = positiveCount("SONICDB_BENCHMARK_MEMORY_RUNS", 5);
 const executable = resolve(
-  process.env.NIMBLEDB_BINARY ??
-    `src-tauri/target/release/nimbledb${platform() === "win32" ? ".exe" : ""}`,
+  process.env.SONICDB_BINARY ??
+    `src-tauri/target/release/sonicdb${platform() === "win32" ? ".exe" : ""}`,
 );
 const destination = resolve(
-  process.env.NIMBLEDB_BENCHMARK_REPORT ?? "artifacts/startup-macos.json",
+  process.env.SONICDB_BENCHMARK_REPORT ?? "artifacts/startup-macos.json",
 );
 // Timing and memory need different launches, so each phase uses its own.
 //
@@ -45,8 +45,8 @@ if (launcher && !existsSync(launcher)) {
 }
 const appBundle = isMac
   ? resolve(
-      process.env.NIMBLEDB_APP_BUNDLE ??
-        "src-tauri/target/release/bundle/macos/nimbledb.app",
+      process.env.SONICDB_APP_BUNDLE ??
+        "src-tauri/target/release/bundle/macos/SonicDB.app",
     )
   : null;
 if (appBundle && !existsSync(appBundle)) {
@@ -64,15 +64,15 @@ const mib = (value) =>
     ? "unavailable"
     : `${(value / 1048576).toFixed(1)} MiB`;
 
-const temporary = await mkdtemp(join(tmpdir(), "nimbledb-benchmark-"));
+const temporary = await mkdtemp(join(tmpdir(), "sonicdb-benchmark-"));
 
 /** One launch, awaited to exit, returning the sample it wrote. */
 async function launch({ phase, index, label, output }) {
   const launchUnixMs = Date.now();
   const env = {
     ...process.env,
-    NIMBLEDB_BENCHMARK_OUTPUT: output,
-    NIMBLEDB_BENCHMARK_LAUNCHED_AT_UNIX_MS: String(launchUnixMs),
+    SONICDB_BENCHMARK_OUTPUT: output,
+    SONICDB_BENCHMARK_LAUNCHED_AT_UNIX_MS: String(launchUnixMs),
   };
   // `open -n -W` starts a fresh instance through LaunchServices and waits for
   // it; --env is the only way to reach a process it launches.
@@ -91,9 +91,9 @@ async function launch({ phase, index, label, output }) {
           "--stderr",
           appStderr,
           "--env",
-          `NIMBLEDB_BENCHMARK_OUTPUT=${output}`,
+          `SONICDB_BENCHMARK_OUTPUT=${output}`,
           "--env",
-          `NIMBLEDB_BENCHMARK_LAUNCHED_AT_UNIX_MS=${launchUnixMs}`,
+          `SONICDB_BENCHMARK_LAUNCHED_AT_UNIX_MS=${launchUnixMs}`,
           appBundle,
         ],
         { stdio: ["ignore", "pipe", "pipe"] },
@@ -124,7 +124,7 @@ async function launch({ phase, index, label, output }) {
       const output = reported();
       // End only this measurement's instance. Matching the executable path
       // would also kill instances a person has open, losing their SQL.
-      const announced = /\[nimbledb-benchmark\] pid (\d+)/.exec(output);
+      const announced = /\[sonicdb-benchmark\] pid (\d+)/.exec(output);
       if (viaOpen && announced) {
         try {
           process.kill(Number(announced[1]), "SIGKILL");
@@ -191,7 +191,7 @@ async function settle() {
   if (stillRunning && !warnedAboutForeignInstance) {
     warnedAboutForeignInstance = true;
     console.warn(
-      "  NOTE: another NimbleDB instance is open. It is left alone, so each run waits for it and shares the machine with it. Close it for a clean reference.",
+      "  NOTE: another SonicDB instance is open. It is left alone, so each run waits for it and shares the machine with it. Close it for a clean reference.",
     );
   }
   await new Promise((done) => setTimeout(done, 4000));

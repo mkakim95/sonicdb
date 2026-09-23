@@ -74,7 +74,7 @@ async fn postgres(
         .user(&draft.username)
         .password(password)
         .dbname(&draft.database)
-        .application_name("NimbleDB connection test")
+        .application_name("SonicDB connection test")
         .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
         .options(format!(
             "-c statement_timeout={}",
@@ -325,18 +325,18 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL on NIMBLEDB_TEST_PG_PORT"]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_postgres_connection_and_authentication() {
         let mut draft = example();
         draft.host = "127.0.0.1".into();
-        draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+        draft.port = std::env::var("SONICDB_TEST_PG_PORT")
             .unwrap()
             .parse()
             .unwrap();
-        draft.username = "nimbledb".into();
-        draft.database = "nimbledb".into();
+        draft.username = "sonicdb".into();
+        draft.database = "sonicdb".into();
         draft.tls_mode = TlsMode::Disable;
-        test(draft.clone(), "nimbledb-test-only".into())
+        test(draft.clone(), "sonicdb-test-only".into())
             .await
             .unwrap();
         let error = test(draft.clone(), "incorrect-secret".into())
@@ -345,26 +345,26 @@ mod tests {
         assert!(error.contains("Authentication"));
         assert!(!error.contains("incorrect-secret"));
         draft.database = "missing_database".into();
-        assert!(test(draft, "nimbledb-test-only".into())
+        assert!(test(draft, "sonicdb-test-only".into())
             .await
             .unwrap_err()
             .contains("Database"));
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated ClickHouse on NIMBLEDB_TEST_CH_PORT"]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
     async fn live_clickhouse_connection_and_authentication() {
         let mut draft = example();
         draft.engine = Engine::ClickHouse;
         draft.host = "127.0.0.1".into();
-        draft.port = std::env::var("NIMBLEDB_TEST_CH_PORT")
+        draft.port = std::env::var("SONICDB_TEST_CH_PORT")
             .unwrap()
             .parse()
             .unwrap();
-        draft.username = "nimbledb".into();
+        draft.username = "sonicdb".into();
         draft.database = "default".into();
         draft.tls_mode = TlsMode::Disable;
-        test(draft.clone(), "nimbledb-test-only".into())
+        test(draft.clone(), "sonicdb-test-only".into())
             .await
             .unwrap();
         let error = test(draft, "incorrect-secret".into()).await.unwrap_err();
@@ -372,32 +372,32 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TLS-enabled isolated PostgreSQL and NIMBLEDB_TEST_CA"]
+    #[ignore = "requires TLS-enabled isolated PostgreSQL and SONICDB_TEST_CA"]
     async fn live_postgres_verified_tls_rejects_untrusted_ca_and_wrong_hostname() {
         let mut draft = example();
-        draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+        draft.port = std::env::var("SONICDB_TEST_PG_PORT")
             .unwrap()
             .parse()
             .unwrap();
-        draft.username = "nimbledb".into();
-        draft.database = "nimbledb".into();
-        assert!(test(draft.clone(), "nimbledb-test-only".into())
+        draft.username = "sonicdb".into();
+        draft.database = "sonicdb".into();
+        assert!(test(draft.clone(), "sonicdb-test-only".into())
             .await
             .is_err());
         draft.ca_certificate_pem =
-            Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
-        test(draft.clone(), "nimbledb-test-only".into())
+            Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
+        test(draft.clone(), "sonicdb-test-only".into())
             .await
             .unwrap();
         draft.host = "127.0.0.1".into(); // Test certificate names only localhost.
-        assert!(test(draft, "nimbledb-test-only".into()).await.is_err());
+        assert!(test(draft, "sonicdb-test-only".into()).await.is_err());
     }
 
     #[tokio::test]
-    #[ignore = "requires NIMBLEDB_TEST_CA and NIMBLEDB_TEST_TLS_KEY test PEM files"]
+    #[ignore = "requires SONICDB_TEST_CA and SONICDB_TEST_TLS_KEY test PEM files"]
     async fn live_clickhouse_https_rejects_untrusted_ca_and_wrong_hostname() {
-        let certificate = std::fs::read(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap();
-        let key = std::fs::read(std::env::var("NIMBLEDB_TEST_TLS_KEY").unwrap()).unwrap();
+        let certificate = std::fs::read(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap();
+        let key = std::fs::read(std::env::var("SONICDB_TEST_TLS_KEY").unwrap()).unwrap();
         let acceptor = native_tls::TlsAcceptor::new(
             native_tls::Identity::from_pkcs8(&certificate, &key).unwrap(),
         )

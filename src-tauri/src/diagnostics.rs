@@ -124,7 +124,7 @@ fn unix_time_ms(time: SystemTime) -> u64 {
 }
 
 fn benchmark_launched_at_unix_ms() -> Option<u64> {
-    std::env::var("NIMBLEDB_BENCHMARK_LAUNCHED_AT_UNIX_MS")
+    std::env::var("SONICDB_BENCHMARK_LAUNCHED_AT_UNIX_MS")
         .ok()
         .and_then(|value| value.parse().ok())
 }
@@ -153,7 +153,7 @@ pub struct DiagnosticsMode {
 impl DiagnosticsMode {
     pub fn from_environment() -> Self {
         Self::from_env_value(
-            std::env::var_os("NIMBLEDB_BENCHMARK_OUTPUT"),
+            std::env::var_os("SONICDB_BENCHMARK_OUTPUT"),
             cfg!(debug_assertions),
         )
     }
@@ -733,7 +733,7 @@ mod tests {
         assert!(!relative.diagnostic_enabled);
         assert_eq!(relative.benchmark_output, None);
 
-        let absolute_path = std::env::temp_dir().join("nimbledb-benchmark.json");
+        let absolute_path = std::env::temp_dir().join("sonicdb-benchmark.json");
         let benchmark =
             DiagnosticsMode::from_env_value(Some(absolute_path.clone().into_os_string()), false);
         assert!(benchmark.diagnostic_enabled);

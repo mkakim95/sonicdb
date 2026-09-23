@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_is_reported_without_disclosing_the_filesystem() {
-        let error = read_private_key("/var/empty/nimbledb-absent-key", None).unwrap_err();
+        let error = read_private_key("/var/empty/sonicdb-absent-key", None).unwrap_err();
         assert!(!error.contains("/var/empty"), "{error}");
     }
 }

@@ -6,15 +6,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is required for this live test"))
 }
 fn known_hosts() -> std::path::PathBuf {
-    env("NIMBLEDB_TEST_SSH_KNOWN_HOSTS").into()
+    env("SONICDB_TEST_SSH_KNOWN_HOSTS").into()
 }
 pub(crate) fn settings() -> SshSettings {
     SshSettings {
         host: "127.0.0.1".into(),
-        port: env("NIMBLEDB_TEST_SSH_PORT").parse().unwrap(),
-        username: env("NIMBLEDB_TEST_SSH_USER"),
+        port: env("SONICDB_TEST_SSH_PORT").parse().unwrap(),
+        username: env("SONICDB_TEST_SSH_USER"),
         auth: SshAuth::PrivateKey,
-        private_key_path: env("NIMBLEDB_TEST_SSH_KEY"),
+        private_key_path: env("SONICDB_TEST_SSH_KEY"),
     }
 }
 
@@ -24,8 +24,8 @@ pub(crate) fn settings() -> SshSettings {
 pub(crate) fn password_settings() -> SshSettings {
     SshSettings {
         host: "127.0.0.1".into(),
-        port: env("NIMBLEDB_TEST_SSH_PORT").parse().unwrap(),
-        username: env("NIMBLEDB_TEST_SSH_PASSWORD_USER"),
+        port: env("SONICDB_TEST_SSH_PORT").parse().unwrap(),
+        username: env("SONICDB_TEST_SSH_PASSWORD_USER"),
         auth: SshAuth::Password,
         private_key_path: String::new(),
     }
@@ -51,9 +51,9 @@ pub(crate) async fn lease() -> SshLease {
 // What the tunnel costs is the question a user asks before turning it on, so
 // the measurement below compares the same database on both routes, in one
 // process. It is part of the live suite and returns immediately unless
-// NIMBLEDB_TUNNEL_LATENCY asks for it: an ordinary live run does not pay for it.
+// SONICDB_TUNNEL_LATENCY asks for it: an ordinary live run does not pay for it.
 pub(crate) fn latency_rounds() -> Option<usize> {
-    std::env::var("NIMBLEDB_TUNNEL_LATENCY")
+    std::env::var("SONICDB_TUNNEL_LATENCY")
         .ok()
         .and_then(|rounds| rounds.parse().ok())
         .filter(|rounds| *rounds > 0)
@@ -88,7 +88,7 @@ pub(crate) fn timings(samples: &mut [f64]) -> serde_json::Value {
 }
 
 pub(crate) fn report(engine: &str, body: serde_json::Value) {
-    if let Ok(directory) = std::env::var("NIMBLEDB_TUNNEL_OUTPUT") {
+    if let Ok(directory) = std::env::var("SONICDB_TUNNEL_OUTPUT") {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             std::path::Path::new(&directory).join(format!("{engine}.json")),
@@ -96,7 +96,7 @@ pub(crate) fn report(engine: &str, body: serde_json::Value) {
         )
         .unwrap();
     }
-    println!("NIMBLEDB_TUNNEL {}", serde_json::to_string(&body).unwrap());
+    println!("SONICDB_TUNNEL {}", serde_json::to_string(&body).unwrap());
 }
 
 #[tokio::test]
@@ -156,8 +156,8 @@ async fn live_ssh_refuses_a_bastion_that_is_not_in_known_hosts() {
 #[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
 async fn live_ssh_uses_an_encrypted_key_and_refuses_the_wrong_passphrase() {
     let mut encrypted = settings();
-    encrypted.private_key_path = env("NIMBLEDB_TEST_SSH_KEY_ENCRYPTED");
-    let passphrase = env("NIMBLEDB_TEST_SSH_PASSPHRASE");
+    encrypted.private_key_path = env("SONICDB_TEST_SSH_KEY_ENCRYPTED");
+    let passphrase = env("SONICDB_TEST_SSH_PASSPHRASE");
     let session = SshSession::connect(
         &encrypted,
         Some(&passphrase),
@@ -262,7 +262,7 @@ async fn live_ssh_idle_window_starts_when_the_last_consumer_releases() {
 #[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
 async fn live_ssh_logs_in_with_a_password_and_forwards_like_a_key_does() {
     let settings = password_settings();
-    let password = env("NIMBLEDB_TEST_SSH_PASSWORD");
+    let password = env("SONICDB_TEST_SSH_PASSWORD");
     let session = SshSession::connect(
         &settings,
         Some(&password),
@@ -282,7 +282,10 @@ async fn live_ssh_logs_in_with_a_password_and_forwards_like_a_key_does() {
     );
     let mut stream = session.open("pg", 5432).await.unwrap();
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    stream.write_all(&[0, 0, 0, 8, 4, 210, 22, 47]).await.unwrap();
+    stream
+        .write_all(&[0, 0, 0, 8, 4, 210, 22, 47])
+        .await
+        .unwrap();
     let mut reply = [0u8; 1];
     stream.read_exact(&mut reply).await.unwrap();
     assert!(reply[0] == b'S' || reply[0] == b'N', "{reply:?}");
@@ -297,10 +300,7 @@ async fn live_ssh_refuses_a_wrong_or_missing_password_without_falling_back() {
             .await
             .err()
             .expect("a password account must not open without its password");
-        assert!(
-            error.to_lowercase().contains("password"),
-            "{error}"
-        );
+        assert!(error.to_lowercase().contains("password"), "{error}");
         // The account has no key on this client, and none must be looked for.
         assert!(!error.contains("private key"), "{error}");
     }

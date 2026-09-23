@@ -1,5 +1,5 @@
 [package]
-name = "nimbledb"
+name = "sonicdb"
 version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
@@ -7,7 +7,7 @@ edition = "2021"
 # The crate also builds the benchmark launcher, so the application binary must
 # be named explicitly: otherwise `cargo run` is ambiguous and `tauri build`
 # bundles whichever target it picks.
-default-run = "nimbledb"
+default-run = "sonicdb"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -15,7 +15,7 @@ default-run = "nimbledb"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "nimbledb_lib"
+name = "sonicdb_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -32,7 +32,7 @@ futures-util = "0.3"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "socks"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 # SSH tunnelling. The `ring` backend is deliberate: the default `aws-lc-rs`
 # needs a cmake/C toolchain this build otherwise does not. `rsa` is kept
 # because an RSA bastion host key we cannot verify is a connection we must

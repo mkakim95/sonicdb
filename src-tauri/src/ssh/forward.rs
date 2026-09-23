@@ -385,7 +385,7 @@ mod live_tests {
         assert!(response.contains("200 OK"));
         let host = client
             .get("http://ch:8123/")
-            .basic_auth("nimbledb", Some("nimbledb-test-only"))
+            .basic_auth("sonicdb", Some("sonicdb-test-only"))
             .query(&[(
                 "query",
                 "SELECT getClientHTTPHeader('Host') SETTINGS allow_get_client_http_header=1",
@@ -450,9 +450,9 @@ mod live_tests {
     #[tokio::test]
     #[ignore = "requires the disposable bastion from scripts/test-connections-live.sh"]
     async fn live_forwarder_routes_ip_literals_and_keeps_original_tls_identity() {
-        let ip = std::env::var("NIMBLEDB_TEST_CH_IP").unwrap();
+        let ip = std::env::var("SONICDB_TEST_CH_IP").unwrap();
         let ca = reqwest::Certificate::from_pem(
-            &std::fs::read(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap(),
+            &std::fs::read(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap(),
         )
         .unwrap();
         let lease = crate::ssh::live_tests::lease().await;

@@ -405,7 +405,7 @@ mod tests {
     fn entry(profile: &str, sql: &str) -> NewEntry {
         NewEntry {
             profile: profile.into(),
-            database: "nimbledb".into(),
+            database: "sonicdb".into(),
             target_key: None,
             sql: sql.into(),
             started_at_ms: NOW,
@@ -828,6 +828,6 @@ mod history_cost {
             "filter_no_match_ms": timings(&mut miss),
             "all_connections_page_ms": timings(&mut everything),
         });
-        println!("NIMBLEDB_HISTORY_COST {report}");
+        println!("SONICDB_HISTORY_COST {report}");
     }
 }

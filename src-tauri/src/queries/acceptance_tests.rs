@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 fn draft(engine: Engine) -> ConnectionDraft {
     let mut d = crate::connections::model::example();
     let variable = if engine == Engine::PostgreSql {
-        "NIMBLEDB_TEST_PG_PORT"
+        "SONICDB_TEST_PG_PORT"
     } else {
-        "NIMBLEDB_TEST_CH_PORT"
+        "SONICDB_TEST_CH_PORT"
     };
     d.port = std::env::var(variable)
         .expect("run scripts/test-results-live.sh")
@@ -17,13 +17,13 @@ fn draft(engine: Engine) -> ConnectionDraft {
     d.id = Some(uuid::Uuid::new_v4().to_string());
     d.host = "127.0.0.1".into();
     d.database = if engine == Engine::PostgreSql {
-        "nimbledb"
+        "sonicdb"
     } else {
         "default"
     }
     .into();
     d.engine = engine;
-    d.username = "nimbledb".into();
+    d.username = "sonicdb".into();
     d.tls_mode = TlsMode::Disable;
     d.query_timeout_seconds = 60;
     d
@@ -35,7 +35,7 @@ async fn execute(manager: &SessionManager, draft: &ConnectionDraft, sql: &str) -
         .unwrap();
     manager
         .run(slot, control, id, sql.into(), async {
-            Ok((draft.clone(), "nimbledb-test-only".into(), None))
+            Ok((draft.clone(), "sonicdb-test-only".into(), None))
         })
         .await
 }
@@ -215,7 +215,7 @@ async fn acceptance(engine: Engine, name: &str) {
         "retainedBytesAfterClose":baseline,
         "sessionsAfterClose":0
     });
-    if let Ok(directory) = std::env::var("NIMBLEDB_ACCEPTANCE_OUTPUT") {
+    if let Ok(directory) = std::env::var("SONICDB_ACCEPTANCE_OUTPUT") {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             std::path::Path::new(&directory).join(format!("{name}.json")),
@@ -224,7 +224,7 @@ async fn acceptance(engine: Engine, name: &str) {
         .unwrap();
     }
     println!(
-        "NIMBLEDB_ACCEPTANCE {}",
+        "SONICDB_ACCEPTANCE {}",
         serde_json::to_string(&report).unwrap()
     );
     assert!(
@@ -235,7 +235,7 @@ async fn acceptance(engine: Engine, name: &str) {
 
 async fn cancellation(manager: &SessionManager, draft: &ConnectionDraft) -> Value {
     let query_id = uuid::Uuid::new_v4().to_string();
-    let marker = format!("nimbledb_acceptance_{}", query_id.replace('-', ""));
+    let marker = format!("sonicdb_acceptance_{}", query_id.replace('-', ""));
     let sql = if draft.engine == Engine::PostgreSql {
         format!("SELECT pg_sleep(30) /* {marker} */")
     } else {
@@ -244,7 +244,13 @@ async fn cancellation(manager: &SessionManager, draft: &ConnectionDraft) -> Valu
         )
     };
     let (slot, control, _) = manager
-        .reserve("acceptance", draft.id.as_deref().unwrap(), "", &query_id, &sql)
+        .reserve(
+            "acceptance",
+            draft.id.as_deref().unwrap(),
+            "",
+            &query_id,
+            &sql,
+        )
         .unwrap();
     let worker_manager = manager.clone();
     let worker_draft = draft.clone();
@@ -252,7 +258,7 @@ async fn cancellation(manager: &SessionManager, draft: &ConnectionDraft) -> Valu
     let worker = tokio::spawn(async move {
         worker_manager
             .run(slot, control, worker_id, sql, async {
-                Ok((worker_draft, "nimbledb-test-only".into(), None))
+                Ok((worker_draft, "sonicdb-test-only".into(), None))
             })
             .await
     });
@@ -299,9 +305,9 @@ async fn active_probe(draft: &ConnectionDraft, marker: &str, query_id: &str) -> 
         let (client, connection) = tokio_postgres::Config::new()
             .host("127.0.0.1")
             .port(draft.port)
-            .user("nimbledb")
-            .password("nimbledb-test-only")
-            .dbname("nimbledb")
+            .user("sonicdb")
+            .password("sonicdb-test-only")
+            .dbname("sonicdb")
             .connect(tokio_postgres::NoTls)
             .await
             .unwrap();
@@ -314,8 +320,8 @@ async fn active_probe(draft: &ConnectionDraft, marker: &str, query_id: &str) -> 
     } else {
         let body = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}/", draft.port))
-            .header("X-ClickHouse-User", "nimbledb")
-            .header("X-ClickHouse-Key", "nimbledb-test-only")
+            .header("X-ClickHouse-User", "sonicdb")
+            .header("X-ClickHouse-Key", "sonicdb-test-only")
             .body(format!(
                 "SELECT count() FROM system.processes WHERE query_id = '{query_id}' FORMAT TSV"
             ))

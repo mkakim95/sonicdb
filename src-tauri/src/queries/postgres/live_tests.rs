@@ -17,17 +17,17 @@ fn control() -> Arc<QueryControl> {
 fn draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
     draft.host = "127.0.0.1".into();
-    draft.port = std::env::var("NIMBLEDB_TEST_PG_PORT")
+    draft.port = std::env::var("SONICDB_TEST_PG_PORT")
         .unwrap()
         .parse()
         .unwrap();
-    draft.username = "nimbledb".into();
-    draft.database = "nimbledb".into();
+    draft.username = "sonicdb".into();
+    draft.database = "sonicdb".into();
     draft.tls_mode = TlsMode::Disable;
     draft
 }
 async fn session() -> PostgresSession {
-    PostgresSession::connect(&draft(), "nimbledb-test-only", None)
+    PostgresSession::connect(&draft(), "sonicdb-test-only", None)
         .await
         .unwrap()
 }
@@ -37,7 +37,7 @@ async fn succeeds(session: &mut PostgresSession, sql: &str) {
     assert!(result.reusable, "{result:?}");
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_session_state_and_independence() {
     let mut first = session().await;
     let mut second = session().await;
@@ -46,7 +46,7 @@ async fn live_postgres_session_state_and_independence() {
     succeeds(&mut second, "DO $$ BEGIN IF current_setting('application_name') = 'session-one' OR to_regclass('pg_temp.session_test') IS NOT NULL THEN RAISE EXCEPTION 'session leaked'; END IF; END $$").await;
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_ready_for_query_transaction_status() {
     let mut session = session().await;
     let control = control();
@@ -67,7 +67,7 @@ async fn live_postgres_ready_for_query_transaction_status() {
     }
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_uncommitted_ddl_reaches_the_cache_only_at_commit() {
     use crate::queries::cache_verdict;
     let mut editor = session().await;
@@ -117,7 +117,7 @@ async fn live_postgres_uncommitted_ddl_reaches_the_cache_only_at_commit() {
     succeeds(&mut editor, "DROP TABLE live_commit_test").await;
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_ddl_a_savepoint_rescues_from_an_error_reaches_the_cache() {
     use crate::queries::cache_verdict;
     let mut editor = session().await;
@@ -185,7 +185,7 @@ async fn live_postgres_ddl_a_savepoint_rescues_from_an_error_reaches_the_cache()
     succeeds(&mut editor, "DROP TABLE live_savepoint_test").await;
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_cancel_drain_and_timeout() {
     let mut session = session().await;
     let signal = control();
@@ -208,7 +208,7 @@ async fn live_postgres_cancel_drain_and_timeout() {
     succeeds(&mut session, "SELECT 1").await;
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_truncation_and_connection_loss() {
     let mut session = session().await;
     let result = session
@@ -233,17 +233,17 @@ async fn live_postgres_truncation_and_connection_loss() {
     assert_eq!(result.status, QueryStatus::Failed);
 }
 #[tokio::test]
-#[ignore = "requires TLS-enabled disposable PostgreSQL and NIMBLEDB_TEST_CA"]
+#[ignore = "requires TLS-enabled disposable PostgreSQL and SONICDB_TEST_CA"]
 async fn live_postgres_session_verified_tls_and_cancel() {
     let mut draft = draft();
     draft.host = "localhost".into();
     draft.tls_mode = TlsMode::VerifyFull;
-    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
+    assert!(PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
         .is_err());
     draft.ca_certificate_pem =
-        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
-    let mut session = PostgresSession::connect(&draft, "nimbledb-test-only", None)
+        Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
+    let mut session = PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
         .unwrap();
     succeeds(&mut session, "BEGIN").await;
@@ -253,13 +253,13 @@ async fn live_postgres_session_verified_tls_and_cancel() {
     assert!(result.reusable, "{result:?}");
     succeeds(&mut session, "ROLLBACK; SELECT 1").await;
     draft.host = "127.0.0.1".into();
-    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
+    assert!(PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
         .is_err());
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_typed_values_multiple_sets_and_no_replay() {
     let mut session = session().await;
     succeeds(&mut session, "CREATE TEMP SEQUENCE typed_seq").await;
@@ -286,7 +286,7 @@ async fn live_postgres_typed_values_multiple_sets_and_no_replay() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_messages_positions_and_retained_csv() {
     let mut session = session().await;
     let c = control();
@@ -350,18 +350,18 @@ async fn live_postgres_through_a_bastion_still_verifies_tls_against_the_database
     // Without the CA the tunnel changes nothing: the certificate is still the
     // database's own, and still unverifiable.
     assert!(
-        PostgresSession::connect(&draft, "nimbledb-test-only", Some(tunnel().await))
+        PostgresSession::connect(&draft, "sonicdb-test-only", Some(tunnel().await))
             .await
             .is_err()
     );
     draft.ca_certificate_pem =
-        Some(std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap());
-    let mut session = PostgresSession::connect(&draft, "nimbledb-test-only", Some(tunnel().await))
+        Some(std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap());
+    let mut session = PostgresSession::connect(&draft, "sonicdb-test-only", Some(tunnel().await))
         .await
         .unwrap();
     succeeds(&mut session, "SELECT 1").await;
     // A profile that asks for a tunnel must never fall back to a direct route.
-    assert!(PostgresSession::connect(&draft, "nimbledb-test-only", None)
+    assert!(PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
         .is_err());
 }
@@ -371,7 +371,7 @@ async fn live_postgres_through_a_bastion_still_verifies_tls_against_the_database
 async fn live_postgres_cancellation_travels_its_own_channel_through_the_bastion() {
     let mut session = PostgresSession::connect(
         &tunnelled_draft(),
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(tunnel().await),
     )
     .await
@@ -417,7 +417,7 @@ async fn live_postgres_cancellation_travels_its_own_channel_through_the_bastion(
 async fn live_postgres_timeout_through_a_bastion_leaves_a_reusable_session() {
     let mut session = PostgresSession::connect(
         &tunnelled_draft(),
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(tunnel().await),
     )
     .await
@@ -437,14 +437,14 @@ async fn live_postgres_sessions_sharing_one_bastion_login_stay_independent() {
     let shared = tunnel().await;
     let mut first = PostgresSession::connect(
         &tunnelled_draft(),
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(shared.clone()),
     )
     .await
     .unwrap();
     let mut second = PostgresSession::connect(
         &tunnelled_draft(),
-        "nimbledb-test-only",
+        "sonicdb-test-only",
         Some(shared.clone()),
     )
     .await
@@ -473,7 +473,7 @@ async fn live_tunnel_latency_against_direct() {
     let Some(rounds) = bastion::latency_rounds() else {
         return;
     };
-    let ca = std::fs::read_to_string(std::env::var("NIMBLEDB_TEST_CA").unwrap()).unwrap();
+    let ca = std::fs::read_to_string(std::env::var("SONICDB_TEST_CA").unwrap()).unwrap();
     let mut direct = draft();
     direct.host = "localhost".into();
     direct.tls_mode = TlsMode::VerifyFull;
@@ -490,12 +490,8 @@ async fn live_tunnel_latency_against_direct() {
     // The first lease opens the shared session, so it is not a warm sample.
     drop(bastion::lease_on(&warm, &profile).await);
     for _ in 0..rounds {
-        let (session, elapsed) = bastion::timed(PostgresSession::connect(
-            &direct,
-            "nimbledb-test-only",
-            None,
-        ))
-        .await;
+        let (session, elapsed) =
+            bastion::timed(PostgresSession::connect(&direct, "sonicdb-test-only", None)).await;
         drop(session.unwrap());
         connect_direct.push(elapsed);
 
@@ -503,7 +499,7 @@ async fn live_tunnel_latency_against_direct() {
         let cold_profile = uuid::Uuid::new_v4().to_string();
         let (session, elapsed) = bastion::timed(async {
             let lease = bastion::lease_on(&cold, &cold_profile).await;
-            PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease)).await
+            PostgresSession::connect(&tunnelled, "sonicdb-test-only", Some(lease)).await
         })
         .await;
         drop(session.unwrap());
@@ -511,7 +507,7 @@ async fn live_tunnel_latency_against_direct() {
 
         let (session, elapsed) = bastion::timed(async {
             let lease = bastion::lease_on(&warm, &profile).await;
-            PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease)).await
+            PostgresSession::connect(&tunnelled, "sonicdb-test-only", Some(lease)).await
         })
         .await;
         drop(session.unwrap());
@@ -520,7 +516,7 @@ async fn live_tunnel_latency_against_direct() {
 
     let mut query_direct = Vec::new();
     let mut query_tunnel = Vec::new();
-    let mut session = PostgresSession::connect(&direct, "nimbledb-test-only", None)
+    let mut session = PostgresSession::connect(&direct, "sonicdb-test-only", None)
         .await
         .unwrap();
     for _ in 0..rounds {
@@ -529,7 +525,7 @@ async fn live_tunnel_latency_against_direct() {
         query_direct.push(elapsed);
     }
     let lease = bastion::lease_on(&warm, &profile).await;
-    let mut session = PostgresSession::connect(&tunnelled, "nimbledb-test-only", Some(lease))
+    let mut session = PostgresSession::connect(&tunnelled, "sonicdb-test-only", Some(lease))
         .await
         .unwrap();
     for _ in 0..rounds {
@@ -560,19 +556,19 @@ async fn live_tunnel_latency_against_direct() {
     );
 }
 // M2.4 states a boundary rather than engineering around it: the status
-// indicators report the last state NimbleDB observed, and a backend the server
+// indicators report the last state SonicDB observed, and a backend the server
 // itself ends while the session sits idle is not observed until the next
 // statement. This measures both halves against a real server — that what the
 // snapshot says agrees with `pg_stat_activity` while the session is alive, and
 // exactly what survives in the snapshot once the server has killed it.
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_idle_in_transaction_agrees_with_the_server_until_it_ends_the_backend() {
     let mut editor = session().await;
     // A second connection, because a session cannot observe its own death.
     let mut observer = session().await;
     let control = control();
-    let tag = format!("nimbledb-idle-{}", uuid::Uuid::new_v4());
+    let tag = format!("sonicdb-idle-{}", uuid::Uuid::new_v4());
     let backend_state = |expected: &str| {
         format!(
             "DO $$ BEGIN \
@@ -604,7 +600,7 @@ async fn live_postgres_idle_in_transaction_agrees_with_the_server_until_it_ends_
         state.transaction_started_at.expect("a stamped start")
     };
 
-    // The server and NimbleDB agree while the session is alive: this backend
+    // The server and SonicDB agree while the session is alive: this backend
     // is inside a transaction and is executing nothing.
     succeeds(&mut observer, &backend_state("idle in transaction")).await;
 
@@ -645,7 +641,7 @@ async fn live_postgres_idle_in_transaction_agrees_with_the_server_until_it_ends_
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_server_timeout_is_classified() {
     let mut session = session().await;
     succeeds(&mut session, "SET statement_timeout = '50ms'").await;
@@ -654,7 +650,7 @@ async fn live_review_server_timeout_is_classified() {
     assert_eq!(result.status, QueryStatus::TimedOut);
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_transaction_age_resets_for_new_transaction() {
     let mut session = session().await;
     let ctl = control();
@@ -676,7 +672,7 @@ async fn live_review_transaction_age_resets_for_new_transaction() {
     );
 }
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_transaction_age_includes_its_running_statement() {
     let mut session = session().await;
     let ctl = control();
@@ -698,7 +694,7 @@ async fn live_review_transaction_age_includes_its_running_statement() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_transaction_boundaries_preserve_savepoints_and_reset_chains() {
     let mut session = session().await;
     let ctl = control();
@@ -751,7 +747,7 @@ async fn live_review_transaction_boundaries_preserve_savepoints_and_reset_chains
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL NIMBLEDB_TEST_PG_PORT"]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_external_cancellation_is_not_a_statement_timeout() {
     let mut running = session().await;
     let pid: i32 = running
