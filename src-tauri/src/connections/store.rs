@@ -10,6 +10,87 @@ struct StoredProfile {
     credential_ref: Option<String>,
     ssh_credential_ref: Option<String>,
 }
+
+/// The credential references and Vault writes a profile save will need. This
+/// plan performs the identity checks before any secret or SQLite state changes.
+struct CredentialPlan {
+    database_ref: Option<String>,
+    ssh_ref: Option<String>,
+    fresh: Vec<(String, String)>,
+    obsolete: Vec<String>,
+}
+
+impl CredentialPlan {
+    fn prepare(
+        draft: &ConnectionDraft,
+        old: Option<&StoredProfile>,
+        password: PasswordChange,
+        ssh_passphrase: PasswordChange,
+    ) -> Result<Self, String> {
+        let old_database_ref = old.and_then(|profile| profile.credential_ref.clone());
+        let old_ssh_ref = old.and_then(|profile| profile.ssh_credential_ref.clone());
+
+        let (database_ref, database_write) = match password {
+            PasswordChange::Keep => {
+                if let Some(old) = old {
+                    check_same_target(draft, old)?;
+                }
+                (old_database_ref.clone(), None)
+            }
+            PasswordChange::Forget => (None, None),
+            PasswordChange::Replace { value } => {
+                validate_password(&value)?;
+                let reference = uuid::Uuid::new_v4().to_string();
+                (Some(reference.clone()), Some((reference, value)))
+            }
+        };
+
+        let (ssh_ref, ssh_write) = match ssh_passphrase {
+            PasswordChange::Keep => {
+                if old_ssh_ref.is_some() {
+                    if let Some(old) = old {
+                        check_same_ssh_identity(draft, old)?;
+                    }
+                }
+                (old_ssh_ref.clone(), None)
+            }
+            PasswordChange::Forget => (None, None),
+            PasswordChange::Replace { value } => {
+                if draft.ssh.is_none() {
+                    return Err("Enable SSH before saving an SSH credential.".into());
+                }
+                validate_password(&value)?;
+                let reference = uuid::Uuid::new_v4().to_string();
+                (Some(reference.clone()), Some((reference, value)))
+            }
+        };
+
+        let fresh = [database_write, ssh_write].into_iter().flatten().collect();
+        let obsolete = [
+            if database_ref != old_database_ref {
+                old_database_ref
+            } else {
+                None
+            },
+            if ssh_ref != old_ssh_ref {
+                old_ssh_ref
+            } else {
+                None
+            },
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        Ok(Self {
+            database_ref,
+            ssh_ref,
+            fresh,
+            obsolete,
+        })
+    }
+}
+
 impl StoredProfile {
     fn decode(
         id: &str,
@@ -151,48 +232,9 @@ impl ProfileStore {
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(|_| STORAGE_ERROR)?;
         let old = draft.id.as_ref().map(|id| self.get(id)).transpose()?;
-        let old_ref = old
-            .as_ref()
-            .and_then(|profile| profile.credential_ref.clone());
-        let old_ssh_ref = old
-            .as_ref()
-            .and_then(|profile| profile.ssh_credential_ref.clone());
-        let (new_ref, password_write) = match password {
-            PasswordChange::Keep => {
-                if let Some(old) = &old {
-                    check_same_target(&draft, old)?;
-                }
-                (old_ref.clone(), None)
-            }
-            PasswordChange::Forget => (None, None),
-            PasswordChange::Replace { value } => {
-                validate_password(&value)?;
-                let reference = uuid::Uuid::new_v4().to_string();
-                (Some(reference.clone()), Some((reference, value)))
-            }
-        };
-        let (new_ssh_ref, ssh_write) = match ssh_passphrase {
-            PasswordChange::Keep => {
-                if old_ssh_ref.is_some() {
-                    check_same_ssh_identity(&draft, old.as_ref().unwrap())?;
-                }
-                (old_ssh_ref.clone(), None)
-            }
-            PasswordChange::Forget => (None, None),
-            PasswordChange::Replace { value } => {
-                if draft.ssh.is_none() {
-                    return Err("Enable SSH before saving an SSH credential.".into());
-                }
-                validate_password(&value)?;
-                let reference = uuid::Uuid::new_v4().to_string();
-                (Some(reference.clone()), Some((reference, value)))
-            }
-        };
+        let credentials = CredentialPlan::prepare(&draft, old.as_ref(), password, ssh_passphrase)?;
         let mut fresh_refs = Vec::new();
-        for (reference, value) in [password_write.as_ref(), ssh_write.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+        for (reference, value) in &credentials.fresh {
             fresh_refs.push(reference.clone());
             if let Err(error) = self.vault.set(reference, value) {
                 return Err(self.rollback_fresh(&fresh_refs, error));
@@ -206,27 +248,19 @@ impl ProfileStore {
             .and_then(|json| {
                 transaction.execute(
                     "INSERT INTO connection_profiles (id, config, credential_ref, ssh_credential_ref) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET config=excluded.config, credential_ref=excluded.credential_ref, ssh_credential_ref=excluded.ssh_credential_ref",
-                    params![draft.id.as_deref(), json, new_ref.as_deref(), new_ssh_ref.as_deref()],
+                    params![draft.id.as_deref(), json, credentials.database_ref.as_deref(), credentials.ssh_ref.as_deref()],
                 ).and_then(|_| transaction.commit()).map_err(|_| STORAGE_ERROR)
             });
         if persisted.is_err() {
             return Err(self.rollback_fresh(&fresh_refs, STORAGE_ERROR.into()));
         }
-        let obsolete = [
-            if new_ref != old_ref { old_ref } else { None },
-            if new_ssh_ref != old_ssh_ref {
-                old_ssh_ref
-            } else {
-                None
-            },
-        ];
-        let warning = self.cleanup_many(obsolete.into_iter().flatten());
+        let warning = self.cleanup_many(credentials.obsolete.into_iter());
         Ok(SaveConnectionResult {
             profile: ConnectionProfile {
                 target_key: draft.target_key(),
                 draft,
-                has_password: new_ref.is_some(),
-                has_ssh_passphrase: new_ssh_ref.is_some(),
+                has_password: credentials.database_ref.is_some(),
+                has_ssh_passphrase: credentials.ssh_ref.is_some(),
             },
             warning,
         })

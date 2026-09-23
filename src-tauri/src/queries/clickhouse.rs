@@ -324,49 +324,55 @@ impl ClickHouseSession {
             Ok(Ok(_))
         )
     }
-    pub async fn execute(
-        &mut self,
+
+    /// Open the profile's session once, returning the same user-visible
+    /// outcomes the first submission would otherwise produce.
+    async fn establish(&mut self, control: &Arc<QueryControl>) -> Result<(), ExecutionSummary> {
+        if self.established {
+            return Ok(());
+        }
+        let opened = tokio::select! {
+            result=tokio::time::timeout(Duration::from_secs(self.draft.connect_timeout_seconds),self.open_session())=>result,
+            _=control.cancelled()=>return Err(summary(QueryStatus::Cancelled,"Cancelled before execution.",false)),
+        };
+        match opened {
+            Ok(Ok(streaming)) => {
+                self.established = true;
+                self.database = Some(self.draft.database.clone());
+                self.streaming = Some(streaming);
+                // Say it once, where the user is looking, rather than let the
+                // first large result silently arrive all at once.
+                if streaming == Streaming::Buffered {
+                    control.messages.lock().unwrap().push(QueryMessage {
+                        kind: "notice",
+                        text: "This ClickHouse server does not tag streamed exceptions. Each result is completed by the server before it is sent, so rows arrive at once rather than progressively.".into(),
+                        sql_state: None,
+                        position: None,
+                        truncated: false,
+                    });
+                }
+                Ok(())
+            }
+            Ok(Err(error)) => Err(summary(error.status, &error.message, false)),
+            Err(_) => Err(summary(
+                QueryStatus::Failed,
+                "Opening the ClickHouse session timed out. Check host, network and the profile's database.",
+                false,
+            )),
+        }
+    }
+
+    /// Submit one query and resolve cancellation against both the server's
+    /// KILL response and the original response body before deciding reuse.
+    async fn submit(
+        &self,
         sql: &str,
         query_id: &str,
-        control: Arc<QueryControl>,
-    ) -> ExecutionSummary {
-        control.state.lock().unwrap().affinity = Affinity::Unknown;
-        if !self.established {
-            let opened = tokio::select! {
-                result=tokio::time::timeout(Duration::from_secs(self.draft.connect_timeout_seconds),self.open_session())=>result,
-                _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled before execution.",false),
-            };
-            match opened {
-                Ok(Ok(streaming)) => {
-                    self.established = true;
-                    self.database = Some(self.draft.database.clone());
-                    self.streaming = Some(streaming);
-                    // Say it once, where the user is looking, rather than let
-                    // the first large result silently arrive all at once.
-                    if streaming == Streaming::Buffered {
-                        control.messages.lock().unwrap().push(QueryMessage {
-                            kind: "notice",
-                            text: "This ClickHouse server does not tag streamed exceptions. Each result is completed by the server before it is sent, so rows arrive at once rather than progressively.".into(),
-                            sql_state: None,
-                            position: None,
-                            truncated: false,
-                        });
-                    }
-                }
-                Ok(Err(error)) => return summary(error.status, &error.message, false),
-                Err(_) => {
-                    return summary(
-                        QueryStatus::Failed,
-                        "Opening the ClickHouse session timed out. Check host, network and the profile's database.",
-                        false,
-                    )
-                }
-            }
-        }
-        self.ran_in = self.database.clone();
+        control: &Arc<QueryControl>,
+    ) -> (ExecutionSummary, bool) {
         let mut needs_session_fence = false;
-        let mut result = {
-            let request = self.request_data(sql, query_id, true, true, Reply::Rows(&control));
+        let result = {
+            let request = self.request_data(sql, query_id, true, true, Reply::Rows(control));
             tokio::pin!(request);
             let deadline =
                 tokio::time::sleep(Duration::from_secs(self.draft.query_timeout_seconds));
@@ -425,6 +431,21 @@ impl ClickHouseSession {
                 summary(stop, message, reusable)
             }
         };
+        (result, needs_session_fence)
+    }
+
+    pub async fn execute(
+        &mut self,
+        sql: &str,
+        query_id: &str,
+        control: Arc<QueryControl>,
+    ) -> ExecutionSummary {
+        control.state.lock().unwrap().affinity = Affinity::Unknown;
+        if let Err(outcome) = self.establish(&control).await {
+            return outcome;
+        }
+        self.ran_in = self.database.clone();
+        let (mut result, needs_session_fence) = self.submit(sql, query_id, &control).await;
         // The original request future has been dropped by the scope above.
         // A successful KILL with an incomplete body proves neither result EOF
         // nor session readiness. Verify the *existing* session is unlocked; do

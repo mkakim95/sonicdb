@@ -1,10 +1,12 @@
-use super::results::ResultStore;
+use super::results::{ExactCell, ResultStore};
 use serde::Serialize;
 use std::{
     io::{BufWriter, Write},
     path::Path,
     sync::{Arc, Mutex},
 };
+
+const EXPORT_CELL_CHUNK_BYTES: usize = 65536;
 
 // A metadata-only plan. Exact data is read in <=64 KiB source pages. A generation
 // check on every page prevents an ID reused by a new query from mixing values.
@@ -66,6 +68,40 @@ fn quoted_body(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Visit one exact cell in bounded pages. The store lock is released before
+/// `visit` writes anything, and each page checks that the result generation is
+/// still the one the export started with.
+fn stream_cell(
+    store: &Arc<Mutex<ResultStore>>,
+    plan: &ExportPlan,
+    row: usize,
+    column: usize,
+    mut visit: impl FnMut(&ExactCell) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut offset = 0;
+    loop {
+        let cell = {
+            let mut store = store.lock().unwrap();
+            store.check_export(&plan.id, plan.generation)?;
+            store.cell(
+                &plan.id,
+                plan.set,
+                row,
+                column,
+                offset,
+                EXPORT_CELL_CHUNK_BYTES,
+            )?
+        };
+        let finished = cell.is_null || cell.next_offset == cell.total_bytes;
+        visit(&cell)?;
+        if finished {
+            return Ok(());
+        }
+        offset = cell.next_offset;
+    }
+}
+
 fn stream_csv(
     store: &Arc<Mutex<ResultStore>>,
     plan: &ExportPlan,
@@ -91,18 +127,11 @@ fn stream_csv(
             if column > 0 {
                 writer.write_all(b",").map_err(io_error)?;
             }
-            let mut offset = 0;
-            loop {
-                let cell = {
-                    let mut store = store.lock().unwrap();
-                    store.check_export(&plan.id, plan.generation)?;
-                    store.cell(&plan.id, plan.set, row, column, offset, 65536)?
-                };
+            stream_cell(store, plan, row, column, |cell| {
                 if cell.is_null {
-                    writer.write_all(b"\\N").map_err(io_error)?;
-                    break;
+                    return writer.write_all(b"\\N").map_err(io_error);
                 }
-                if offset == 0 {
+                if cell.offset == 0 {
                     writer.write_all(b"\"").map_err(io_error)?;
                     if cell.encoding == "hex" {
                         writer.write_all(b"\\x").map_err(io_error)?;
@@ -111,10 +140,9 @@ fn stream_csv(
                 quoted_body(writer, &cell.data).map_err(io_error)?;
                 if cell.next_offset == cell.total_bytes {
                     writer.write_all(b"\"").map_err(io_error)?;
-                    break;
                 }
-                offset = cell.next_offset;
-            }
+                Ok(())
+            })?;
         }
         writer.write_all(b"\r\n").map_err(io_error)?;
     }
@@ -253,20 +281,13 @@ fn stream_json(
             }
             json_string(writer, key).map_err(io_error)?;
             writer.write_all(b": ").map_err(io_error)?;
-            let mut offset = 0;
-            loop {
-                let cell = {
-                    let mut store = store.lock().unwrap();
-                    store.check_export(&plan.id, plan.generation)?;
-                    store.cell(&plan.id, plan.set, row, column, offset, 65536)?
-                };
+            stream_cell(store, plan, row, column, |cell| {
                 // A SQL NULL is the one value that is not a string, so it can
                 // never be confused with the text of an empty cell.
                 if cell.is_null {
-                    writer.write_all(b"null").map_err(io_error)?;
-                    break;
+                    return writer.write_all(b"null").map_err(io_error);
                 }
-                if offset == 0 {
+                if cell.offset == 0 {
                     writer.write_all(b"\"").map_err(io_error)?;
                     // The CSV export's convention, escaped for JSON: the value
                     // a reader gets back is \x followed by hex.
@@ -277,10 +298,9 @@ fn stream_json(
                 escaped_body(writer, &cell.data).map_err(io_error)?;
                 if cell.next_offset == cell.total_bytes {
                     writer.write_all(b"\"").map_err(io_error)?;
-                    break;
                 }
-                offset = cell.next_offset;
-            }
+                Ok(())
+            })?;
         }
         writer.write_all(b"}").map_err(io_error)?;
     }
