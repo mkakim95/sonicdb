@@ -1,5 +1,6 @@
 //! PostgreSQL startup over a channel; the database still owns TLS identity.
 use crate::connections::model::{ConnectionDraft, TlsMode};
+use crate::connections::postgres_tls::verified_connector;
 use tokio_postgres::{Client, Config};
 
 pub async fn connect(
@@ -26,16 +27,7 @@ pub async fn connect(
         Ok((client, tokio::spawn(connection)))
     } else {
         config.ssl_mode(tokio_postgres::config::SslMode::Require);
-        let mut builder = native_tls::TlsConnector::builder();
-        if let Some(pem) = &draft.ca_certificate_pem {
-            builder.add_root_certificate(
-                native_tls::Certificate::from_pem(pem.as_bytes())
-                    .map_err(|_| "Invalid CA certificate.")?,
-            );
-        }
-        let tls = builder
-            .build()
-            .map_err(|_| "Could not initialize verified TLS.")?;
+        let tls = verified_connector(draft.ca_certificate_pem.as_deref())?;
         let (client, connection) = config
             .connect_raw(
                 stream,

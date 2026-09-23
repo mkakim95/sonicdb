@@ -1,5 +1,6 @@
 use super::model::*;
 use crate::connections::model::{ConnectionDraft, TlsMode};
+use crate::connections::postgres_tls::verified_connector;
 use std::time::Duration;
 use tokio_postgres::{config::SslMode, Client, Config};
 
@@ -233,16 +234,7 @@ impl PostgresCatalog {
                 Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
             } else {
                 config.ssl_mode(SslMode::Require);
-                let mut tls = native_tls::TlsConnector::builder();
-                if let Some(pem) = &draft.ca_certificate_pem {
-                    tls.add_root_certificate(
-                        native_tls::Certificate::from_pem(pem.as_bytes())
-                            .map_err(|_| "Invalid CA certificate.")?,
-                    );
-                }
-                let tls = tls
-                    .build()
-                    .map_err(|_| "Could not initialize verified TLS.")?;
+                let tls = verified_connector(draft.ca_certificate_pem.as_deref())?;
                 let (client, connection) = config
                     .connect(postgres_native_tls::MakeTlsConnector::new(tls))
                     .await

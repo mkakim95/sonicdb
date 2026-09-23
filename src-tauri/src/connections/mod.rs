@@ -2,6 +2,7 @@ pub mod clickhouse_transport;
 mod credentials;
 mod key_picker;
 pub mod model;
+pub(crate) mod postgres_tls;
 mod probe;
 mod store;
 

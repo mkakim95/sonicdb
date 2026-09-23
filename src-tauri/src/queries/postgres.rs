@@ -1,5 +1,6 @@
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
 use crate::connections::model::{ConnectionDraft, TlsMode};
+use crate::connections::postgres_tls::verified_connector;
 use futures_util::StreamExt;
 use std::{
     net::SocketAddr,
@@ -84,18 +85,7 @@ impl PostgresSession {
         let observer = Arc::new(Mutex::new(Observer::default()));
         let tls = if draft.tls_mode == TlsMode::VerifyFull {
             config.ssl_mode(tokio_postgres::config::SslMode::Require);
-            let mut builder = native_tls::TlsConnector::builder();
-            if let Some(pem) = &draft.ca_certificate_pem {
-                builder.add_root_certificate(
-                    native_tls::Certificate::from_pem(pem.as_bytes())
-                        .map_err(|_| "Invalid CA certificate.")?,
-                );
-            }
-            Some(
-                builder
-                    .build()
-                    .map_err(|_| "Could not initialize verified TLS.")?,
-            )
+            Some(verified_connector(draft.ca_certificate_pem.as_deref())?)
         } else {
             config.ssl_mode(tokio_postgres::config::SslMode::Disable);
             None
