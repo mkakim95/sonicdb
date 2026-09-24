@@ -12,6 +12,7 @@ import type { ConnectionProfile, Engine } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
 import TreeIcon from "./TreeIcon.vue";
 import FolderMenu from "./FolderMenu.vue";
+import ObjectMenu from "./ObjectMenu.vue";
 
 /**
  * One tree for the whole sidebar: every connection is a root row and its
@@ -43,6 +44,8 @@ const emit = defineEmits<{
   newInFolder: [request: { folder: string; engine: Engine }];
   /** A table or view was double-clicked: open its rows. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
+  /** Open a query console connected to this database of the connection. */
+  console: [request: { profile: ConnectionProfile; database: string }];
 }>();
 
 const treeElement = ref<HTMLElement | null>(null);
@@ -99,6 +102,22 @@ const folderMenu =
   useTemplateRef<InstanceType<typeof FolderMenu>>("folderMenu");
 function openFolderMenu(event: MouseEvent, name: string, held: number) {
   void folderMenu.value?.openAt(event, name, held);
+}
+/**
+ * A database row, and a connection row standing for the database its profile
+ * names, open the menu that starts a console there. Nothing below a database
+ * does yet: a schema or a table is not where the reference offers it first.
+ */
+const objectMenu =
+  useTemplateRef<InstanceType<typeof ObjectMenu>>("objectMenu");
+function openObjectMenu(
+  event: MouseEvent,
+  profileId: string,
+  database: string,
+) {
+  const profile = props.profiles.find(({ id }) => id === profileId);
+  if (profile && database)
+    void objectMenu.value?.openAt(event, profile, database);
 }
 function onSearch(event: Event) {
   searchFor((event.target as HTMLInputElement).value);
@@ -209,6 +228,9 @@ const opensRows = (node: MetadataNode) =>
               :aria-selected="selected(row)"
               :aria-busy="rootOf(row.profileId)?.loading || undefined"
               @click="toggleConnection(row.profile)"
+              @contextmenu.prevent="
+                openObjectMenu($event, row.profileId, row.profile.database)
+              "
             >
               <span class="explorer-twisty" aria-hidden="true">{{
                 desktop ? (opened(row.profileId) ? "▼" : "▶") : ""
@@ -296,6 +318,10 @@ const opensRows = (node: MetadataNode) =>
             "
             @click="activate(row.profileId, row.row)"
             @dblclick="openRows(row.profileId, row.row.node)"
+            @contextmenu.prevent="
+              row.row.node.kind === 'database' &&
+              openObjectMenu($event, row.profileId, row.row.node.name)
+            "
           >
             <span class="explorer-twisty" aria-hidden="true">{{
               row.row.node.expandable
@@ -365,5 +391,6 @@ const opensRows = (node: MetadataNode) =>
       @data-source="(folder, engine) => emit('newInFolder', { folder, engine })"
       @remove-folder="emit('removeFolder', $event)"
     />
+    <ObjectMenu ref="objectMenu" @console="emit('console', $event)" />
   </div>
 </template>

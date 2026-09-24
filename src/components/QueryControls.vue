@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
+import DatabaseMenu from "./DatabaseMenu.vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { QueryTab } from "../queries/sessions";
 import {
@@ -18,15 +19,30 @@ const props = defineProps<{
   profiles: ConnectionProfile[];
   desktop: boolean;
   hasSql: boolean;
+  /** The databases of the chosen connection's server the tab could run in. */
+  databases: string[];
+  databasesLoading: boolean;
+  /** The database the tab runs in, the profile's own when it names none. */
+  database: string;
+  /**
+   * Why the database cannot be changed here, when it cannot. A table the tree
+   * opened lives in one database, and its statement names it there.
+   */
+  databaseLock?: string;
 }>();
 const emit = defineEmits<{
   select: [id: string];
+  database: [name: string];
+  loadDatabases: [];
   run: [];
   cancel: [];
   disconnect: [];
   history: [];
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
+const switchDialog = ref<HTMLDialogElement | null>(null);
+/** The database waiting on the user's answer about an open transaction. */
+const switchingTo = ref("");
 // The same predicate the keyboard runs on, so the shortcut and the button are
 // available at exactly the same moments.
 const canRun = computed(() =>
@@ -66,6 +82,23 @@ const engine = computed(() =>
     : (props.profiles.find((p) => p.id === props.session.profileId)?.engine ??
       props.session.snapshot?.engine),
 );
+/**
+ * Choosing another database reconnects a bound tab, which rolls back whatever
+ * its session holds open — so that, and only that, is asked about first.
+ */
+function chooseDatabase(name: string) {
+  const open =
+    props.session.bound &&
+    props.session.snapshot?.connected !== false &&
+    (props.session.snapshot?.transaction ?? "none") !== "none";
+  if (!open) return emit("database", name);
+  switchingTo.value = name;
+  switchDialog.value?.showModal();
+}
+function confirmSwitch() {
+  switchDialog.value?.close();
+  emit("database", switchingTo.value);
+}
 const manualTransactions = computed(() =>
   established.value
     ? props.session.snapshot?.capabilities.includes("manualTransactions")
@@ -101,12 +134,19 @@ const manualTransactions = computed(() =>
           ? "ClickHouse"
           : "SQL"
     }}</span>
-    <!-- Only when it is not the profile's own: a tab opened from the tree can
-         run in another database of the same server, and nothing else on
-         screen would say which one. -->
-    <span v-if="session.database" class="database-label"
-      >Database: {{ session.database }}</span
-    >
+    <!-- The database is chosen beside the connection, as DataGrip's console
+         toolbar does: a tab can run in any database of its server, and this
+         is also what says which one it is in. -->
+    <DatabaseMenu
+      v-if="session.profileId && database"
+      :current="database"
+      :databases="databases"
+      :loading="databasesLoading"
+      :disabled="!desktop || session.busy || session.closing"
+      :lock="databaseLock"
+      @load="emit('loadDatabases')"
+      @choose="chooseDatabase"
+    />
     <span role="status">{{ sessionLabel(sessionState(session)) }}</span>
     <div class="toolbar-right">
       <span v-if="!desktop" class="connection-hint"
@@ -183,6 +223,24 @@ const manualTransactions = computed(() =>
   <p v-if="session.error" class="query-error" role="alert">
     {{ session.error }}
   </p>
+  <dialog
+    ref="switchDialog"
+    class="discard-dialog"
+    :aria-label="`Switch to ${switchingTo}?`"
+  >
+    <h2>Switch to {{ switchingTo }}?</h2>
+    <p>
+      This tab has an open transaction. Switching databases reconnects the tab,
+      which rolls the transaction back.
+    </p>
+    <div class="dialog-actions">
+      <button class="secondary-button" @click="switchDialog?.close()">
+        Stay in {{ database }}</button
+      ><button class="danger-button" @click="confirmSwitch">
+        Roll back and switch
+      </button>
+    </div>
+  </dialog>
   <dialog ref="disconnectDialog" class="discard-dialog">
     <h2>Disconnect this tab?</h2>
     <p>

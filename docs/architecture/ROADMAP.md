@@ -423,6 +423,29 @@ a tab into statements, so selecting one is still how a tab of several says
 which to run, exactly as it was for `▶ Run`. See
 [the tracker](../tasks/M2.md#where-order-by-and-commandenter-2026-09-21).
 
+**A database opens a query console, the console switches database in place,
+and typing completes its tables** — asked for as four acceptance criteria and
+built to DataGrip's console. Right-clicking a database row, or a connection row
+for the database its profile names, opens `Open Query Console`: an empty tab
+bound to that connection and database, connecting on its first statement. The
+toolbar's `Database: x` label became a `Query database` menu on every tab with a
+connection; on a connected tab a choice closes the session and the next run
+opens one in the new database, asking first when that would roll back an open
+transaction, and a table tab the pager owns keeps its database and says why.
+The editor gained autocompletion, which it did not have, with the tables and
+views of the tab's database read through the metadata cache — `public` or the
+ClickHouse database unqualified, other schemas after their name. Both reads are
+on demand, the list when the menu opens and the hints on the first completion,
+because the first version read them when a tab chose a connection and three
+explorer tests that pin M2's lazy-loading exit criterion failed on it. This
+pulls a first slice of *metadata-backed autocomplete* forward from Candidate
+M3: tables and views, no columns. `npm run check:all` passes — 249 frontend,
+222 Rust and 114 WebKit tests — with seven new unit tests and five new WebKit
+ones; nothing in `src-tauri` changed. What it does not have is a native run, a
+measured first-keystroke latency on a large catalog, columns, `search_path`,
+schemas past the 50th, or a console from a schema or table. See
+[the tracker](../tasks/M2.md#query-console--opened-from-a-database-switched-in-place-completing-its-tables-2026-09-24).
+
 # STOP POINT
 
 After M2:
@@ -446,7 +469,7 @@ Track:
 
 Possible features:
 
-- metadata-backed autocomplete;
+- metadata-backed autocomplete (tables and views arrived with the query console, 2026-09-24; columns remain);
 - command palette;
 - favorites;
 - EXPLAIN helpers;

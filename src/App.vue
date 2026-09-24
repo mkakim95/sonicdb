@@ -29,6 +29,8 @@ import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
+import { consoleDatabase } from "./metadata/completion";
+import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import "./style.css";
 
@@ -68,6 +70,7 @@ const {
   navigateError,
   runQuery: executeQuery,
   disconnect,
+  switchDatabase,
 } = useQueryExecution({
   activeId,
   activeTab,
@@ -98,6 +101,44 @@ const workspaceStatus = computed(() => {
       : "No active connections",
   };
 });
+
+/**
+ * The database the tab in front runs in, which is the profile's own until the
+ * tab names another. The toolbar offers the rest of the server's databases,
+ * and the editor completes the tables and views of this one.
+ */
+const activeProfile = computed(() =>
+  profiles.value.find(({ id }) => id === session.value.profileId),
+);
+const activeDatabase = computed(
+  () => session.value.database || activeProfile.value?.database || "",
+);
+const { databases, databasesLoading, loadDatabases, completion } =
+  useConsoleMetadata({
+    profile: activeProfile,
+    database: activeDatabase,
+  });
+function chooseDatabase(name: string) {
+  const profile = activeProfile.value;
+  if (profile) void switchDatabase(consoleDatabase(profile, name));
+}
+/**
+ * A query console opened from the tree: an empty tab already bound to the
+ * connection and the database it was opened on, the way DataGrip's `Open
+ * Query Console` is. Nothing connects until the first statement runs.
+ */
+function openConsole(request: {
+  profile: ConnectionProfile;
+  database: string;
+}) {
+  editor.value?.captureScroll();
+  const tab = add("", `${request.profile.name} console`);
+  sessions.select(
+    tab.id,
+    request.profile.id,
+    consoleDatabase(request.profile, request.database),
+  );
+}
 
 function addTab() {
   editor.value?.captureScroll();
@@ -257,6 +298,7 @@ watch(
           :session-active="session.bound"
           @profiles="profiles = $event"
           @open="openTableRows"
+          @console="openConsole"
         />
       </aside>
       <ResizeHandle
@@ -317,7 +359,17 @@ watch(
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="!!activeSql.trim()"
+          :databases="databases"
+          :databases-loading="databasesLoading"
+          :database="activeDatabase"
+          :database-lock="
+            activePage
+              ? 'This tab reads a table in this database. Edit its statement, or open a console, to query another.'
+              : ''
+          "
           @select="sessions.select(activeId, $event)"
+          @database="chooseDatabase"
+          @load-databases="loadDatabases"
           @run="runQuery"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
@@ -328,6 +380,7 @@ watch(
             ref="editor"
             :tab="activeTab"
             :error="errorPosition"
+            :completion="completion"
             @change="update"
             @scroll="saveScroll"
             @ready="editorReady"

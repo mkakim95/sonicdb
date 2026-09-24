@@ -301,8 +301,11 @@ test("double-clicking a table in another database runs it in that database", asy
   await expect
     .poll(() => executed(page))
     .toEqual([`reporting|SELECT * FROM "marts"."revenue" LIMIT 500`]);
-  // Nothing else on screen would say which database this tab is in.
-  await expect(page.getByText("Database: reporting")).toBeVisible();
+  // Nothing else on screen would say which database this tab is in, and the
+  // relation's statement names it there, so it is not offered to change.
+  const database = page.getByLabel("Query database");
+  await expect(database).toHaveText(/reporting/);
+  await expect(database).toBeDisabled();
 });
 
 test("double-clicking a column or a schema opens nothing", async ({ page }) => {

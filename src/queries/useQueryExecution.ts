@@ -86,6 +86,29 @@ export function useQueryExecution(options: {
     }
   }
 
+  /**
+   * Point the tab in front at another database of the same connection. A
+   * PostgreSQL session cannot leave the database it connected to, so a bound
+   * tab closes its session and the next run opens one there; an unbound tab
+   * just changes what it will connect to. The toolbar asks first when that
+   * would roll back an open transaction.
+   */
+  async function switchDatabase(database: string) {
+    const id = activeId.value;
+    const current = session.value;
+    if (current.busy || current.closing || !current.profileId) return;
+    if (current.database === database) return;
+    const profileId = current.profileId;
+    if (current.bound) {
+      try {
+        await sessions.close(id);
+      } catch {
+        return; /* Error is visible in session controls. */
+      }
+    }
+    sessions.select(id, profileId, database);
+  }
+
   onBeforeUnmount(() => clearInterval(poller));
 
   return {
@@ -97,5 +120,6 @@ export function useQueryExecution(options: {
     navigateError,
     runQuery,
     disconnect,
+    switchDatabase,
   };
 }

@@ -1,5 +1,5 @@
 import { queryErrorField } from "./queryError";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -27,8 +27,18 @@ import {
   searchKeymap,
   highlightSelectionMatches,
 } from "@codemirror/search";
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { sql, PostgreSQL } from "@codemirror/lang-sql";
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  type CompletionSource,
+} from "@codemirror/autocomplete";
+import { sql, PostgreSQL, schemaCompletionSource } from "@codemirror/lang-sql";
+import type {
+  CompletionConfig,
+  CompletionLoader,
+} from "../metadata/useConsoleMetadata";
 import { tags } from "@lezer/highlight";
 
 const theme = EditorView.theme(
@@ -76,6 +86,35 @@ const theme = EditorView.theme(
     },
     "&.cm-focused": { outline: "none" },
     ".cm-placeholder": { color: "var(--muted)" },
+    ".cm-tooltip": {
+      backgroundColor: "var(--surface)",
+      color: "var(--text)",
+      border: "1px solid var(--border)",
+      borderRadius: "4px",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+      fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+      fontSize: "12px",
+      maxHeight: "16em",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px" },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": {
+      backgroundColor: "var(--selection)",
+      color: "var(--text)",
+    },
+    ".cm-completionDetail": {
+      color: "var(--muted)",
+      fontStyle: "normal",
+      marginLeft: "1.5em",
+    },
+    ".cm-completionMatchedText": {
+      textDecoration: "none",
+      color: "var(--accent)",
+    },
+    ".cm-completionIcon-table:after": { content: "'▦'" },
+    ".cm-completionIcon-view:after": { content: "'◫'" },
+    ".cm-completionIcon-namespace:after": { content: "'▢'" },
+    ".cm-completionIcon-keyword:after": { content: "'k'" },
   },
   { dark: true },
 );
@@ -89,6 +128,51 @@ const highlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
   { tag: [tags.operator, tags.punctuation], color: "var(--secondary)" },
 ]);
+
+/**
+ * The SQL language is held in a compartment of its own, because what it
+ * completes depends on the database the tab runs in — which is chosen after
+ * the document exists, and can change while it is open.
+ */
+export const sqlLanguage = new Compartment();
+const hintless = sql({ dialect: PostgreSQL });
+const configured = new WeakMap<CompletionLoader, Extension>();
+const sources = new WeakMap<CompletionConfig, CompletionSource>();
+
+/**
+ * Tables and views, completed from hints read the first time they are asked
+ * for. Keywords are a source of their own and never wait on this one, so a
+ * slow catalog delays only the names it is reading.
+ */
+function hintSource(loader: CompletionLoader): CompletionSource {
+  return async (context) => {
+    const hints = await loader();
+    if (!hints || context.aborted) return null;
+    let source = sources.get(hints);
+    if (!source) {
+      source = schemaCompletionSource({ dialect: PostgreSQL, ...hints });
+      sources.set(hints, source);
+    }
+    return source(context);
+  };
+}
+
+/**
+ * The language for a database's hints, built once per loader so asking for
+ * the same database again is recognisably the extension already installed.
+ */
+export function sqlLanguageFor(loader: CompletionLoader | null): Extension {
+  if (!loader) return hintless;
+  let extension = configured.get(loader);
+  if (!extension) {
+    extension = [
+      hintless,
+      PostgreSQL.language.data.of({ autocomplete: hintSource(loader) }),
+    ];
+    configured.set(loader, extension);
+  }
+  return extension;
+}
 
 export function createSqlState(doc = ""): EditorState {
   return EditorState.create({
@@ -107,7 +191,8 @@ export function createSqlState(doc = ""): EditorState {
       highlightActiveLineGutter(),
       search({ top: true }),
       highlightSelectionMatches(),
-      sql({ dialect: PostgreSQL }),
+      sqlLanguage.of(hintless),
+      autocompletion({ icons: true }),
       syntaxHighlighting(highlight),
       theme,
       placeholder("Write a SQL query…"),
@@ -117,6 +202,7 @@ export function createSqlState(doc = ""): EditorState {
       }),
       keymap.of([
         ...closeBracketsKeymap,
+        ...completionKeymap,
         ...defaultKeymap,
         ...historyKeymap,
         ...searchKeymap,

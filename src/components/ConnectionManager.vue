@@ -39,6 +39,8 @@ const emit = defineEmits<{
   profiles: [profiles: ConnectionProfile[]];
   /** Forwarded from the tree: a table or view to open rows for. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
+  /** Forwarded from the tree: a query console on one of a server's databases. */
+  console: [request: { profile: ConnectionProfile; database: string }];
 }>();
 watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
@@ -167,6 +169,7 @@ onMounted(load);
       @remove-folder="removeFolder"
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
+      @console="emit('console', $event)"
     />
   </div>
   <ConnectionForm

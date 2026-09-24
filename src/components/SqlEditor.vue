@@ -4,8 +4,15 @@ import { EditorView } from "@codemirror/view";
 import type { EditorState } from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
 import { queryError } from "../editor/queryError";
+import { sqlLanguage, sqlLanguageFor } from "../editor/config";
+import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import type { ErrorRange } from "../queries/errors";
-const props = defineProps<{ tab: SqlTab; error?: ErrorRange | null }>();
+const props = defineProps<{
+  tab: SqlTab;
+  error?: ErrorRange | null;
+  /** Reads the tables and views of the database the tab runs in. */
+  completion?: CompletionLoader | null;
+}>();
 const emit = defineEmits<{
   change: [state: EditorState];
   scroll: [snapshot: SqlTab["scroll"]];
@@ -24,6 +31,7 @@ onMounted(() => {
     },
   });
   applyError();
+  applyCompletion();
   view.focus();
   emit("ready");
 });
@@ -35,6 +43,9 @@ watch(
     const tab = props.tab;
     if (view.state === tab.state) return;
     view.setState(tab.state);
+    // A tab keeps the hints it was last shown with; the database behind it
+    // may have changed, or been read, while another tab was in front.
+    applyCompletion();
     if (id === previousId) return;
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
@@ -43,6 +54,18 @@ watch(
   },
 );
 watch(() => props.error, applyError);
+watch(() => props.completion, applyCompletion);
+/**
+ * Where hints come from is part of the tab's own state, so it is installed by
+ * a transaction on it — one that changes no text and records no undo step.
+ * Nothing is read until the editor first completes.
+ */
+function applyCompletion() {
+  if (!view) return;
+  const language = sqlLanguageFor(props.completion ?? null);
+  if (sqlLanguage.get(view.state) === language) return;
+  view.dispatch({ effects: sqlLanguage.reconfigure(language) });
+}
 let displayedError = "";
 function applyError() {
   const key = `${props.tab.id}:${props.error?.from}:${props.error?.to}`;
