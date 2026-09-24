@@ -478,6 +478,23 @@ commit. Not timed against a server. See
 [the measurement](../benchmarks/2026-09-24-result-memory.md) and
 [the tracker](../tasks/M2.md#a-retained-row-is-one-allocation-and-a-wide-table-keeps-all-its-rows-2026-09-24).
 
+**The schema tree draws only the rows in view, and the 2,000-row bound
+goes** — the third item from the performance pass, and the virtualization the
+render bound recorded as the better answer. The explorer draws the rows in the
+viewport and 400 px either side, measures each one it draws so rows of any
+height scroll to where they are, and stands spacers in for the rest; every
+open row is reachable by scrolling, and a revealed search hit is scrolled to
+by its place in the list. In WebKit with mocked IPC and 2,013 rows open, the
+document holds 40 rows rather than 2,001, a selection costs 3 ms rather than
+13, collapsing a thousand-column table 6 rather than 17, and reopening it 7
+rather than 52; scrolling a full screen per event rose from 1 to 5 ms. `npm run
+check:all` passes — 251 frontend, 226 Rust and 114 WebKit tests — with the
+bound's tests replaced and each new WebKit test observed failing against a
+broken copy. Not driven in the built application; branch sizes are not
+announced to screen readers. See
+[the measurement](../benchmarks/2026-09-24-tree-virtualization.md) and
+[the tracker](../tasks/M2.md#the-schema-tree-draws-only-the-rows-in-view-and-the-2000-row-bound-goes-2026-09-24).
+
 # STOP POINT
 
 After M2:

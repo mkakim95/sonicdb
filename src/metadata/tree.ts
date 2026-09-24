@@ -2,7 +2,6 @@ import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 import {
   MAX_CHILDREN,
-  MAX_ROWS,
   MIN_SEARCH_CHARS,
   type MetadataApi,
   type MetadataChildren,
@@ -94,9 +93,7 @@ export type TreeRow =
       state: TreeNode;
     }
   | { kind: "truncated"; id: string; depth: number; parentId: string }
-  | { kind: "empty"; id: string; depth: number; parentId: string }
-  /** Rows the render bound left out, above or below the drawn window. */
-  | { kind: "limit"; id: string; depth: number; hidden: number };
+  | { kind: "empty"; id: string; depth: number; parentId: string };
 
 function emptyNode(node: MetadataNode | null): TreeNode {
   return {
@@ -130,41 +127,6 @@ function emptyTree(): ProfileTree {
   };
 }
 
-/** Names what the render bound left out, above or below the drawn window. */
-const limitRow = (hidden: number, above: boolean): TreeRow => ({
-  kind: "limit",
-  id: above ? "#limit-above" : "#limit-below",
-  depth: 0,
-  hidden,
-});
-
-/**
- * Draw at most `MAX_ROWS` of `rows`, keeping the selected one and naming how
- * many were left out on each side. `limit` builds that marker row and is
- * handed the drawn row next to it, so a caller whose rows belong to different
- * owners can say which one the marker sits under.
- */
-export function boundRows<T>(
-  rows: T[],
-  selected: number,
-  limit: (hidden: number, above: boolean, neighbour: T) => T,
-): T[] {
-  if (rows.length <= MAX_ROWS) return rows;
-  // Drawn from the top unless the selection lies past the bound, in which
-  // case the window moves to hold it rather than leaving it undrawn.
-  const start =
-    selected < MAX_ROWS
-      ? 0
-      : Math.min(rows.length - MAX_ROWS, selected - Math.floor(MAX_ROWS / 2));
-  const end = start + MAX_ROWS;
-  const drawn: T[] = [];
-  if (start > 0) drawn.push(limit(start, true, rows[start]!));
-  drawn.push(...rows.slice(start, end));
-  if (rows.length > end)
-    drawn.push(limit(rows.length - end, false, rows[end - 1]!));
-  return drawn;
-}
-
 /**
  * Expansion state and node storage for the schema explorer, kept out of the
  * component so both can be tested without a DOM. State is held per profile, so
@@ -190,23 +152,15 @@ export class SchemaTree {
   }
 
   /**
-   * One profile's visible nodes, bounded on their own. The sidebar draws every
-   * connection at once and bounds their sum instead — see `boundRows` — so
-   * this is the single-profile case the model is tested through.
+   * One profile's open rows. Every one of them: the explorer draws only the
+   * rows in view, so nothing has to be left out to keep the DOM small.
    */
   rows(profileId: string): TreeRow[] {
-    const profile = this.profiles[profileId];
-    if (!profile) return [];
-    const out = this.openRows(profileId);
-    if (out.length <= MAX_ROWS) return out;
-    const selected = profile.selectedId
-      ? out.findIndex((row) => row.id === profile.selectedId)
-      : -1;
-    return boundRows(out, selected, limitRow);
+    return this.openRows(profileId);
   }
 
   /**
-   * Every open row of one profile, flattened depth-first and unbounded, with
+   * Every open row of one profile, flattened depth-first, with
    * markers for a listing that stopped at the cap or holds nothing. `depth`
    * offsets the whole tree, so a profile drawn under its connection row in the
    * sidebar starts one level in.

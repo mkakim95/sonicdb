@@ -1,7 +1,6 @@
 import { visibleProfiles, type SidebarEntry } from "../connections/folders";
 import type { ConnectionProfile } from "../connections/types";
-import { boundRows, SEPARATOR, type TreeRow } from "./tree";
-import { MAX_ROWS } from "./types";
+import { SEPARATOR, type TreeRow } from "./tree";
 
 /** A folder row, a connection row, or one row of the tree under a connection. */
 export type SidebarRow =
@@ -14,7 +13,7 @@ export type SidebarRow =
       depth: number;
     }
   | { kind: "object"; key: string; profileId: string; row: TreeRow };
-/** The rows the sidebar's bound is spent on: everything under a connection. */
+/** Everything under a connection. */
 export type ObjectRow = Extract<SidebarRow, { kind: "object" }>;
 
 export interface SidebarRowsInput {
@@ -26,8 +25,6 @@ export interface SidebarRowsInput {
   opened: (profileId: string) => boolean;
   /** One connection's open rows, drawn `depth` levels in. */
   openRows: (profileId: string, depth: number) => TreeRow[];
-  /** The node a connection has selected, for keeping it inside the bound. */
-  selectedId: (profileId: string) => string;
 }
 
 /**
@@ -46,10 +43,10 @@ export function rowDepths(entries: SidebarEntry[]): Record<string, number> {
 /**
  * Every row the sidebar draws, in order: folders, the connections inside and
  * outside them, and the open objects under each connection. Pure, so what the
- * tree shows and what its bound leaves out can be read without a DOM.
+ * tree shows can be read without a DOM.
  */
 export function sidebarRows(input: SidebarRowsInput): SidebarRow[] {
-  const { entries, closedFolders, opened, openRows, selectedId } = input;
+  const { entries, closedFolders, opened, openRows } = input;
   const depths = rowDepths(entries);
   // Node ids are unique inside one server, not across two, so every key
   // carries its profile: two connections to the same database would otherwise
@@ -64,34 +61,9 @@ export function sidebarRows(input: SidebarRowsInput): SidebarRow[] {
           profileId: profile.id,
           row,
         });
-  // The bound is the whole sidebar's, not one connection's — but it is spent
-  // on objects alone. Connection rows carry the twisty, Refresh, Edit and
-  // delete, so a window that dropped them would take away the controls a user
-  // needs to collapse whatever overran it.
-  const drawn =
-    objects.length <= MAX_ROWS
-      ? objects
-      : boundRows(
-          objects,
-          objects.findIndex(
-            (object) => selectedId(object.profileId) === object.row.id,
-          ),
-          (hidden, above, neighbour): ObjectRow => ({
-            kind: "object",
-            key: above ? "#limit-above" : "#limit-below",
-            profileId: neighbour.profileId,
-            row: {
-              kind: "limit",
-              id: above ? "#limit-above" : "#limit-below",
-              // The depth of the row it sits against, so the marker lines up
-              // under a connection filed in a folder as well as a loose one.
-              depth: neighbour.row.depth,
-              hidden,
-            },
-          }),
-        );
-  // Drawn rows stay grouped by profile and in order, so each connection takes
-  // the run of them that belongs to it.
+  // Every open row is listed: the explorer draws only the ones in view, so
+  // this costs a walk of the open tree, never a DOM node per row. Rows stay
+  // grouped by profile and in order, so each connection takes its own run.
   const out: SidebarRow[] = [];
   let index = 0;
   const pushConnection = (profile: ConnectionProfile) => {
@@ -102,8 +74,8 @@ export function sidebarRows(input: SidebarRowsInput): SidebarRow[] {
       profile,
       depth: depths[profile.id] ?? 0,
     });
-    while (index < drawn.length && drawn[index]!.profileId === profile.id)
-      out.push(drawn[index++]!);
+    while (index < objects.length && objects[index]!.profileId === profile.id)
+      out.push(objects[index++]!);
   };
   for (const entry of entries) {
     if (entry.kind === "connection") {

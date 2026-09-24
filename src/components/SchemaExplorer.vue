@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useTemplateRef } from "vue";
+import { nextTick, ref, useTemplateRef } from "vue";
 import { ROOT } from "../metadata/tree";
 import {
   MAX_CHILDREN,
@@ -7,6 +7,8 @@ import {
   type MetadataSearchHit,
 } from "../metadata/types";
 import { useSchemaExplorer } from "../metadata/useSchemaExplorer";
+import { useVirtualRows } from "../metadata/useVirtualRows";
+import type { SidebarRow } from "../metadata/sidebar";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import type { ConnectionProfile, Engine } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
@@ -74,12 +76,39 @@ const {
   reveal,
 } = useSchemaExplorer(props, {
   // The one thing the explorer's state cannot do for itself: the row it
-  // selected has to be drawn before it can be put in view.
-  scrollToSelected: () =>
+  // selected may not be drawn at all, so it is scrolled to by its place in
+  // the list first, and then by its element, which knows its exact height.
+  scrollToSelected: async () => {
+    const index = rows.value.findIndex(
+      (row) => row.kind === "object" && selected(row),
+    );
+    if (index < 0) return;
+    scrollToIndex(index);
+    await nextTick();
     treeElement.value
       ?.querySelector<HTMLElement>('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  },
 });
+
+/**
+ * Only the rows in view are drawn. A table of a thousand columns is a
+ * thousand rows, and the tree used to draw every open one, which made each
+ * click re-render all of them and capped the tree at 2,000.
+ */
+const { drawn, before, after, measure, onScroll, scrollToIndex } =
+  useVirtualRows<SidebarRow>({
+    rows,
+    key: (row) => row.key,
+    kind: (row) =>
+      row.kind === "object"
+        ? row.row.kind === "node"
+          ? "node"
+          : "marker"
+        : row.kind,
+    estimates: { folder: 27, connection: 46, node: 25, marker: 25 },
+    host: treeElement,
+  });
 
 const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
 const engineLabel = (profile: ConnectionProfile) =>
@@ -184,8 +213,20 @@ const opensRows = (node: MetadataNode) =>
       class="explorer-tree"
       role="tree"
       aria-label="Connections and objects"
+      @scroll="onScroll"
     >
-      <template v-for="row in rows" :key="row.key">
+      <div
+        class="tree-spacer"
+        aria-hidden="true"
+        :style="{ height: `${before}px` }"
+      />
+      <div
+        v-for="{ row } in drawn"
+        :key="row.key"
+        :ref="measure(row)"
+        class="tree-slot"
+        role="none"
+      >
         <div v-if="row.kind === 'folder'" class="connection-item" role="none">
           <button
             role="treeitem"
@@ -349,15 +390,6 @@ const opensRows = (node: MetadataNode) =>
             Only the first {{ cap }} are listed. Use search to find the rest.
           </p>
           <p
-            v-else-if="row.row.kind === 'limit'"
-            role="status"
-            class="explorer-marker"
-            :style="indent(row.row.depth)"
-          >
-            {{ row.row.hidden.toLocaleString("en-US") }} more rows are open but
-            not drawn. Collapse a branch, or use search.
-          </p>
-          <p
             v-else
             role="none"
             class="explorer-marker"
@@ -379,7 +411,12 @@ const opensRows = (node: MetadataNode) =>
             ><button @click="retry(row.profileId, row.row.id)">Retry</button>
           </div>
         </template>
-      </template>
+      </div>
+      <div
+        class="tree-spacer"
+        aria-hidden="true"
+        :style="{ height: `${after}px` }"
+      />
     </div>
     <div v-if="profiles.length" class="sidebar-note">
       <span class="small-dot" />Opening a connection browses it; it does not

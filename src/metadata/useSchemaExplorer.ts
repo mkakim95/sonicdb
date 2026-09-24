@@ -120,7 +120,6 @@ export function useSchemaExplorer(
       closedFolders: closedFolders.value,
       opened,
       openRows: (profileId, depth) => tree.openRows(profileId, depth),
-      selectedId: (profileId) => tree.profiles[profileId]?.selectedId ?? "",
     }),
   );
 

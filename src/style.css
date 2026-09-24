@@ -1832,3 +1832,13 @@ button.grid-column-label {
 .history-dialog .dialog-actions {
   margin-top: 16px;
 }
+
+/* The explorer draws only the rows in view and measures each one it draws.
+   A slot contains its children's margins, so what is measured is the whole
+   height the row takes, and spacers stand in for the rows not drawn. */
+.tree-slot {
+  display: flow-root;
+}
+.tree-spacer {
+  flex-shrink: 0;
+}

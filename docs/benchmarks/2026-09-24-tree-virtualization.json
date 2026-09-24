@@ -1,0 +1,25 @@
+{
+  "block": "Schema explorer draws only the rows in view",
+  "date": "2026-09-24",
+  "reference": {
+    "hardware": "MacBookPro18,2, Apple M1 Max, 32 GiB RAM",
+    "os": "macOS 15.3.2 (24D81)",
+    "browser": "WebKit through Playwright 1.63.0, Vite dev server, metadata IPC mocked at the native boundary",
+    "viewport": "1200x800",
+    "before": "5ce4f0b, extracted with git archive and served on its own port",
+    "after": "working tree of this commit"
+  },
+  "method": "One namespace of ten tables, a thousand int4 columns each (the huge() fixture of tests/ui/schema-explorer.spec.ts). Each sample is a click or scroll event dispatched in the page, timed to the DOM being patched and laid out; performance.now() in WebKit has 1 ms resolution. Selection samples n=40, collapse and reopen n=10 after two warm-up rounds, scroll n=40 (one screen) and n=80 (3 px).",
+  "rowsInDocument": {
+    "open_1013": {"before": 1013, "after": 40},
+    "open_2013": {"before": 2001, "after": 40}
+  },
+  "ms": {
+    "select_column_1013_open": {"before": {"p50": 7, "p95": 9, "max": 17}, "after": {"p50": 2, "p95": 4, "max": 4}},
+    "select_column_2013_open": {"before": {"p50": 13, "p95": 15, "max": 21}, "after": {"p50": 3, "p95": 5, "max": 5}},
+    "collapse_1000_column_table": {"before": {"p50": 17, "p95": 20, "max": 20}, "after": {"p50": 6, "p95": 7, "max": 7}},
+    "reopen_from_loaded_children": {"before": {"p50": 52, "p95": 63, "max": 63}, "after": {"p50": 7, "p95": 8, "max": 8}},
+    "scroll_one_screen": {"before": {"p50": 1, "p95": 3, "max": 4}, "after": {"p50": 5, "p95": 7, "max": 11}},
+    "scroll_3px": {"before": {"p50": 0, "p95": 1, "max": 1}, "after": {"p50": 1, "p95": 5, "max": 6}}
+  }
+}

@@ -547,42 +547,47 @@ async function huge(page: Page, tables = 10, columns = 1000) {
 const drawn = (page: Page) =>
   page.evaluate(() => document.querySelectorAll(".explorer-tree *").length);
 
-test("the tree draws a bounded number of rows however much is expanded", async ({
+test("the tree draws only the rows in view, however much is expanded", async ({
   page,
 }) => {
   await huge(page);
   const objects = tree(page);
   const rows = objects.getByRole("treeitem");
-  const bound = objects.getByText(/more rows are open but not drawn/);
 
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
+  await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await expect(
+    objects.getByRole("treeitem", { name: "column_0" }).first(),
+  ).toBeVisible();
+  // table_1 sits below table_0's thousand columns: scrolled to, as by hand.
+  await objects.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await objects.getByRole("treeitem", { name: "table_1" }).click();
+  await expect(
+    objects.getByRole("treeitem", { name: "column_0" }).last(),
+  ).toBeVisible();
+  // The connection, the database, its schema, ten tables and two thousand
+  // columns are open, and a few dozen of them are in the document.
+  expect(await rows.count()).toBeLessThan(120);
+  expect(await drawn(page)).toBeLessThan(600);
+
+  // Nothing is left out: the end of the tree is a scroll away.
+  await objects.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await expect(
     objects.getByRole("treeitem", { name: "table_9" }),
   ).toBeVisible();
-
-  // One table of a thousand columns still fits inside the bound.
-  await objects.getByRole("treeitem", { name: "table_0" }).click();
   await expect(
-    objects.getByRole("treeitem", { name: "column_999" }).first(),
+    objects.getByRole("treeitem", { name: "column_999" }).last(),
   ).toBeVisible();
-  // The connection, the database, its schema, ten tables and a thousand
-  // columns.
-  expect(await rows.count()).toBe(1013);
-  await expect(bound).toBeHidden();
-
-  // A second one crosses it: the drawn rows stop at the bound and the rest
-  // are named rather than silently missing.
-  await objects.getByRole("treeitem", { name: "table_1" }).click();
-  await expect(bound).toBeVisible();
-  await expect(bound).toContainText("12 more rows");
-  // The bound is spent on objects; the connection row is drawn whatever the
-  // window holds, so its controls never leave with the rows it cut.
-  expect(await rows.count()).toBe(2001);
-  expect(await drawn(page)).toBeLessThan(11_000);
+  expect(await rows.count()).toBeLessThan(120);
+  await expect(objects.getByText(/not drawn/)).toHaveCount(0);
 });
 
-test("a revealed search hit is drawn even when it lies past the render bound", async ({
+test("a revealed search hit is drawn and scrolled to wherever it lies", async ({
   page,
 }) => {
   await huge(page);
@@ -590,13 +595,23 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
   await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await expect(
+    objects.getByRole("treeitem", { name: "column_0" }).first(),
+  ).toBeVisible();
+  // table_1 sits below table_0's thousand columns: scrolled to, as by hand.
+  await objects.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await objects.getByRole("treeitem", { name: "table_1" }).click();
   await expect(
-    objects.getByText(/more rows are open but not drawn/),
+    objects.getByRole("treeitem", { name: "column_0" }).last(),
   ).toBeVisible();
+  await objects.evaluate((element) => {
+    element.scrollTop = 0;
+  });
 
-  // The hit is the last column of the last table — past the bound in a tree
-  // drawn from the top, so the window has to move to it.
+  // The hit is the last column of the last table, three thousand rows down
+  // and never drawn, so the tree has to scroll to it by its place.
   await page
     .getByRole("searchbox", { name: "Search objects" })
     .fill("column_999");
@@ -606,7 +621,7 @@ test("a revealed search hit is drawn even when it lies past the render bound", a
   const revealed = objects.getByRole("treeitem", { name: "column_999" }).last();
   await expect(revealed).toBeVisible();
   await expect(revealed).toHaveAttribute("aria-selected", "true");
-  expect(await objects.getByRole("treeitem").count()).toBe(2001);
+  expect(await objects.getByRole("treeitem").count()).toBeLessThan(120);
   // A DOM-visible row can still be thousands of pixels outside the scroller.
   // A pixel of slack, because a scroller whose height is fractional aligns the
   // last row to within a fraction of one — what this guards against is a row
@@ -775,7 +790,9 @@ test("a wide table keeps connection controls inside the tree they share", async 
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public", exact: true }).click();
   await objects.getByRole("treeitem", { name: "table_0", exact: true }).click();
-  await expect(objects.getByRole("treeitem")).toHaveCount(1013);
+  await expect(
+    objects.getByRole("treeitem", { name: "column_0" }),
+  ).toBeVisible();
   // One scroller holds the connection and everything under it, so a thousand
   // columns can push its row out of view but can never overlap or squash it.
   const box = await objects.boundingBox();
