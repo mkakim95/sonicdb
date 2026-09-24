@@ -2,6 +2,9 @@
 import { computed, ref, watch } from "vue";
 import type { QueryOutcome } from "../queries/sessions";
 import { resultApi } from "../queries/results";
+import { copyErrorText, resultErrorText } from "../queries/resultError";
+import { formatColumns, formatCount, formatRows } from "../formatCount";
+import { formatGridCopy } from "../queries/gridCopy";
 import {
   canNext,
   canPrevious,
@@ -15,6 +18,7 @@ import {
 } from "../queries/paging";
 import ClauseBar from "./ClauseBar.vue";
 import ResultGrid from "./ResultGrid.vue";
+import { useMenu } from "./useMenu";
 const props = defineProps<{
   outcome: QueryOutcome | null;
   busy: boolean;
@@ -44,10 +48,21 @@ const total = computed(() => (props.page ? knownTotal(props.page) : null));
 const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
 const panel = ref<"results" | "messages">("results");
 const setIndex = ref(0),
-  exporting = ref(false),
+  busyAction = ref<"csv" | "json" | "copy" | null>(null),
   exportMessage = ref("");
-/** Kept across queries: a format is a habit, not a property of one result. */
-const format = ref<"csv" | "json">("csv");
+const exportTrigger = ref<HTMLButtonElement | null>(null);
+const {
+  root: exportRoot,
+  menu: exportMenu,
+  open: exportMenuOpen,
+  move: moveExportMenu,
+  openMenu: openExportMenu,
+  closeMenu: closeExportMenu,
+  onEscape: escapeExportMenu,
+  onFocusOut: exportFocusOut,
+} = useMenu(() => exportTrigger.value);
+void exportRoot;
+void exportMenu;
 let generation = 0;
 watch(
   () => props.outcome?.queryId,
@@ -55,7 +70,8 @@ watch(
     generation++;
     setIndex.value = 0;
     exportMessage.value = "";
-    exporting.value = false;
+    busyAction.value = null;
+    closeExportMenu(false);
     panel.value = props.outcome?.status === "failed" ? "messages" : "results";
   },
   { immediate: true },
@@ -70,33 +86,106 @@ const hasData = computed(
 const incomplete = computed(
   () => !!props.outcome && props.outcome.status !== "completed",
 );
-async function exportResult() {
-  if (!result.value || exporting.value) return;
+const outputStatus = computed(() => {
+  if (!props.outcome)
+    return props.busy ? "Running query…" : "No query executed";
+  const outcome = props.outcome;
+  const rows = formatRows(outcome.rowsSeen);
+  const summary = `${rows} · ${formatCount(outcome.elapsedMs)} ms`;
+  if (outcome.status === "completed") return summary;
+  const state = {
+    cancelled: "Cancelled",
+    timedOut: "Timed out",
+    truncated: "Incomplete",
+    failed: "Failed",
+  }[outcome.status];
+  return `${state} · ${summary}`;
+});
+function toggleExportMenu() {
+  if (exportMenuOpen.value) closeExportMenu();
+  else void openExportMenu();
+}
+function chooseExport(action: "csv" | "json" | "copy") {
+  closeExportMenu();
+  if (action === "copy") void copyResult();
+  else void exportResult(action);
+}
+async function exportResult(format: "csv" | "json") {
+  if (!result.value || busyAction.value) return;
   const token = generation;
   const id = result.value.resultId;
   const set = setIndex.value;
-  exporting.value = true;
+  busyAction.value = format;
   exportMessage.value = "";
   try {
     const outcome =
-      format.value === "csv"
+      format === "csv"
         ? await resultApi.exportCsv(id, set)
         : await resultApi.exportJson(id, set);
     if (token === generation)
       exportMessage.value =
         outcome.status === "cancelled"
           ? "Export cancelled."
-          : `Exported ${outcome.rowsExported} retained rows${outcome.incomplete ? " (incomplete query result)" : ""}.${
+          : `Exported ${formatRows(outcome.rowsExported)}${outcome.incomplete ? " (incomplete result)" : ""}.${
               outcome.renamedKeys
-                ? ` ${outcome.renamedKeys} duplicate or empty column names were renamed.`
+                ? ` ${formatCount(outcome.renamedKeys)} duplicate or empty column names were renamed.`
                 : ""
             }`;
   } catch (e) {
     if (token === generation)
-      exportMessage.value =
-        typeof e === "string" ? e : "Could not export this result.";
+      exportMessage.value = resultErrorText(e, "Could not export this result.");
   } finally {
-    if (token === generation) exporting.value = false;
+    if (token === generation) busyAction.value = null;
+  }
+}
+async function copyResult() {
+  const selected = result.value?.sets[setIndex.value];
+  if (!result.value || !selected || busyAction.value || !props.outcome) return;
+  const token = generation;
+  const engine = props.outcome.session.engine;
+  busyAction.value = "copy";
+  exportMessage.value = "";
+  let exact: ReturnType<typeof resultApi.copyRange> | undefined;
+  try {
+    exact = resultApi.copyRange(
+      result.value.resultId,
+      setIndex.value,
+      0,
+      selected.rowCount,
+      0,
+      selected.columns.length,
+    );
+    const content = exact.then((rows) =>
+      formatGridCopy(
+        "tsv",
+        selected.columns.map((column) => column.name),
+        rows,
+        engine,
+      ),
+    );
+    if (typeof ClipboardItem !== "undefined")
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": content.then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          ),
+        }),
+      ]);
+    else await navigator.clipboard.writeText(await content);
+    if (token === generation)
+      exportMessage.value = `Copied ${formatRows(selected.rowCount)}.`;
+  } catch (error) {
+    if (exact) {
+      try {
+        await exact;
+      } catch (readError) {
+        error = readError;
+      }
+    }
+    if (token === generation)
+      exportMessage.value = copyErrorText(error, "result");
+  } finally {
+    if (token === generation) busyAction.value = null;
   }
 }
 </script>
@@ -120,26 +209,19 @@ async function exportResult() {
           >
         </button>
       </div>
-      <span class="output-status">{{
-        outcome
-          ? `${outcome.status} · ${outcome.elapsedMs} ms · ${outcome.result?.rowsRetained ?? outcome.rowsSeen} rows retained`
-          : busy
-            ? "Running query…"
-            : "No query executed"
-      }}</span>
+      <span class="output-status">{{ outputStatus }}</span>
     </div>
     <div
-      v-if="outcome"
+      v-if="outcome && incomplete"
       class="result-summary"
       :class="{ 'result-incomplete': incomplete }"
     >
-      <h2>{{ outcome.status }}</h2>
       <span>{{ outcome.message }}</span>
       <span v-if="incomplete && result?.rowsRetained"
-        >Only {{ result.rowsRetained }} retained rows are available. Export
+        >Only {{ formatRows(result.rowsRetained) }} are available. Export
         includes these rows only.</span
       >
-      <span v-if="result?.limitReason">{{ result.limitReason }}</span>
+      <span v-if="result?.limitReason">Try a narrower query to see more.</span>
     </div>
     <template v-if="panel === 'results'">
       <div
@@ -148,10 +230,7 @@ async function exportResult() {
         role="tabpanel"
         aria-label="Results"
       >
-        <h2>Result data was evicted</h2>
-        <p>
-          Result data was evicted to keep memory bounded. Run the query again.
-        </p>
+        <p>Results were cleared. Run the query again.</p>
       </div>
       <template v-else-if="hasData && result">
         <div class="result-actions">
@@ -163,31 +242,72 @@ async function exportResult() {
                 :key="index"
                 :value="index"
               >
-                {{ index + 1 }} · {{ set.rowCount }} rows
+                {{ formatCount(index + 1) }} · {{ formatRows(set.rowCount) }}
               </option>
             </select></label
           >
-          <span>{{ result.sets[setIndex]?.columns.length }} columns</span>
+          <span>{{
+            formatColumns(result.sets[setIndex]?.columns.length ?? 0)
+          }}</span>
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
-          <div class="result-export">
-            <label
-              >Format
-              <select
-                v-model="format"
-                aria-label="Export format"
-                :disabled="exporting"
-              >
-                <option value="csv">CSV</option>
-                <option value="json">JSON</option>
-              </select></label
-            >
+          <div
+            ref="exportRoot"
+            class="result-export"
+            @keydown.esc.prevent="escapeExportMenu()"
+            @keydown.down.prevent="
+              exportMenuOpen ? moveExportMenu(1) : openExportMenu()
+            "
+            @keydown.up.prevent="
+              exportMenuOpen ? moveExportMenu(-1) : openExportMenu()
+            "
+            @focusout="exportFocusOut"
+          >
             <button
+              ref="exportTrigger"
               class="secondary-button"
-              :disabled="exporting"
-              @click="exportResult()"
+              aria-haspopup="menu"
+              :aria-expanded="exportMenuOpen"
+              :disabled="!!busyAction"
+              @click="toggleExportMenu"
             >
-              {{ exporting ? "Exporting…" : "Export" }}
+              {{
+                busyAction === "copy"
+                  ? "Copying…"
+                  : busyAction
+                    ? "Exporting…"
+                    : "Export"
+              }}
+              <span aria-hidden="true">▾</span>
             </button>
+            <div
+              v-if="exportMenuOpen"
+              ref="exportMenu"
+              class="menu"
+              role="menu"
+              aria-label="Export options"
+            >
+              <button
+                class="menu-item"
+                role="menuitem"
+                @click="chooseExport('csv')"
+              >
+                CSV
+              </button>
+              <button
+                class="menu-item"
+                role="menuitem"
+                @click="chooseExport('json')"
+              >
+                JSON
+              </button>
+              <button
+                class="menu-item"
+                role="menuitem"
+                @click="chooseExport('copy')"
+              >
+                Copy to clipboard
+              </button>
+            </div>
           </div>
         </div>
         <!-- Filtering and ordering belong to a tab whose statement the pager
@@ -287,7 +407,7 @@ async function exportResult() {
                 "
               >
                 <option v-for="size in PAGE_SIZES" :key="size" :value="size">
-                  {{ size }}
+                  {{ formatCount(size) }}
                 </option>
               </select></label
             >
@@ -315,7 +435,11 @@ async function exportResult() {
     </template>
     <div v-else class="messages-panel" role="tabpanel" aria-label="Messages">
       <template v-if="outcome">
-        <p v-if="!outcome.messages?.length">{{ outcome.message }}</p>
+        <p v-if="!outcome.messages?.length">
+          {{
+            outcome.status === "completed" ? "No messages." : outcome.message
+          }}
+        </p>
         <article
           v-for="(message, index) in outcome.messages"
           :key="index"
@@ -348,9 +472,7 @@ async function exportResult() {
           SQL changed since execution. Error positions are no longer
           highlighted.
         </p>
-        <p v-if="outcome.messagesTruncated">
-          Additional messages were omitted to keep memory bounded.
-        </p>
+        <p v-if="outcome.messagesTruncated">More messages are unavailable.</p>
       </template>
       <div v-else class="output-empty">
         <h2>No messages yet</h2>

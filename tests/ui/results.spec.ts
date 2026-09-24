@@ -85,6 +85,17 @@ async function fixture(page: Page) {
                     },
                   ],
                 },
+                {
+                  rowCount: 2,
+                  columns: ["first", "second"].map((name) => ({
+                    name,
+                    nativeType: "text",
+                    nativeTypeId: 25,
+                    typeModifier: -1,
+                    nullable: true,
+                    representation: "textOrBinary",
+                  })),
+                },
               ],
             };
             descriptors[args.queryId] = result;
@@ -280,7 +291,7 @@ test("result cells, rows and columns can be selected and copied in multiple form
   await page.keyboard.press("Meta+c");
   await expect(
     page.getByRole("alert").filter({
-      hasText: "Select at most 10,000 retained cells to copy.",
+      hasText: "Select up to 10 000 cells to copy.",
     }),
   ).toBeVisible();
 });
@@ -288,6 +299,49 @@ async function run(page: Page, sql = "select synthetic_results") {
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
 }
+test("keeps one compact result status and copies the chosen set from Export", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  await expect(page.locator(".app-header")).toHaveCount(0);
+  await expect(page.locator(".output-status")).toHaveText(
+    "100 000 rows · 7 ms",
+  );
+  await expect(page.locator(".result-summary")).toHaveCount(0);
+  await expect(page.getByLabel("Export format")).toHaveCount(0);
+  await expect(
+    page.getByLabel("Result set").locator("option").first(),
+  ).toHaveText("1 · 100 000 rows");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
+  await expect(
+    page.getByText("This result is too large to copy. Export as CSV or JSON."),
+  ).toBeVisible();
+  await page.getByLabel("Result set").selectOption("2");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe("exact-r0c0\tNULL\nexact-r1c0\texact-r1c1");
+});
+test("formats large row numbers without clipping the grid gutter", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.evaluate((element) => {
+    element.scrollTop = 100000 * 28;
+  });
+  const last = grid.getByRole("rowheader", { name: "Row 100 000" });
+  await expect(last).toHaveText("100 000");
+  const width = await last.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(width.scrollWidth).toBeLessThanOrEqual(width.clientWidth);
+});
 test("virtualizes both dimensions, reads exact pages, selects empty sets and exports only via Rust", async ({
   page,
 }) => {
@@ -341,16 +395,17 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     expect(c.rowCount).toBeLessThanOrEqual(200);
     expect(c.columnCount).toBeLessThanOrEqual(64);
   }
-  // One button; the format next to it says which file it writes.
+  // The one menu chooses the action without a permanent format field.
   await page.getByRole("button", { name: "Export", exact: true }).click();
-  await expect(page.getByText("Exported 100000 retained rows.")).toBeVisible();
+  await page.getByRole("menuitem", { name: "CSV" }).click();
+  await expect(page.getByText("Exported 100 000 rows.")).toBeVisible();
   // The same status line, and the renaming a JSON document had to do is
   // stated rather than left for the reader to discover in the file.
-  await page.getByLabel("Export format").selectOption("json");
   await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("menuitem", { name: "JSON" }).click();
   await expect(
     page.getByText(
-      "Exported 100000 retained rows. 2 duplicate or empty column names were renamed.",
+      "Exported 100 000 rows. 2 duplicate or empty column names were renamed.",
     ),
   ).toBeVisible();
   expect(
@@ -361,7 +416,7 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     ),
   ).toEqual(["export_result_csv", "export_result_json"]);
   await page.getByLabel("Result set", { exact: true }).selectOption("1");
-  await expect(page.getByText("0 rows returned · 1 columns")).toBeVisible();
+  await expect(page.getByText("No rows returned")).toBeVisible();
   await grid.focus();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(

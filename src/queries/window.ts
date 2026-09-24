@@ -1,7 +1,8 @@
 import type { ResultViewport } from "./results";
+import { resultErrorText } from "./resultError";
 export const ROW_HEIGHT = 28;
 export const HEADER_HEIGHT = 34;
-export const ROW_LABEL_WIDTH = 48;
+export const ROW_LABEL_WIDTH = 72;
 export interface VisibleRange {
   rowStart: number;
   rowEnd: number;
@@ -132,10 +133,10 @@ export class WindowCache {
         }
       } catch (error) {
         if (target.generation === this.generation && !this.queued) {
-          this.error =
-            typeof error === "string"
-              ? error
-              : "Could not load result data. It may have been released or evicted.";
+          this.error = resultErrorText(
+            error,
+            "Could not load results. Try again.",
+          );
           this.changed();
         }
       }

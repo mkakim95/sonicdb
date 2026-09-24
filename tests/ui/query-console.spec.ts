@@ -253,7 +253,7 @@ test("switching database asks first when it would roll a transaction back", asyn
   await native(page);
   await consoleOn(page, "analytics");
   await run(page, "BEGIN");
-  await expect(page.getByText(/Transaction: Open/)).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
 
   const database = page.getByLabel("Query database");
   await chooseDatabase(page, "reporting");

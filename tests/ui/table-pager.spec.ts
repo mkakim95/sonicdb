@@ -233,7 +233,7 @@ test("pages a relation forward to its end, and back to its first row", async ({
   ).toBeDisabled();
 
   await pager(page).getByRole("button", { name: "Next page" }).click();
-  await expect(pager(page)).toContainText("501-1000 of 1000+");
+  await expect(pager(page)).toContainText("501-1 000 of 1 000+");
   // The statement is the tab's own text, so paging is visible and editable.
   await expect(page.getByLabel("SQL editor")).toContainText(
     `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
@@ -241,14 +241,14 @@ test("pages a relation forward to its end, and back to its first row", async ({
 
   // A short page is the end of the relation: an exact count that cost nothing.
   await pager(page).getByRole("button", { name: "Next page" }).click();
-  await expect(pager(page)).toContainText("1001-1203 of 1203");
+  await expect(pager(page)).toContainText("1 001-1 203 of 1 203");
   await expect(
     pager(page).getByRole("button", { name: "Next page" }),
   ).toBeDisabled();
 
   // Going back keeps the count exact rather than putting the `+` back.
   await pager(page).getByRole("button", { name: "First page" }).click();
-  await expect(pager(page)).toContainText("1-500 of 1203");
+  await expect(pager(page)).toContainText("1-500 of 1 203");
   await expect(
     pager(page).getByRole("button", { name: "First page" }),
   ).toBeDisabled();
@@ -267,7 +267,7 @@ test("the last page counts the relation first, and the rows on screen are that p
   await openOrders(page);
 
   await pager(page).getByRole("button", { name: "Last page" }).click();
-  await expect(pager(page)).toContainText("1001-1203 of 1203");
+  await expect(pager(page)).toContainText("1 001-1 203 of 1 203");
   expect(await statements(page)).toEqual([
     `SELECT * FROM "public"."orders" LIMIT 500`,
     `SELECT count(*) FROM "public"."orders"`,
@@ -287,13 +287,13 @@ test("counting leaves the page where it was, and a size change keeps its first r
   await native(page, ROWS);
   await openOrders(page);
   await pager(page).getByRole("button", { name: "Next page" }).click();
-  await expect(pager(page)).toContainText("501-1000 of 1000+");
+  await expect(pager(page)).toContainText("501-1 000 of 1 000+");
 
   await pager(page).getByRole("button", { name: "Count rows" }).click();
-  await expect(pager(page)).toContainText("501-1000 of 1203");
+  await expect(pager(page)).toContainText("501-1 000 of 1 203");
 
   await pager(page).getByLabel("Rows per page").selectOption("1000");
-  await expect(pager(page)).toContainText("1-1000 of 1203");
+  await expect(pager(page)).toContainText("1-1 000 of 1 203");
   expect(await statements(page)).toEqual([
     `SELECT * FROM "public"."orders" LIMIT 500`,
     `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
@@ -337,7 +337,7 @@ test("a column header sorts, reverses, and clears, starting from the first page"
   await native(page, ROWS);
   await openOrders(page);
   await pager(page).getByRole("button", { name: "Next page" }).click();
-  await expect(pager(page)).toContainText("501-1000");
+  await expect(pager(page)).toContainText("501-1 000");
   const header = page.getByRole("button", { name: "Sort by id" });
 
   await header.click();
@@ -410,7 +410,7 @@ test("the WHERE and ORDER BY boxes over the grid run the relation again", async 
   // A filter starts the relation over, because page three of 1,203 rows is
   // not page three of the rows the filter selects.
   await pager(page).getByRole("button", { name: "Next page" }).click();
-  await expect(pager(page)).toContainText("501-1000");
+  await expect(pager(page)).toContainText("501-1 000");
   await where.fill("id > 1200");
   await where.press("Enter");
   await expect(editor).toContainText(
@@ -595,7 +595,7 @@ test("count completion must not overwrite a different active tab", async ({
   const tabIds = await page.evaluate(() => (window as any).__pagerTest.tabIds);
   expect(tabIds).toEqual(["sql-2", "sql-2", "sql-2"]);
   await page.getByRole("tab", { name: "public.orders", exact: true }).click();
-  await expect(pager(page)).toContainText("1-500 of 1203");
+  await expect(pager(page)).toContainText("1-500 of 1 203");
 });
 
 test("a new table tab must not inherit another tab's undo history", async ({

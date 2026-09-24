@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ref, shallowRef, watch, onBeforeUnmount } from "vue";
 import { resultApi, type ExactCellChunk } from "../queries/results";
+import { copyErrorText, resultErrorText } from "../queries/resultError";
+import { formatCount } from "../formatCount";
 const props = defineProps<{
   resultId: string;
   setIndex: number;
   row: number;
+  rowOffset: number;
   column: number;
   name: string;
   nativeType: string;
@@ -34,7 +37,7 @@ async function read(offset: number) {
     if (token === generation) page.value = value;
   } catch (e) {
     if (token === generation)
-      error.value = typeof e === "string" ? e : "Could not read this value.";
+      error.value = resultErrorText(e, "Could not read this value.");
   } finally {
     if (token === generation) loading.value = false;
   }
@@ -85,11 +88,7 @@ async function copy() {
     else await navigator.clipboard.writeText(await text);
     if (token === generation) copied.value = "Exact value copied.";
   } catch (e) {
-    if (token === generation)
-      error.value =
-        typeof e === "string"
-          ? e
-          : "Copy failed. Large values can be exported to CSV.";
+    if (token === generation) error.value = copyErrorText(e, "value");
   } finally {
     copying.value = false;
   }
@@ -109,7 +108,7 @@ async function copy() {
     </div>
     <span class="inspector-type">{{ nativeType }}</span>
     <p class="inspector-meta">
-      Row {{ row + 1 }} ·
+      Row {{ formatCount(rowOffset + row + 1) }} ·
       {{
         page?.encoding === "hex" ? "Native binary · hexadecimal" : "Exact text"
       }}

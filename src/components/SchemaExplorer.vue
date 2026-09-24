@@ -12,6 +12,7 @@ import type { SidebarRow } from "../metadata/sidebar";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import type { ConnectionProfile, Engine } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
+import { formatCount } from "../formatCount";
 import TreeIcon from "./TreeIcon.vue";
 import FolderMenu from "./FolderMenu.vue";
 import ObjectMenu from "./ObjectMenu.vue";
@@ -51,7 +52,7 @@ const emit = defineEmits<{
 }>();
 
 const treeElement = ref<HTMLElement | null>(null);
-const cap = MAX_CHILDREN.toLocaleString("en-US");
+const cap = formatCount(MAX_CHILDREN);
 const {
   desktop,
   tree,
@@ -417,11 +418,6 @@ const opensRows = (node: MetadataNode) =>
         aria-hidden="true"
         :style="{ height: `${after}px` }"
       />
-    </div>
-    <div v-if="profiles.length" class="sidebar-note">
-      <span class="small-dot" />Opening a connection browses it; it does not
-      start a SQL session. Objects load from their own connection, so
-      uncommitted DDL appears only once it commits.
     </div>
     <FolderMenu
       ref="folderMenu"

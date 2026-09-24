@@ -102,9 +102,9 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   // Select all authored SQL with a nonempty CodeMirror selection.
   await editor.press("Meta+a");
   await page.getByRole("button", { name: "Run query" }).click();
-  await expect(page.getByText("Query complete", { exact: true })).toBeVisible();
+  await expect(page.locator(".output-status")).toHaveText("1 row · 5 ms");
   await expect(page.getByLabel("Query connection")).toBeEnabled();
-  await expect(page.getByText(/Transaction: Open/)).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit Local" }).click();
   await page
@@ -114,22 +114,18 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await expect(page.locator(".query-controls .dialect-label")).toHaveText(
     "PostgreSQL",
   );
-  await expect(page.getByText(/Transaction: Open/)).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
   await expect(page.getByLabel("Query connection")).toBeEnabled();
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(page.getByLabel("Query connection")).toHaveValue("");
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();
   await expect(
-    page.getByText(
-      "Result data was evicted to keep memory bounded. Run the query again.",
-    ),
+    page.getByText("Results were cleared. Run the query again."),
   ).toBeVisible();
   await editor.fill("select sleep");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("button", { name: "Cancel query" }).click();
-  await expect(
-    page.getByRole("heading", { name: "cancelled", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".output-status")).toContainText("Cancelled");
   await editor.fill("");
   await page.getByRole("button", { name: "Close Query 1" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -170,9 +166,8 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   ).toBe(true);
 });
 
-// The sidebar, the header and the toolbar read one derivation, so this drives
-// real sessions rather than asserting the model twice: the model's own rules
-// are unit-tested, and what matters here is that the three views agree.
+// The sidebar shows each connection's session state; the query toolbar shows
+// only activity that needs attention.
 async function workbench(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     const profiles = ["Warehouse", "Analytics"].map((name, index) => ({
@@ -191,28 +186,31 @@ async function workbench(page: import("@playwright/test").Page) {
     const snapshots: Record<string, any> = {};
     const pending: Record<string, () => void> = {};
     const viewports: string[] = [];
+    const statements: string[] = [];
     Object.assign(window, {
       isTauri: true,
       __viewports: viewports,
+      __statements: statements,
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         invoke: async (command: string, args: any = {}) => {
           if (command === "list_connections") return profiles;
           if (command === "execute_query") {
+            statements.push(args.sql);
             // `lose` reports a session the server no longer holds; `hold`
             // stays running until the test cancels or closes it.
             const lost = args.sql.includes("lose");
             // `begin` and `fail` open a block that outlives the statement;
             // `commit` ends it. The start is stamped when the block opens, the
             // way the ReadyForQuery observer stamps it.
-            const opens = /begin|fail/.test(args.sql);
+            const opens = /begin|fail/i.test(args.sql);
             const session = {
               profileId: args.profileId,
               engine: "postgresql",
               activity: "running",
               transaction: opens
-                ? args.sql.includes("fail")
+                ? /fail/i.test(args.sql)
                   ? "failed"
                   : "active"
                 : "none",
@@ -234,7 +232,7 @@ async function workbench(page: import("@playwright/test").Page) {
               queryId: args.queryId,
               status: "completed",
               elapsedMs: 5,
-              rowsSeen: "1",
+              rowsSeen: "3",
               message: "Query complete",
               session,
               result: {
@@ -307,28 +305,41 @@ async function runOn(
   await page.getByRole("button", { name: "Run query" }).click();
 }
 
-test("each connection shows its own session state, and the header aggregates them", async ({
+test("Tx stays compact and opens settings without replacing query results", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p1", "select 1");
+  await expect(page.locator(".session-details")).toHaveCount(0);
+  await page.getByRole("button", { name: /Tx: Auto/ }).click();
+  await page.getByRole("menuitem", { name: "Transaction settings…" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
+    "60",
+  );
+  await expect(page.getByRole("grid", { name: "Query results" })).toHaveCount(
+    1,
+  );
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "select 1",
+  ]);
+});
+
+test("each connection shows its own session state without a redundant header", async ({
   page,
 }) => {
   await workbench(page);
   // A stored profile is not a session, and neither row claims otherwise.
   await expect(row(page, "Warehouse")).toContainText("No session");
   await expect(row(page, "Analytics")).toContainText("No session");
-  await expect(page.locator(".header-right")).toHaveText(
-    "No active connections",
-  );
+  await expect(page.locator(".app-header")).toHaveCount(0);
 
   await runOn(page, "p1", "select 1");
-  await expect(page.getByText("Query complete", { exact: true })).toBeVisible();
+  await expect(page.locator(".output-status")).toHaveText("3 rows · 5 ms");
   await expect(row(page, "Warehouse")).toContainText("Connected");
   // Binding one profile says nothing about the other.
   await expect(row(page, "Analytics")).toContainText("No session");
-  await expect(page.locator(".header-right")).toHaveText(
-    "Connected · 1 connection",
-  );
-  await expect(page.locator(".query-controls [role='status']")).toHaveText(
-    "Idle",
-  );
+  await expect(page.locator(".query-controls [role='status']")).toHaveCount(0);
 
   // A second connection whose session the server no longer holds.
   await page.getByRole("button", { name: "New SQL tab" }).click();
@@ -337,21 +348,13 @@ test("each connection shows its own session state, and the header aggregates the
   await expect(page.locator(".query-controls [role='status']")).toHaveText(
     "Lost",
   );
-  // A lost session must not be masked by a healthy one, in either direction.
+  // A lost session remains visible on its own connection.
   await expect(row(page, "Warehouse")).toContainText("Connected");
-  await expect(page.locator(".header-right")).toHaveText(
-    "Lost · 2 connections",
-  );
 
-  // Switching to the healthy tab must not change what the header reports: it
-  // speaks for the workspace, and the lost session is still there.
+  // Switching tabs must not hide the other connection's state.
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();
-  await expect(page.locator(".query-controls [role='status']")).toHaveText(
-    "Idle",
-  );
-  await expect(page.locator(".header-right")).toHaveText(
-    "Lost · 2 connections",
-  );
+  await expect(page.locator(".query-controls [role='status']")).toHaveCount(0);
+  await expect(row(page, "Analytics")).toContainText("Lost");
 });
 
 test("a running query shows as busy on its connection, not on the workspace only", async ({
@@ -361,7 +364,6 @@ test("a running query shows as busy on its connection, not on the workspace only
   await runOn(page, "p1", "select hold");
   await expect(row(page, "Warehouse")).toContainText("Busy");
   await expect(row(page, "Analytics")).toContainText("No session");
-  await expect(page.locator(".header-right")).toHaveText("Busy · 1 connection");
   await expect(page.locator(".query-controls [role='status']")).toHaveText(
     "Running",
   );
@@ -374,7 +376,7 @@ test("no status indicator carries its state in colour alone", async ({
 }) => {
   await workbench(page);
   await runOn(page, "p1", "select 1");
-  await expect(page.getByText("Query complete", { exact: true })).toBeVisible();
+  await expect(page.locator(".output-status")).toHaveText("3 rows · 5 ms");
   const labels: Record<string, string> = {
     none: "No session",
     connecting: "Connecting",
@@ -388,7 +390,7 @@ test("no status indicator carries its state in colour alone", async ({
       text: node.closest("[data-status-row]")?.textContent?.trim() ?? "",
     })),
   );
-  expect(dots.length).toBeGreaterThan(2);
+  expect(dots.length).toBe(2);
   for (const dot of dots) {
     // Every dot names the state it colours, in the row it belongs to.
     expect(dot.state).toBeTruthy();
@@ -408,7 +410,7 @@ test("the indicators fit the widths the workbench supports", async ({
   await page.setViewportSize({ width: 900, height: 720 });
   await workbench(page);
   await runOn(page, "p1", "select 1");
-  await expect(page.getByText("Query complete", { exact: true })).toBeVisible();
+  await expect(page.locator(".output-status")).toHaveText("3 rows · 5 ms");
   for (const selector of [".connection-item", ".query-controls"]) {
     const overflow = await page
       .locator(selector)
@@ -438,6 +440,25 @@ test("the indicators fit the widths the workbench supports", async ({
   expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
 });
 
+test("the transaction warning stays within the toolbar at 900 px", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 900, height: 720 });
+  await workbench(page);
+  await runOn(page, "p1", "begin");
+  await page.clock.fastForward(60_000);
+  await expect(page.locator(".transaction-trigger")).toHaveAttribute(
+    "aria-label",
+    /open too long/,
+  );
+  const toolbar = await page.locator(".query-controls").evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(toolbar.scrollWidth).toBeLessThanOrEqual(toolbar.clientWidth);
+});
+
 // The clock is installed so the threshold is crossed deterministically rather
 // than by waiting, and so ten one-second ticks cost no wall time.
 test("the transaction warns once it is idle past the threshold, and not before", async ({
@@ -446,20 +467,26 @@ test("the transaction warns once it is idle past the threshold, and not before",
   await page.clock.install();
   await workbench(page);
   await runOn(page, "p1", "begin");
-  await expect(page.getByText("Transaction: Open · 00:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:00",
+  );
   await expect(page.getByText("idle too long")).toHaveCount(0);
 
   await page.clock.fastForward(59_000);
-  await expect(page.getByText("Transaction: Open · 00:59")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:59",
+  );
   await expect(page.getByText("idle too long")).toHaveCount(0);
 
   await page.clock.fastForward(1_000);
-  await expect(page.getByText("Transaction: Open · 01:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 01:00",
+  );
   // The word, not only the colour: the warning is readable without hue.
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
   // It is announced once, by appearing, not re-read on every tick.
-  await expect(page.locator(".session-details [role='status']")).toHaveText(
-    "idle too long",
+  await expect(page.locator(".sr-only[role='status']")).toHaveText(
+    "Transaction open too long",
   );
 });
 
@@ -471,7 +498,9 @@ test("a transaction with a statement still running shows its age without warning
   await runOn(page, "p1", "begin hold");
   await page.clock.fastForward(600_000);
   // Ten minutes old, far past the threshold, and still working.
-  await expect(page.getByText("Transaction: Open · 10:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 10:00",
+  );
   await expect(page.getByText("idle too long")).toHaveCount(0);
   await expect(page.locator(".query-controls [role='status']")).toHaveText(
     "Running",
@@ -481,7 +510,9 @@ test("a transaction with a statement still running shows its age without warning
   // that alone is what raises the warning.
   await page.getByRole("button", { name: "Cancel query" }).click();
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
-  await expect(page.getByText("Transaction: Open · 10:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 10:00",
+  );
 });
 
 test("a failed transaction warns under its own name", async ({ page }) => {
@@ -489,7 +520,9 @@ test("a failed transaction warns under its own name", async ({ page }) => {
   await workbench(page);
   await runOn(page, "p1", "fail");
   await page.clock.fastForward(75_000);
-  await expect(page.getByText("Transaction: Failed · 01:15")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Failed · 01:15",
+  );
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
 });
 
@@ -504,9 +537,9 @@ test("the duration and the warning end with the transaction", async ({
 
   await page.locator(".cm-content").fill("commit");
   await page.getByRole("button", { name: "Run query" }).click();
-  await expect(page.getByText("Transaction: None")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Auto");
   await expect(page.getByText("idle too long")).toHaveCount(0);
-  await expect(page.getByText(/Transaction: None ·/)).toHaveCount(0);
+  await expect(page.locator(".transaction-trigger")).not.toContainText("· 00:");
 
   // The clock only advances while a block is open, so a block opened after a
   // quiet stretch must start from zero and count from there, not inherit the
@@ -514,9 +547,13 @@ test("the duration and the warning end with the transaction", async ({
   await page.clock.fastForward(300_000);
   await page.locator(".cm-content").fill("begin");
   await page.getByRole("button", { name: "Run query" }).click();
-  await expect(page.getByText("Transaction: Open · 00:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:00",
+  );
   await page.clock.fastForward(5_000);
-  await expect(page.getByText("Transaction: Open · 00:05")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:05",
+  );
 });
 
 test("the threshold survives a reload and refuses anything but whole seconds", async ({
@@ -524,6 +561,7 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
 }) => {
   await workbench(page);
   await runOn(page, "p1", "begin");
+  await page.getByRole("button", { name: "Settings" }).click();
   const field = page.getByLabel("Transaction warning seconds");
   await expect(field).toHaveValue("60");
 
@@ -532,6 +570,7 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
   await expect(field).toHaveValue("30");
   await page.reload();
   await runOn(page, "p1", "begin");
+  await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
     "30",
   );
@@ -551,6 +590,7 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
   );
   await page.reload();
   await runOn(page, "p1", "begin");
+  await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
     "60",
   );
@@ -562,7 +602,9 @@ test("the one-second tick does not make the result grid read again", async ({
   await page.clock.install();
   await workbench(page);
   await runOn(page, "p1", "begin");
-  await expect(page.getByText("Transaction: Open · 00:00")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:00",
+  );
   await expect(
     page
       .getByRole("grid", { name: "Query results" })
@@ -576,7 +618,9 @@ test("the one-second tick does not make the result grid read again", async ({
 
   // Ten ticks of the transaction clock, with the grid untouched.
   for (let tick = 0; tick < 10; tick += 1) await page.clock.fastForward(1_000);
-  await expect(page.getByText("Transaction: Open · 00:10")).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Open · 00:10",
+  );
   expect(
     await page.evaluate(() => (window as any).__viewports.length as number),
   ).toBe(before);

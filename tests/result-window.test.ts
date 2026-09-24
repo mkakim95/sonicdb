@@ -16,6 +16,19 @@ const viewport = (start: number): ResultViewport => ({
   ],
 });
 describe("bounded result window", () => {
+  it("shows a clear message when the stored result was evicted", async () => {
+    const cache = new WindowCache(async () => {
+      throw "Result data was evicted to keep memory bounded. Rerun the query.";
+    });
+    await cache.load({
+      rowStart: 0,
+      rowCount: 1,
+      columnStart: 0,
+      columnCount: 1,
+    });
+    expect(cache.error).toBe("Results were cleared. Run the query again.");
+  });
+
   it("plans two-dimensional read ahead under backend cell limits for a million rows and 1000 columns", () => {
     const window = planWindow(
       { rowStart: 900_000, rowEnd: 900_030, columnStart: 800, columnEnd: 810 },

@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { errorText } from "../connections/errors";
+import { formatCount } from "../formatCount";
 import {
   MAX_CHILDREN,
   MIN_SEARCH_CHARS,
@@ -15,6 +16,15 @@ export const SEPARATOR = String.fromCharCode(0x1f);
 /** The profile itself. The backend addresses its children as a null parent. */
 export const ROOT = "";
 const TTL_MS = 15 * 60 * 1000;
+const UNEXPECTED_LOAD_ERROR = "Could not load database objects. Try again.";
+
+function metadataErrorText(error: unknown, fallback = UNEXPECTED_LOAD_ERROR) {
+  return error instanceof TypeError ||
+    error instanceof ReferenceError ||
+    error instanceof RangeError
+    ? fallback
+    : errorText(error);
+}
 
 /**
  * The id encoding, mirroring `NodeId` in src-tauri/src/metadata/model.rs. Node
@@ -250,7 +260,7 @@ export class SchemaTree {
       profile.warning = reply.warning ?? "";
     } catch (error) {
       if (state.pending !== token || profile.generation !== generation) return;
-      state.error = errorText(error);
+      state.error = metadataErrorText(error);
     } finally {
       if (state.pending === token) {
         state.pending = 0;
@@ -317,7 +327,7 @@ export class SchemaTree {
     } catch (error) {
       if (profile.generation !== generation) return;
       const root = profile.nodes[ROOT];
-      if (root) root.error = errorText(error);
+      if (root) root.error = metadataErrorText(error);
     } finally {
       if (profile.generation === generation) this.refreshing.delete(profileId);
     }
@@ -384,7 +394,10 @@ export class SchemaTree {
       profile.hits = [];
       profile.hitsTruncated = false;
       profile.searchScope = [];
-      profile.searchError = errorText(error);
+      profile.searchError = metadataErrorText(
+        error,
+        "Could not search database objects. Try again.",
+      );
     } finally {
       if (profile.searchToken === token) profile.searching = false;
     }
@@ -406,7 +419,7 @@ export class SchemaTree {
         // Listings stop at the cap, which is the case search exists for, and
         // the one case where a hit has no node to reveal.
         profile.searchError = state.truncated
-          ? `Only the first ${MAX_CHILDREN} are listed here, so ${hit.object} cannot be shown in the tree.`
+          ? `Only the first ${formatCount(MAX_CHILDREN)} are listed here, so ${hit.object} cannot be shown in the tree.`
           : `${hit.object} is no longer in the tree. Refresh to reload it.`;
         return "";
       }

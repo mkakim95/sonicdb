@@ -197,7 +197,7 @@ describe("what the pager knows about the size of a relation", () => {
     const partial = page({ offset: 500, rows: 17, complete: false });
     expect(pageLabel(partial)).toBe("501-517 of 517+");
     expect(canNext(partial)).toBe(true);
-    expect(pageLabel({ ...partial, total: 1203 })).toBe("501-517 of 1203");
+    expect(pageLabel({ ...partial, total: 1203 })).toBe("501-517 of 1 203");
     expect(pageLabel({ ...partial, rows: 0 })).toBe("0 of 500+");
     expect(canNext({ ...partial, rows: 0 })).toBe(true);
   });
@@ -226,13 +226,13 @@ describe("what the pager knows about the size of a relation", () => {
   it("prints the range DataGrip prints", () => {
     expect(pageLabel(page({ offset: 0, rows: 500 }))).toBe("1-500 of 500+");
     expect(pageLabel(page({ offset: 500, rows: 500 }))).toBe(
-      "501-1000 of 1000+",
+      "501-1 000 of 1 000+",
     );
     expect(pageLabel(page({ offset: 1000, rows: 23 }))).toBe(
-      "1001-1023 of 1023",
+      "1 001-1 023 of 1 023",
     );
     expect(pageLabel(page({ total: 8123, offset: 0, rows: 500 }))).toBe(
-      "1-500 of 8123",
+      "1-500 of 8 123",
     );
     // Paging one past the end of a relation that is an exact page.
     expect(pageLabel(page({ offset: 500, rows: 0 }))).toBe("0 of 500");
@@ -251,7 +251,7 @@ describe("the count a page hands the pager for free", () => {
   // Going back to a full first page must not put the `+` back.
   it("keeps the range exact after paging back from the end", () => {
     const back = page({ total: 1203, offset: 0, rows: 500 });
-    expect(pageLabel(back)).toBe("1-500 of 1203");
+    expect(pageLabel(back)).toBe("1-500 of 1 203");
     expect(canNext(back)).toBe(true);
   });
 });

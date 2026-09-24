@@ -2,20 +2,19 @@
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import DatabaseMenu from "./DatabaseMenu.vue";
+import { useMenu } from "./useMenu";
 import type { ConnectionProfile } from "../connections/types";
 import type { QueryTab } from "../queries/sessions";
 import {
   canRunQuery,
-  DEFAULT_WARN_AFTER_SECONDS,
   sessionLabel,
   sessionState,
   transactionStatus,
-  warnAfterSeconds,
 } from "../queries/status";
 
-const WARN_AFTER_KEY = "transaction-warning-seconds";
 const props = defineProps<{
   session: QueryTab;
+  warnAfterSeconds: number;
   profiles: ConnectionProfile[];
   desktop: boolean;
   hasSql: boolean;
@@ -38,9 +37,23 @@ const emit = defineEmits<{
   cancel: [];
   disconnect: [];
   history: [];
+  settings: [];
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
+const transactionTrigger = ref<HTMLButtonElement | null>(null);
+const {
+  root: transactionRoot,
+  menu: transactionMenu,
+  open: transactionMenuOpen,
+  move: moveTransactionMenu,
+  openMenu: openTransactionMenu,
+  closeMenu: closeTransactionMenu,
+  onEscape: escapeTransactionMenu,
+  onFocusOut: transactionFocusOut,
+} = useMenu(() => transactionTrigger.value);
+void transactionRoot;
+void transactionMenu;
 /** The requested connection or database waiting on an open transaction. */
 const pendingSwitch = ref<{
   kind: "connection" | "database";
@@ -57,11 +70,9 @@ const now = ref(Date.now());
 // WebKit can cache missing inherited theme variables when a native select
 // is created in a detached subtree. Insert it once the workbench is mounted.
 const mounted = ref(false);
-const warning = ref(DEFAULT_WARN_AFTER_SECONDS);
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
   mounted.value = true;
-  warning.value = warnAfterSeconds(localStorage.getItem(WARN_AFTER_KEY));
   // Only a transaction has a clock to advance. Reading `now` during render
   // makes it a dependency of this component, so ticking it with no block open
   // re-renders the toolbar once a second to draw the same text.
@@ -71,11 +82,19 @@ onMounted(() => {
 });
 onBeforeUnmount(() => clearInterval(timer));
 const transaction = computed(() =>
-  transactionStatus(props.session, now.value, warning.value),
+  transactionStatus(props.session, now.value, props.warnAfterSeconds),
 );
-function saveWarning(event: Event) {
-  warning.value = warnAfterSeconds((event.target as HTMLInputElement).value);
-  localStorage.setItem(WARN_AFTER_KEY, String(warning.value));
+const transactionName = computed(() =>
+  transaction.value.label === "None" ? "Auto" : transaction.value.label,
+);
+const activity = computed(() => sessionState(props.session));
+function toggleTransactionMenu() {
+  if (transactionMenuOpen.value) closeTransactionMenu();
+  else void openTransactionMenu();
+}
+function openTransactionSettings() {
+  closeTransactionMenu();
+  emit("settings");
 }
 // Connecting reservations carry no capabilities yet; their engine is a placeholder.
 const established = computed(
@@ -191,7 +210,70 @@ const manualTransactions = computed(() =>
       @load="emit('loadDatabases')"
       @choose="chooseDatabase"
     />
-    <span role="status">{{ sessionLabel(sessionState(session)) }}</span>
+    <div
+      v-if="session.profileId && manualTransactions"
+      ref="transactionRoot"
+      class="transaction-menu"
+      @keydown.esc.prevent="escapeTransactionMenu()"
+      @keydown.down.prevent="
+        transactionMenuOpen ? moveTransactionMenu(1) : openTransactionMenu()
+      "
+      @keydown.up.prevent="
+        transactionMenuOpen ? moveTransactionMenu(-1) : openTransactionMenu()
+      "
+      @focusout="transactionFocusOut"
+    >
+      <button
+        ref="transactionTrigger"
+        class="transaction-trigger"
+        :class="{ 'transaction-warning': transaction.warn }"
+        :aria-label="`Tx: ${transactionName}${transaction.elapsed ? `, ${transaction.elapsed}` : ''}${transaction.warn ? ', open too long' : ''}`"
+        :title="transaction.warn ? 'Transaction open too long' : ''"
+        aria-haspopup="menu"
+        :aria-expanded="transactionMenuOpen"
+        :disabled="
+          !desktop ||
+          session.busy ||
+          session.closing ||
+          session.snapshot?.connected === false
+        "
+        @click="toggleTransactionMenu"
+      >
+        Tx: {{ transactionName
+        }}<template v-if="transaction.elapsed">
+          · {{ transaction.elapsed }}</template
+        ><template v-if="transaction.warn">
+          <span class="transaction-warning-word" aria-hidden="true"
+            ><span> · </span><span>idle too long</span></span
+          >
+          <span class="transaction-warning-icon" aria-hidden="true"> · !</span>
+        </template>
+        <span class="menu-arrow" aria-hidden="true">▾</span>
+      </button>
+      <div
+        v-if="transactionMenuOpen"
+        ref="transactionMenu"
+        class="menu"
+        role="menu"
+        aria-label="Transaction"
+      >
+        <button
+          class="menu-item"
+          role="menuitem"
+          @click="openTransactionSettings"
+        >
+          Transaction settings…
+        </button>
+      </div>
+    </div>
+    <span v-if="transaction.warn" class="sr-only" role="status"
+      >Transaction open too long</span
+    >
+    <span
+      v-if="activity !== 'idle' && activity !== 'disconnected'"
+      role="status"
+      >{{ sessionLabel(activity) }}</span
+    >
     <div class="toolbar-right">
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
@@ -230,43 +312,15 @@ const manualTransactions = computed(() =>
       </button>
     </div>
   </div>
-  <div
+  <p
     v-if="
-      session.bound &&
-      (manualTransactions ||
-        (!session.busy && session.snapshot?.connected === false))
+      session.bound && !session.busy && session.snapshot?.connected === false
     "
-    class="session-details"
+    class="query-error"
+    role="alert"
   >
-    <span v-if="!session.busy && session.snapshot?.connected === false"
-      >Session state was lost. Disconnect before running again.</span
-    >
-    <template v-if="manualTransactions">
-      <span :class="{ 'transaction-warning': transaction.warn }"
-        >Transaction: {{ transaction.label
-        }}<template v-if="transaction.elapsed">
-          · {{ transaction.elapsed }}</template
-        ></span
-      >
-      <!-- The ticking duration above is not a live region: it would be read
-           out every second. This says the one thing worth announcing, and
-           says it only when it becomes true. -->
-      <span v-if="transaction.warn" class="transaction-warning" role="status"
-        >idle too long</span
-      >
-      <label
-        >Warn after
-        <input
-          aria-label="Transaction warning seconds"
-          type="number"
-          min="1"
-          :value="warning"
-          @change="saveWarning"
-        />
-        s</label
-      >
-    </template>
-  </div>
+    Session state was lost. Disconnect before running again.
+  </p>
   <p v-if="session.notice" class="query-notice" role="status">
     {{ session.notice }}
   </p>

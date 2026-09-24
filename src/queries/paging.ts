@@ -1,4 +1,5 @@
 import { quoteIdentifier, type TableSource } from "../metadata/tableData";
+import { formatCount } from "../formatCount";
 
 /**
  * The page sizes the pager offers. DataGrip opens on 500 and so does this;
@@ -161,9 +162,9 @@ export function knownTotal(page: PageState): { rows: number; exact: boolean } {
 
 export function pageLabel(page: PageState): string {
   const { rows, exact } = knownTotal(page);
-  const total = `${rows}${exact ? "" : "+"}`;
+  const total = `${formatCount(rows)}${exact ? "" : "+"}`;
   return page.rows > 0
-    ? `${page.offset + 1}-${page.offset + page.rows} of ${total}`
+    ? `${formatCount(page.offset + 1)}-${formatCount(page.offset + page.rows)} of ${total}`
     : `0 of ${total}`;
 }
 

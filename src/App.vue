@@ -4,6 +4,7 @@ import {
   computed,
   defineAsyncComponent,
   nextTick,
+  onMounted,
   ref,
   useTemplateRef,
   watch,
@@ -17,12 +18,11 @@ import { useTableBrowser } from "./queries/useTableBrowser";
 import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
-  connectionLabel,
   connectionState,
-  worstConnectionState,
+  DEFAULT_WARN_AFTER_SECONDS,
+  warnAfterSeconds,
   type ConnectionState,
 } from "./queries/status";
-import brandLogo from "./assets/sonicdb-header-mark.png";
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
@@ -62,7 +62,19 @@ const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
+const settingsDialog = useTemplateRef<HTMLDialogElement>("settingsDialog");
 const showDiagnostics = ref(false);
+const warningSeconds = ref(DEFAULT_WARN_AFTER_SECONDS);
+const WARN_AFTER_KEY = "transaction-warning-seconds";
+onMounted(() => {
+  warningSeconds.value = warnAfterSeconds(localStorage.getItem(WARN_AFTER_KEY));
+});
+function saveWarning(event: Event) {
+  const input = event.target as HTMLInputElement;
+  warningSeconds.value = warnAfterSeconds(input.value);
+  input.value = String(warningSeconds.value);
+  localStorage.setItem(WARN_AFTER_KEY, input.value);
+}
 const profiles = ref<ConnectionProfile[]>([]);
 const {
   sessions,
@@ -127,8 +139,7 @@ async function selectConnection(profileId: string) {
     setBinding(id, null);
 }
 
-// One derivation feeds the sidebar and the header, so the two can never
-// disagree about a connection. Neither view holds state of its own.
+// Connection activity belongs beside each connection in the explorer.
 const connectionStates = computed<Record<string, ConnectionState>>(() => {
   const tabs = Object.values(sessions.states);
   return Object.fromEntries(
@@ -138,19 +149,6 @@ const connectionStates = computed<Record<string, ConnectionState>>(() => {
     ]),
   );
 });
-const workspaceStatus = computed(() => {
-  const states = Object.values(connectionStates.value);
-  const live = states.filter((state) => state !== "none").length;
-  const state = worstConnectionState(states);
-  // The header speaks for the workspace, never for whichever tab is in front.
-  return {
-    state,
-    label: live
-      ? `${connectionLabel(state)} · ${live} connection${live === 1 ? "" : "s"}`
-      : "No active connections",
-  };
-});
-
 /**
  * The database the tab in front runs in, which is the profile's own until the
  * tab names another. The toolbar offers the rest of the server's databases,
@@ -334,20 +332,6 @@ watch(
       '--results-height': `${resultsHeight}px`,
     }"
   >
-    <header class="app-header">
-      <div class="brand">
-        <img class="brand-mark" :src="brandLogo" alt="" />
-        <strong>Sonic<span>DB</span></strong>
-      </div>
-      <div class="workspace-label">
-        Workspace <span class="tag">LOCAL</span>
-      </div>
-      <div class="header-right" data-status-row>
-        <span class="status-dot" :data-state="workspaceStatus.state" />{{
-          workspaceStatus.label
-        }}
-      </div>
-    </header>
     <div class="workspace-body">
       <aside class="sidebar" aria-label="Database explorer">
         <ConnectionManager
@@ -409,6 +393,7 @@ watch(
         </div>
         <QueryControls
           :session="session"
+          :warn-after-seconds="warningSeconds"
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="!!activeSql.trim()"
@@ -427,6 +412,7 @@ watch(
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
+          @settings="settingsDialog?.showModal()"
         />
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
@@ -471,6 +457,9 @@ watch(
         >SQL tabs saved locally
       </div>
       <div>
+        <button class="settings-toggle" @click="settingsDialog?.showModal()">
+          Settings
+        </button>
         <button
           v-if="DiagnosticsPanel"
           class="diagnostics-toggle"
@@ -486,6 +475,32 @@ watch(
     <div v-if="platformError || saveError" class="platform-error" role="alert">
       {{ platformError || saveError }}
     </div>
+    <dialog
+      ref="settingsDialog"
+      class="discard-dialog settings-dialog"
+      aria-label="Settings"
+    >
+      <h2>Settings</h2>
+      <label class="settings-field">
+        Warn about open transactions after
+        <span>
+          <input
+            aria-label="Transaction warning seconds"
+            type="number"
+            min="1"
+            step="1"
+            :value="warningSeconds"
+            @change="saveWarning"
+          />
+          seconds
+        </span>
+      </label>
+      <div class="dialog-actions">
+        <button class="secondary-button" @click="settingsDialog?.close()">
+          Done
+        </button>
+      </div>
+    </dialog>
     <component
       :is="DiagnosticsPanel"
       v-if="DiagnosticsPanel && showDiagnostics"

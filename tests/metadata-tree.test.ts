@@ -101,6 +101,18 @@ async function openDatabase(tree: SchemaTree) {
 }
 
 describe("schema tree model", () => {
+  it("shows an actionable error when a metadata reply is malformed", async () => {
+    const tree = new SchemaTree(
+      stub({
+        children: vi.fn(async () => null as unknown as MetadataChildren),
+      }),
+    );
+    await tree.expand("p1", ROOT);
+    expect(tree.profile("p1").nodes[ROOT]?.error).toBe(
+      "Could not load database objects. Try again.",
+    );
+  });
+
   it("reloads expired children when reopening a node", async () => {
     const load = schema({
       [ROOT]: children([], { loadedAtMs: Date.now() - 900_001 }),

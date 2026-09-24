@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
 } from "../queries/history";
 import { errorText } from "../connections/errors";
+import { formatRows } from "../formatCount";
 import type { ConnectionProfile } from "../connections/types";
 
 const props = defineProps<{
@@ -193,7 +194,7 @@ defineExpose({ open });
               <span v-if="entry.database">{{ entry.database }}</span>
               <span>{{ when(entry.startedAtMs) }}</span>
               <span>{{ entry.durationMs }} ms</span>
-              <span>{{ entry.rowsSeen }} rows</span>
+              <span>{{ formatRows(entry.rowsSeen) }}</span>
             </div>
             <pre class="history-sql">{{ entry.sqlPreview }}</pre>
             <small v-if="entry.sqlTruncated"

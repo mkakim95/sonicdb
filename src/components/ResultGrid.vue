@@ -9,6 +9,8 @@ import {
   ref,
 } from "vue";
 import { resultApi, type ResultDescriptor } from "../queries/results";
+import { copyErrorText } from "../queries/resultError";
+import { formatCount } from "../formatCount";
 import {
   formatGridCopy,
   selectionBounds,
@@ -213,12 +215,7 @@ async function copy(format: CopyFormat) {
         error = readError;
       }
     }
-    copyError.value =
-      typeof error === "string"
-        ? error
-        : error instanceof Error
-          ? error.message
-          : "Could not copy the selected cells.";
+    copyError.value = copyErrorText(error, "selection");
   } finally {
     copying.value = false;
   }
@@ -280,9 +277,7 @@ function move(event: KeyboardEvent) {
       {{ copyError }}
     </div>
     <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
-    <div v-if="!rowCount" class="result-empty">
-      0 rows returned · {{ columns.length }} columns
-    </div>
+    <div v-if="!rowCount" class="result-empty">No rows returned</div>
     <div
       ref="scroller"
       class="grid-scroll"
@@ -406,12 +401,12 @@ function move(event: KeyboardEvent) {
           <button
             class="grid-row-number"
             role="rowheader"
-            :aria-label="`Row ${row + 1}`"
+            :aria-label="`Row ${formatCount(rowOffset + row + 1)}`"
             :style="{ width: `${ROW_LABEL_WIDTH}px` }"
             @click="select(row, 0, $event.shiftKey, 'rows')"
             @contextmenu.stop="contextMenu($event, { row, column: 0 }, 'rows')"
           >
-            {{ rowOffset + row + 1 }}
+            {{ formatCount(rowOffset + row + 1) }}
           </button>
           <button
             v-for="column in visibleColumns"
@@ -419,7 +414,7 @@ function move(event: KeyboardEvent) {
             role="gridcell"
             :aria-colindex="column + 1"
             :aria-selected="selected(row, column)"
-            :aria-label="`Row ${row + 1}, ${columns[column]!.name}`"
+            :aria-label="`Row ${formatCount(rowOffset + row + 1)}, ${columns[column]!.name}`"
             :tabindex="
               selection?.focus.row === row && selection?.focus.column === column
                 ? 0
@@ -464,6 +459,7 @@ function move(event: KeyboardEvent) {
       :result-id="result.resultId"
       :set-index="setIndex"
       :row="selection.focus.row"
+      :row-offset="rowOffset"
       :column="selection.focus.column"
       :name="columns[selection.focus.column]!.name"
       :native-type="columns[selection.focus.column]!.nativeType"
