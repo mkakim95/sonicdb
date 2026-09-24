@@ -495,6 +495,24 @@ impl<'a> Cursor<'a> {
     }
 }
 fn integer(bytes: &[u8], signed: bool) -> String {
+    // Every width up to 64 bits fits a native integer, and those are nearly all
+    // of what a result holds: Int8–Int64, Date, DateTime and the two narrower
+    // Decimals. Only 128- and 256-bit values need the digit-by-digit path.
+    if bytes.len() <= 8 {
+        let negative = signed && bytes.last().is_some_and(|v| v & 128 != 0);
+        // Sign-extended into all eight bytes, so a narrow negative stays one.
+        let mut wide = [if negative { 0xff } else { 0 }; 8];
+        wide[..bytes.len()].copy_from_slice(bytes);
+        return if negative {
+            i64::from_le_bytes(wide).to_string()
+        } else {
+            u64::from_le_bytes(wide).to_string()
+        };
+    }
+    wide_integer(bytes, signed)
+}
+/// Any width, one base-256 digit at a time.
+fn wide_integer(bytes: &[u8], signed: bool) -> String {
     let negative = signed && bytes.last().is_some_and(|v| v & 128 != 0);
     let mut magnitude = bytes.to_vec();
     if negative {
@@ -564,9 +582,14 @@ impl Decoder {
                 return Err("ClickHouse decode batch exceeds 8 MiB.".into());
             }
             self.buffer.extend_from_slice(chunk);
+            // Rows are read forward from `start` and the consumed prefix is
+            // dropped once per chunk. Dropping it after every row moved the
+            // rest of the chunk each time, which is quadratic in the rows a
+            // chunk holds: ~1,600 copies of up to 64 KiB for narrow rows.
+            let mut start = 0;
             loop {
                 let mut cursor = Cursor {
-                    bytes: &self.buffer,
+                    bytes: &self.buffer[start..],
                     pos: 0,
                 };
                 let decoded = if let Some(types) = &self.types {
@@ -640,7 +663,7 @@ impl Decoder {
                             self.rows += 1;
                         }
                         let keep = emit(event);
-                        self.buffer.drain(..consumed);
+                        start += consumed;
                         if !keep {
                             self.stopped = true;
                             self.buffer = Vec::new();
@@ -648,10 +671,11 @@ impl Decoder {
                         }
                     }
                 }
-                if self.buffer.is_empty() {
+                if start == self.buffer.len() {
                     break;
                 }
             }
+            self.buffer.drain(..start);
         }
         Ok(())
     }
@@ -813,5 +837,191 @@ mod framing_tests {
             let mut d = Decoder::default();
             assert!(d.feed(&wire, &mut |_| true).is_err(), "{native}");
         }
+    }
+}
+
+#[cfg(test)]
+mod throughput_tests {
+    use super::*;
+
+    #[test]
+    fn native_integers_format_exactly_as_the_digit_path_does() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for width in [1usize, 2, 4, 8] {
+            let mut cases: Vec<Vec<u8>> = vec![
+                vec![0; width],
+                vec![0xff; width],
+                [vec![0; width - 1], vec![0x80]].concat(),
+                [vec![0xff; width - 1], vec![0x7f]].concat(),
+                [vec![1], vec![0; width - 1]].concat(),
+            ];
+            for _ in 0..2000 {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                cases.push(seed.to_le_bytes()[..width].to_vec());
+            }
+            for bytes in cases {
+                for signed in [false, true] {
+                    assert_eq!(
+                        integer(&bytes, signed),
+                        wide_integer(&bytes, signed),
+                        "{bytes:?} signed={signed}"
+                    );
+                }
+            }
+        }
+        assert_eq!(integer(&i64::MIN.to_le_bytes(), true), i64::MIN.to_string());
+        assert_eq!(
+            integer(&u64::MAX.to_le_bytes(), false),
+            u64::MAX.to_string()
+        );
+        assert_eq!(integer(&[0x80], true), "-128");
+    }
+
+    /// Many rows to a chunk, rows straddling the decoder's own 64 KiB split
+    /// and the caller's chunks, and a stop in the middle of a chunk.
+    #[test]
+    fn rows_are_read_forward_across_every_chunk_boundary() {
+        let mut wire = vec![2, 1, b'n', 1, b's', 6];
+        wire.extend(b"UInt32");
+        wire.push(6);
+        wire.extend(b"String");
+        let expected: Vec<(String, String)> = (0..20_000u32)
+            .map(|i| (i.to_string(), "x".repeat(i as usize % 23)))
+            .collect();
+        for (n, s) in &expected {
+            wire.extend(n.parse::<u32>().unwrap().to_le_bytes());
+            wire.push(s.len() as u8);
+            wire.extend(s.as_bytes());
+        }
+        assert!(wire.len() > 3 * 65536);
+        for piece in [wire.len(), 65536 + 7, 4093, 7] {
+            let mut decoder = Decoder::default();
+            let mut rows = Vec::new();
+            for part in wire.chunks(piece) {
+                decoder
+                    .feed(part, &mut |event| {
+                        if let Event::Row(row) = event {
+                            let [Cell::Text(n), Cell::Text(s)] = &row[..] else {
+                                panic!("unexpected cells")
+                            };
+                            rows.push((n.clone(), s.clone()));
+                        }
+                        true
+                    })
+                    .unwrap();
+            }
+            decoder.finish().unwrap();
+            assert_eq!(rows, expected, "pieces of {piece} bytes");
+        }
+        let mut decoder = Decoder::default();
+        let mut seen = 0;
+        let mut emit = |event: Event| {
+            if matches!(event, Event::Row(_)) {
+                seen += 1;
+            }
+            seen < 1234
+        };
+        decoder.feed(&wire, &mut emit).unwrap();
+        decoder.feed(&wire, &mut emit).unwrap();
+        decoder.finish().unwrap();
+        assert_eq!((seen, decoder.rows), (1234, 1234));
+    }
+}
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+    use std::time::Instant;
+
+    const ROWS: usize = 100_000;
+    const ROUNDS: usize = 9;
+
+    /// RowBinaryWithNamesAndTypes: a header, then `ROWS` rows from `row`.
+    fn wire(columns: &[(&str, &str)], row: impl Fn(usize, &mut Vec<u8>)) -> Vec<u8> {
+        let mut wire = vec![columns.len() as u8];
+        for (name, _) in columns {
+            wire.push(name.len() as u8);
+            wire.extend(name.as_bytes());
+        }
+        for (_, native) in columns {
+            wire.push(native.len() as u8);
+            wire.extend(native.as_bytes());
+        }
+        for index in 0..ROWS {
+            row(index, &mut wire);
+        }
+        wire
+    }
+
+    fn text(wire: &mut Vec<u8>, value: &str) {
+        wire.push(value.len() as u8);
+        wire.extend(value.as_bytes());
+    }
+
+    /// Decode `body` as it would arrive in `chunk`-byte HTTP chunks; p50/max ms.
+    fn decode(body: &[u8], chunk: usize) -> serde_json::Value {
+        let mut samples = Vec::new();
+        for _ in 0..ROUNDS {
+            let mut decoder = Decoder::default();
+            let started = Instant::now();
+            for part in body.chunks(chunk) {
+                decoder.feed(part, &mut |_| true).unwrap();
+            }
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+            decoder.finish().unwrap();
+            assert_eq!(decoder.rows, ROWS as u64);
+        }
+        samples.sort_by(f64::total_cmp);
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        serde_json::json!({
+            "p50": round(samples[samples.len() / 2]),
+            "max": round(samples[samples.len() - 1]),
+        })
+    }
+
+    #[test]
+    #[ignore = "measurement; run with --ignored --nocapture"]
+    fn what_decoding_a_full_result_costs() {
+        // The M1 acceptance fixture: an integer and 32 bytes of text.
+        let narrow = wire(&[("id", "UInt64"), ("note", "String")], |i, w| {
+            w.extend((i as u64).to_le_bytes());
+            text(w, &format!("{i:032}"));
+        });
+        // A table as it usually looks: every integer-backed type the decoder
+        // formats, next to some text.
+        let typed = wire(
+            &[
+                ("id", "UInt64"),
+                ("qty", "Int32"),
+                ("ts", "DateTime"),
+                ("amount", "Decimal(18, 2)"),
+                ("note", "String"),
+                ("flag", "Int8"),
+            ],
+            |i, w| {
+                w.extend((i as u64 * 7919).to_le_bytes());
+                w.extend(((i % 2001) as i32 - 1000).to_le_bytes());
+                w.extend((1_700_000_000 + i as u32).to_le_bytes());
+                w.extend((i as i64 * 12345 - 600_000_000).to_le_bytes());
+                text(w, &format!("note {i:08}"));
+                w.push((i % 256) as u8);
+            },
+        );
+        let mut report = serde_json::Map::new();
+        for (name, body) in [("narrow", &narrow), ("typed", &typed)] {
+            report.insert(
+                name.into(),
+                serde_json::json!({
+                    "bytes": body.len(),
+                    "chunk_16k_ms": decode(body, 16 * 1024),
+                    "chunk_64k_ms": decode(body, 64 * 1024),
+                }),
+            );
+        }
+        report.insert("rows".into(), ROWS.into());
+        report.insert("rounds".into(), ROUNDS.into());
+        println!("{}", serde_json::Value::Object(report));
     }
 }

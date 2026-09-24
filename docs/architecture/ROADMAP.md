@@ -446,6 +446,22 @@ measured first-keystroke latency on a large catalog, columns, `search_path`,
 schemas past the 50th, or a console from a schema or table. See
 [the tracker](../tasks/M2.md#query-console--opened-from-a-database-switched-in-place-completing-its-tables-2026-09-24).
 
+**ClickHouse results decode up to five times faster** — found by a
+performance pass that measured each suspect before naming it. The RowBinary
+decoder dropped consumed bytes after every row, moving the rest of each chunk
+each time, and formatted every integer, date and narrow decimal with the
+routine that exists for 256-bit values. It now reads rows forward and drops
+the prefix once per chunk, and formats widths up to 64 bits natively. 100,000
+rows at 64 KiB chunks: the M1 fixture from 69 to 14 ms, a six-column typed
+table from 152 to 43 ms, with output unchanged — two new tests, each observed
+failing against a broken copy of its change, and 224 Rust tests pass. It is a
+decoder measurement, not an end-to-end one, and PostgreSQL is unaffected. The
+same pass measured two larger items it leaves open: retained results use 2–8×
+the memory one buffer per row would, so a 50-column table stops at the byte
+limit after 37,863 rows; and the tree redraws every row on each click. See
+[the measurement](../benchmarks/2026-09-24-clickhouse-decode.md) and
+[the tracker](../tasks/M2.md#clickhouse-results-decode-up-to-five-times-faster-2026-09-24).
+
 # STOP POINT
 
 After M2:
