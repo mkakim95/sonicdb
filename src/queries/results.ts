@@ -64,7 +64,33 @@ export interface ExportOutcome {
   /** JSON only: column names the document had to rename to stay readable. */
   renamedKeys: number;
 }
+/** A cell holding the searched text, and its place among all of them. */
+export interface FoundCell {
+  row: number;
+  column: number;
+  /** One-based, in row-major order. */
+  index: number;
+  matches: number;
+}
 export const resultApi = {
+  /**
+   * The next cell from `start` — a row-major cell index, one past either end
+   * allowed — whose text contains `term` ignoring case, wrapping round.
+   */
+  find: (
+    resultId: string,
+    set: number,
+    term: string,
+    start: number,
+    backward: boolean,
+  ) =>
+    invoke<FoundCell | null>("result_find", {
+      resultId,
+      set,
+      term,
+      start,
+      backward,
+    }),
   exportCsv: (resultId: string, set: number) =>
     invoke<ExportOutcome>("export_result_csv", { resultId, set }),
   exportJson: (resultId: string, set: number) =>

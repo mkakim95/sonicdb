@@ -160,9 +160,15 @@ async function consoleOn(page: Page, database: string) {
     .click({ button: "right" });
   const menu = page.getByRole("menu", { name: `Database ${database}` });
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Open Query Console" }).click();
+  await menu.getByRole("menuitem", { name: "New Query Console" }).click();
+  // Named for where it runs: the database, unless it is the connection's own.
   await expect(
-    page.getByRole("tab", { name: "Warehouse console" }),
+    page.getByRole("tab", {
+      name:
+        database === profile.database
+          ? `${profile.name} — console`
+          : `${database} — console`,
+    }),
   ).toHaveAttribute("aria-selected", "true");
 }
 
@@ -209,9 +215,12 @@ test("right-clicking a connection opens a console on its own database", async ({
     .getByRole("treeitem", { name: /Warehouse/ })
     .click({ button: "right" });
   await page
-    .getByRole("menu", { name: "Database analytics" })
-    .getByRole("menuitem", { name: "Open Query Console" })
+    .getByRole("menu", { name: "Connection Warehouse" })
+    .getByRole("menuitem", { name: "New Query Console" })
     .click();
+  await expect(
+    page.getByRole("tab", { name: "Warehouse — console" }),
+  ).toHaveAttribute("aria-selected", "true");
 
   await expect(page.getByLabel("Query database")).toHaveText(/analytics/);
   await run(page, "SELECT 1");

@@ -50,13 +50,31 @@ export interface MetadataSearchResult {
   scope: string[];
 }
 
+/** What a search covers beyond its term. */
+export interface SearchOptions {
+  /**
+   * The databases to search, which on PostgreSQL are read one by one. Empty
+   * or absent is the one the profile connects to; ClickHouse ignores it and
+   * searches every database.
+   */
+  databases?: string[];
+  /** Tables and views only, leaving matching columns out. */
+  objectsOnly?: boolean;
+}
+
 export interface MetadataApi {
   children(
     profileId: string,
     parentId: string | null,
     refresh: boolean,
   ): Promise<MetadataChildren>;
-  search(profileId: string, term: string): Promise<MetadataSearchResult>;
+  search(
+    profileId: string,
+    term: string,
+    options?: SearchOptions,
+  ): Promise<MetadataSearchResult>;
+  /** The `CREATE` statement of a table or view, read from the server. */
+  ddl(profileId: string, nodeId: string): Promise<string>;
   refresh(profileId: string): Promise<void>;
   disconnect(profileId: string): Promise<void>;
 }

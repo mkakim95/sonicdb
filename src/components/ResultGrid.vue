@@ -262,6 +262,33 @@ function move(event: KeyboardEvent) {
       host.value.scrollLeft = offsets.value[column]!;
   }
 }
+/**
+ * Select one cell and scroll it into view, for the find bar: the match is
+ * put near the middle rather than at an edge, so what is around it shows.
+ */
+function reveal(row: number, column: number) {
+  select(row, column);
+  const scroller = host.value;
+  if (!scroller) return;
+  const top = row * ROW_HEIGHT;
+  const height = scroller.clientHeight - HEADER_HEIGHT;
+  if (
+    top < scroller.scrollTop ||
+    top + ROW_HEIGHT > scroller.scrollTop + height
+  )
+    scroller.scrollTop = Math.max(0, top - height / 2);
+  const left = offsets.value[column] ?? 0;
+  const width = widths.value[column] ?? 0;
+  const span = scroller.clientWidth - ROW_LABEL_WIDTH;
+  if (left < scroller.scrollLeft || left + width > scroller.scrollLeft + span)
+    scroller.scrollLeft = Math.max(0, left - span / 3);
+}
+defineExpose({
+  reveal,
+  /** The cell the selection ends at, which a search starts from. */
+  focusedCell: () => selection.value?.focus ?? null,
+  focus: () => host.value?.focus({ preventScroll: true }),
+});
 </script>
 <template>
   <div

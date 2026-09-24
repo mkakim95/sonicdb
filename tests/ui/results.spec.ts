@@ -191,6 +191,11 @@ async function fixture(page: Page) {
               renamedKeys: command === "export_result_json" ? 2 : 0,
             };
           if (command === "session_snapshot") return session;
+          // Seven cells hold "needle"; the one after row 5,000 is the second.
+          if (command === "result_find")
+            return args.term === "needle"
+              ? { row: 5000, column: 3, index: 2, matches: 7 }
+              : null;
           return null;
         },
       },
@@ -586,11 +591,103 @@ test("widens a column by drag, keyboard and a fit, and keeps the width across ta
   // walk to another tab and back finds the column where it was left.
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(grid).toHaveCount(0);
-  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await page
+    .getByRole("tab", { name: "Result fixture — console", exact: true })
+    .click();
   await expect(grid).toBeVisible();
   expect(await width(header)).toBe(fitted);
   expect(await clipped(cell)).toBeLessThanOrEqual(0);
   // Narrowing is bounded too: a column cannot be dragged out of existence.
   await drag(-600);
   expect(await width(header)).toBe(56);
+});
+test("⌘F in the results finds a cell, and ⌘F in the editor still searches the SQL", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("SELECT 1");
+  await editor.press("Meta+Enter");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await expect(grid).toBeVisible();
+  // From the editor, ⌘F is the editor's own search.
+  await editor.press("Meta+f");
+  await expect(page.locator(".cm-search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("search", { name: "Find in results" }),
+  ).toHaveCount(0);
+
+  await grid.getByRole("gridcell").first().click();
+  await page.keyboard.press("Meta+f");
+  const input = page.getByRole("searchbox", { name: "Find in results" });
+  await expect(input).toBeFocused();
+  await input.fill("needle");
+  const found = page.locator(".result-find-status");
+  await expect(found).toHaveText("2 of 7");
+  // It starts from the cell the grid has, so typing stays where it is.
+  const finds = () =>
+    page.evaluate(() =>
+      (window as any).__resultCalls.filter(
+        (call: any) => call.command === "result_find",
+      ),
+    );
+  expect((await finds()).at(-1)).toMatchObject({
+    term: "needle",
+    start: 0,
+    backward: false,
+  });
+  // The match is selected and scrolled to, far past what was on screen.
+  await expect(
+    grid.locator('[role="gridcell"][aria-selected="true"]'),
+  ).toHaveCount(1);
+  expect(await grid.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+    100_000,
+  );
+  await input.press("Enter");
+  await expect
+    .poll(async () => (await finds()).at(-1)?.start)
+    .toBe(5000 * 1000 + 3 + 1);
+  await input.press("Shift+Enter");
+  await expect
+    .poll(async () => (await finds()).at(-1))
+    .toMatchObject({
+      start: 5000 * 1000 + 3 - 1,
+      backward: true,
+    });
+  await input.fill("absent");
+  await expect(found).toHaveText("No matches");
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await expect(grid).toBeFocused();
+});
+
+test("⌘/ comments the line and ⌥⌘L formats the tab", async ({ page }) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("select a, b from t where x = 1");
+  await editor.press("Meta+/");
+  await expect(editor).toHaveText("-- select a, b from t where x = 1");
+  await editor.press("Meta+/");
+  await expect(editor).toHaveText("select a, b from t where x = 1");
+  await editor.press("Meta+Alt+l");
+  await expect(page.locator(".cm-line")).toHaveText([
+    "select",
+    "  a,",
+    "  b",
+    "from",
+    "  t",
+    "where",
+    "  x = 1",
+  ]);
+  // One step of undo takes the whole layout back.
+  await editor.press("Meta+z");
+  await expect(editor).toHaveText("select a, b from t where x = 1");
+  // What it cannot parse is left alone, and the tab says why.
+  await editor.fill("select 'unterminated");
+  await editor.press("Meta+Alt+l");
+  await expect(editor).toHaveText("select 'unterminated");
+  await expect(page.locator(".query-notice")).toContainText(
+    "Could not format this SQL.",
+  );
 });

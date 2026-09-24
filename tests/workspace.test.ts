@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
-import { Workspace } from "../src/editor/workspace";
+import { Workspace, parseWorkspace } from "../src/editor/workspace";
 
 const make = () =>
   new Workspace(() =>
@@ -87,5 +87,58 @@ describe("SQL workspace", () => {
     expect(named.title).toBe("public.orders");
     expect(ws.add().title).toBe("Query 3");
     expect(ws.add("SELECT 1", "").title).toBe("Query 4");
+  });
+  it("names an untitled tab after where it runs until the user names it", () => {
+    const ws = make();
+    const first = ws.active;
+    expect(first.title).toBe("Query 1");
+    expect(first.auto).toBe(true);
+    expect(ws.retitle(first.id, "shop — console")).toBe(true);
+    expect(first.title).toBe("shop — console");
+    // A table's tab is named for the table and follows nothing.
+    const table = ws.add("SELECT 1", "public.orders");
+    expect(table.auto).toBe(false);
+    expect(ws.retitle(table.id, "shop — console")).toBe(false);
+    expect(table.title).toBe("public.orders");
+    // The user's own name sticks; an empty one hands the tab back.
+    expect(ws.rename(first.id, "  daily report  ", "fallback")).toBe(true);
+    expect(first.title).toBe("daily report");
+    expect(ws.retitle(first.id, "other — console")).toBe(false);
+    ws.rename(first.id, " ", "shop — console");
+    expect(first).toMatchObject({ title: "shop — console", auto: true });
+    expect(ws.rename("sql-99", "x", "y")).toBe(false);
+  });
+  it("keeps whether a title follows its connection across a restart", () => {
+    const ws = make();
+    ws.add("", "public.orders");
+    ws.rename(ws.tabs[0]!.id, "mine", "Query 1");
+    const snapshot = ws.snapshot();
+    const restored = new Workspace(
+      () => EditorState.create(),
+      parseWorkspace(JSON.stringify(snapshot)),
+    );
+    expect(restored.tabs.map((tab) => tab.auto)).toEqual([false, false]);
+    // Saved before titles followed anything: only an untitled one follows.
+    const legacy = parseWorkspace(
+      JSON.stringify({
+        version: 1,
+        nextId: 3,
+        activeId: "sql-1",
+        tabs: [
+          { id: "sql-1", title: "Query 1", doc: "" },
+          { id: "sql-2", title: "Warehouse console", doc: "" },
+        ],
+      }),
+    );
+    const upgraded = new Workspace(() => EditorState.create(), legacy);
+    expect(upgraded.tabs.map((tab) => tab.auto)).toEqual([true, false]);
+    expect(
+      parseWorkspace(
+        JSON.stringify({
+          ...snapshot,
+          tabs: [{ ...snapshot.tabs[0], auto: 1 }],
+        }),
+      ),
+    ).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { connectionAction } from "./rowMenu";
 test("executes selection, preserves per-tab binding, cancels and protects erased SQL sessions", async ({
   page,
 }) => {
@@ -106,7 +107,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await expect(page.getByLabel("Query connection")).toBeEnabled();
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Edit Local" }).click();
+  await connectionAction(page, "Local", "Edit…");
   await page
     .getByRole("combobox", { name: "Engine", exact: true })
     .selectOption("clickhouse");
@@ -118,7 +119,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await expect(page.getByLabel("Query connection")).toBeEnabled();
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(page.getByLabel("Query connection")).toHaveValue("");
-  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await page.getByRole("tab", { name: "Local — console", exact: true }).click();
   await expect(
     page.getByText("Results were cleared. Run the query again."),
   ).toBeVisible();
@@ -127,11 +128,11 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await page.getByRole("button", { name: "Cancel query" }).click();
   await expect(page.locator(".output-status")).toContainText("Cancelled");
   await editor.fill("");
-  await page.getByRole("button", { name: "Close Query 1" }).click();
+  await page.getByRole("button", { name: "Close Local — console" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Discard and close" }).click();
   await expect(
-    page.getByRole("tab", { name: "Query 1", exact: true }),
+    page.getByRole("tab", { name: "Local — console", exact: true }),
   ).toHaveCount(0);
   const calls = await page.evaluate(() => (window as any).__queryCalls);
   const firstResult = calls.find(
@@ -352,7 +353,9 @@ test("each connection shows its own session state without a redundant header", a
   await expect(row(page, "Warehouse")).toContainText("Connected");
 
   // Switching tabs must not hide the other connection's state.
-  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await page
+    .getByRole("tab", { name: "Warehouse — console", exact: true })
+    .click();
   await expect(page.locator(".query-controls [role='status']")).toHaveCount(0);
   await expect(row(page, "Analytics")).toContainText("Lost");
 });

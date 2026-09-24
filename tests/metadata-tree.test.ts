@@ -38,6 +38,7 @@ function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
   return {
     children: vi.fn(async () => children([])),
     search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
+    ddl: vi.fn(async () => ""),
     refresh: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     ...overrides,
@@ -190,6 +191,42 @@ describe("schema tree model", () => {
     await tree.search("p1", "");
     expect(tree.profile("p1").searchScope).toEqual([]);
   });
+  it("searches every database open in the tree, and Go to Table asks for objects only", async () => {
+    const reporting = databaseId("reporting");
+    const api = stub({
+      children: vi.fn(async (_profile: string, parent: string | null) =>
+        parent === null
+          ? children([
+              node(shop, "database", "shop"),
+              node(reporting, "database", "reporting"),
+              node(databaseId("archive"), "database", "archive"),
+            ])
+          : children([]),
+      ),
+    });
+    const tree = new SchemaTree(api);
+    await tree.expand("p", ROOT);
+    // Nothing open under the root: the profile's own database answers.
+    expect(tree.openDatabases("p")).toEqual([]);
+    await tree.expand("p", reporting);
+    await tree.expand("p", shop);
+    // Tree order, not the order they were opened in; a collapsed one is out.
+    expect(tree.openDatabases("p")).toEqual(["shop", "reporting"]);
+    tree.collapse("p", shop);
+    await tree.search("p", "ord");
+    expect(api.search).toHaveBeenLastCalledWith("p", "ord", {
+      databases: ["reporting"],
+    });
+    await tree.searchObjects("p", " inv ", ["shop", "reporting"]);
+    expect(api.search).toHaveBeenLastCalledWith("p", "inv", {
+      databases: ["shop", "reporting"],
+      objectsOnly: true,
+    });
+    // Go to Table leaves the sidebar's own hits alone.
+    expect(tree.profiles.p!.term).toBe("ord");
+    expect(tree.openDatabases("absent")).toEqual([]);
+  });
+
   it("encodes node ids the way the backend parses them", () => {
     const unit = String.fromCharCode(0x1f);
     expect(shop).toBe(`d${unit}shop`);

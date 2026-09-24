@@ -103,6 +103,16 @@ pub async fn delete_connection<R: tauri::Runtime>(
     Ok(DeleteConnectionResult { warning })
 }
 
+/// A copy of a saved profile, secrets included, under a name of its own.
+#[tauri::command]
+pub async fn duplicate_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    id: String,
+) -> Result<SaveConnectionResult, String> {
+    with_store(app, state.0.clone(), move |store| store.duplicate(&id)).await
+}
+
 /// The form asks for the key by its path, and only a native panel can report
 /// one. Cancelling returns `None`, which the form leaves the field alone for.
 #[tauri::command]

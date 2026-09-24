@@ -51,11 +51,20 @@ void menu;
  * Opened at the pointer, then pulled back inside the window: a folder low in
  * a long sidebar would otherwise open its menu off the bottom edge.
  */
-async function openAt(event: MouseEvent, name: string, holds: number) {
+async function openAt(
+  event: MouseEvent | KeyboardEvent,
+  name: string,
+  holds: number,
+) {
   opener.value = event.currentTarget as HTMLElement;
   folder.value = name;
   held.value = holds;
-  at.value = { x: event.clientX, y: event.clientY };
+  if (event instanceof MouseEvent && (event.clientX || event.clientY))
+    at.value = { x: event.clientX, y: event.clientY };
+  else {
+    const box = opener.value?.getBoundingClientRect();
+    at.value = { x: (box?.left ?? 0) + 24, y: box?.bottom ?? 0 };
+  }
   await openMenu();
   await nextTick();
   const box = menu.value?.getBoundingClientRect();

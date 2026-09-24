@@ -741,8 +741,7 @@ p {
 }
 /* A connection is a root row of the tree, the way DataGrip's Database
    Explorer holds a data source: its databases hang under it rather than in a
-   panel of their own, and the row keeps the indicator, Refresh, Edit and
-   delete that a panel used to carry. */
+   panel of their own. What it can do is in its right-click menu. */
 .connection-item {
   position: relative;
   display: flex;
@@ -783,40 +782,6 @@ p {
 .connection-item-main small {
   color: var(--secondary);
   font-size: 10px;
-}
-/* Over the row's tail rather than beside it: the state, the engine and the
-   host are what a connection is read for, and three buttons holding their own
-   column would cut the line short at every sidebar width. */
-.connection-item-actions {
-  position: absolute;
-  top: 2px;
-  right: 4px;
-  bottom: 2px;
-  display: flex;
-  align-items: center;
-  border-radius: 5px;
-  background: var(--accent-soft);
-  /* Hidden by fade rather than by `display` or `pointer-events`: the pointer
-     is over the row before it can reach a button, so the controls are always
-     drawn by the time a click can land on one. */
-  opacity: 0;
-}
-.connection-item:hover .connection-item-actions,
-.connection-item:focus-within .connection-item-actions {
-  opacity: 1;
-}
-.connection-item-actions button {
-  padding: 5px;
-  border-radius: 4px;
-  color: var(--secondary);
-  font-size: 10px;
-}
-.connection-item-actions button:not(:disabled):hover {
-  background: var(--selection);
-}
-.connection-item-actions button:last-child {
-  font-size: 16px;
-  line-height: 1;
 }
 .connection-sidebar-error,
 .connection-notice {
@@ -1870,4 +1835,176 @@ button.grid-column-label {
 }
 .tree-spacer {
   flex-shrink: 0;
+}
+
+/* The tree's right-click menu. A separator sets Delete apart from the rest,
+   and Delete takes the danger colour, so it is never the item a hurried
+   click lands on by accident. */
+.tree-menu {
+  min-width: 210px;
+}
+.menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+.menu-danger {
+  color: var(--danger);
+}
+.menu-danger .menu-glyph {
+  color: var(--danger);
+}
+.menu-hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.menu-swatch {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+.tree-menu .submenu {
+  min-width: 140px;
+}
+
+/* A connection's colour, on each tab that runs on it and on the toolbar
+   above the editor: a stripe that cannot be missed and a tint that does not
+   fight the text. */
+.tab-item.colored {
+  background: color-mix(in srgb, var(--connection-color) 10%, transparent);
+}
+.tab-item.colored.active {
+  background: color-mix(in srgb, var(--connection-color) 16%, var(--editor));
+}
+.tab-item.colored:before {
+  content: "";
+  position: absolute;
+  height: 2px;
+  left: 0;
+  right: 0;
+  top: 0;
+  background: var(--connection-color);
+}
+.tab-item.colored.active:before {
+  height: 3px;
+}
+.tab-rename {
+  flex: 1;
+  min-width: 0;
+  margin: 0 6px 0 10px;
+  padding: 4px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.connection-node.colored {
+  box-shadow: inset 3px 0 0 var(--connection-color);
+}
+.query-controls.colored {
+  background: color-mix(in srgb, var(--connection-color) 12%, var(--editor));
+  box-shadow: inset 3px 0 0 var(--connection-color);
+}
+
+/* Go to Table and Recent Tabs: a field and the list under it, near the top
+   of the window as the reference's navigation popups are. */
+.goto-dialog {
+  width: 560px;
+  margin-top: 12vh;
+  padding: 10px;
+}
+.goto-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+.goto-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.goto-dialog p.goto-note {
+  margin: 8px 4px 2px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goto-dialog p.goto-failure {
+  color: var(--danger);
+  white-space: normal;
+}
+.goto-results {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.goto-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.goto-result[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+.goto-result strong {
+  font-weight: 550;
+  white-space: nowrap;
+}
+.goto-kind {
+  color: var(--secondary);
+}
+.goto-where {
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.goto-profile {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+/* Find in results, between the result's actions and the grid. */
+.result-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.result-find input {
+  width: 240px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.result-find-status {
+  font-size: 11px;
+  color: var(--secondary);
+  min-width: 80px;
 }

@@ -14,6 +14,8 @@ export interface TabSummary {
   id: string;
   title: string;
   hasText: boolean;
+  /** The title still follows the tab's connection. */
+  auto: boolean;
 }
 
 /** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
@@ -48,8 +50,26 @@ export function useWorkspace(
       id: tab.id,
       title: tab.title,
       hasText: tab.state.doc.length > 0,
+      auto: !!tab.auto,
     })),
   );
+  /**
+   * Tabs by when they were last in front, most recent first: what ⌘E lists.
+   * Kept for this window only; a restart starts from the tab it restores.
+   */
+  const visited = ref<string[]>([model.value.active.id]);
+  function visit(id: string) {
+    visited.value = [id, ...visited.value.filter((item) => item !== id)];
+  }
+  const recent = computed(() => {
+    const open = new Set(tabs.value.map((tab) => tab.id));
+    const seen = visited.value.filter((id) => open.has(id));
+    const rest = tabs.value
+      .map((tab) => tab.id)
+      .filter((id) => !seen.includes(id))
+      .reverse();
+    return [...seen, ...rest];
+  });
   // A fresh shallow snapshot also invalidates derived values when the same
   // tab receives a new EditorState. The EditorState itself is never proxied.
   const activeTab = computed(() => ({ ...model.value.active }));
@@ -94,11 +114,35 @@ export function useWorkspace(
     saveError,
     persist,
     cursor,
-    add: (doc?: string, title?: string) =>
-      mutate((workspace) => workspace.add(doc, title)),
-    activate: (id: string) => mutate((workspace) => workspace.activate(id)),
+    recent,
+    add: (doc?: string, title?: string, auto?: boolean) =>
+      mutate((workspace) => {
+        const tab = workspace.add(doc, title, auto);
+        visit(tab.id);
+        return tab;
+      }),
+    activate: (id: string) =>
+      mutate((workspace) => {
+        const activated = workspace.activate(id);
+        if (activated) visit(id);
+        return activated;
+      }),
     close: (id: string, discard = false) =>
-      mutate((workspace) => workspace.close(id, discard)),
+      mutate((workspace) => {
+        const closed = workspace.close(id, discard);
+        if (closed) {
+          visited.value = visited.value.filter((item) => item !== id);
+          visit(workspace.active.id);
+        }
+        return closed;
+      }),
+    rename: (id: string, title: string, fallback: string) =>
+      mutate((workspace) => workspace.rename(id, title, fallback)),
+    retitle: (id: string, title: string) => {
+      const tab = model.value.tabs.find((item) => item.id === id);
+      if (tab?.auto && tab.title !== title)
+        mutate((workspace) => workspace.retitle(id, title));
+    },
     getState: (id: string) =>
       model.value.tabs.find((tab) => tab.id === id)?.state,
     getBinding: (id: string) =>

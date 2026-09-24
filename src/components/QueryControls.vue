@@ -28,6 +28,8 @@ const props = defineProps<{
    * opened lives in one database, and its statement names it there.
    */
   databaseLock?: string;
+  /** The connection's colour, which the toolbar takes as a warning stripe. */
+  color?: string;
 }>();
 const emit = defineEmits<{
   select: [id: string];
@@ -169,7 +171,11 @@ const manualTransactions = computed(() =>
 );
 </script>
 <template>
-  <div class="editor-toolbar query-controls">
+  <div
+    class="editor-toolbar query-controls"
+    :class="{ colored: !!color }"
+    :style="color ? { '--connection-color': color } : undefined"
+  >
     <select
       v-if="mounted"
       aria-label="Query connection"
@@ -296,6 +302,7 @@ const manualTransactions = computed(() =>
       <button
         v-if="session.busy"
         class="secondary-button"
+        title="Cancel query (⌘.)"
         :disabled="session.cancelling || session.closing"
         @click="emit('cancel')"
       >

@@ -20,6 +20,59 @@ interface LifecycleOptions {
   needsProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
+  /** ⌘O: find a table in every database open in the tree. */
+  goToTable?: () => void;
+  /** ⌘E: the tabs most recently in front. */
+  recentTabs?: () => void;
+  /** ⌘. or ⌘F2: cancel what the tab in front is running. */
+  cancelQuery?: () => void;
+  /** ⌥⌘L: format the selection, or the whole statement text. */
+  formatSql?: () => void;
+  /**
+   * ⌘F inside the results: find in the grid. Returns false when there is no
+   * grid to search, and the key keeps its usual meaning.
+   */
+  findInResults?: (target: HTMLElement | null) => boolean;
+}
+
+/**
+ * The shortcut a key event asks for. Letters are read by their position on
+ * the keyboard rather than the character they type, so ⌘T is ⌘T in a Russian
+ * layout too, and ⌥ does not turn ⌥⌘L into ⌘¬.
+ */
+export type Shortcut =
+  | "newTab"
+  | "closeTab"
+  | "run"
+  | "runAll"
+  | "goToTable"
+  | "recentTabs"
+  | "cancel"
+  | "format"
+  | "find";
+export function shortcutOf(
+  event: Pick<
+    KeyboardEvent,
+    "code" | "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
+  >,
+  mac: boolean,
+): Shortcut | null {
+  if (!(mac ? event.metaKey : event.ctrlKey)) return null;
+  const code = event.code || "";
+  const key = event.key.toLowerCase();
+  const is = (letter: string) =>
+    code === `Key${letter.toUpperCase()}` || (!code && key === letter);
+  if (event.altKey) return is("l") && !event.shiftKey ? "format" : null;
+  if (code === "Enter" || code === "NumpadEnter" || key === "enter")
+    return event.shiftKey ? "runAll" : "run";
+  if (event.shiftKey) return null;
+  if (is("t")) return "newTab";
+  if (is("w")) return "closeTab";
+  if (is("o")) return "goToTable";
+  if (is("e")) return "recentTabs";
+  if (is("f")) return "find";
+  if (code === "Period" || code === "F2" || key === "f2") return "cancel";
+  return null;
 }
 
 export function useAppLifecycle(options: LifecycleOptions) {
@@ -91,28 +144,35 @@ export function useAppLifecycle(options: LifecycleOptions) {
     } else if (pending?.kind === "app") await finishAppClose();
   }
   function shortcuts(event: KeyboardEvent) {
-    if (event.isComposing || event.altKey) return;
+    if (event.isComposing) return;
     if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    if (!(mac ? event.metaKey : event.ctrlKey)) return;
-    const key = event.key.toLowerCase();
-    if (key !== "t" && key !== "w" && key !== "enter") return;
-    if (event.shiftKey && key !== "enter") return;
+    const shortcut = shortcutOf(event, mac);
+    if (!shortcut) return;
+    const target = event.target as HTMLElement | null;
     // A field that submits on Enter keeps its own: the clause boxes over the
     // grid run the relation they filter, not whatever the editor holds. The
     // editor itself is a `contenteditable` rather than a field, so the
     // shortcut still reaches it where it is meant to.
     if (
-      key === "enter" &&
-      (event.target as HTMLElement | null)?.closest("input, textarea, select")
+      (shortcut === "run" || shortcut === "runAll") &&
+      target?.closest("input, textarea, select")
     )
       return;
+    // ⌘F belongs to the editor, which searches its text, everywhere but
+    // the results.
+    if (shortcut === "find" && !options.findInResults?.(target)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (pendingClose.value) return;
-    if (key === "t") options.addTab();
-    else if (key === "enter") options.runQuery?.(event.shiftKey);
-    else requestTabClose(options.activeId.value);
+    if (pendingClose.value || shortcut === "find") return;
+    if (shortcut === "newTab") options.addTab();
+    else if (shortcut === "run" || shortcut === "runAll")
+      options.runQuery?.(shortcut === "runAll");
+    else if (shortcut === "closeTab") requestTabClose(options.activeId.value);
+    else if (shortcut === "goToTable") options.goToTable?.();
+    else if (shortcut === "recentTabs") options.recentTabs?.();
+    else if (shortcut === "cancel") options.cancelQuery?.();
+    else if (shortcut === "format") options.formatSql?.();
   }
   function beforeUnload(event: BeforeUnloadEvent) {
     if (

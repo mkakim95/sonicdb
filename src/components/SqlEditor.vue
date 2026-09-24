@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { EditorView } from "@codemirror/view";
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
 import { queryError } from "../editor/queryError";
 import { executedStatement } from "../editor/executedStatement";
@@ -93,6 +93,11 @@ defineExpose({
   captureScroll,
   highlightExecution,
   focus: () => view?.focus(),
+  /** An edit made by a command, such as formatting, which ⌘Z undoes. */
+  dispatch: (spec: TransactionSpec) => {
+    view?.dispatch(spec);
+    view?.focus();
+  },
 });
 onBeforeUnmount(() => {
   view?.destroy();

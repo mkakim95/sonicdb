@@ -26,6 +26,9 @@ import {
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
+import RecentTabs from "./components/RecentTabs.vue";
+import type { ConsoleRequest } from "./components/SchemaExplorer.vue";
+import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
@@ -53,7 +56,11 @@ const {
   getBinding,
   setBinding,
   setText,
+  recent,
+  rename,
+  retitle,
 } = useWorkspace(createSqlState);
+const { colorOf } = useConnectionColors();
 const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
   useWorkbenchLayout();
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
@@ -170,21 +177,145 @@ function chooseDatabase(name: string) {
   if (profile) void switchDatabase(consoleDatabase(profile, name));
 }
 /**
- * A query console opened from the tree: an empty tab already bound to the
- * connection and the database it was opened on, the way DataGrip's `Open
- * Query Console` is. Nothing connects until the first statement runs.
+ * What a console is called: the database it runs in when that is not the
+ * one its connection names — `kartel-mob-zoo — console` — and otherwise the
+ * connection, so a row of tabs says where each one would run.
  */
-function openConsole(request: {
-  profile: ConnectionProfile;
-  database: string;
-}) {
+function consoleTitle(profile: ConnectionProfile, database: string) {
+  const name =
+    database && database !== profile.database ? database : profile.name;
+  return `${name} — console`;
+}
+/** The title an untitled tab goes back to, with nothing to run on. */
+const untitled = (id: string) => `Query ${id.replace(/^sql-/, "")}`;
+/**
+ * A tab that has not been named follows its connection and database; one
+ * the user renamed, or one standing for a table, keeps its name. Two
+ * consoles on the same database are told apart by a number, and a tab keeps
+ * the number it has for as long as it is still free.
+ */
+watch(
+  () =>
+    tabs.value.map((tab) => {
+      const state = sessions.states[tab.id];
+      const profile = tab.auto
+        ? profiles.value.find(({ id }) => id === state?.profileId)
+        : undefined;
+      return {
+        id: tab.id,
+        title: tab.title,
+        base: profile ? consoleTitle(profile, state!.database) : "",
+      };
+    }),
+  (entries) => {
+    const taken = new Set(entries.map((entry) => entry.title));
+    entries.forEach(({ id, title, base }, index) => {
+      if (!base) return;
+      // An earlier tab of the same name keeps it; this one moves.
+      const shared = entries
+        .slice(0, index)
+        .some((other) => other.title === title);
+      const suffix = title.startsWith(base) ? title.slice(base.length) : null;
+      if (suffix !== null && /^( \d+)?$/.test(suffix) && !shared) return;
+      if (!shared) taken.delete(title);
+      let next = base;
+      for (let number = 2; taken.has(next); number++)
+        next = `${base} ${number}`;
+      taken.add(next);
+      retitle(id, next);
+    });
+  },
+  { immediate: true },
+);
+/**
+ * A query console opened from the tree: a tab already bound to the
+ * connection and the database it was opened on, the way DataGrip's `Open
+ * Query Console` is. It is empty unless the menu wrote a statement into it —
+ * `SELECT *`, or a definition — and nothing connects until something runs.
+ */
+function openConsole(request: ConsoleRequest) {
   editor.value?.captureScroll();
-  const tab = add("", `${request.profile.name} console`);
+  const tab = add(
+    request.sql ?? "",
+    request.title ?? consoleTitle(request.profile, request.database),
+    !request.title,
+  );
   sessions.select(
     tab.id,
     request.profile.id,
     consoleDatabase(request.profile, request.database),
   );
+}
+
+/** Double-clicking a tab names it; Enter keeps the name, Escape does not. */
+const renaming = ref("");
+const renameInput = useTemplateRef<HTMLInputElement[]>("renameInput");
+async function startRename(id: string) {
+  renaming.value = id;
+  await nextTick();
+  renameInput.value?.[0]?.focus();
+  renameInput.value?.[0]?.select();
+}
+function finishRename(event: Event, keep = true) {
+  const id = renaming.value;
+  if (!id) return;
+  renaming.value = "";
+  if (keep) {
+    const state = sessions.states[id];
+    const profile = profiles.value.find(({ id }) => id === state?.profileId);
+    rename(
+      id,
+      (event.target as HTMLInputElement).value,
+      profile ? consoleTitle(profile, state!.database) : untitled(id),
+    );
+  }
+  editor.value?.focus();
+}
+/** The colour of the connection a tab runs on, if it was given one. */
+const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
+const tabDetail = (id: string) => {
+  const state = sessions.states[id];
+  const profile = profiles.value.find(({ id }) => id === state?.profileId);
+  if (!profile) return "No connection";
+  return [profile.name, state?.database || profile.database]
+    .filter(Boolean)
+    .join(" · ");
+};
+const recentTabs =
+  useTemplateRef<InstanceType<typeof RecentTabs>>("recentTabs");
+const recentSummaries = computed(() =>
+  recent.value.flatMap((id) => tabs.value.filter((tab) => tab.id === id)),
+);
+const connectionManager =
+  useTemplateRef<InstanceType<typeof ConnectionManager>>("connectionManager");
+const resultOutput =
+  useTemplateRef<InstanceType<typeof ResultOutput>>("resultOutput");
+/**
+ * ⌥⌘L. The formatter is its own chunk, fetched the first time it is asked
+ * for, so it costs startup nothing.
+ */
+async function formatActive() {
+  const id = activeId.value;
+  const { formatSql } = await import("./editor/format");
+  if (id !== activeId.value) return;
+  const engine = activeProfile.value?.engine ?? session.value.snapshot?.engine;
+  const outcome = formatSql(activeTab.value.state, engine);
+  if (!outcome) return;
+  if ("error" in outcome) sessions.note(id, outcome.error);
+  else {
+    sessions.note(id, "");
+    editor.value?.dispatch(outcome.change);
+  }
+}
+function cancelActive() {
+  if (session.value.busy && !session.value.cancelling)
+    void sessions.cancel(activeId.value);
+}
+/** ⌘F reaches the results only from inside them. */
+function findInResults(target: HTMLElement | null) {
+  if (!target?.closest(".result-region")) return false;
+  void resultOutput.value?.openFind();
+  return true;
 }
 
 function addTab() {
@@ -289,6 +420,11 @@ const {
   needsProtection: (id) => sessions.needsProtection(id),
   closeSessions: () => sessions.closeAll(),
   focusEditor: () => editor.value?.focus(),
+  goToTable: () => connectionManager.value?.goToTable(),
+  recentTabs: () => recentTabs.value?.open(),
+  cancelQuery: cancelActive,
+  formatSql: () => void formatActive(),
+  findInResults,
 });
 /**
  * Keep the active tab inside the visible strip. Tabs do not shrink, so once
@@ -335,6 +471,7 @@ watch(
     <div class="workspace-body">
       <aside class="sidebar" aria-label="Database explorer">
         <ConnectionManager
+          ref="connectionManager"
           :states="connectionStates"
           :session-profile-id="session.profileId"
           :session-active="session.bound"
@@ -362,13 +499,36 @@ watch(
             <div
               v-for="tab in tabs"
               :key="tab.id"
-              :class="['tab-item', { active: tab.id === activeId }]"
+              :class="[
+                'tab-item',
+                { active: tab.id === activeId, colored: !!tabColor(tab.id) },
+              ]"
+              :style="
+                tabColor(tab.id)
+                  ? { '--connection-color': tabColor(tab.id) }
+                  : undefined
+              "
             >
+              <input
+                v-if="renaming === tab.id"
+                ref="renameInput"
+                class="tab-rename"
+                aria-label="Tab name"
+                :value="tab.title"
+                maxlength="200"
+                spellcheck="false"
+                @keydown.enter.prevent="finishRename($event)"
+                @keydown.esc.prevent="finishRename($event, false)"
+                @blur="finishRename($event)"
+              />
               <button
+                v-else
                 role="tab"
                 :aria-selected="tab.id === activeId"
                 :aria-label="tab.title"
+                :title="`${tabDetail(tab.id)} — double-click to rename`"
                 @click="activateTab(tab.id)"
+                @dblclick="startRename(tab.id)"
               >
                 <span class="sql-glyph" aria-hidden="true">SQL</span
                 >{{ tab.title }}
@@ -393,6 +553,7 @@ watch(
         </div>
         <QueryControls
           :session="session"
+          :color="colorOf(session.profileId)"
           :warn-after-seconds="warningSeconds"
           :profiles="profiles"
           :desktop="desktop"
@@ -435,6 +596,7 @@ watch(
           @change="resultsHeight = $event"
         />
         <ResultOutput
+          ref="resultOutput"
           :key="activeId"
           :outcome="session.outcome"
           :busy="session.busy"
@@ -505,6 +667,13 @@ watch(
       :is="DiagnosticsPanel"
       v-if="DiagnosticsPanel && showDiagnostics"
       :tab-count="tabs.length"
+    />
+    <RecentTabs
+      ref="recentTabs"
+      :tabs="recentSummaries"
+      :color-of="tabColor"
+      :detail-of="tabDetail"
+      @choose="activateTab"
     />
     <QueryHistory
       v-if="QUERY_HISTORY_VISIBLE"

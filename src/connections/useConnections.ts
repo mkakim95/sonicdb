@@ -2,6 +2,7 @@ import { readonly, ref } from "vue";
 import {
   connectionsAvailable,
   deleteConnection,
+  duplicateConnection,
   listConnections,
   listDatabases,
   saveConnection,
@@ -77,6 +78,22 @@ export function useConnections() {
     return run(() => listDatabases(draft, password, sshPassphrase));
   }
 
+  /** A copy filed beside the original, for the tree's Duplicate. */
+  async function duplicate(id: string) {
+    try {
+      return await run(async () => {
+        const result = await duplicateConnection(id);
+        profiles.value = [...profiles.value, result.profile].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        notice.value = result.warning ?? `${result.profile.name} created.`;
+        return result.profile;
+      });
+    } catch (error) {
+      listError.value = errorText(error);
+    }
+  }
+
   async function remove(id: string) {
     try {
       await run(async () => {
@@ -99,6 +116,7 @@ export function useConnections() {
     save,
     test,
     databases,
+    duplicate,
     remove,
   };
 }

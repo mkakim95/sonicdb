@@ -30,6 +30,11 @@ export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
   if (!isTauri()) return desktopOnly();
   return invoke("delete_connection", { id });
 }
+/** A copy of a saved profile, its secrets copied in the Keychain. */
+export function duplicateConnection(id: string): Promise<SaveConnectionResult> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("duplicate_connection", { id });
+}
 // The private key is named by its path, and only the native panel can report
 // one: a web file input hands over a name and bytes, never a location.
 export function chooseSshPrivateKey(): Promise<string | null> {

@@ -214,6 +214,22 @@ pub fn result_copy_range(
         column_end,
     )
 }
+/// Off the main thread: it reads every retained cell of the set.
+#[tauri::command(async)]
+pub fn result_find(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    term: String,
+    start: i64,
+    backward: bool,
+) -> Result<Option<results::FoundCell>, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .find(&result_id, set, &term, start, backward)
+}
 #[tauri::command]
 pub async fn export_result_csv(
     app: tauri::AppHandle,

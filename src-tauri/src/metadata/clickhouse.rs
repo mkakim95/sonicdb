@@ -52,6 +52,16 @@ WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
 AND positionCaseInsensitive(name, {term:String}) > 0\
 ) ORDER BY database, object, field LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 
+/// Tables and views alone, for Go to Table.
+pub const OBJECT_SEARCH_SQL: &str = "SELECT database, name AS object, '' AS field, engine FROM system.tables \
+WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND positionCaseInsensitive(name, {term:String}) > 0 \
+ORDER BY database, object LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+/// The statement ClickHouse itself recorded for a table or view.
+pub const DDL_SQL: &str = "SELECT create_table_query FROM system.tables \
+WHERE database = {database:String} AND name = {name:String} \
+LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+
 pub struct ClickHouseCatalog {
     client: reqwest::Client,
     forwarder: Option<crate::ssh::forward::Forwarder>,
@@ -329,9 +339,18 @@ impl ClickHouseCatalog {
         Ok((nodes, truncated))
     }
 
-    pub async fn search(&self, term: &str) -> Result<MetadataSearchResult, String> {
+    pub async fn search(
+        &self,
+        term: &str,
+        objects_only: bool,
+    ) -> Result<MetadataSearchResult, String> {
         let limit = MAX_SEARCH_HITS + 1;
-        let rows = self.rows(SEARCH_SQL, &[("term", term)], limit).await?;
+        let sql = if objects_only {
+            OBJECT_SEARCH_SQL
+        } else {
+            SEARCH_SQL
+        };
+        let rows = self.rows(sql, &[("term", term)], limit).await?;
         let truncated = rows.len() > MAX_SEARCH_HITS;
         let mut hits = Vec::with_capacity(rows.len().min(MAX_SEARCH_HITS));
         for row in rows.into_iter().take(MAX_SEARCH_HITS) {
@@ -357,6 +376,32 @@ impl ClickHouseCatalog {
             truncated,
             scope: Vec::new(),
         })
+    }
+}
+
+impl ClickHouseCatalog {
+    /// The `CREATE` statement of one table or view. One connection reaches
+    /// every database, so the id names none.
+    pub async fn ddl(&self, id: &NodeId) -> Result<String, String> {
+        let NodeId::Relation {
+            namespace,
+            relation,
+            ..
+        } = id
+        else {
+            return Err("Only a table or a view has a definition to show.".into());
+        };
+        let rows = self
+            .rows(
+                DDL_SQL,
+                &[("database", namespace.as_str()), ("name", relation.as_str())],
+                1,
+            )
+            .await?;
+        let row = rows
+            .first()
+            .ok_or("The object no longer exists or cannot be read.")?;
+        text(row, 0)
     }
 }
 
@@ -594,7 +639,7 @@ mod tests {
         let body = listing.iter().map(|row| format!("{row}\n")).collect();
         let (draft, server) = fixture("200 OK", body).await;
         let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
-        let result = catalog.search("ord").await.unwrap();
+        let result = catalog.search("ord", false).await.unwrap();
         assert!(result.truncated);
         assert_eq!(result.hits.len(), MAX_SEARCH_HITS);
         assert_eq!(result.hits[0].column.as_deref(), Some("order_id"));
@@ -844,7 +889,7 @@ mod tests {
             assert!(truncated);
 
             let start = std::time::Instant::now();
-            let found = catalog.search("c_1").await.unwrap();
+            let found = catalog.search("c_1", false).await.unwrap();
             search.push(start.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(found.hits.len(), MAX_SEARCH_HITS);
             assert!(found.truncated);
@@ -891,7 +936,7 @@ mod tests {
         let catalog = ClickHouseCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
-        let result = catalog.search("ORDER_R").await.unwrap();
+        let result = catalog.search("ORDER_R", false).await.unwrap();
         assert!(!result.truncated);
         assert!(result
             .hits
@@ -899,8 +944,28 @@ mod tests {
             .any(|hit| hit.column.as_deref() == Some("order_ref")
                 && hit.object == "orders"
                 && hit.kind == MetadataKind::Column));
-        let objects = catalog.search("meta_search").await.unwrap();
+        let objects = catalog.search("meta_search", false).await.unwrap();
         assert!(objects.hits.iter().all(|hit| hit.namespace != "system"));
+        // Go to Table asks for tables alone, so a column named like the term
+        // is not among them.
+        let tables = catalog.search("ORDER", true).await.unwrap();
+        assert!(tables
+            .hits
+            .iter()
+            .any(|hit| hit.object == "orders" && hit.namespace == "meta_search"));
+        assert!(tables.hits.iter().all(|hit| hit.column.is_none()));
+        let ddl = catalog
+            .ddl(&NodeId::Relation {
+                database: None,
+                namespace: "meta_search".into(),
+                relation: "orders".into(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            ddl.starts_with("CREATE TABLE meta_search.orders") && ddl.contains("order_ref"),
+            "{ddl}"
+        );
 
         execute(&draft, "DROP DATABASE meta_search").await;
     }

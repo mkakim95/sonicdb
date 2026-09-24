@@ -266,6 +266,33 @@ impl ProfileStore {
         })
     }
 
+    /// A second profile with the same settings and its own copies of the
+    /// saved secrets, named apart from every existing one. The copies are new
+    /// Keychain entries: deleting either profile must not take the other's
+    /// password with it.
+    pub fn duplicate(&self, id: &str) -> Result<SaveConnectionResult, String> {
+        let old = self.get(id)?;
+        let secret = |reference: &Option<String>| -> Result<PasswordChange, String> {
+            Ok(match reference {
+                Some(reference) => PasswordChange::Replace {
+                    value: self.vault.get(reference)?,
+                },
+                None => PasswordChange::Forget,
+            })
+        };
+        let password = secret(&old.credential_ref)?;
+        let ssh_passphrase = secret(&old.ssh_credential_ref)?;
+        let taken: Vec<String> = self
+            .list()?
+            .into_iter()
+            .map(|profile| profile.draft.name)
+            .collect();
+        let mut draft = old.draft;
+        draft.id = None;
+        draft.name = copy_name(&draft.name, &taken);
+        self.save_with_ssh(draft, password, ssh_passphrase)
+    }
+
     pub fn delete(&self, id: &str) -> Result<DeleteConnectionResult, String> {
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(|_| STORAGE_ERROR)?;
@@ -355,6 +382,26 @@ impl ProfileStore {
             }
         }
     }
+}
+
+/// `name copy`, then `name copy 2` and on, cut so it still fits the 128
+/// bytes a name may hold without splitting a character.
+fn copy_name(name: &str, taken: &[String]) -> String {
+    (1..)
+        .map(|number| {
+            let suffix = if number == 1 {
+                " copy".to_string()
+            } else {
+                format!(" copy {number}")
+            };
+            let mut end = name.len().min(128 - suffix.len());
+            while !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}{suffix}", &name[..end])
+        })
+        .find(|candidate| !taken.contains(candidate))
+        .expect("an unused number exists")
 }
 
 fn validate_password(password: &str) -> Result<(), String> {
@@ -480,6 +527,60 @@ mod tests {
                 .unwrap(),
             "legacy-secret"
         );
+    }
+
+    #[test]
+    fn a_duplicate_is_a_new_profile_holding_its_own_copies_of_the_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(directory.path(), vault.clone()).unwrap();
+        let original = store
+            .save_with_ssh(ssh_draft(), replace("db-secret"), replace("ssh-secret"))
+            .unwrap()
+            .profile;
+        let copy = store
+            .duplicate(original.draft.id.as_deref().unwrap())
+            .unwrap()
+            .profile;
+        assert_ne!(copy.draft.id, original.draft.id);
+        assert_eq!(copy.draft.name, "Local PostgreSQL copy");
+        assert_eq!(copy.draft.host, original.draft.host);
+        assert_eq!(copy.draft.ssh, original.draft.ssh);
+        assert!(copy.has_password && copy.has_ssh_passphrase);
+        // Four entries: deleting the original must leave the copy's intact.
+        assert_eq!(vault.secrets.lock().unwrap().len(), 4);
+        store.delete(original.draft.id.as_deref().unwrap()).unwrap();
+        let draft = copy.draft.clone();
+        assert_eq!(
+            store.resolve_password(&draft, PasswordChange::Keep).unwrap(),
+            "db-secret"
+        );
+        assert_eq!(
+            store
+                .resolve_ssh_passphrase(&draft, PasswordChange::Keep)
+                .unwrap()
+                .as_deref(),
+            Some("ssh-secret")
+        );
+        // A second copy of the copy is numbered rather than named twice.
+        let again = store
+            .duplicate(copy.draft.id.as_deref().unwrap())
+            .unwrap()
+            .profile;
+        assert_eq!(again.draft.name, "Local PostgreSQL copy copy");
+        let third = store
+            .duplicate(copy.draft.id.as_deref().unwrap())
+            .unwrap()
+            .profile;
+        assert_eq!(third.draft.name, "Local PostgreSQL copy copy 2");
+    }
+
+    #[test]
+    fn a_copy_name_fits_the_name_limit_without_splitting_a_character() {
+        let long = "é".repeat(64);
+        let name = copy_name(&long, &[]);
+        assert!(name.len() <= 128 && name.ends_with(" copy"));
+        assert_eq!(copy_name("a", &["a copy".into()]), "a copy 2");
     }
 
     #[test]

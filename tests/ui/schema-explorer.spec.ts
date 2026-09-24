@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { connectionAction } from "./rowMenu";
 
 /** U+001F, the node-id separator the backend encodes. */
 const UNIT = String.fromCharCode(0x1f);
@@ -317,7 +318,9 @@ test("double-clicking a column or a schema opens nothing", async ({ page }) => {
   await tree(page).getByRole("treeitem", { name: "orders" }).click();
   await tree(page).getByRole("treeitem", { name: "id" }).dblclick();
   const sqlTabs = page.getByRole("tablist", { name: "SQL tabs" });
-  await expect(sqlTabs.getByRole("tab", { name: "Query 1" })).toBeVisible();
+  await expect(
+    sqlTabs.getByRole("tab", { name: "Warehouse — console" }),
+  ).toBeVisible();
   expect(await sqlTabs.getByRole("tab").count()).toBe(1);
   expect(await executed(page)).toEqual([]);
 });
@@ -378,7 +381,7 @@ test("editing the active profile target loads a new tree without changing select
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await connectionAction(page, "Warehouse", "Edit…");
   const form = page.getByRole("dialog");
   await form.getByLabel("Host", { exact: true }).fill("other.example.test");
   await form.getByRole("button", { name: "Forget it" }).click();
@@ -404,7 +407,7 @@ test("routing the active profile through a bastion drops the previous server's t
     tree(page).getByRole("treeitem", { name: "orders" }),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await connectionAction(page, "Warehouse", "Edit…");
   const form = page.getByRole("dialog");
   await form.getByLabel("Use SSH tunnel").check();
   await form.getByLabel("Authentication").selectOption("privateKey");
@@ -725,7 +728,7 @@ test("refresh discards the cached tree and loads it from the server again", asyn
   await page.evaluate(() => {
     (window as any).__metadataTest.extraTable = true;
   });
-  await page.getByRole("button", { name: "Refresh Warehouse" }).click();
+  await connectionAction(page, "Warehouse", "Refresh");
   await expect(
     objects.getByRole("treeitem", { name: "shipments" }),
   ).toBeVisible();
@@ -796,16 +799,15 @@ test("a wide table keeps connection controls inside the tree they share", async 
   // One scroller holds the connection and everything under it, so a thousand
   // columns can push its row out of view but can never overlap or squash it.
   const box = await objects.boundingBox();
-  // The row's own controls, revealed the way a user reaches them.
-  await page.locator(".connection-item").first().hover();
-  const edit = page.getByRole("button", { name: "Edit Warehouse" });
-  const button = await edit.boundingBox();
-  expect(button!.y).toBeGreaterThanOrEqual(box!.y);
-  expect(button!.y + button!.height).toBeLessThanOrEqual(box!.y + box!.height);
-  await edit.click({ trial: true });
-  await page
-    .getByRole("button", { name: "Delete Warehouse" })
-    .click({ trial: true });
+  // The row itself stays inside the tree, and its menu opens from it.
+  const row = page.locator(".connection-node").first();
+  const drawn = await row.boundingBox();
+  expect(drawn!.y).toBeGreaterThanOrEqual(box!.y);
+  expect(drawn!.y + drawn!.height).toBeLessThanOrEqual(box!.y + box!.height);
+  await row.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Connection Warehouse" });
+  await menu.getByRole("menuitem", { name: "Edit…" }).click({ trial: true });
+  await menu.getByRole("menuitem", { name: "Delete…" }).click({ trial: true });
 });
 
 test("disconnect pauses metadata until an explicit reconnect, even past its TTL", async ({
@@ -829,7 +831,7 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
   const disconnectedCalls = await calls(page);
   await page.clock.fastForward(16 * 60 * 1000);
   expect(await calls(page)).toEqual(disconnectedCalls);
-  await page.getByRole("button", { name: "Refresh Warehouse" }).click();
+  await connectionAction(page, "Warehouse", "Refresh");
   await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
@@ -848,7 +850,7 @@ test("narrowing a profile's databases reloads the tree without asking for the pa
     objects.getByRole("treeitem", { name: "reporting" }),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Edit Warehouse" }).click();
+  await connectionAction(page, "Warehouse", "Edit…");
   const form = page.getByRole("dialog");
   // Unticking keeps the database queries run in, which is the whole choice
   // this test needs — the server is never asked for a list.

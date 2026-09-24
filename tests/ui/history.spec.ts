@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { connectionAction } from "./rowMenu";
 
 import { QUERY_HISTORY_VISIBLE } from "../../src/features";
 
@@ -179,11 +180,20 @@ test("recalls a statement into a new tab without touching the open document", as
   await expect(page.locator(".cm-content")).toHaveText(
     "SELECT * FROM the whole statement 30",
   );
-  await expect(page.getByRole("tab", { name: /Query 2/ })).toBeVisible();
+  // Bound to the same connection as the tab it came from, so it is that
+  // connection's second console.
+  const sqlTabs = page.getByRole("tablist", { name: "SQL tabs" });
+  await expect(sqlTabs.getByRole("tab").nth(1)).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(sqlTabs.getByRole("tab").nth(1)).toHaveText(
+    /Warehouse — console/,
+  );
   // The statement's own connection comes with it, so running it again does
   // not need the user to remember which database it belongs to.
   await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
-  await page.getByRole("tab", { name: /Query 1/ }).click();
+  await sqlTabs.getByRole("tab").first().click();
   await expect(page.locator(".cm-content")).toHaveText("half-written query");
 });
 
@@ -308,7 +318,7 @@ for (const legacy of [false, true]) {
           delete entry.targetKey;
       });
     } else {
-      await page.getByRole("button", { name: "Edit Warehouse" }).click();
+      await connectionAction(page, "Warehouse", "Edit…");
       await dialog(page)
         .getByLabel("Host", { exact: true })
         .fill("production.example.test");

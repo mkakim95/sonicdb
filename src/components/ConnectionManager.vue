@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
-import SchemaExplorer from "./SchemaExplorer.vue";
+import SchemaExplorer, { type ConsoleRequest } from "./SchemaExplorer.vue";
+import { useConnectionColors } from "../connections/colors";
 import SidebarAddMenu from "./SidebarAddMenu.vue";
 import { useConnections } from "../connections/useConnections";
 import {
@@ -33,15 +34,23 @@ const {
   save,
   test,
   databases,
+  duplicate,
   remove,
 } = useConnections();
+const { setColor } = useConnectionColors();
 const emit = defineEmits<{
   profiles: [profiles: ConnectionProfile[]];
   /** Forwarded from the tree: a table or view to open rows for. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
   /** Forwarded from the tree: a query console on one of a server's databases. */
-  console: [request: { profile: ConnectionProfile; database: string }];
+  console: [request: ConsoleRequest];
 }>();
+const explorer =
+  useTemplateRef<InstanceType<typeof SchemaExplorer>>("explorer");
+defineExpose({
+  /** ⌘O: find a table in every database open in the tree. */
+  goToTable: () => explorer.value?.goToTable(),
+});
 watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
 const deleteDialog = ref<HTMLDialogElement | null>(null);
@@ -119,8 +128,14 @@ function cancelDelete() {
 }
 async function confirmDelete() {
   if (busy.value || !deleting.value) return;
-  await remove(deleting.value.id);
+  const id = deleting.value.id;
+  await remove(id);
+  if (!profiles.value.some((profile) => profile.id === id)) setColor(id, null);
   cancelDelete();
+}
+async function duplicateProfile(profile: ConnectionProfile) {
+  if (busy.value) return;
+  await duplicate(profile.id);
 }
 
 onMounted(load);
@@ -159,6 +174,7 @@ onMounted(load);
       <p>Add a PostgreSQL or ClickHouse profile to get started.</p>
     </div>
     <SchemaExplorer
+      ref="explorer"
       :profiles="profiles"
       :made-folders="madeFolders"
       :states="states"
@@ -166,6 +182,7 @@ onMounted(load);
       :session-active="sessionActive"
       @edit="openForm"
       @remove="askDelete"
+      @duplicate="duplicateProfile"
       @remove-folder="removeFolder"
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"

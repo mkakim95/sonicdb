@@ -367,14 +367,22 @@ impl MetadataManager {
         })
     }
 
+    /// `databases` are the ones open in the tree, which PostgreSQL searches
+    /// one by one; ClickHouse reaches every database on one connection and
+    /// ignores them. `objects_only` leaves columns out.
     pub async fn search<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
         profile: String,
         term: String,
+        databases: Vec<String>,
+        objects_only: bool,
     ) -> Result<MetadataSearchResult, String> {
-        self.until_disconnected(&profile, self.search_inner(app, profile.clone(), term))
-            .await
+        self.until_disconnected(
+            &profile,
+            self.search_inner(app, profile.clone(), term, databases, objects_only),
+        )
+        .await
     }
 
     async fn search_inner<R: tauri::Runtime>(
@@ -382,6 +390,8 @@ impl MetadataManager {
         app: tauri::AppHandle<R>,
         profile: String,
         term: String,
+        databases: Vec<String>,
+        objects_only: bool,
     ) -> Result<MetadataSearchResult, String> {
         let term = model::search_term(&term)?;
         let slot = self.slot(&profile, Instant::now())?;
@@ -394,11 +404,36 @@ impl MetadataManager {
         };
         self.open(&app, &profile, &mut guard).await?;
         let found = match guard.as_mut() {
-            Some(Catalog::Postgres(catalog)) => catalog.search(&term).await,
-            Some(Catalog::ClickHouse(catalog)) => catalog.search(&term).await,
+            Some(Catalog::Postgres(catalog)) => {
+                catalog.search(&term, &databases, objects_only).await
+            }
+            Some(Catalog::ClickHouse(catalog)) => catalog.search(&term, objects_only).await,
             None => Err("The metadata connection is unavailable.".into()),
         };
         self.settle(&slot, &mut guard, found)
+    }
+
+    /// The definition of one table or view, read from the server each time:
+    /// it is asked for rarely, and a cached one would outlive an `ALTER`.
+    pub async fn ddl<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
+    ) -> Result<String, String> {
+        self.until_disconnected(&profile, async {
+            let id = model::NodeId::parse(&node)?;
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.ddl(&id).await,
+                Some(Catalog::ClickHouse(catalog)) => catalog.ddl(&id).await,
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
     }
 
     /// Keep the connection only when the read succeeded. Telling a dead
@@ -620,8 +655,31 @@ pub async fn metadata_search<R: tauri::Runtime>(
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
     term: String,
+    databases: Option<Vec<String>>,
+    objects_only: Option<bool>,
 ) -> Result<MetadataSearchResult, String> {
-    state.inner().clone().search(app, profile_id, term).await
+    state
+        .inner()
+        .clone()
+        .search(
+            app,
+            profile_id,
+            term,
+            databases.unwrap_or_default(),
+            objects_only.unwrap_or(false),
+        )
+        .await
+}
+
+/// The `CREATE` statement of a table or view, for the tree's DDL item.
+#[tauri::command]
+pub async fn metadata_ddl<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
+) -> Result<String, String> {
+    state.inner().clone().ddl(app, profile_id, node_id).await
 }
 
 #[tauri::command]

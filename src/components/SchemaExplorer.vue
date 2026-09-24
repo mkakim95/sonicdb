@@ -15,7 +15,15 @@ import { connectionLabel, type ConnectionState } from "../queries/status";
 import { formatCount } from "../formatCount";
 import TreeIcon from "./TreeIcon.vue";
 import FolderMenu from "./FolderMenu.vue";
-import ObjectMenu from "./ObjectMenu.vue";
+import TreeMenu, { type TreeMenuItem } from "./TreeMenu.vue";
+import GoToTable, { type GoToSource } from "./GoToTable.vue";
+import {
+  CONNECTION_COLORS,
+  useConnectionColors,
+  type ConnectionColor,
+} from "../connections/colors";
+import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
+import { errorText } from "../connections/errors";
 
 /**
  * One tree for the whole sidebar: every connection is a root row and its
@@ -41,15 +49,26 @@ const props = defineProps<{
 const emit = defineEmits<{
   edit: [profile: ConnectionProfile];
   remove: [profile: ConnectionProfile];
+  duplicate: [profile: ConnectionProfile];
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
   /** A new data source, filed into the folder its menu was opened on. */
   newInFolder: [request: { folder: string; engine: Engine }];
   /** A table or view was double-clicked: open its rows. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
-  /** Open a query console connected to this database of the connection. */
-  console: [request: { profile: ConnectionProfile; database: string }];
+  /**
+   * Open a query console connected to this database of the connection,
+   * holding `sql` when the menu wrote some, and named `title` when the
+   * console stands for an object rather than for the database.
+   */
+  console: [request: ConsoleRequest];
 }>();
+export interface ConsoleRequest {
+  profile: ConnectionProfile;
+  database: string;
+  sql?: string;
+  title?: string;
+}
 
 const treeElement = ref<HTMLElement | null>(null);
 const cap = formatCount(MAX_CHILDREN);
@@ -130,25 +149,203 @@ function hitLabel(hit: MetadataSearchHit) {
  */
 const folderMenu =
   useTemplateRef<InstanceType<typeof FolderMenu>>("folderMenu");
-function openFolderMenu(event: MouseEvent, name: string, held: number) {
+function openFolderMenu(
+  event: MouseEvent | KeyboardEvent,
+  name: string,
+  held: number,
+) {
   void folderMenu.value?.openAt(event, name, held);
 }
 /**
- * A database row, and a connection row standing for the database its profile
- * names, open the menu that starts a console there. Nothing below a database
- * does yet: a schema or a table is not where the reference offers it first.
+ * Every row's own menu, on right-click or the keyboard's menu key: the
+ * reference's Database Explorer puts what a row can do there, and nothing
+ * but the twisty and the name is drawn on the row itself.
  */
-const objectMenu =
-  useTemplateRef<InstanceType<typeof ObjectMenu>>("objectMenu");
-function openObjectMenu(
-  event: MouseEvent,
-  profileId: string,
-  database: string,
-) {
-  const profile = props.profiles.find(({ id }) => id === profileId);
-  if (profile && database)
-    void objectMenu.value?.openAt(event, profile, database);
+const treeMenu = useTemplateRef<InstanceType<typeof TreeMenu>>("treeMenu");
+const { colors, setColor, colorOf } = useConnectionColors();
+type MenuTarget =
+  | { kind: "connection"; profile: ConnectionProfile }
+  | { kind: "database"; profile: ConnectionProfile; database: string }
+  | { kind: "object"; profile: ConnectionProfile; node: MetadataNode };
+let menuTarget: MenuTarget | null = null;
+const notice = ref("");
+const profileOf = (id: string) => props.profiles.find((item) => item.id === id);
+
+function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
+  const current = colors.value[profile.id];
+  return [
+    { id: "console", label: "New Query Console", glyph: "›_" },
+    ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+    { id: "edit", label: "Edit…", glyph: "✎", separated: true },
+    { id: "duplicate", label: "Duplicate", glyph: "⧉" },
+    {
+      id: "color",
+      label: "Color",
+      glyph: "●",
+      children: [
+        { id: "color:", label: "None", current: !current },
+        ...CONNECTION_COLORS.map((color) => ({
+          id: `color:${color.name}`,
+          label: color.label,
+          swatch: color.value,
+          current: current === color.name,
+        })),
+      ],
+    },
+    {
+      id: "delete",
+      label: "Delete…",
+      glyph: "✕",
+      danger: true,
+      separated: true,
+    },
+  ];
 }
+function objectItems(node: MetadataNode): TreeMenuItem[] {
+  const copy = { id: "copy", label: "Copy Name", glyph: "⎘" };
+  if (!opensRows(node)) return [copy];
+  return [
+    { id: "open", label: "Open Data", glyph: "▦", hint: "double-click" },
+    { id: "select", label: "SELECT * in Console", glyph: "›_" },
+    { id: "ddl", label: "Show DDL", glyph: "{}" },
+    { ...copy, separated: true },
+  ];
+}
+
+function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
+  const profile = profileOf(id);
+  if (!profile) return;
+  menuTarget = { kind: "connection", profile };
+  void treeMenu.value?.openAt(
+    event,
+    `Connection ${profile.name}`,
+    connectionItems(profile),
+  );
+}
+function openNodeMenu(
+  event: MouseEvent | KeyboardEvent,
+  profileId: string,
+  node: MetadataNode,
+) {
+  const profile = profileOf(profileId);
+  if (!profile) return;
+  if (node.kind === "database") {
+    menuTarget = { kind: "database", profile, database: node.name };
+    void treeMenu.value?.openAt(event, `Database ${node.name}`, [
+      { id: "console", label: "New Query Console", glyph: "›_" },
+      ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+      { id: "copy", label: "Copy Name", glyph: "⎘", separated: true },
+    ]);
+    return;
+  }
+  menuTarget = { kind: "object", profile, node };
+  void treeMenu.value?.openAt(
+    event,
+    `${node.kind} ${node.name}`,
+    objectItems(node),
+  );
+}
+
+/**
+ * The database a console on this object connects to, and the object's name
+ * as a statement spells it. On ClickHouse the object's database is its
+ * namespace, and the console opens on it so an unqualified name resolves
+ * there too.
+ */
+function relationConsole(profile: ConnectionProfile, node: MetadataNode) {
+  const relation = parseRelationId(node.id);
+  if (!relation) return null;
+  return {
+    database: relation.database ?? relation.namespace,
+    from: [relation.namespace, relation.relation]
+      .map((part) => quoteIdentifier(profile.engine, part))
+      .join("."),
+  };
+}
+
+async function copyName(name: string) {
+  try {
+    await navigator.clipboard.writeText(name);
+    notice.value = "";
+  } catch {
+    notice.value = `Could not copy ${name} to the clipboard.`;
+  }
+}
+
+async function showDdl(profile: ConnectionProfile, node: MetadataNode) {
+  const target = relationConsole(profile, node);
+  if (!target) return;
+  notice.value = "";
+  try {
+    const ddl = await tree.ddl(profile.id, node.id);
+    emit("console", {
+      profile,
+      database: target.database,
+      sql: ddl.endsWith("\n") ? ddl : `${ddl}\n`,
+      title: `${node.name} DDL`,
+    });
+  } catch (error) {
+    notice.value = `Could not read the definition of ${node.name}: ${errorText(error)}`;
+  }
+}
+
+function chooseFromMenu(id: string) {
+  const target = menuTarget;
+  if (!target) return;
+  const { profile } = target;
+  if (id.startsWith("color:")) {
+    setColor(profile.id, (id.slice(6) as ConnectionColor) || null);
+    return;
+  }
+  if (target.kind === "connection") {
+    if (id === "console")
+      emit("console", { profile, database: profile.database });
+    else if (id === "refresh") refresh(profile);
+    else if (id === "edit") emit("edit", profile);
+    else if (id === "duplicate") emit("duplicate", profile);
+    else if (id === "delete") emit("remove", profile);
+    return;
+  }
+  if (target.kind === "database") {
+    if (id === "console")
+      emit("console", { profile, database: target.database });
+    else if (id === "refresh") refresh(profile);
+    else if (id === "copy") void copyName(target.database);
+    return;
+  }
+  const { node } = target;
+  if (id === "copy") void copyName(node.name);
+  else if (id === "open") emit("open", { profile, node });
+  else if (id === "ddl") void showDdl(profile, node);
+  else if (id === "select") {
+    const target = relationConsole(profile, node);
+    if (target)
+      emit("console", {
+        profile,
+        database: target.database,
+        sql: `SELECT * FROM ${target.from};\n`,
+      });
+  }
+}
+/**
+ * ⌘O looks in every connection open in the tree, in every database open
+ * under each: the ones a user has already said they are working in.
+ */
+const goTo = useTemplateRef<InstanceType<typeof GoToTable>>("goTo");
+function goToSources(): GoToSource[] {
+  if (!desktop) return [];
+  return props.profiles
+    .filter((profile) => opened(profile.id) && !paused(profile.id))
+    .map((profile) => ({
+      profile,
+      databases: tree.openDatabases(profile.id),
+    }));
+}
+function searchSource(source: GoToSource, text: string) {
+  return tree.searchObjects(source.profile.id, text, source.databases);
+}
+defineExpose({ goToTable: () => goTo.value?.open() });
+
 function onSearch(event: Event) {
   searchFor((event.target as HTMLInputElement).value);
 }
@@ -187,11 +384,14 @@ const opensRows = (node: MetadataNode) =>
       @input="onSearch"
     />
     <p v-if="searchScope" class="explorer-message" role="status">
-      Search covers {{ searchScope }}. Browse another database in the tree to
-      see its objects.
+      Search covers {{ searchScope }}. Expand another database in the tree to
+      search it too.
     </p>
     <p v-if="listenerError" class="explorer-message" role="status">
       {{ listenerError }}
+    </p>
+    <p v-if="notice" class="explorer-message" role="alert">
+      {{ notice }}
     </p>
     <p v-if="state?.searchError" class="explorer-message" role="status">
       {{ state.searchError }}
@@ -237,6 +437,12 @@ const opensRows = (node: MetadataNode) =>
             :aria-expanded="folderOpen(row.name)"
             @click="toggleFolder(row.name)"
             @contextmenu.prevent="openFolderMenu($event, row.name, row.held)"
+            @keydown.shift.f10.prevent="
+              openFolderMenu($event, row.name, row.held)
+            "
+            @keydown.context-menu.prevent="
+              openFolderMenu($event, row.name, row.held)
+            "
           >
             <span class="explorer-twisty" aria-hidden="true">{{
               folderOpen(row.name) ? "▼" : "▶"
@@ -245,33 +451,31 @@ const opensRows = (node: MetadataNode) =>
             <span class="explorer-name">{{ row.name }}</span>
             <span class="explorer-detail">{{ row.held }}</span>
           </button>
-          <!-- Only while it stands empty: a folder holding connections is
-               those connections, and it goes when the last one is filed
-               elsewhere rather than by a button of its own. -->
-          <div v-if="!row.held" class="connection-item-actions">
-            <button
-              :aria-label="`Delete folder ${row.name}`"
-              title="Delete folder"
-              @click="emit('removeFolder', row.name)"
-            >
-              ✕
-            </button>
-          </div>
         </div>
         <template v-else-if="row.kind === 'connection'">
           <div class="connection-item" data-status-row role="none">
             <button
               role="treeitem"
               class="explorer-node connection-node"
-              :class="{ selected: selected(row) }"
-              :style="indent(row.depth)"
+              :class="{
+                selected: selected(row),
+                colored: !!colorOf(row.profileId),
+              }"
+              :style="{
+                ...indent(row.depth),
+                '--connection-color': colorOf(row.profileId) || undefined,
+              }"
               :aria-level="row.depth + 1"
               :aria-expanded="desktop ? opened(row.profileId) : undefined"
               :aria-selected="selected(row)"
               :aria-busy="rootOf(row.profileId)?.loading || undefined"
               @click="toggleConnection(row.profile)"
-              @contextmenu.prevent="
-                openObjectMenu($event, row.profileId, row.profile.database)
+              @contextmenu.prevent="openConnectionMenu($event, row.profileId)"
+              @keydown.shift.f10.prevent="
+                openConnectionMenu($event, row.profileId)
+              "
+              @keydown.context-menu.prevent="
+                openConnectionMenu($event, row.profileId)
               "
             >
               <span class="explorer-twisty" aria-hidden="true">{{
@@ -293,28 +497,6 @@ const opensRows = (node: MetadataNode) =>
                 aria-hidden="true"
               />
             </button>
-            <div class="connection-item-actions">
-              <button
-                v-if="desktop"
-                :aria-label="`Refresh ${row.profile.name}`"
-                title="Refresh objects"
-                @click="refresh(row.profile)"
-              >
-                ↻</button
-              ><button
-                :aria-label="`Edit ${row.profile.name}`"
-                title="Edit profile"
-                @click="emit('edit', row.profile)"
-              >
-                Edit</button
-              ><button
-                :aria-label="`Delete ${row.profile.name}`"
-                title="Delete profile"
-                @click="emit('remove', row.profile)"
-              >
-                ×
-              </button>
-            </div>
           </div>
           <p
             v-if="opened(row.profileId) && paused(row.profileId)"
@@ -361,8 +543,13 @@ const opensRows = (node: MetadataNode) =>
             @click="activate(row.profileId, row.row)"
             @dblclick="openRows(row.profileId, row.row.node)"
             @contextmenu.prevent="
-              row.row.node.kind === 'database' &&
-              openObjectMenu($event, row.profileId, row.row.node.name)
+              openNodeMenu($event, row.profileId, row.row.node)
+            "
+            @keydown.shift.f10.prevent="
+              openNodeMenu($event, row.profileId, row.row.node)
+            "
+            @keydown.context-menu.prevent="
+              openNodeMenu($event, row.profileId, row.row.node)
             "
           >
             <span class="explorer-twisty" aria-hidden="true">{{
@@ -424,6 +611,12 @@ const opensRows = (node: MetadataNode) =>
       @data-source="(folder, engine) => emit('newInFolder', { folder, engine })"
       @remove-folder="emit('removeFolder', $event)"
     />
-    <ObjectMenu ref="objectMenu" @console="emit('console', $event)" />
+    <TreeMenu ref="treeMenu" @choose="chooseFromMenu" />
+    <GoToTable
+      ref="goTo"
+      :sources="goToSources"
+      :search="searchSource"
+      @open="emit('open', $event)"
+    />
   </div>
 </template>

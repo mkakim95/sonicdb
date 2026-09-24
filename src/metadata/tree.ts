@@ -345,6 +345,24 @@ export class SchemaTree {
     }
   }
 
+  /**
+   * The databases open in this profile's tree, in the order it draws them:
+   * what a search covers. PostgreSQL reads each one's catalog on its own
+   * connection, so a database no one has opened is not read for a search
+   * either; none open is the database the profile connects to.
+   */
+  openDatabases(profileId: string): string[] {
+    const profile = this.profiles[profileId];
+    const root = profile?.nodes[ROOT];
+    if (!profile || !root?.children) return [];
+    return root.children.flatMap((id) => {
+      const state = profile.nodes[id];
+      return state?.expanded && state.node?.kind === "database"
+        ? [state.node.name]
+        : [];
+    });
+  }
+
   async search(profileId: string, term: string): Promise<void> {
     const profile = this.profile(profileId);
     const trimmed = term.trim();
@@ -378,7 +396,9 @@ export class SchemaTree {
       );
       let reply;
       try {
-        reply = await this.api.search(profileId, trimmed);
+        reply = await this.api.search(profileId, trimmed, {
+          databases: this.openDatabases(profileId),
+        });
       } finally {
         this.searches.delete(profileId);
         finish();
@@ -427,6 +447,22 @@ export class SchemaTree {
     }
     profile.selectedId = parent;
     return parent;
+  }
+
+  /**
+   * Tables and views matching `term` in these databases, for Go to Table. It
+   * leaves the sidebar's own search, and its hits, alone.
+   */
+  searchObjects(profileId: string, term: string, databases: string[]) {
+    return this.api.search(profileId, term.trim(), {
+      databases,
+      objectsOnly: true,
+    });
+  }
+
+  /** The `CREATE` statement of a table or view, never cached. */
+  ddl(profileId: string, id: string): Promise<string> {
+    return this.api.ddl(profileId, id);
   }
 
   /** Drop a profile's tree: it was deleted, or its target changed. */

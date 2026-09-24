@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 import type { QueryOutcome } from "../queries/sessions";
 import { resultApi } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
@@ -64,10 +64,89 @@ const {
 void exportRoot;
 void exportMenu;
 let generation = 0;
+/**
+ * ⌘F in the results, as in DataGrip's grid: the term is looked for in every
+ * retained cell of the set on screen, by the Rust side that holds them, and
+ * the match is selected in the grid.
+ */
+const grid = useTemplateRef<InstanceType<typeof ResultGrid>>("grid");
+const findInput = useTemplateRef<HTMLInputElement>("findInput");
+const findOpen = ref(false);
+const findTerm = ref("");
+const findStatus = ref("");
+const found = ref<{ row: number; column: number } | null>(null);
+let findToken = 0;
+let findDebounce: ReturnType<typeof setTimeout> | undefined;
+async function openFind(): Promise<boolean> {
+  if (!hasData.value || panel.value !== "results") return false;
+  findOpen.value = true;
+  await nextTick();
+  findInput.value?.focus();
+  findInput.value?.select();
+  return true;
+}
+function closeFind() {
+  findOpen.value = false;
+  findStatus.value = "";
+  findToken++;
+  clearTimeout(findDebounce);
+  grid.value?.focus();
+}
+/**
+ * Look from the cell the grid has in focus: onward and past it for Enter,
+ * back for ⇧Enter, and from that cell itself while the term is typed, so a
+ * longer term that still matches the same cell stays on it.
+ */
+async function findNext(step: -1 | 0 | 1) {
+  clearTimeout(findDebounce);
+  const set = result.value?.sets[setIndex.value];
+  const term = findTerm.value;
+  if (!result.value || !set || !term) {
+    findStatus.value = "";
+    return;
+  }
+  const width = set.columns.length;
+  const from = grid.value?.focusedCell() ?? found.value;
+  const at = from ? from.row * width + from.column : step < 0 ? 0 : -1;
+  const start = step === 0 ? Math.max(0, at) : at + step;
+  const token = ++findToken;
+  try {
+    const hit = await resultApi.find(
+      result.value.resultId,
+      setIndex.value,
+      term,
+      start,
+      step < 0,
+    );
+    if (token !== findToken) return;
+    if (!hit) {
+      found.value = null;
+      findStatus.value = "No matches";
+      return;
+    }
+    found.value = { row: hit.row, column: hit.column };
+    findStatus.value = `${formatCount(hit.index)} of ${formatCount(hit.matches)}`;
+    grid.value?.reveal(hit.row, hit.column);
+  } catch (error) {
+    if (token === findToken)
+      findStatus.value = resultErrorText(
+        error,
+        "Could not search this result.",
+      );
+  }
+}
+function onFindInput(event: Event) {
+  findTerm.value = (event.target as HTMLInputElement).value;
+  clearTimeout(findDebounce);
+  findDebounce = setTimeout(() => void findNext(0), 200);
+}
+defineExpose({ openFind });
 watch(
   () => props.outcome?.queryId,
   () => {
     generation++;
+    found.value = null;
+    findStatus.value = "";
     setIndex.value = 0;
     exportMessage.value = "";
     busyAction.value = null;
@@ -250,6 +329,14 @@ async function copyResult() {
             formatColumns(result.sets[setIndex]?.columns.length ?? 0)
           }}</span>
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
+          <button
+            class="secondary-button result-find-toggle"
+            title="Find in results (⌘F)"
+            :aria-pressed="findOpen"
+            @click="findOpen ? closeFind() : openFind()"
+          >
+            Find
+          </button>
           <div
             ref="exportRoot"
             class="result-export"
@@ -320,8 +407,56 @@ async function copyResult() {
           @filter="emit('filter', $event)"
           @order="emit('order', $event)"
         />
+        <div
+          v-if="findOpen"
+          class="result-find"
+          role="search"
+          aria-label="Find in results"
+        >
+          <input
+            ref="findInput"
+            type="search"
+            aria-label="Find in results"
+            placeholder="Find in results"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            :value="findTerm"
+            @input="onFindInput"
+            @keydown.enter.exact.prevent="findNext(1)"
+            @keydown.shift.enter.prevent="findNext(-1)"
+            @keydown.esc.prevent.stop="closeFind"
+          />
+          <button
+            class="icon-button"
+            aria-label="Previous match"
+            title="Previous match (⇧Enter)"
+            :disabled="!findTerm"
+            @click="findNext(-1)"
+          >
+            ↑</button
+          ><button
+            class="icon-button"
+            aria-label="Next match"
+            title="Next match (Enter)"
+            :disabled="!findTerm"
+            @click="findNext(1)"
+          >
+            ↓
+          </button>
+          <span class="result-find-status" role="status">{{ findStatus }}</span>
+          <button
+            class="icon-button"
+            aria-label="Close find"
+            title="Close (Esc)"
+            @click="closeFind"
+          >
+            ×
+          </button>
+        </div>
         <div class="grid-panel" role="tabpanel" aria-label="Results">
           <ResultGrid
+            ref="grid"
             :result="result"
             :set-index="setIndex"
             :row-offset="page && setIndex === 0 ? page.offset : 0"

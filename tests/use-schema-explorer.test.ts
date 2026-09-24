@@ -63,6 +63,7 @@ function explorer(over: Partial<ExplorerInput> = {}) {
       warning: null,
     })),
     search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
+    ddl: vi.fn(async () => ""),
     refresh: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
   };
@@ -223,7 +224,9 @@ describe("searching", () => {
     expect(it0.api.search).not.toHaveBeenCalled();
     vi.advanceTimersByTime(180);
     expect(it0.api.search).toHaveBeenCalledTimes(1);
-    expect(it0.api.search).toHaveBeenCalledWith("id-alpha", "ord");
+    expect(it0.api.search).toHaveBeenCalledWith("id-alpha", "ord", {
+      databases: [],
+    });
   });
 
   it("puts a revealed hit in view, once the tree has drawn it", async () => {

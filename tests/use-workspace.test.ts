@@ -169,4 +169,18 @@ describe("workspace presentation state", () => {
     ws.activate(first);
     expect(ws.activeTab.value.state.doc.toString()).toBe("half-written query");
   });
+  it("lists tabs by when they were last in front, for ⌘E", () => {
+    const workspace = make();
+    const first = workspace.activeId.value;
+    const second = workspace.add().id;
+    const third = workspace.add().id;
+    expect(workspace.recent.value).toEqual([third, second, first]);
+    workspace.activate(first);
+    expect(workspace.recent.value).toEqual([first, third, second]);
+    workspace.close(first);
+    // Closing moves the front to the tab that took its place.
+    expect(workspace.recent.value[0]).toBe(workspace.activeId.value);
+    expect(workspace.recent.value).toHaveLength(2);
+    expect(workspace.recent.value).not.toContain(first);
+  });
 });

@@ -581,7 +581,9 @@ test("count completion must not overwrite a different active tab", async ({
   await page.getByLabel("SQL editor").fill("SELECT 'my unsaved query'");
   await openOrders(page);
   await holdCount(page);
-  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await page
+    .getByRole("tab", { name: "Warehouse — console", exact: true })
+    .click();
   await expect(page.getByLabel("SQL editor")).toContainText(
     "SELECT 'my unsaved query'",
   );

@@ -295,7 +295,9 @@ test("rerun and close discard pending viewport responses without restoring old r
   await expect
     .poll(() => page.evaluate(() => (window as any).__acceptance.held()))
     .toBe(true);
-  await page.getByRole("button", { name: "Close Query 1" }).click();
+  await page
+    .getByRole("button", { name: "Close Acceptance fixture — console" })
+    .click();
   await page.getByRole("button", { name: "Discard and close" }).click();
   await expect(grid).toHaveCount(0);
   await page.evaluate(() => (window as any).__acceptance.release());

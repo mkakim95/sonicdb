@@ -201,6 +201,29 @@ pub struct CopyCell {
     pub is_null: bool,
     pub encoding: &'static str,
 }
+/// A cell holding the text searched for, and where it stands among all of
+/// them: the grid's find bar says `3 of 17`.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundCell {
+    pub row: usize,
+    pub column: usize,
+    /// One-based position of this match in row-major order.
+    pub index: usize,
+    pub matches: usize,
+}
+/// Case-insensitive containment. An ASCII needle is compared byte by byte,
+/// which is exact for UTF-8 haystacks too; anything else is lowered first.
+fn contains_folded(haystack: &[u8], needle: &str) -> bool {
+    if needle.is_ascii() {
+        let needle = needle.as_bytes();
+        return haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    text(haystack).to_lowercase().contains(needle)
+}
 struct ResultSet {
     columns: Box<[ColumnDescriptor]>,
     rows: Vec<Row>,
@@ -630,6 +653,65 @@ impl ResultStore {
         }
         Ok(output)
     }
+    /// The next cell, in row-major order from `start` (a cell index that may
+    /// lie one past either end), whose text contains `term` ignoring case,
+    /// wrapping round; `backward` looks the other way. NULL matches nothing;
+    /// binary is searched as the hex the grid draws. Every retained cell is
+    /// read, which is what the total needs anyway.
+    pub fn find(
+        &mut self,
+        id: &str,
+        set: usize,
+        term: &str,
+        start: i64,
+        backward: bool,
+    ) -> Result<Option<FoundCell>, String> {
+        if term.is_empty() || term.chars().count() > 1024 {
+            return Err("Search for between 1 and 1,024 characters.".into());
+        }
+        let needle = term.to_lowercase();
+        let e = self.get(id)?;
+        let set = e.sets.get(set).ok_or("Invalid result set.")?;
+        let width = set.columns.len();
+        let mut matches = 0usize;
+        let mut chosen: Option<(usize, usize)> = None;
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for (row_index, row) in set.rows.iter().enumerate() {
+            for column in 0..width {
+                let hit = match row.get(column, width) {
+                    Some(Value::Text(bytes)) => contains_folded(bytes, &needle),
+                    Some(Value::Binary(bytes)) => hex(bytes).contains(&needle),
+                    _ => false,
+                };
+                if !hit {
+                    continue;
+                }
+                matches += 1;
+                let at = row_index * width + column;
+                first.get_or_insert(at);
+                last = Some(at);
+                if backward {
+                    if (at as i64) <= start {
+                        chosen = Some((at, matches));
+                    }
+                } else if chosen.is_none() && (at as i64) >= start {
+                    chosen = Some((at, matches));
+                }
+            }
+        }
+        let wrapped = if backward {
+            last.map(|at| (at, matches))
+        } else {
+            first.map(|at| (at, 1))
+        };
+        Ok(chosen.or(wrapped).map(|(at, index)| FoundCell {
+            row: at / width,
+            column: at % width,
+            index,
+            matches,
+        }))
+    }
     pub fn export_generation(&mut self, id: &str) -> Result<u64, String> {
         let e = self.get(id)?;
         if e.status == "running" {
@@ -809,6 +891,39 @@ mod tests {
         assert_eq!(exact.data, "18446744");
         assert_eq!(exact.total_bytes, 20);
         assert!(store.cell("query", 0, 0, 0, 0, 65537).is_err());
+    }
+    #[test]
+    fn find_walks_cells_in_row_major_order_ignoring_case_and_wraps() {
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        assert!(store.columns("q", vec![column(), column()]));
+        for (left, right) in [
+            (Cell::Text("Alpha".into()), Cell::Null),
+            (Cell::Text("beta".into()), Cell::Text("ALPHABET".into())),
+            (Cell::Binary(vec![0xab, 0xcd]), Cell::Text("Straße".into())),
+        ] {
+            assert!(store.row("q", vec![left, right]));
+        }
+        let at = |store: &mut ResultStore, term: &str, start: i64, backward: bool| {
+            store
+                .find("q", 0, term, start, backward)
+                .unwrap()
+                .map(|found| (found.row, found.column, found.index, found.matches))
+        };
+        assert_eq!(at(&mut store, "alpha", 0, false), Some((0, 0, 1, 2)));
+        assert_eq!(at(&mut store, "alpha", 1, false), Some((1, 1, 2, 2)));
+        // Past the last match it starts over; backward from the first, the end.
+        assert_eq!(at(&mut store, "alpha", 4, false), Some((0, 0, 1, 2)));
+        assert_eq!(at(&mut store, "alpha", -1, true), Some((1, 1, 2, 2)));
+        assert_eq!(at(&mut store, "alpha", 2, true), Some((0, 0, 1, 2)));
+        // NULL is not the text "null"; binary is searched as drawn, in hex.
+        assert_eq!(at(&mut store, "null", 0, false), None);
+        assert_eq!(at(&mut store, "BCD", 0, false), Some((2, 0, 1, 1)));
+        // A needle outside ASCII is folded as Unicode.
+        assert_eq!(at(&mut store, "STRASSE", 0, false), None);
+        assert_eq!(at(&mut store, "STRAßE", 0, false), Some((2, 1, 1, 1)));
+        assert!(store.find("q", 0, "", 0, false).is_err());
+        assert!(store.find("q", 1, "a", 0, false).is_err());
     }
     #[test]
     fn accounting_eviction_replacement_and_cleanup() {

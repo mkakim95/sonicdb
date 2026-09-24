@@ -4,6 +4,12 @@ import type { EditorView } from "@codemirror/view";
 export interface SqlTab {
   id: string;
   title: string;
+  /**
+   * The title follows the connection and database the tab runs in, until
+   * the user names the tab themselves. A table's tab is named for the table
+   * and never follows anything.
+   */
+  auto?: boolean;
   state: EditorState;
   scroll?: ReturnType<EditorView["scrollSnapshot"]>;
   binding?: ConsoleBinding;
@@ -19,8 +25,17 @@ export interface WorkspaceSnapshot {
   version: 1;
   nextId: number;
   activeId: string;
-  tabs: { id: string; title: string; doc: string; binding?: ConsoleBinding }[];
+  tabs: {
+    id: string;
+    title: string;
+    doc: string;
+    binding?: ConsoleBinding;
+    auto?: boolean;
+  }[];
 }
+
+/** What an untitled tab is called before it runs anywhere. */
+export const DEFAULT_TITLE = /^Query \d+$/;
 
 export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
   try {
@@ -46,6 +61,7 @@ export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
         Number(tab.id.slice(4)) >= saved.nextId ||
         typeof tab.title !== "string" ||
         typeof tab.doc !== "string" ||
+        (tab.auto !== undefined && typeof tab.auto !== "boolean") ||
         (tab.binding !== undefined &&
           (!tab.binding ||
             typeof tab.binding.profileId !== "string" ||
@@ -81,6 +97,9 @@ export class Workspace {
           title: tab.title,
           state: this.createState(tab.doc),
           binding: tab.binding,
+          // Saved before titles followed anything: an untitled tab still
+          // carries the name it was given, and that is the one to replace.
+          auto: tab.auto ?? DEFAULT_TITLE.test(tab.title),
         })),
       );
       this.activeId = saved.activeId;
@@ -96,6 +115,7 @@ export class Workspace {
         title: tab.title,
         doc: tab.state.doc.toString(),
         ...(tab.binding ? { binding: tab.binding } : {}),
+        ...(tab.auto ? { auto: true } : {}),
       })),
     };
   }
@@ -111,12 +131,13 @@ export class Workspace {
    *  `title` names a tab that stands for an object rather than for a query
    *  the user is about to write; numbering still advances, so the next
    *  untitled tab never reuses a number. */
-  add(doc = "", title = ""): SqlTab {
+  add(doc = "", title = "", auto = !title): SqlTab {
     const number = this.nextId++;
     const tab: SqlTab = {
       id: `sql-${number}`,
       title: title || `Query ${number}`,
       state: this.createState(doc),
+      auto,
     };
     this.tabs.push(tab);
     this.activeId = tab.id;
@@ -129,6 +150,26 @@ export class Workspace {
   }
   update(state: EditorState): void {
     this.active.state = state;
+  }
+  /**
+   * The user's own name for a tab, which nothing replaces afterwards. An
+   * empty one gives the tab back to its connection; `fallback` is what it is
+   * called until the workbench names it again.
+   */
+  rename(id: string, title: string, fallback: string): boolean {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab) return false;
+    const name = title.trim().slice(0, 200);
+    tab.auto = !name;
+    tab.title = name || fallback;
+    return true;
+  }
+  /** The name a tab takes from where it runs, if it still takes one. */
+  retitle(id: string, title: string): boolean {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab?.auto || !title || tab.title === title) return false;
+    tab.title = title;
+    return true;
   }
   setBinding(id: string, binding: ConsoleBinding | null): void {
     const tab = this.tabs.find((item) => item.id === id);

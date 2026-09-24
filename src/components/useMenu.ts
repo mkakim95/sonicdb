@@ -23,7 +23,8 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
    */
   function items(): HTMLElement[] {
     return [
-      ...(menu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []),
+      ...(menu.value?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ??
+        []),
     ];
   }
 
@@ -55,7 +56,9 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
   async function openSub() {
     sub.value = true;
     await nextTick();
-    menu.value?.querySelector<HTMLElement>(".submenu [role=menuitem]")?.focus();
+    menu.value
+      ?.querySelector<HTMLElement>(".submenu [role^=menuitem]")
+      ?.focus();
   }
 
   function closeSub(focus?: HTMLElement | null) {

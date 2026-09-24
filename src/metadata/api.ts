@@ -4,6 +4,7 @@ import type {
   MetadataApi,
   MetadataChildren,
   MetadataSearchResult,
+  SearchOptions,
 } from "./types";
 
 export const metadataAvailable = () => isTauri();
@@ -37,9 +38,22 @@ export const metadataApi: MetadataApi = {
     if (!isTauri()) desktopOnly();
     return invoke("metadata_children", { profileId, parentId, refresh });
   },
-  search(profileId: string, term: string): Promise<MetadataSearchResult> {
+  search(
+    profileId: string,
+    term: string,
+    options: SearchOptions = {},
+  ): Promise<MetadataSearchResult> {
     if (!isTauri()) desktopOnly();
-    return invoke("metadata_search", { profileId, term });
+    return invoke("metadata_search", {
+      profileId,
+      term,
+      databases: options.databases ?? null,
+      objectsOnly: options.objectsOnly ?? false,
+    });
+  },
+  ddl(profileId: string, nodeId: string): Promise<string> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_ddl", { profileId, nodeId });
   },
   refresh(profileId: string): Promise<void> {
     if (!isTauri()) desktopOnly();
