@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { captureExecution } from "../src/queries/errors";
+
+function at(
+  doc: string,
+  cursor: number,
+  engine: "postgresql" | "clickhouse" = "postgresql",
+) {
+  return captureExecution(
+    EditorState.create({ doc, selection: { anchor: cursor } }),
+    engine,
+  );
+}
+
+describe("statement at cursor", () => {
+  it("keeps semicolons inside strings, identifiers, comments and dollar quotes", () => {
+    const sql =
+      "SELECT ';', \"a;b\", $$x;y$$, $tag$z;w$tag$ /* ; */;\nDELETE FROM items;";
+    expect(at(sql, 12).sql).toBe(
+      "SELECT ';', \"a;b\", $$x;y$$, $tag$z;w$tag$ /* ; */;",
+    );
+    expect(at(sql, sql.indexOf("DELETE") + 3).sql).toBe("DELETE FROM items;");
+  });
+
+  it("maps errors from the executed statement to its actual document offset", () => {
+    const doc = "SELECT 1;\nSELECT bad_name;";
+    const origin = at(doc, doc.indexOf("bad_name"));
+    expect(origin).toMatchObject({ from: 10, sql: "SELECT bad_name;" });
+    expect(origin.document.toString()).toBe(doc);
+  });
+
+  it("chooses the preceding statement on separator whitespace and never submits comments alone", () => {
+    const doc = "SELECT 1;\n-- explanation\n\nDELETE FROM items;";
+    expect(at(doc, doc.indexOf("explanation")).sql).toBe("SELECT 1;");
+    expect(at("-- only a note", 3).sql).toBe("");
+    expect(at("-- note\nDELETE FROM items;", 3).sql).toBe("");
+  });
+  it("does not mistake a PostgreSQL plain-string backslash for an escaped quote", () => {
+    const sql = String.raw`SELECT '\'; DELETE FROM important;`;
+    expect(at(sql, 3).sql).toBe(String.raw`SELECT '\';`);
+  });
+
+  it("recognizes escaped quotes in PostgreSQL E strings and ClickHouse strings", () => {
+    const postgres = String.raw`SELECT E'one\'; still'; DELETE FROM important;`;
+    expect(at(postgres, 3).sql).toBe(String.raw`SELECT E'one\'; still';`);
+    const clickhouse = String.raw`SELECT 'one\'; still'; DELETE FROM important;`;
+    expect(at(clickhouse, 3, "clickhouse").sql).toBe(
+      String.raw`SELECT 'one\'; still';`,
+    );
+  });
+});

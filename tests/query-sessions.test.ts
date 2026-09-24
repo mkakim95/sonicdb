@@ -40,7 +40,7 @@ function fixture() {
   };
 }
 describe("query session ownership", () => {
-  it("executes selection exactly, otherwise whole text", () => {
+  it("executes selection exactly, otherwise only the statement under the cursor", () => {
     expect(
       selectedSql(
         EditorState.create({
@@ -49,9 +49,14 @@ describe("query session ownership", () => {
         }),
       ),
     ).toBe("select 2");
-    expect(selectedSql(EditorState.create({ doc: " select 1; " }))).toBe(
-      " select 1; ",
-    );
+    expect(
+      selectedSql(
+        EditorState.create({
+          doc: "SELECT 1;\nDELETE FROM important;",
+          selection: { anchor: 3 },
+        }),
+      ),
+    ).toBe("SELECT 1;");
   });
   it("binds only on run and prevents profile switch and overlapping run", async () => {
     const { sessions, api, execution } = fixture();

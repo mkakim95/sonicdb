@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import type { EditorState } from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
 import { queryError } from "../editor/queryError";
+import { executedStatement } from "../editor/executedStatement";
 import { sqlLanguage, sqlLanguageFor } from "../editor/config";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import type { ErrorRange } from "../queries/errors";
@@ -84,9 +85,13 @@ function revealError() {
 function captureScroll() {
   if (view) emit("scroll", view.scrollSnapshot());
 }
+function highlightExecution(from: number, to: number) {
+  view?.dispatch({ effects: executedStatement.of({ from, to }) });
+}
 defineExpose({
   revealError,
   captureScroll,
+  highlightExecution,
   focus: () => view?.focus(),
 });
 onBeforeUnmount(() => {

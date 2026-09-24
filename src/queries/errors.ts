@@ -1,4 +1,6 @@
 import type { EditorState, Text } from "@codemirror/state";
+import type { Engine } from "../connections/types";
+import { statementAt } from "./statement";
 export interface ExecutionOrigin {
   document: Text;
   sql: string;
@@ -8,12 +10,15 @@ export interface ErrorRange {
   from: number;
   to: number;
 }
-export function captureExecution(state: EditorState): ExecutionOrigin {
-  const { from, to } = state.selection.main;
+export function captureExecution(
+  state: EditorState,
+  engine?: Engine,
+): ExecutionOrigin {
+  const { from, sql } = statementAt(state, engine);
   return {
     document: state.doc,
-    from: from === to ? 0 : from,
-    sql: from === to ? state.doc.toString() : state.sliceDoc(from, to),
+    from,
+    sql,
   };
 }
 export function positionInEditor(

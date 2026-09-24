@@ -49,6 +49,11 @@ export interface ExactCellChunk {
   nextOffset: number;
   totalBytes: number;
 }
+export interface CopyCell {
+  data: string;
+  isNull: boolean;
+  encoding: "utf8" | "hex";
+}
 // Read requests are bounded and validated in Rust. No automatic full-result
 // download or cache is created here; M1.4 owns the viewport cache and grid.
 export interface ExportOutcome {
@@ -66,6 +71,22 @@ export const resultApi = {
     invoke<ExportOutcome>("export_result_json", { resultId, set }),
   copyCell: (resultId: string, set: number, row: number, column: number) =>
     invoke<ExactCellChunk>("result_copy_cell", { resultId, set, row, column }),
+  copyRange: (
+    resultId: string,
+    set: number,
+    rowStart: number,
+    rowEnd: number,
+    columnStart: number,
+    columnEnd: number,
+  ) =>
+    invoke<CopyCell[][]>("result_copy_range", {
+      resultId,
+      set,
+      rowStart,
+      rowEnd,
+      columnStart,
+      columnEnd,
+    }),
   setLimits: (limits: ResultLimits) =>
     invoke<void>("set_result_limits", { limits }),
   descriptor: (resultId: string) =>

@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, type Ref, watch } from "vue";
 import type { EditorState } from "@codemirror/state";
+import type { Engine } from "../connections/types";
 import { captureExecution, positionInEditor } from "./errors";
 import { QuerySessions } from "./sessions";
 import { queryApi, queriesAvailable } from "./api";
@@ -8,6 +9,7 @@ export function useQueryExecution(options: {
   activeId: Ref<string>;
   activeTab: Ref<{ state: EditorState }>;
   getState: (id: string) => EditorState | undefined;
+  engineOf?: (id: string) => Engine | undefined;
   revealActiveError?: () => void;
 }) {
   const { activeId, activeTab } = options;
@@ -62,7 +64,10 @@ export function useQueryExecution(options: {
     if (!desktop || !state) return;
     const origin = fullDocument
       ? { document: state.doc, sql: state.doc.toString(), from: 0 }
-      : captureExecution(state);
+      : captureExecution(
+          state,
+          options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine,
+        );
     await sessions.run(id, origin.sql, origin);
     // A refused, superseded or closing submission must not publish another
     // query's result to the pager. Do not recreate a closed session here.

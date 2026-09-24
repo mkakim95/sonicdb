@@ -207,6 +207,8 @@ async function exportResult() {
             :row-offset="page && setIndex === 0 ? page.offset : 0"
             :sortable="!!page && setIndex === 0"
             :sort="setIndex === 0 ? sort : null"
+            :engine="outcome!.session.engine"
+            :table-name="page && setIndex === 0 ? page.source.from : undefined"
             @sort="emit('sort', $event)"
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid

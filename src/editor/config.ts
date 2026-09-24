@@ -1,4 +1,5 @@
 import { queryErrorField } from "./queryError";
+import { executedStatementField } from "./executedStatement";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
@@ -179,6 +180,7 @@ export function createSqlState(doc = ""): EditorState {
     doc,
     extensions: [
       queryErrorField,
+      executedStatementField,
       lineNumbers(),
       history(),
       drawSelection(),

@@ -6,6 +6,61 @@ export interface SqlTab {
   title: string;
   state: EditorState;
   scroll?: ReturnType<EditorView["scrollSnapshot"]>;
+  binding?: ConsoleBinding;
+}
+
+export interface ConsoleBinding {
+  profileId: string;
+  database: string;
+  targetKey: string;
+}
+
+export interface WorkspaceSnapshot {
+  version: 1;
+  nextId: number;
+  activeId: string;
+  tabs: { id: string; title: string; doc: string; binding?: ConsoleBinding }[];
+}
+
+export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return null;
+    const saved = value as WorkspaceSnapshot;
+    if (
+      saved.version !== 1 ||
+      !Number.isSafeInteger(saved.nextId) ||
+      saved.nextId < 1 ||
+      !Array.isArray(saved.tabs) ||
+      !saved.tabs.length ||
+      saved.tabs.length > 1000
+    )
+      return null;
+    const ids = new Set<string>();
+    for (const tab of saved.tabs) {
+      if (
+        !tab ||
+        typeof tab.id !== "string" ||
+        !/^sql-[1-9]\d*$/.test(tab.id) ||
+        ids.has(tab.id) ||
+        Number(tab.id.slice(4)) >= saved.nextId ||
+        typeof tab.title !== "string" ||
+        typeof tab.doc !== "string" ||
+        (tab.binding !== undefined &&
+          (!tab.binding ||
+            typeof tab.binding.profileId !== "string" ||
+            typeof tab.binding.database !== "string" ||
+            typeof tab.binding.targetKey !== "string" ||
+            !tab.binding.profileId ||
+            !tab.binding.targetKey))
+      )
+        return null;
+      ids.add(tab.id);
+    }
+    return ids.has(saved.activeId) ? saved : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Owns in-memory documents. Keep this object outside Vue's deep reactivity. */
@@ -14,8 +69,35 @@ export class Workspace {
   private nextId = 1;
   private activeId = "";
 
-  constructor(private readonly createState: (doc?: string) => EditorState) {
-    this.add();
+  constructor(
+    private readonly createState: (doc?: string) => EditorState,
+    saved?: WorkspaceSnapshot | null,
+  ) {
+    if (saved) {
+      this.nextId = saved.nextId;
+      this.tabs.push(
+        ...saved.tabs.map((tab) => ({
+          id: tab.id,
+          title: tab.title,
+          state: this.createState(tab.doc),
+          binding: tab.binding,
+        })),
+      );
+      this.activeId = saved.activeId;
+    } else this.add();
+  }
+  snapshot(): WorkspaceSnapshot {
+    return {
+      version: 1,
+      nextId: this.nextId,
+      activeId: this.activeId,
+      tabs: this.tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title,
+        doc: tab.state.doc.toString(),
+        ...(tab.binding ? { binding: tab.binding } : {}),
+      })),
+    };
   }
   get active(): SqlTab {
     return this.tabs.find((tab) => tab.id === this.activeId)!;
@@ -47,6 +129,10 @@ export class Workspace {
   }
   update(state: EditorState): void {
     this.active.state = state;
+  }
+  setBinding(id: string, binding: ConsoleBinding | null): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (tab) tab.binding = binding ?? undefined;
   }
   close(id: string, discard = false): boolean {
     const index = this.tabs.findIndex((tab) => tab.id === id);

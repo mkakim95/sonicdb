@@ -1,6 +1,14 @@
-import { computed, shallowRef, triggerRef } from "vue";
+import { computed, ref, shallowRef, triggerRef } from "vue";
 import type { EditorState } from "@codemirror/state";
-import { Workspace, type SqlTab } from "./workspace";
+import {
+  Workspace,
+  parseWorkspace,
+  type ConsoleBinding,
+  type SqlTab,
+  type WorkspaceSnapshot,
+} from "./workspace";
+
+const STORAGE_KEY = "sonicdb.sql-workspace.v1";
 
 export interface TabSummary {
   id: string;
@@ -9,8 +17,32 @@ export interface TabSummary {
 }
 
 /** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
-export function useWorkspace(createState: (doc?: string) => EditorState) {
-  const model = shallowRef(new Workspace(createState));
+export function useWorkspace(
+  createState: (doc?: string) => EditorState,
+  storage: Pick<Storage, "getItem" | "setItem"> | undefined = typeof window ===
+  "undefined"
+    ? undefined
+    : window.localStorage,
+) {
+  const saveError = ref("");
+  let saved: WorkspaceSnapshot | null = null;
+  let lastSaved = "";
+  let canOverwrite = true;
+  try {
+    const raw = storage?.getItem(STORAGE_KEY);
+    if (raw) {
+      saved = parseWorkspace(raw);
+      if (saved) lastSaved = raw;
+      else {
+        canOverwrite = false;
+        saveError.value =
+          "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
+      }
+    }
+  } catch {
+    saveError.value = "SQL text could not be read from local storage.";
+  }
+  const model = shallowRef(new Workspace(createState, saved));
   const tabs = computed<TabSummary[]>(() =>
     model.value.tabs.map((tab) => ({
       id: tab.id,
@@ -30,10 +62,28 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
     return `Ln ${line.number}, Col ${pos - line.from + 1}`;
   });
 
-  function mutate<T>(action: (workspace: Workspace) => T): T {
+  function mutate<T>(action: (workspace: Workspace) => T, save = true): T {
     const result = action(model.value);
     triggerRef(model);
+    if (save) persist();
     return result;
+  }
+
+  function persist(): boolean {
+    if (!canOverwrite) return false;
+    if (!storage) return true;
+    const next = JSON.stringify(model.value.snapshot());
+    if (next === lastSaved) return true;
+    try {
+      storage.setItem(STORAGE_KEY, next);
+      lastSaved = next;
+      saveError.value = "";
+      return true;
+    } catch {
+      saveError.value =
+        "SQL text could not be saved to local storage. Keep the app open and free storage space.";
+      return false;
+    }
   }
 
   return {
@@ -41,6 +91,8 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
     activeTab,
     activeId,
     hasText,
+    saveError,
+    persist,
     cursor,
     add: (doc?: string, title?: string) =>
       mutate((workspace) => workspace.add(doc, title)),
@@ -49,6 +101,18 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
       mutate((workspace) => workspace.close(id, discard)),
     getState: (id: string) =>
       model.value.tabs.find((tab) => tab.id === id)?.state,
+    getBinding: (id: string) =>
+      model.value.tabs.find((tab) => tab.id === id)?.binding,
+    setBinding: (id: string, binding: ConsoleBinding | null) => {
+      const current = model.value.tabs.find((tab) => tab.id === id)?.binding;
+      if (
+        current?.profileId === binding?.profileId &&
+        current?.database === binding?.database &&
+        current?.targetKey === binding?.targetKey
+      )
+        return;
+      mutate((workspace) => workspace.setBinding(id, binding));
+    },
     setText: (id: string, text: string) =>
       mutate((workspace) => {
         const tab = workspace.tabs.find((tab) => tab.id === id);
@@ -59,7 +123,10 @@ export function useWorkspace(createState: (doc?: string) => EditorState) {
         }).state;
       }),
     update: (state: EditorState) =>
-      mutate((workspace) => workspace.update(state)),
+      mutate(
+        (workspace) => workspace.update(state),
+        state.doc !== model.value.active.state.doc,
+      ),
     // Scroll is read only when switching editors, not rendered by Vue.
     saveScroll: (scroll: SqlTab["scroll"]) => {
       model.value.active.scroll = scroll;

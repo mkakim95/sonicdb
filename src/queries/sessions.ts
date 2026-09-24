@@ -2,6 +2,7 @@ import type { ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
 import type { ResultDescriptor } from "./results";
 import type { EditorState } from "@codemirror/state";
+import { statementAt } from "./statement";
 export interface SessionSnapshot {
   profileId: string;
   engine: "postgresql" | "clickhouse";
@@ -68,8 +69,7 @@ export interface QueryTab {
   notice: string;
 }
 export function selectedSql(state: EditorState): string {
-  const { from, to } = state.selection.main;
-  return from === to ? state.doc.toString() : state.sliceDoc(from, to);
+  return statementAt(state).sql;
 }
 export class QuerySessions {
   readonly states = reactive<Record<string, QueryTab>>({});
@@ -165,7 +165,14 @@ export class QuerySessions {
   }
   needsProtection(id: string) {
     const s = this.states[id];
-    return !!s && (s.bound || s.busy || s.closing);
+    return (
+      !!s &&
+      (s.busy ||
+        s.closing ||
+        (!!s.snapshot &&
+          s.snapshot.connected !== false &&
+          s.snapshot.transaction !== "none"))
+    );
   }
   run(id: string, sql: string, origin?: ExecutionOrigin): Promise<void> {
     const s = this.get(id);

@@ -11,6 +11,7 @@ import {
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
+import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
 import { useTableBrowser } from "./queries/useTableBrowser";
 import type { HistoryEntry } from "./queries/history";
@@ -41,7 +42,7 @@ const {
   tabs,
   activeTab,
   activeId,
-  hasText,
+  saveError,
   cursor,
   add,
   activate,
@@ -49,6 +50,8 @@ const {
   update,
   saveScroll,
   getState,
+  getBinding,
+  setBinding,
   setText,
 } = useWorkspace(createSqlState);
 const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
@@ -75,8 +78,52 @@ const {
   activeId,
   activeTab,
   getState,
+  engineOf: (id) =>
+    profiles.value.find(
+      (profile) => profile.id === sessions.states[id]?.profileId,
+    )?.engine,
   revealActiveError: () => editor.value?.revealError(),
 });
+
+// Restore a saved console only when its profile still points to the same
+// route. A reused profile id alone is not evidence that it is the same server.
+watch(profiles, (available) => {
+  for (const tab of tabs.value) {
+    if (sessions.states[tab.id]?.profileId) continue;
+    const binding = getBinding(tab.id);
+    if (!binding) continue;
+    const profile = available.find((item) => item.id === binding.profileId);
+    if (profile?.targetKey && profile.targetKey === binding.targetKey)
+      sessions.select(tab.id, binding.profileId, binding.database);
+    else if (available.length)
+      sessions.note(
+        tab.id,
+        "The saved connection route changed or was removed. Choose a connection before running this SQL.",
+      );
+  }
+});
+watch(
+  () =>
+    Object.entries(sessions.states).map(
+      ([id, tab]) => [id, tab.profileId, tab.database] as const,
+    ),
+  (bindings) => {
+    for (const [id, profileId, database] of bindings) {
+      if (!profileId) continue;
+      const profile = profiles.value.find((item) => item.id === profileId);
+      if (profile?.targetKey)
+        setBinding(id, { profileId, database, targetKey: profile.targetKey });
+    }
+  },
+);
+function selectConnection(profileId: string) {
+  sessions.select(activeId.value, profileId);
+  if (
+    !profileId ||
+    !profiles.value.find((profile) => profile.id === profileId)?.targetKey
+  )
+    setBinding(activeId.value, null);
+}
 
 // One derivation feeds the sidebar and the header, so the two can never
 // disagree about a connection. Neither view holds state of its own.
@@ -146,13 +193,22 @@ function addTab() {
 }
 const activeSql = computed(() => activeTab.value.state.doc.toString());
 /**
- * ⌘/Ctrl+Enter runs what the tab in front holds, which is how a statement is
- * submitted in DataGrip. It answers to the same predicate as the `▶ Run`
- * button, so the keyboard can never reach a session the button refuses.
+ * The ordinary run action takes a selection or the cursor statement. Shift
+ * runs the whole document explicitly; the highlight shows exactly what was
+ * sent without replacing the editor selection the user was typing with.
  */
-function runFromKeyboard() {
-  if (canRunQuery(session.value, desktop, !!activeSql.value.trim()))
-    void runQuery();
+function runFromKeyboard(fullDocument = false) {
+  const state = activeTab.value.state;
+  const range = fullDocument
+    ? { from: 0, sql: state.doc.toString() }
+    : captureExecution(
+        state,
+        activeProfile.value?.engine ?? session.value.snapshot?.engine,
+      );
+  if (canRunQuery(session.value, desktop, !!range.sql.trim())) {
+    editor.value?.highlightExecution(range.from, range.from + range.sql.length);
+    void runQuery(fullDocument);
+  }
 }
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
@@ -224,7 +280,7 @@ const {
 } = useAppLifecycle({
   tabs,
   activeId,
-  hasText,
+  saveError,
   dialog,
   keepButton,
   addTab,
@@ -329,12 +385,7 @@ watch(
                 @click="activateTab(tab.id)"
               >
                 <span class="sql-glyph" aria-hidden="true">SQL</span
-                >{{ tab.title
-                }}<span
-                  v-if="tab.hasText"
-                  class="unsaved-dot"
-                  aria-hidden="true"
-                />
+                >{{ tab.title }}
               </button>
               <button
                 class="tab-close"
@@ -367,10 +418,10 @@ watch(
               ? 'This tab reads a table in this database. Edit its statement, or open a console, to query another.'
               : ''
           "
-          @select="sessions.select(activeId, $event)"
+          @select="selectConnection"
           @database="chooseDatabase"
           @load-databases="loadDatabases"
-          @run="runQuery"
+          @run="runFromKeyboard()"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
@@ -415,7 +466,7 @@ watch(
       <div>
         <span class="small-dot" />Local workspace<span class="status-divider"
           >|</span
-        >SQL text not saved between sessions
+        >SQL tabs saved locally
       </div>
       <div>
         <button
@@ -430,8 +481,8 @@ watch(
         ><span class="status-divider">|</span><span>SQL</span>
       </div>
     </footer>
-    <div v-if="platformError" class="platform-error" role="alert">
-      {{ platformError }}
+    <div v-if="platformError || saveError" class="platform-error" role="alert">
+      {{ platformError || saveError }}
     </div>
     <component
       :is="DiagnosticsPanel"
@@ -460,8 +511,13 @@ watch(
           }}
         </h2>
         <p>
-          Closing discards SQL text, cancels active work, rolls back open
-          transactions, and releases session state.
+          {{
+            pendingClose?.kind === "tab"
+              ? "Closing this tab removes its saved SQL text. Active work will be cancelled and open transactions rolled back."
+              : saveError
+                ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
+                : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."
+          }}
         </p>
         <div class="dialog-actions">
           <button
@@ -472,7 +528,11 @@ watch(
           >
             Keep editing</button
           ><button class="danger-button" type="submit">
-            Discard and close
+            {{
+              pendingClose?.kind === "tab"
+                ? "Discard and close"
+                : "Close SonicDB"
+            }}
           </button>
         </div>
       </form>

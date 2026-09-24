@@ -178,7 +178,7 @@ const manualTransactions = computed(() =>
       <button
         class="run-button"
         aria-label="Run query"
-        title="Run query (⌘/Ctrl+Enter)"
+        title="Run statement (⌘/Ctrl+Enter); run all (⇧⌘/Ctrl+Enter)"
         :disabled="!canRun"
         @click="emit('run')"
       >

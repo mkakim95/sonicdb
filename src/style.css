@@ -364,12 +364,6 @@ p {
   font-size: 17px;
   color: var(--muted);
 }
-.unsaved-dot {
-  width: 4px;
-  height: 4px;
-  background: var(--accent);
-  border-radius: 50%;
-}
 .new-tab {
   margin: 7px 9px;
   flex-shrink: 0;
@@ -1329,6 +1323,22 @@ p {
 }
 button.grid-column-label {
   padding-right: 18px;
+  padding-left: 24px;
+}
+.grid-select-column {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: 20px;
+  height: 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+.grid-select-column:hover,
+.grid-row-number:hover {
+  color: var(--accent);
+  background: var(--active-line);
 }
 .grid-sort-arrow {
   position: absolute;
@@ -1435,6 +1445,17 @@ button.grid-column-label {
   z-index: 5;
   padding: 8px;
 }
+.grid-copy-status {
+  position: absolute;
+  z-index: 5;
+  bottom: 4px;
+  left: 56px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 11px;
+}
 .value-inspector {
   flex: 0 0 min(38%, 440px);
   min-width: 260px;
@@ -1531,6 +1552,10 @@ button.grid-column-label {
   text-decoration: underline wavy #d16b6b;
   text-underline-offset: 3px;
   background: color-mix(in srgb, #d16b6b 12%, transparent);
+}
+.cm-query-executed {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 -1px var(--accent);
 }
 .cm-query-error-line {
   background: color-mix(in srgb, #d16b6b 12%, transparent);

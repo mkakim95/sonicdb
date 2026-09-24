@@ -21,6 +21,27 @@ test("tab text and undo stay independent in a single editor", async ({
   await expect(editor(page)).toHaveText("select 7;");
   await expect(page.locator(".cm-editor")).toHaveCount(1);
 });
+test("open SQL tabs survive a reload without a discard warning", async ({
+  page,
+}) => {
+  await editor(page).fill("SELECT 1;");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await editor(page).fill("DELETE FROM draft;");
+  expect(
+    await page.evaluate(() => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }),
+  ).toBe(false);
+  await page.reload();
+  await expect(editor(page)).toHaveText("DELETE FROM draft;");
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(editor(page)).toHaveText("SELECT 1;");
+  await expect(
+    page.getByText("SQL text not saved between sessions"),
+  ).toHaveCount(0);
+});
 test("close guard keeps text on cancel and discards only after confirmation", async ({
   page,
 }) => {

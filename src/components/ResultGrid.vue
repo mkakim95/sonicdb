@@ -1,6 +1,22 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef } from "vue";
-import type { ResultDescriptor } from "../queries/results";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+  useTemplateRef,
+  ref,
+} from "vue";
+import { resultApi, type ResultDescriptor } from "../queries/results";
+import {
+  formatGridCopy,
+  selectionBounds,
+  type CopyFormat,
+  type GridPosition,
+  type GridSelection,
+} from "../queries/gridCopy";
+import type { Engine } from "../connections/types";
 import { ROW_HEIGHT, HEADER_HEIGHT, ROW_LABEL_WIDTH } from "../queries/window";
 import { MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH } from "../queries/columnSizing";
 import { useResultViewport } from "../queries/useResultViewport";
@@ -8,6 +24,7 @@ import { useResultColumnSizing } from "../queries/useResultColumnSizing";
 import type { ColumnSort } from "../queries/paging";
 import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
+import { useMenu } from "./useMenu";
 const props = withDefaults(
   defineProps<{
     result: ResultDescriptor;
@@ -25,6 +42,8 @@ const props = withDefaults(
      */
     sortable?: boolean;
     sort?: ColumnSort | null;
+    engine: Engine;
+    tableName?: string;
   }>(),
   { rowOffset: 0, sortable: false, sort: null },
 );
@@ -32,7 +51,23 @@ const emit = defineEmits<{ sort: [column: string] }>();
 const sortOf = (name: string) =>
   props.sort?.column === name ? props.sort.direction : "";
 const host = useTemplateRef<HTMLDivElement>("scroller");
-const selection = shallowRef<{ row: number; column: number } | null>(null);
+const selection = shallowRef<GridSelection | null>(null);
+const copying = ref(false);
+const copyError = ref("");
+const copied = ref("");
+const at = ref({ x: 0, y: 0 });
+const {
+  root,
+  menu,
+  open,
+  move: moveMenu,
+  openMenu,
+  closeMenu,
+  onEscape,
+  onFocusOut,
+} = useMenu(() => host.value);
+void root;
+let dragging = false;
 const schema = computed(() => props.result.sets[props.setIndex]);
 const columns = computed(() => schema.value?.columns ?? []);
 const rowCount = computed(() => schema.value?.rowCount ?? 0);
@@ -51,17 +86,158 @@ const { data, error, visible, rows, visibleColumns, scroll, cell } =
     offsets,
     onReset: () => {
       selection.value = null;
+      copyError.value = "";
+      copied.value = "";
     },
   });
 function fit(column: number) {
   fitColumn(column, data.value);
 }
-function select(row: number, column: number) {
-  selection.value = { row, column };
+const bounds = computed(() =>
+  selection.value
+    ? selectionBounds(selection.value, rowCount.value, columns.value.length)
+    : null,
+);
+function selected(row: number, column: number) {
+  const b = bounds.value;
+  return (
+    !!b &&
+    row >= b.rowStart &&
+    row < b.rowEnd &&
+    column >= b.columnStart &&
+    column < b.columnEnd
+  );
+}
+function select(
+  row: number,
+  column: number,
+  extend = false,
+  mode: GridSelection["mode"] = "cells",
+) {
+  const anchor =
+    extend && selection.value && selection.value.mode === mode
+      ? selection.value.anchor
+      : { row, column };
+  selection.value = { anchor, focus: { row, column }, mode };
+  copyError.value = "";
+  copied.value = "";
+}
+function selectCell(
+  row: number,
+  column: number,
+  event: MouseEvent | PointerEvent,
+) {
+  select(row, column, event.shiftKey);
+}
+function startDrag(row: number, column: number, event: PointerEvent) {
+  if (event.button !== 0) return;
+  dragging = true;
+  selectCell(row, column, event);
+}
+function continueDrag(row: number, column: number, event: PointerEvent) {
+  if (dragging && event.buttons === 1 && selection.value)
+    selection.value = {
+      anchor: selection.value.anchor,
+      focus: { row, column },
+      mode: "cells",
+    };
+}
+function stopDrag() {
+  dragging = false;
+}
+onMounted(() => document.addEventListener("pointerup", stopDrag));
+onBeforeUnmount(() => document.removeEventListener("pointerup", stopDrag));
+
+async function contextMenu(
+  event: MouseEvent,
+  position?: GridPosition,
+  mode: GridSelection["mode"] = "cells",
+) {
+  event.preventDefault();
+  if (
+    position &&
+    (!selected(position.row, position.column) || selection.value?.mode !== mode)
+  )
+    select(position.row, position.column, false, mode);
+  at.value = { x: event.clientX, y: event.clientY };
+  await openMenu();
+  await nextTick();
+  const box = menu.value?.getBoundingClientRect();
+  if (box)
+    at.value = {
+      x: Math.max(4, Math.min(at.value.x, window.innerWidth - box.width - 4)),
+      y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
+    };
+}
+
+async function copy(format: CopyFormat) {
+  const b = bounds.value;
+  if (!b || copying.value) return;
+  copying.value = true;
+  copyError.value = "";
+  copied.value = "";
+  const headers = columns.value
+    .slice(b.columnStart, b.columnEnd)
+    .map((column) => column.name);
+  let exact: ReturnType<typeof resultApi.copyRange> | undefined;
+  try {
+    exact = resultApi.copyRange(
+      props.result.resultId,
+      props.setIndex,
+      b.rowStart,
+      b.rowEnd,
+      b.columnStart,
+      b.columnEnd,
+    );
+    const content = exact.then((rows) =>
+      formatGridCopy(format, headers, rows, props.engine, props.tableName),
+    );
+    if (typeof ClipboardItem !== "undefined")
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": content.then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          ),
+        }),
+      ]);
+    else await navigator.clipboard.writeText(await content);
+    copied.value = `${format === "tsv" ? "Cells" : format.toUpperCase()} copied.`;
+  } catch (error) {
+    // WebKit turns a rejected ClipboardItem promise into a generic abort.
+    // Prefer the actual range-read error, such as the size limit, when one
+    // caused that abort.
+    if (exact) {
+      try {
+        await exact;
+      } catch (readError) {
+        error = readError;
+      }
+    }
+    copyError.value =
+      typeof error === "string"
+        ? error
+        : error instanceof Error
+          ? error.message
+          : "Could not copy the selected cells.";
+  } finally {
+    copying.value = false;
+  }
+}
+function copyFromMenu(format: CopyFormat) {
+  closeMenu(false);
+  host.value?.focus({ preventScroll: true });
+  void copy(format);
 }
 function move(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+    if (selection.value) {
+      event.preventDefault();
+      void copy("tsv");
+    }
+    return;
+  }
   if (!rowCount.value || !columns.value.length) return;
-  const current = selection.value ?? {
+  const current = selection.value?.focus ?? {
     row: visible.value.rowStart,
     column: visible.value.columnStart,
   };
@@ -78,7 +254,7 @@ function move(event: KeyboardEvent) {
   host.value?.focus({ preventScroll: true });
   row = Math.max(0, Math.min(rowCount.value - 1, row));
   column = Math.max(0, Math.min(columns.value.length - 1, column));
-  selection.value = { row, column };
+  select(row, column, event.shiftKey);
   if (host.value) {
     if (row < visible.value.rowStart || row >= visible.value.rowEnd - 1)
       host.value.scrollTop = row * ROW_HEIGHT;
@@ -91,10 +267,19 @@ function move(event: KeyboardEvent) {
 }
 </script>
 <template>
-  <div class="result-content">
+  <div
+    ref="root"
+    class="result-content"
+    @keydown.esc="onEscape()"
+    @focusout="onFocusOut"
+  >
     <div v-if="error" class="grid-error query-error" role="alert">
       {{ error }}
     </div>
+    <div v-if="copyError" class="grid-error query-error" role="alert">
+      {{ copyError }}
+    </div>
+    <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
     <div v-if="!rowCount" class="result-empty">
       0 rows returned · {{ columns.length }} columns
     </div>
@@ -108,6 +293,7 @@ function move(event: KeyboardEvent) {
       tabindex="0"
       @scroll="scroll"
       @keydown="move"
+      @contextmenu="contextMenu($event)"
     >
       <div
         class="grid-canvas"
@@ -129,6 +315,7 @@ function move(event: KeyboardEvent) {
             :key="column"
             role="columnheader"
             :aria-colindex="column + 1"
+            :aria-label="`${columns[column]!.name} ${columns[column]!.nativeType}`"
             :aria-sort="
               !sortable
                 ? undefined
@@ -145,15 +332,34 @@ function move(event: KeyboardEvent) {
               width: `${widths[column]}px`,
             }"
           >
-            <!-- A button only where it does something, so the keyboard gets
-                 the sort for free and a read-only header is not a control. -->
-            <component
-              :is="sortable ? 'button' : 'span'"
+            <button
+              v-if="sortable"
+              class="grid-select-column"
+              :aria-label="`Select column ${columns[column]!.name}`"
+              @click="select(0, column, $event.shiftKey, 'columns')"
+              @contextmenu.stop="
+                contextMenu($event, { row: 0, column }, 'columns')
+              "
+            >
+              ▦
+            </button>
+            <!-- Every header selects a column from the keyboard; table tabs
+                 keep their separate sort action on this label. -->
+            <button
               class="grid-column-label"
               :aria-label="
-                sortable ? `Sort by ${columns[column]!.name}` : undefined
+                sortable
+                  ? `Sort by ${columns[column]!.name}`
+                  : `Select column ${columns[column]!.name}`
               "
-              @click="sortable && emit('sort', columns[column]!.name)"
+              @click="
+                sortable
+                  ? emit('sort', columns[column]!.name)
+                  : select(0, column, $event.shiftKey, 'columns')
+              "
+              @contextmenu.stop="
+                contextMenu($event, { row: 0, column }, 'columns')
+              "
             >
               <strong>{{ columns[column]!.name }}</strong
               ><span>{{ columns[column]!.nativeType }}</span
@@ -163,7 +369,7 @@ function move(event: KeyboardEvent) {
                 aria-hidden="true"
                 >{{ sortOf(columns[column]!.name) === "asc" ? "▲" : "▼" }}</span
               >
-            </component>
+            </button>
           </div>
           <!-- The grip sits on the column's own border rather than inside the
                header cell, so the line a user aims at is the line they drag,
@@ -197,35 +403,42 @@ function move(event: KeyboardEvent) {
             height: `${ROW_HEIGHT}px`,
           }"
         >
-          <span
+          <button
             class="grid-row-number"
+            role="rowheader"
+            :aria-label="`Row ${row + 1}`"
             :style="{ width: `${ROW_LABEL_WIDTH}px` }"
-            >{{ rowOffset + row + 1 }}</span
+            @click="select(row, 0, $event.shiftKey, 'rows')"
+            @contextmenu.stop="contextMenu($event, { row, column: 0 }, 'rows')"
           >
+            {{ rowOffset + row + 1 }}
+          </button>
           <button
             v-for="column in visibleColumns"
             :key="column"
             role="gridcell"
             :aria-colindex="column + 1"
-            :aria-selected="
-              selection?.row === row && selection?.column === column
-            "
+            :aria-selected="selected(row, column)"
             :aria-label="`Row ${row + 1}, ${columns[column]!.name}`"
             :tabindex="
-              selection?.row === row && selection?.column === column ? 0 : -1
+              selection?.focus.row === row && selection?.focus.column === column
+                ? 0
+                : -1
             "
             class="grid-cell"
             :class="{
               'null-value': cell(row, column)?.isNull,
               'cell-loading': !cell(row, column),
-              'cell-selected':
-                selection?.row === row && selection?.column === column,
+              'cell-selected': selected(row, column),
             }"
             :style="{
               left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
               width: `${widths[column]}px`,
             }"
-            @click="select(row, column)"
+            @pointerdown="startDrag(row, column, $event)"
+            @pointerenter="continueDrag(row, column, $event)"
+            @click="selectCell(row, column, $event)"
+            @contextmenu.stop="contextMenu($event, { row, column })"
           >
             <template v-if="cell(row, column)"
               ><span v-if="cell(row, column)!.isNull">NULL</span
@@ -250,11 +463,35 @@ function move(event: KeyboardEvent) {
       v-if="selection"
       :result-id="result.resultId"
       :set-index="setIndex"
-      :row="selection.row"
-      :column="selection.column"
-      :name="columns[selection.column]!.name"
-      :native-type="columns[selection.column]!.nativeType"
+      :row="selection.focus.row"
+      :column="selection.focus.column"
+      :name="columns[selection.focus.column]!.name"
+      :native-type="columns[selection.focus.column]!.nativeType"
       @close="selection = null"
     />
+    <div
+      v-if="open && selection"
+      ref="menu"
+      class="menu menu-at-pointer"
+      role="menu"
+      aria-label="Copy selected results"
+      :style="{ left: `${at.x}px`, top: `${at.y}px` }"
+      @keydown.esc.stop.prevent="onEscape()"
+      @keydown.down.stop.prevent="moveMenu(1)"
+      @keydown.up.stop.prevent="moveMenu(-1)"
+    >
+      <button role="menuitem" class="menu-item" @click="copyFromMenu('tsv')">
+        Copy
+      </button>
+      <button role="menuitem" class="menu-item" @click="copyFromMenu('csv')">
+        Copy as CSV
+      </button>
+      <button role="menuitem" class="menu-item" @click="copyFromMenu('json')">
+        Copy as JSON
+      </button>
+      <button role="menuitem" class="menu-item" @click="copyFromMenu('insert')">
+        Copy as INSERT
+      </button>
+    </div>
   </div>
 </template>

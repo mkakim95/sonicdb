@@ -195,6 +195,26 @@ pub fn result_copy_cell(
         .copy_cell(&result_id, set, row, column)
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn result_copy_range(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    row_start: usize,
+    row_end: usize,
+    column_start: usize,
+    column_end: usize,
+) -> Result<Vec<Vec<results::CopyCell>>, String> {
+    state.results.lock().unwrap().copy_range(
+        &result_id,
+        set,
+        row_start,
+        row_end,
+        column_start,
+        column_end,
+    )
+}
+#[tauri::command]
 pub async fn export_result_csv(
     app: tauri::AppHandle,
     state: tauri::State<'_, SessionManager>,

@@ -9,14 +9,14 @@ import {
 interface LifecycleOptions {
   tabs: Readonly<Ref<TabSummary[]>>;
   activeId: Readonly<Ref<string>>;
-  hasText: Readonly<Ref<boolean>>;
+  saveError?: Readonly<Ref<string>>;
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   addTab: () => void;
   closeTab: (id: string, discard?: boolean) => void | Promise<void>;
   /** Submit the tab in front, for ⌘/Ctrl+Enter. The caller decides whether
    *  the statement may run at all; the shortcut only asks. */
-  runQuery?: () => void;
+  runQuery?: (fullDocument: boolean) => void;
   needsProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
@@ -53,7 +53,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   }
   async function requestAppClose() {
     if (
-      options.hasText.value ||
+      options.saveError?.value ||
       options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
     )
       await showCloseDialog({ kind: "app" });
@@ -91,12 +91,13 @@ export function useAppLifecycle(options: LifecycleOptions) {
     } else if (pending?.kind === "app") await finishAppClose();
   }
   function shortcuts(event: KeyboardEvent) {
-    if (event.isComposing || event.altKey || event.shiftKey) return;
+    if (event.isComposing || event.altKey) return;
     if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     if (!(mac ? event.metaKey : event.ctrlKey)) return;
     const key = event.key.toLowerCase();
     if (key !== "t" && key !== "w" && key !== "enter") return;
+    if (event.shiftKey && key !== "enter") return;
     // A field that submits on Enter keeps its own: the clause boxes over the
     // grid run the relation they filter, not whatever the editor holds. The
     // editor itself is a `contenteditable` rather than a field, so the
@@ -110,12 +111,12 @@ export function useAppLifecycle(options: LifecycleOptions) {
     event.stopPropagation();
     if (pendingClose.value) return;
     if (key === "t") options.addTab();
-    else if (key === "enter") options.runQuery?.();
+    else if (key === "enter") options.runQuery?.(event.shiftKey);
     else requestTabClose(options.activeId.value);
   }
   function beforeUnload(event: BeforeUnloadEvent) {
     if (
-      options.hasText.value ||
+      options.saveError?.value ||
       options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
     ) {
       event.preventDefault();

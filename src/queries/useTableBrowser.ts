@@ -218,7 +218,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
   return {
     activePage,
     openTableRows,
-    runQuery: () => execute(activeId.value),
+    runQuery: (fullDocument = false) => execute(activeId.value, fullDocument),
     goToPage: (offset: number) =>
       onActivePage((id, page) => runPage(id, page.size, Math.max(0, offset))),
     // Resizing keeps the first row of the page in view where it can: the row a

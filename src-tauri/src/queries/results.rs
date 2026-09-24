@@ -194,6 +194,13 @@ pub struct ExactCell {
     pub next_offset: usize,
     pub total_bytes: usize,
 }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyCell {
+    pub data: String,
+    pub is_null: bool,
+    pub encoding: &'static str,
+}
 struct ResultSet {
     columns: Box<[ColumnDescriptor]>,
     rows: Vec<Row>,
@@ -559,6 +566,70 @@ impl ResultStore {
             total_bytes: cell.raw().len(),
         })
     }
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_range(
+        &mut self,
+        id: &str,
+        set: usize,
+        row_start: usize,
+        row_end: usize,
+        column_start: usize,
+        column_end: usize,
+    ) -> Result<Vec<Vec<CopyCell>>, String> {
+        let e = self.get(id)?;
+        let set = e.sets.get(set).ok_or("Invalid result set.")?;
+        let rows = row_end
+            .checked_sub(row_start)
+            .ok_or("Invalid copy range.")?;
+        let columns = column_end
+            .checked_sub(column_start)
+            .ok_or("Invalid copy range.")?;
+        if rows == 0
+            || columns == 0
+            || rows.saturating_mul(columns) > 10_000
+            || row_end > set.rows.len()
+            || column_end > set.columns.len()
+        {
+            return Err("Select at most 10,000 retained cells to copy.".into());
+        }
+        let mut total_bytes = 0usize;
+        let mut output = Vec::with_capacity(rows);
+        for row in row_start..row_end {
+            let mut values = Vec::with_capacity(columns);
+            for column in column_start..column_end {
+                let value = set.cell(row, column).ok_or("Invalid cell coordinates.")?;
+                let minimum_bytes = match value {
+                    Value::Binary(bytes) => bytes.len().saturating_mul(2),
+                    _ => value.raw().len(),
+                };
+                if minimum_bytes > (1024 * 1024usize).saturating_sub(total_bytes) {
+                    return Err(
+                        "Copy is limited to 1 MiB of exact values. Export this result instead."
+                            .into(),
+                    );
+                }
+                let (data, is_null, encoding) = match value {
+                    Value::Text(bytes) => (text(bytes), false, "utf8"),
+                    Value::Binary(bytes) => (hex(bytes), false, "hex"),
+                    Value::Null => (String::new(), true, "utf8"),
+                };
+                total_bytes = total_bytes.saturating_add(data.len());
+                if total_bytes > 1024 * 1024 {
+                    return Err(
+                        "Copy is limited to 1 MiB of exact values. Export this result instead."
+                            .into(),
+                    );
+                }
+                values.push(CopyCell {
+                    data,
+                    is_null,
+                    encoding,
+                });
+            }
+            output.push(values);
+        }
+        Ok(output)
+    }
     pub fn export_generation(&mut self, id: &str) -> Result<u64, String> {
         let e = self.get(id)?;
         if e.status == "running" {
@@ -884,6 +955,60 @@ mod boundary_tests {
 #[cfg(test)]
 mod export_tests {
     use super::*;
+    #[test]
+    fn range_copy_keeps_exact_cells_and_rejects_oversized_or_invalid_rectangles() {
+        let mut store = ResultStore::default();
+        store.begin("t", "q").unwrap();
+        store.columns(
+            "q",
+            vec![
+                ColumnDescriptor {
+                    name: "v".into(),
+                    native_type: "text".into(),
+                    native_type_id: None,
+                    type_modifier: None,
+                    nullable: None,
+                    representation: "textOrBinary".into(),
+                };
+                3
+            ],
+        );
+        store.row(
+            "q",
+            vec![
+                Cell::Text("🙂".repeat(300)),
+                Cell::Null,
+                Cell::Binary(vec![0, 255]),
+            ],
+        );
+        store.finish("q", "completed");
+        let rows = store.copy_range("q", 0, 0, 1, 0, 3).unwrap();
+        assert_eq!(rows[0][0].data, "🙂".repeat(300));
+        assert!(rows[0][1].is_null);
+        assert_eq!(
+            (rows[0][2].data.as_str(), rows[0][2].encoding),
+            ("00ff", "hex")
+        );
+        assert!(store.copy_range("q", 0, 0, 2, 0, 3).is_err());
+        assert!(store.copy_range("q", 0, 0, 0, 0, 3).is_err());
+        assert!(store.copy_range("q", 0, 0, 1, 2, 1).is_err());
+        assert!(store.copy_range("q", 0, 0, 100_000, 0, 3).is_err());
+        store.begin("t", "large").unwrap();
+        store.columns(
+            "large",
+            vec![ColumnDescriptor {
+                name: "v".into(),
+                native_type: "text".into(),
+                native_type_id: None,
+                type_modifier: None,
+                nullable: None,
+                representation: "textOrBinary".into(),
+            }],
+        );
+        assert!(store.row("large", vec![Cell::Text("x".repeat(1024 * 1024 + 1))]));
+        store.finish("large", "completed");
+        assert!(store.copy_range("large", 0, 0, 1, 0, 1).is_err());
+    }
     #[test]
     fn copy_uses_exact_values_and_limits_encoded_bytes() {
         let mut store = ResultStore::default();

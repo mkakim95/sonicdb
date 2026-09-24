@@ -2,6 +2,18 @@ import { test, expect, type Page } from "@playwright/test";
 async function fixture(page: Page) {
   await page.addInitScript(() => {
     const calls: any[] = [];
+    let clipboard = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          clipboard = value;
+        },
+        write: async (items: ClipboardItem[]) => {
+          clipboard = await (await items[0]!.getType("text/plain")).text();
+        },
+      },
+    });
     const descriptors: Record<string, any> = {};
     const profiles = [
       {
@@ -12,6 +24,7 @@ async function fixture(page: Page) {
         port: 5432,
         database: "test",
         username: "test",
+        targetKey: "result-fixture-route",
         tlsMode: "disable",
         connectTimeoutSeconds: 10,
         queryTimeoutSeconds: 30,
@@ -32,6 +45,7 @@ async function fixture(page: Page) {
     Object.assign(window, {
       isTauri: true,
       __resultCalls: calls,
+      __copiedText: () => clipboard,
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
@@ -135,6 +149,24 @@ async function fixture(page: Page) {
               nextOffset: args.offset === 0 ? 65536 : 70000,
               totalBytes: 70000,
             };
+          if (command === "result_copy_range") {
+            if (
+              (args.rowEnd - args.rowStart) *
+                (args.columnEnd - args.columnStart) >
+              10_000
+            )
+              throw "Select at most 10,000 retained cells to copy.";
+            return Array.from({ length: args.rowEnd - args.rowStart }, (_, r) =>
+              Array.from(
+                { length: args.columnEnd - args.columnStart },
+                (_, c) => ({
+                  data: `exact-r${args.rowStart + r}c${args.columnStart + c}`,
+                  isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
+                  encoding: "utf8",
+                }),
+              ),
+            );
+          }
           if (
             command === "export_result_csv" ||
             command === "export_result_json"
@@ -156,6 +188,102 @@ async function fixture(page: Page) {
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption("p");
 }
+test("keyboard runs and highlights the cursor statement, while Shift+Cmd+Enter runs all", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("SELECT 1;\nDELETE FROM important;");
+  await editor.press("Meta+Home");
+  await editor.press("Meta+Enter");
+  await expect(page.locator(".cm-query-executed")).toHaveText("SELECT 1;");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).__resultCalls
+            .filter((c: any) => c.command === "execute_query")
+            .at(-1)?.sql,
+      ),
+    )
+    .toBe("SELECT 1;");
+  await editor.press("Meta+Shift+Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).__resultCalls
+            .filter((c: any) => c.command === "execute_query")
+            .at(-1)?.sql,
+      ),
+    )
+    .toBe("SELECT 1;\nDELETE FROM important;");
+});
+test("restored console keeps its original connection route", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("SELECT 1;");
+  await page.reload();
+  await expect(page.getByLabel("Query connection")).toHaveValue("p");
+  await expect(page.locator(".cm-content")).toHaveText("SELECT 1;");
+});
+test("result cells, rows and columns can be selected and copied in multiple formats", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ modifiers: ["Shift"] });
+  await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(4);
+  await page.keyboard.press("Meta+c");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe("exact-r0c0\tNULL\nexact-r1c0\texact-r1c1");
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as CSV" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe('"exact_id","column_1"\n"exact-r0c0",\\N\n"exact-r1c0","exact-r1c1"');
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as JSON" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toContain('"column_1": null');
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as INSERT" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toContain('INSERT INTO "table_name" ("exact_id", "column_1") VALUES');
+  await grid.getByRole("rowheader", { name: "Row 2" }).click();
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 2, column_1" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await grid.getByRole("columnheader", { name: "column_1 String" }).click();
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 1, column_1" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    grid
+      .getByRole("columnheader", { name: "column_1 String" })
+      .getByRole("button", { name: "Select column column_1" }),
+  ).toBeVisible();
+  await page.keyboard.press("Meta+c");
+  await expect(
+    page.getByRole("alert").filter({
+      hasText: "Select at most 10,000 retained cells to copy.",
+    }),
+  ).toBeVisible();
+});
 async function run(page: Page, sql = "select synthetic_results") {
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();

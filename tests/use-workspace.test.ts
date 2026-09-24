@@ -10,6 +10,71 @@ const make = () =>
   );
 
 describe("workspace presentation state", () => {
+  it("restores open SQL tabs, their active tab and numbering after reload", () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    } as Storage;
+    const first = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      storage,
+    );
+    first.update(
+      first.activeTab.value.state.update({
+        changes: { from: 0, insert: "SELECT 1;" },
+      }).state,
+    );
+    first.add("DELETE FROM draft;", "Draft console");
+    first.setBinding("sql-2", {
+      profileId: "p",
+      database: "analytics",
+      targetKey: "route-1",
+    });
+    const restored = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      storage,
+    );
+    expect(restored.tabs.value.map((tab) => tab.title)).toEqual([
+      "Query 1",
+      "Draft console",
+    ]);
+    expect(restored.activeTab.value.state.doc.toString()).toBe(
+      "DELETE FROM draft;",
+    );
+    expect(restored.getBinding("sql-2")).toEqual({
+      profileId: "p",
+      database: "analytics",
+      targetKey: "route-1",
+    });
+    restored.activate("sql-1");
+    expect(restored.activeTab.value.state.doc.toString()).toBe("SELECT 1;");
+    restored.close("sql-1", true);
+    const again = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      storage,
+    );
+    expect(again.tabs.value.map((tab) => tab.title)).toEqual(["Draft console"]);
+    expect(again.add().title).toBe("Query 3");
+  });
+
+  it("reports a failed save instead of claiming the SQL is safe", () => {
+    const storage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("quota");
+      },
+    } as unknown as Storage;
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), storage);
+    ws.update(
+      ws.activeTab.value.state.update({
+        changes: { from: 0, insert: "SELECT 1" },
+      }).state,
+    );
+    expect(ws.saveError.value).toMatch(/could not be saved/i);
+  });
   it("edits a background tab with its own undo history and leaves the active tab intact", () => {
     const ws = make();
     const first = ws.activeId.value;
