@@ -114,6 +114,27 @@ export function useQueryExecution(options: {
     sessions.select(id, profileId, database);
   }
 
+  /**
+   * Rebind the tab to another connection. Closing a bound session releases
+   * its server session; the next query opens one for the newly selected
+   * profile. The toolbar asks first only when the session holds a transaction.
+   */
+  async function switchConnection(profileId: string) {
+    const id = activeId.value;
+    const current = session.value;
+    if (current.closing) return false;
+    if (current.profileId === profileId && !current.database) return true;
+    if (current.bound) {
+      try {
+        await sessions.close(id);
+      } catch {
+        return false; /* Error is visible in session controls. */
+      }
+    }
+    sessions.select(id, profileId);
+    return sessions.get(id).profileId === profileId;
+  }
+
   onBeforeUnmount(() => clearInterval(poller));
 
   return {
@@ -126,5 +147,6 @@ export function useQueryExecution(options: {
     runQuery,
     disconnect,
     switchDatabase,
+    switchConnection,
   };
 }

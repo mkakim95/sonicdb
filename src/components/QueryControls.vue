@@ -41,8 +41,13 @@ const emit = defineEmits<{
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
-/** The database waiting on the user's answer about an open transaction. */
-const switchingTo = ref("");
+/** The requested connection or database waiting on an open transaction. */
+const pendingSwitch = ref<{
+  kind: "connection" | "database";
+  value: string;
+  label: string;
+  current: string;
+} | null>(null);
 // The same predicate the keyboard runs on, so the shortcut and the button are
 // available at exactly the same moments.
 const canRun = computed(() =>
@@ -87,17 +92,56 @@ const engine = computed(() =>
  * its session holds open — so that, and only that, is asked about first.
  */
 function chooseDatabase(name: string) {
-  const open =
+  requestSwitch({
+    kind: "database",
+    value: name,
+    label: name,
+    current: props.database,
+  });
+}
+function chooseConnection(profileId: string) {
+  const currentProfile = props.profiles.find(
+    (profile) => profile.id === props.session.profileId,
+  );
+  const targetProfile = props.profiles.find(
+    (profile) => profile.id === profileId,
+  );
+  requestSwitch({
+    kind: "connection",
+    value: profileId,
+    label: targetProfile?.name ?? "no connection",
+    current: currentProfile?.name ?? "this connection",
+  });
+}
+function changeConnection(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  chooseConnection(select.value);
+  // Keep the current profile selected while a transaction confirmation or
+  // the asynchronous session close is in progress.
+  select.value = props.session.profileId;
+}
+function requestSwitch(target: NonNullable<typeof pendingSwitch.value>) {
+  const openTransaction =
     props.session.bound &&
     props.session.snapshot?.connected !== false &&
     (props.session.snapshot?.transaction ?? "none") !== "none";
-  if (!open) return emit("database", name);
-  switchingTo.value = name;
+  if (!openTransaction) return applySwitch(target);
+  pendingSwitch.value = target;
   switchDialog.value?.showModal();
+}
+function applySwitch(target: NonNullable<typeof pendingSwitch.value>) {
+  if (target.kind === "database") emit("database", target.value);
+  else emit("select", target.value);
 }
 function confirmSwitch() {
   switchDialog.value?.close();
-  emit("database", switchingTo.value);
+  const target = pendingSwitch.value;
+  pendingSwitch.value = null;
+  if (target) applySwitch(target);
+}
+function cancelSwitch() {
+  switchDialog.value?.close();
+  pendingSwitch.value = null;
 }
 const manualTransactions = computed(() =>
   established.value
@@ -111,8 +155,8 @@ const manualTransactions = computed(() =>
       v-if="mounted"
       aria-label="Query connection"
       :value="session.profileId"
-      :disabled="!desktop || session.bound || session.closing"
-      @change="emit('select', ($event.target as HTMLSelectElement).value)"
+      :disabled="!desktop || session.closing"
+      @change="changeConnection"
     >
       <option value="">Select connection</option>
       <option
@@ -186,11 +230,17 @@ const manualTransactions = computed(() =>
       </button>
     </div>
   </div>
-  <div v-if="session.bound" class="session-details">
+  <div
+    v-if="
+      session.bound &&
+      (manualTransactions ||
+        (!session.busy && session.snapshot?.connected === false))
+    "
+    class="session-details"
+  >
     <span v-if="!session.busy && session.snapshot?.connected === false"
       >Session state was lost. Disconnect before running again.</span
     >
-    <span>Disconnect to apply profile edits or choose another connection.</span>
     <template v-if="manualTransactions">
       <span :class="{ 'transaction-warning': transaction.warn }"
         >Transaction: {{ transaction.label
@@ -226,16 +276,17 @@ const manualTransactions = computed(() =>
   <dialog
     ref="switchDialog"
     class="discard-dialog"
-    :aria-label="`Switch to ${switchingTo}?`"
+    :aria-label="`Switch to ${pendingSwitch?.label}?`"
   >
-    <h2>Switch to {{ switchingTo }}?</h2>
+    <h2>Switch to {{ pendingSwitch?.label }}?</h2>
     <p>
-      This tab has an open transaction. Switching databases reconnects the tab,
-      which rolls the transaction back.
+      This tab has an open transaction. Switching connections or databases
+      closes the current session and rolls back the transaction.
     </p>
     <div class="dialog-actions">
-      <button class="secondary-button" @click="switchDialog?.close()">
-        Stay in {{ database }}</button
+      <button class="secondary-button" @click="cancelSwitch">
+        Stay {{ pendingSwitch?.kind === "database" ? "in" : "on" }}
+        {{ pendingSwitch?.current }}</button
       ><button class="danger-button" @click="confirmSwitch">
         Roll back and switch
       </button>

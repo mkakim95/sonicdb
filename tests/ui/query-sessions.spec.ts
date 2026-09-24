@@ -103,7 +103,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await editor.press("Meta+a");
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.getByText("Query complete", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Query connection")).toBeDisabled();
+  await expect(page.getByLabel("Query connection")).toBeEnabled();
   await expect(page.getByText(/Transaction: Open/)).toBeVisible();
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit Local" }).click();
@@ -115,7 +115,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
     "PostgreSQL",
   );
   await expect(page.getByText(/Transaction: Open/)).toBeVisible();
-  await expect(page.getByLabel("Query connection")).toBeDisabled();
+  await expect(page.getByLabel("Query connection")).toBeEnabled();
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(page.getByLabel("Query connection")).toHaveValue("");
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();

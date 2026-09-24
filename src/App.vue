@@ -74,6 +74,7 @@ const {
   runQuery: executeQuery,
   disconnect,
   switchDatabase,
+  switchConnection,
 } = useQueryExecution({
   activeId,
   activeTab,
@@ -116,13 +117,14 @@ watch(
     }
   },
 );
-function selectConnection(profileId: string) {
-  sessions.select(activeId.value, profileId);
+async function selectConnection(profileId: string) {
+  const id = activeId.value;
+  if (!(await switchConnection(profileId))) return;
   if (
     !profileId ||
     !profiles.value.find((profile) => profile.id === profileId)?.targetKey
   )
-    setBinding(activeId.value, null);
+    setBinding(id, null);
 }
 
 // One derivation feeds the sidebar and the header, so the two can never
