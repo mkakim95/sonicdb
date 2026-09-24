@@ -472,6 +472,22 @@ limit after 37,863 rows; and the tree redraws every row on each click. See
 [the measurement](docs/benchmarks/2026-09-24-clickhouse-decode.md) and
 [the tracker](docs/tasks/M2.md#clickhouse-results-decode-up-to-five-times-faster-2026-09-24).
 
+**A retained row is one allocation, and a wide table keeps all its rows** —
+the second item from the performance pass. A cell was a 32-byte enum plus an
+allocation of its own, so a 50-column table of small integers stopped at the
+64 MiB byte limit after 37,863 of 100,000 rows, and the budget undercounted the
+heap by up to 1.6×. A row is now a `u32` per cell, holding its kind and end,
+followed by the bytes, and both decoders write into it directly rather than
+building a string per cell. Real heap per row falls 1.9–7.8×, the budget and
+the heap agree to within half a byte, the wide table keeps all 100,000 rows in
+35 MiB, and 100,000 typed ClickHouse rows decode and store in 27.8 ms rather
+than 34.2 and release in 3.9 ms rather than 27.0. A first version that packed
+rows at insert moved the cost of freeing every cell onto the query path and
+was replaced. 226 Rust tests pass, two new, one of which failed on the previous
+commit. Not timed against a server. See
+[the measurement](docs/benchmarks/2026-09-24-result-memory.md) and
+[the tracker](docs/tasks/M2.md#a-retained-row-is-one-allocation-and-a-wide-table-keeps-all-its-rows-2026-09-24).
+
 # STOP POINT
 
 After M2:

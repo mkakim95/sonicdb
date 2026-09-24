@@ -1,0 +1,30 @@
+{
+  "block": "Retained result layout",
+  "date": "2026-09-24",
+  "reference": {
+    "hardware": "MacBookPro18,2, Apple M1 Max, 32 GiB RAM",
+    "os": "macOS 15.3.2 (24D81)",
+    "rustc": "1.98.1 (48a229cea 2026-09-01)",
+    "build": "release",
+    "baseCommit": "3cff394"
+  },
+  "retainedRow": {
+    "test": "queries::results::layout_measurement::what_a_retained_row_costs (run alone: the heap counter is process-wide)",
+    "limits": {"rows": 100000, "queryBytes": 67108864},
+    "before": {"mixed_12":{"accounted_bytes_per_row":603.7,"heap_bytes_per_row":731.4,"rows_retained":100000,"stopped_by_bytes":false,"value_bytes_per_row":150.7},"narrow":{"accounted_bytes_per_row":121.9,"heap_bytes_per_row":133.3,"rows_retained":100000,"stopped_by_bytes":false,"value_bytes_per_row":36.9},"small_ints_50":{"accounted_bytes_per_row":1772.4,"heap_bytes_per_row":2877.0,"rows_retained":37863,"stopped_by_bytes":true,"value_bytes_per_row":144.5}},
+    "after": {"mixed_12":{"accounted_bytes_per_row":227.9,"heap_bytes_per_row":228.3,"rows_retained":100000,"stopped_by_bytes":false,"value_bytes_per_row":150.7},"narrow":{"accounted_bytes_per_row":69.0,"heap_bytes_per_row":69.3,"rows_retained":100000,"stopped_by_bytes":false,"value_bytes_per_row":36.9},"small_ints_50":{"accounted_bytes_per_row":368.2,"heap_bytes_per_row":368.3,"rows_retained":100000,"stopped_by_bytes":false,"value_bytes_per_row":144.5}}
+  },
+  "decodeOnly": {
+    "test": "queries::clickhouse::binary::measurement_tests::what_decoding_a_full_result_costs",
+    "before": {"narrow":{"chunk_16k_ms":{"max":17.0,"p50":14.59},"chunk_64k_ms":{"max":14.3,"p50":13.5}},"typed":{"chunk_16k_ms":{"max":43.41,"p50":42.96},"chunk_64k_ms":{"max":43.78,"p50":42.78}}},
+    "after": {"narrow":{"chunk_16k_ms":{"max":5.39,"p50":4.71},"chunk_64k_ms":{"max":4.75,"p50":4.36}},"typed":{"chunk_16k_ms":{"max":20.18,"p50":19.97},"chunk_64k_ms":{"max":20.45,"p50":19.78}}}
+  },
+  "decodeAndStore": {
+    "harness": "scratch release binary including this commit's and 3cff394's results.rs and clickhouse/binary.rs unchanged; typed rows repeating UInt64, Int32, DateTime, Decimal(18, 2), String, Int8; 64 KiB chunks; nine rounds, p50",
+    "typed_6": {"before": {"decodeStoreMs": 34.2, "releaseMs": 27.0, "rowsRetained": 100000}, "after": {"decodeStoreMs": 27.8, "releaseMs": 3.9, "rowsRetained": 100000}},
+    "typed_48": {"before": {"decodeStoreMs": 54.5, "releaseMs": 50.9, "rowsRetained": 27175}, "after": {"decodeStoreMs": 134.1, "releaseMs": 7.4, "rowsRetained": 83132}}
+  },
+  "discardedIntermediate": {
+    "note": "Packing Vec<Cell> rows at insert, with the decoders unchanged, made insert slower: 6 typed columns, insert 6.0 -> 36.6 ms, release 25.5 -> 4.9 ms. Replaced by decoders writing into the row directly."
+  }
+}

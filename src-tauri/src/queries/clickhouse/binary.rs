@@ -1,4 +1,7 @@
-use super::super::results::{Cell, ColumnDescriptor, MAX_COLUMNS};
+#[cfg(test)]
+use super::super::results::Cell;
+use super::super::results::{ColumnDescriptor, RowBuilder, MAX_COLUMNS};
+use std::io::Write;
 const MAX_BUFFER: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone)]
 enum Type {
@@ -428,41 +431,66 @@ impl<'a> Cursor<'a> {
         }
         Ok(())
     }
-    fn cell(&mut self, ty: &Type) -> DResult<Cell> {
-        Ok(match ty {
-            Type::Nothing => Cell::Null,
+    /// Decode one value into the row being built. Formatted values are written
+    /// in place, and a `String` is copied once, straight from the response.
+    fn cell(&mut self, ty: &Type, out: &mut RowBuilder) -> DResult<()> {
+        match ty {
+            Type::Nothing => out.null(),
             Type::Nullable(inner) => match self.take(1)?[0] {
-                0 => self.cell(inner)?,
-                1 => Cell::Null,
+                0 => self.cell(inner, out)?,
+                1 => out.null(),
                 _ => return Err(DecodeError::Invalid("Invalid nullable flag.")),
             },
-            Type::Int(n, signed) => Cell::Text(integer(self.take(*n)?, *signed)),
-            Type::Decimal(n, scale) => Cell::Text(decimal(integer(self.take(*n)?, true), *scale)),
+            Type::Int(n, signed) => {
+                let bytes = self.take(*n)?;
+                out.text_with(|b| integer_into(bytes, *signed, b));
+            }
+            Type::Decimal(n, scale) => {
+                out.text(&decimal(integer(self.take(*n)?, true), *scale));
+            }
             Type::String => {
                 let b = self.string()?;
                 match std::str::from_utf8(b) {
-                    Ok(s) => Cell::Text(s.into()),
-                    Err(_) => Cell::Binary(b.into()),
+                    Ok(s) => out.text(s),
+                    Err(_) => out.binary(b),
                 }
             }
-            Type::Fixed(n) => Cell::Binary(self.take(*n)?.into()),
+            Type::Fixed(n) => out.binary(self.take(*n)?),
             // Epoch ticks plus scale and timezone in native type retain exact timestamp semantics.
             Type::Timestamp(n, scale) => {
-                let raw = integer(self.take(*n)?, *n == 8);
-                Cell::Text(format!("{} seconds since Unix epoch", decimal(raw, *scale)))
+                let bytes = self.take(*n)?;
+                if *scale == 0 {
+                    out.text_with(|b| {
+                        integer_into(bytes, *n == 8, b);
+                        b.extend_from_slice(b" seconds since Unix epoch");
+                    });
+                } else {
+                    let raw = decimal(integer(bytes, *n == 8), *scale);
+                    out.text_with(|b| {
+                        let _ = write!(b, "{raw} seconds since Unix epoch");
+                    });
+                }
             }
-            Type::Date(n, signed) => Cell::Text(format!(
-                "{} days since Unix epoch",
-                integer(self.take(*n)?, *signed)
-            )),
+            Type::Date(n, signed) => {
+                let bytes = self.take(*n)?;
+                out.text_with(|b| {
+                    integer_into(bytes, *signed, b);
+                    b.extend_from_slice(b" days since Unix epoch");
+                });
+            }
             Type::Float(n) => {
                 let b = self.take(*n)?;
-                let value = if *n == 4 {
-                    f32::from_le_bytes(b.try_into().unwrap()).to_string()
+                if *n == 4 {
+                    let value = f32::from_le_bytes(b.try_into().unwrap());
+                    out.text_with(|b| {
+                        let _ = write!(b, "{value}");
+                    });
                 } else {
-                    f64::from_le_bytes(b.try_into().unwrap()).to_string()
-                };
-                Cell::Text(value)
+                    let value = f64::from_le_bytes(b.try_into().unwrap());
+                    out.text_with(|b| {
+                        let _ = write!(b, "{value}");
+                    });
+                }
             }
             Type::Enum(n, variants) => {
                 let b = self.take(*n)?;
@@ -474,42 +502,70 @@ impl<'a> Cursor<'a> {
                 if !variants.iter().any(|(v, _)| *v == value) {
                     return Err(DecodeError::Invalid("Unknown enum value."));
                 }
-                Cell::Text(value.to_string())
+                out.text_with(|b| {
+                    let _ = write!(b, "{value}");
+                });
             }
             Type::Ipv4 => {
                 let b = self.take(4)?;
-                Cell::Text(
-                    std::net::Ipv4Addr::from(u32::from_le_bytes(b.try_into().unwrap())).to_string(),
-                )
+                let address = std::net::Ipv4Addr::from(u32::from_le_bytes(b.try_into().unwrap()));
+                out.text_with(|b| {
+                    let _ = write!(b, "{address}");
+                });
             }
-            Type::Ipv6 => Cell::Text(
-                std::net::Ipv6Addr::from(<[u8; 16]>::try_from(self.take(16)?).unwrap()).to_string(),
-            ),
+            Type::Ipv6 => {
+                let address =
+                    std::net::Ipv6Addr::from(<[u8; 16]>::try_from(self.take(16)?).unwrap());
+                out.text_with(|b| {
+                    let _ = write!(b, "{address}");
+                });
+            }
             // Preserve exact engine-native bytes for UUID/nested values, including element null flags.
             _ => {
                 let start = self.pos;
                 self.skip(ty, &mut 0)?;
-                Cell::Binary(self.bytes[start..self.pos].into())
+                out.binary(&self.bytes[start..self.pos]);
             }
-        })
+        }
+        Ok(())
     }
+}
+/// `integer`, written into `out` without an intermediate `String` wherever a
+/// native integer holds the value.
+fn integer_into(bytes: &[u8], signed: bool, out: &mut Vec<u8>) {
+    if let Some(value) = native(bytes, signed) {
+        let _ = match value {
+            Ok(value) => write!(out, "{value}"),
+            Err(value) => write!(out, "{value}"),
+        };
+    } else {
+        out.extend_from_slice(wide_integer(bytes, signed).as_bytes());
+    }
+}
+/// Widths up to 64 bits as a native integer: `Err` carries a negative one.
+fn native(bytes: &[u8], signed: bool) -> Option<Result<u64, i64>> {
+    if bytes.len() > 8 {
+        return None;
+    }
+    let negative = signed && bytes.last().is_some_and(|v| v & 128 != 0);
+    // Sign-extended into all eight bytes, so a narrow negative stays one.
+    let mut wide = [if negative { 0xff } else { 0 }; 8];
+    wide[..bytes.len()].copy_from_slice(bytes);
+    Some(if negative {
+        Err(i64::from_le_bytes(wide))
+    } else {
+        Ok(u64::from_le_bytes(wide))
+    })
 }
 fn integer(bytes: &[u8], signed: bool) -> String {
     // Every width up to 64 bits fits a native integer, and those are nearly all
     // of what a result holds: Int8–Int64, Date, DateTime and the two narrower
     // Decimals. Only 128- and 256-bit values need the digit-by-digit path.
-    if bytes.len() <= 8 {
-        let negative = signed && bytes.last().is_some_and(|v| v & 128 != 0);
-        // Sign-extended into all eight bytes, so a narrow negative stays one.
-        let mut wide = [if negative { 0xff } else { 0 }; 8];
-        wide[..bytes.len()].copy_from_slice(bytes);
-        return if negative {
-            i64::from_le_bytes(wide).to_string()
-        } else {
-            u64::from_le_bytes(wide).to_string()
-        };
+    match native(bytes, signed) {
+        Some(Ok(value)) => value.to_string(),
+        Some(Err(value)) => value.to_string(),
+        None => wide_integer(bytes, signed),
     }
-    wide_integer(bytes, signed)
 }
 /// Any width, one base-256 digit at a time.
 fn wide_integer(bytes: &[u8], signed: bool) -> String {
@@ -557,14 +613,16 @@ fn decimal(mut digits: String, scale: usize) -> String {
     digits.insert(digits.len() - scale, '.');
     digits
 }
-pub enum Event {
+pub enum Event<'a> {
     Columns(Vec<ColumnDescriptor>),
-    Row(Vec<Cell>),
+    /// The decoder's own row, valid until the next event.
+    Row(&'a RowBuilder),
 }
 #[derive(Default)]
 pub struct Decoder {
     buffer: Vec<u8>,
     types: Option<Vec<Type>>,
+    row: RowBuilder,
     pub rows: u64,
     stopped: bool,
 }
@@ -572,7 +630,7 @@ impl Decoder {
     pub fn feed(
         &mut self,
         bytes: &[u8],
-        emit: &mut impl FnMut(Event) -> bool,
+        emit: &mut impl FnMut(Event<'_>) -> bool,
     ) -> Result<(), String> {
         if self.stopped {
             return Ok(());
@@ -593,14 +651,16 @@ impl Decoder {
                     pos: 0,
                 };
                 let decoded = if let Some(types) = &self.types {
-                    let mut row = Vec::with_capacity(types.len());
+                    // Rebuilt from its first value if it arrived incomplete.
+                    self.row.clear();
+                    let row = &mut self.row;
                     let result = (|| {
                         for ty in types {
-                            row.push(cursor.cell(ty)?);
+                            cursor.cell(ty, row)?;
                         }
                         Ok(())
                     })();
-                    result.map(|_| Event::Row(row))
+                    result.map(|_| Event::Row(&self.row))
                 } else {
                     (|| {
                         let count = cursor.varint()?;
@@ -728,7 +788,7 @@ mod tests {
             decoder
                 .feed(&[byte], &mut |event| {
                     if let Event::Row(row) = event {
-                        rows.push(row);
+                        rows.push(row.cells());
                     }
                     true
                 })
@@ -767,6 +827,11 @@ mod tests {
 #[cfg(test)]
 mod scalar_tests {
     use super::*;
+    fn one(cursor: &mut Cursor, ty: &Type) -> DResult<Cell> {
+        let mut row = RowBuilder::default();
+        cursor.cell(ty, &mut row)?;
+        Ok(row.cells().remove(0))
+    }
     #[test]
     fn signed_256_decimal_zero_negative_timestamp_and_nested_null_bytes_are_exact() {
         let mut raw = [0u8; 32];
@@ -781,21 +846,19 @@ mod scalar_tests {
             bytes: &[2, 1, 0, 7],
             pos: 0,
         };
-        let cell = c
-            .cell(&Type::parse("Array(Nullable(UInt8))").unwrap())
-            .unwrap();
+        let cell = one(&mut c, &Type::parse("Array(Nullable(UInt8))").unwrap()).unwrap();
         assert!(matches!(cell,Cell::Binary(bytes) if bytes==[2,1,0,7]));
         let mut c = Cursor {
             bytes: &[2],
             pos: 0,
         };
-        assert!(c.cell(&Type::parse("Nullable(UInt8)").unwrap()).is_err());
+        assert!(one(&mut c, &Type::parse("Nullable(UInt8)").unwrap()).is_err());
         let mut c = Cursor {
             bytes: &[255, 255, 255, 255, 255, 255, 255, 255],
             pos: 0,
         };
         assert!(
-            matches!(c.cell(&Type::parse("DateTime64(9, 'UTC')").unwrap()).unwrap(),Cell::Text(s) if s=="-0.000000001 seconds since Unix epoch")
+            matches!(one(&mut c, &Type::parse("DateTime64(9, 'UTC')").unwrap()).unwrap(),Cell::Text(s) if s=="-0.000000001 seconds since Unix epoch")
         );
     }
     #[test]
@@ -811,7 +874,7 @@ mod scalar_tests {
             bytes: &[255, 255, 255, 127],
             pos: 0,
         };
-        assert!(c.cell(&Type::String).is_err());
+        assert!(one(&mut c, &Type::String).is_err());
         let mut seed = 12345u64;
         for _ in 0..500 {
             let mut data = vec![0; 128];
@@ -903,7 +966,8 @@ mod throughput_tests {
                 decoder
                     .feed(part, &mut |event| {
                         if let Event::Row(row) = event {
-                            let [Cell::Text(n), Cell::Text(s)] = &row[..] else {
+                            let cells = row.cells();
+                            let [Cell::Text(n), Cell::Text(s)] = &cells[..] else {
                                 panic!("unexpected cells")
                             };
                             rows.push((n.clone(), s.clone()));

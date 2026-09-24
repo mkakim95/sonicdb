@@ -26,26 +26,131 @@ impl ColumnDescriptor {
             + self.representation.capacity()
     }
 }
-#[derive(Debug)]
+/// One owned cell, for tests that build rows by hand. The decoders write
+/// straight into a `RowBuilder` instead, so no cell allocates on its own.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
 pub enum Cell {
     Null,
     Text(String),
     Binary(Vec<u8>),
 }
-impl Cell {
-    fn heap_bytes(&self) -> usize {
-        match self {
-            Self::Null => 0,
-            Self::Text(s) => s.capacity(),
-            Self::Binary(b) => b.capacity(),
-        }
-    }
+/// A retained cell, read back out of its row. Text is the UTF-8 it was stored
+/// as; only whole characters are ever sliced from it.
+enum Value<'a> {
+    Null,
+    Text(&'a [u8]),
+    Binary(&'a [u8]),
+}
+impl Value<'_> {
     fn raw(&self) -> &[u8] {
         match self {
             Self::Null => &[],
-            Self::Text(s) => s.as_bytes(),
-            Self::Binary(b) => b,
+            Self::Text(b) | Self::Binary(b) => b,
         }
+    }
+}
+/// Where a cell's kind sits in its row word; the rest is where the cell ends.
+const KIND_SHIFT: u32 = 30;
+const END_MASK: u32 = (1 << KIND_SHIFT) - 1;
+const TEXT: u32 = 0;
+const BINARY: u32 = 1;
+const NULL: u32 = 2;
+/// A row being decoded. The decoders write each cell straight into it, and it
+/// is reused from row to row, so decoding allocates nothing per cell and the
+/// stored row is one exact-size copy.
+#[derive(Default)]
+pub struct RowBuilder {
+    words: Vec<u32>,
+    data: Vec<u8>,
+}
+impl RowBuilder {
+    pub fn clear(&mut self) {
+        self.words.clear();
+        self.data.clear();
+    }
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+    fn end(&mut self, kind: u32) {
+        // An end past 30 bits is caught when the row is packed.
+        let end = self.data.len().min(END_MASK as usize + 1) as u32;
+        self.words.push(end | kind << KIND_SHIFT);
+    }
+    pub fn null(&mut self) {
+        self.end(NULL);
+    }
+    pub fn text(&mut self, text: &str) {
+        self.data.extend_from_slice(text.as_bytes());
+        self.end(TEXT);
+    }
+    pub fn binary(&mut self, bytes: &[u8]) {
+        self.data.extend_from_slice(bytes);
+        self.end(BINARY);
+    }
+    /// A text cell written in place, such as a formatted number. What `write`
+    /// appends must be UTF-8; the formatting machinery only ever produces it.
+    pub fn text_with(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        write(&mut self.data);
+        self.end(TEXT);
+    }
+    /// `None` when the cells cannot be addressed by 30-bit offsets; the byte
+    /// limit refuses a row that size long before that.
+    fn pack(&self) -> Option<Row> {
+        if self.data.len() > END_MASK as usize {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(self.words.len() * 4 + self.data.len());
+        for word in &self.words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.data);
+        Some(Row(bytes.into_boxed_slice()))
+    }
+    /// The cells as owned values, for tests that read back what was decoded.
+    #[cfg(test)]
+    pub fn cells(&self) -> Vec<Cell> {
+        let row = self.pack().unwrap();
+        (0..self.len())
+            .map(|column| match row.get(column, self.len()).unwrap() {
+                Value::Null => Cell::Null,
+                Value::Text(t) => Cell::Text(text(t)),
+                Value::Binary(b) => Cell::Binary(b.to_vec()),
+            })
+            .collect()
+    }
+}
+/// One retained row in one allocation: a little-endian `u32` per cell, holding
+/// its kind and where its bytes end, then every cell's bytes back to back.
+/// A cell used to be a 32-byte enum plus an allocation of its own, so a small
+/// integer cost ~48 bytes to hold three, and a wide table spent its byte budget
+/// on bookkeeping rather than on rows.
+struct Row(Box<[u8]>);
+impl Row {
+    /// The row's allocation, rounded to the allocator's 16-byte quantum.
+    fn allocation(&self) -> usize {
+        self.0.len().next_multiple_of(16)
+    }
+    fn word(&self, column: usize) -> u32 {
+        u32::from_le_bytes(self.0[column * 4..column * 4 + 4].try_into().unwrap())
+    }
+    /// Cell `column` of a row of `columns` cells.
+    fn get(&self, column: usize, columns: usize) -> Option<Value<'_>> {
+        if column >= columns {
+            return None;
+        }
+        let word = self.word(column);
+        let start = if column == 0 {
+            0
+        } else {
+            (self.word(column - 1) & END_MASK) as usize
+        };
+        let bytes = &self.0[columns * 4 + start..columns * 4 + (word & END_MASK) as usize];
+        Some(match word >> KIND_SHIFT {
+            TEXT => Value::Text(bytes),
+            BINARY => Value::Binary(bytes),
+            _ => Value::Null,
+        })
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -91,7 +196,12 @@ pub struct ExactCell {
 }
 struct ResultSet {
     columns: Box<[ColumnDescriptor]>,
-    rows: Vec<Box<[Cell]>>,
+    rows: Vec<Row>,
+}
+impl ResultSet {
+    fn cell(&self, row: usize, column: usize) -> Option<Value<'_>> {
+        self.rows.get(row)?.get(column, self.columns.len())
+    }
 }
 struct StoredResult {
     generation: u64,
@@ -300,7 +410,8 @@ impl ResultStore {
         });
         true
     }
-    pub fn row(&mut self, id: &str, row: Vec<Cell>) -> bool {
+    /// Retain one decoded row. False once the result stops taking rows.
+    pub fn push_row(&mut self, id: &str, row: &RowBuilder) -> bool {
         let Some(e) = self.entries.get(id) else {
             return false;
         };
@@ -315,22 +426,39 @@ impl ResultStore {
                 Some("Result reached its configured row limit.".into());
             return false;
         }
+        // The vector's slots are charged when it grows, so a row is charged
+        // for its allocation alone.
         let growth = if set.rows.len() == set.rows.capacity() {
-            set.rows.capacity().max(4) * std::mem::size_of::<Box<[Cell]>>()
+            set.rows.capacity().max(4) * std::mem::size_of::<Row>()
         } else {
             0
         };
-        let bytes = row.len() * std::mem::size_of::<Cell>()
-            + row.iter().map(Cell::heap_bytes).sum::<usize>()
-            + growth;
+        let Some(packed) = row.pack() else {
+            self.limit(id, "Decoded result reached its configured byte limit.");
+            return false;
+        };
+        let bytes = packed.allocation() + growth;
         if !self.allow(id, bytes) {
             return false;
         }
         let e = self.entries.get_mut(id).unwrap();
         e.bytes += bytes;
         e.rows += 1;
-        e.sets.last_mut().unwrap().rows.push(row.into_boxed_slice());
+        e.sets.last_mut().unwrap().rows.push(packed);
         true
+    }
+    /// `push_row` for a row built by hand.
+    #[cfg(test)]
+    pub fn row(&mut self, id: &str, cells: Vec<Cell>) -> bool {
+        let mut row = RowBuilder::default();
+        for cell in &cells {
+            match cell {
+                Cell::Null => row.null(),
+                Cell::Text(t) => row.text(t),
+                Cell::Binary(b) => row.binary(b),
+            }
+        }
+        self.push_row(id, &row)
     }
     pub fn at_row_limit(&self, id: &str) -> bool {
         self.entries
@@ -406,11 +534,10 @@ impl ResultStore {
         let cell = e
             .sets
             .get(set)
-            .and_then(|s| s.rows.get(row))
-            .and_then(|r| r.get(column))
+            .and_then(|s| s.cell(row, column))
             .ok_or("Invalid cell coordinates.")?;
         let size = match cell {
-            Cell::Binary(b) => b.len().saturating_mul(2),
+            Value::Binary(b) => b.len().saturating_mul(2),
             _ => cell.raw().len(),
         };
         if size > 1024 * 1024 {
@@ -419,14 +546,14 @@ impl ResultStore {
             );
         }
         let (data, encoding) = match cell {
-            Cell::Text(t) => (t.clone(), "utf8"),
-            Cell::Binary(b) => (hex(b), "hex"),
-            Cell::Null => (String::new(), "utf8"),
+            Value::Text(t) => (text(t), "utf8"),
+            Value::Binary(b) => (hex(b), "hex"),
+            Value::Null => (String::new(), "utf8"),
         };
         Ok(ExactCell {
             data,
             encoding,
-            is_null: matches!(cell, Cell::Null),
+            is_null: matches!(cell, Value::Null),
             offset: 0,
             next_offset: cell.raw().len(),
             total_bytes: cell.raw().len(),
@@ -467,29 +594,30 @@ impl ResultStore {
         let cells = row_count.min(set.rows.len() - row_start)
             * column_count.min(set.columns.len() - column_start);
         let cell_limit = (256 * 1024 / cells.max(1)).min(1024);
+        let width = set.columns.len();
+        let column_end = column_start.saturating_add(column_count).min(width);
         let rows = set
             .rows
             .iter()
             .skip(row_start)
             .take(row_count)
             .map(|row| {
-                row.iter()
-                    .skip(column_start)
-                    .take(column_count)
+                (column_start..column_end)
+                    .filter_map(|column| row.get(column, width))
                     .map(|cell| {
                         let limit = cell_limit;
-                        let (text, encoding) = match cell {
-                            Cell::Null => (String::new(), "utf8"),
-                            Cell::Text(s) => (s[..utf8_end(s, limit.min(s.len()))].into(), "utf8"),
-                            Cell::Binary(b) => (hex(&b[..(limit / 2).min(b.len())]), "hex"),
+                        let (preview, encoding) = match cell {
+                            Value::Null => (String::new(), "utf8"),
+                            Value::Text(s) => (text(&s[..utf8_end(s, limit.min(s.len()))]), "utf8"),
+                            Value::Binary(b) => (hex(&b[..(limit / 2).min(b.len())]), "hex"),
                         };
                         let truncated = match cell {
-                            Cell::Binary(b) => text.len() / 2 < b.len(),
-                            _ => text.len() < cell.raw().len(),
+                            Value::Binary(b) => preview.len() / 2 < b.len(),
+                            _ => preview.len() < cell.raw().len(),
                         };
                         ViewCell {
-                            text,
-                            is_null: matches!(cell, Cell::Null),
+                            text: preview,
+                            is_null: matches!(cell, Value::Null),
                             truncated,
                             encoding,
                         }
@@ -520,8 +648,7 @@ impl ResultStore {
         let cell = e
             .sets
             .get(set)
-            .and_then(|s| s.rows.get(row))
-            .and_then(|r| r.get(column))
+            .and_then(|s| s.cell(row, column))
             .ok_or("Invalid cell coordinates.")?;
         let raw = cell.raw();
         if offset > raw.len() {
@@ -529,34 +656,43 @@ impl ResultStore {
         }
         let mut end = offset.saturating_add(max_bytes).min(raw.len());
         let (data, encoding) = match cell {
-            Cell::Text(s) => {
-                if !s.is_char_boundary(offset) {
+            Value::Text(s) => {
+                if !is_char_boundary(s, offset) {
                     return Err("Offset must be a UTF-8 boundary.".into());
                 }
                 end = utf8_end(s, end);
                 if end == offset && end < raw.len() {
                     return Err("Read size is smaller than the next UTF-8 character.".into());
                 }
-                (s[offset..end].into(), "utf8")
+                (text(&s[offset..end]), "utf8")
             }
-            Cell::Binary(_) => (hex(&raw[offset..end]), "hex"),
-            Cell::Null => (String::new(), "utf8"),
+            Value::Binary(_) => (hex(&raw[offset..end]), "hex"),
+            Value::Null => (String::new(), "utf8"),
         };
         Ok(ExactCell {
             data,
             encoding,
-            is_null: matches!(cell, Cell::Null),
+            is_null: matches!(cell, Value::Null),
             offset,
             next_offset: end,
             total_bytes: raw.len(),
         })
     }
 }
-fn utf8_end(s: &str, mut end: usize) -> usize {
-    while !s.is_char_boundary(end) {
+/// `str::is_char_boundary` for bytes known to be UTF-8.
+fn is_char_boundary(bytes: &[u8], at: usize) -> bool {
+    at == bytes.len() || bytes.get(at).is_some_and(|b| (*b as i8) >= -0x40)
+}
+fn utf8_end(bytes: &[u8], mut end: usize) -> usize {
+    while !is_char_boundary(bytes, end) {
         end -= 1;
     }
     end
+}
+/// Stored text, cut only at character boundaries, is valid UTF-8, so this is
+/// a copy; a lossy conversion keeps a broken invariant from becoming a panic.
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8] = b"0123456789abcdef";
@@ -814,5 +950,180 @@ mod fair_preview_tests {
         // At a result edge, unused requested rows/columns do not shrink previews.
         let edge = store.viewport("q", 0, 63, 64, 15, 16).unwrap();
         assert_eq!(edge.rows[0][0].text.len(), 1024);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    fn columns(count: usize) -> Vec<ColumnDescriptor> {
+        (0..count)
+            .map(|i| ColumnDescriptor {
+                name: format!("c{i}"),
+                native_type: "int4".into(),
+                native_type_id: None,
+                type_modifier: None,
+                nullable: None,
+                representation: "textOrBinary".into(),
+            })
+            .collect()
+    }
+    /// Every kind beside every other, empty ones included, reads back as it was
+    /// stored: a NULL is not an empty string, and empty binary is not a NULL.
+    #[test]
+    fn packed_cells_read_back_exactly_whatever_sits_beside_them() {
+        let cells = || {
+            vec![
+                Cell::Null,
+                Cell::Text(String::new()),
+                Cell::Binary(Vec::new()),
+                Cell::Text("🙂a".into()),
+                Cell::Null,
+                Cell::Binary(vec![0, 255]),
+                Cell::Text("last".into()),
+            ]
+        };
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        assert!(store.columns("q", columns(7)));
+        assert!(store.row("q", cells()));
+        assert!(store.row("q", cells()));
+        let view = store.viewport("q", 0, 1, 1, 0, 7).unwrap();
+        let seen: Vec<_> = view.rows[0]
+            .iter()
+            .map(|c| (c.text.as_str(), c.is_null, c.encoding))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("", true, "utf8"),
+                ("", false, "utf8"),
+                ("", false, "hex"),
+                ("🙂a", false, "utf8"),
+                ("", true, "utf8"),
+                ("00ff", false, "hex"),
+                ("last", false, "utf8"),
+            ]
+        );
+        let exact = store.cell("q", 0, 1, 3, 4, 1).unwrap();
+        assert_eq!((exact.data.as_str(), exact.total_bytes), ("a", 5));
+        assert!(store.cell("q", 0, 1, 3, 1, 1).is_err());
+        assert_eq!(store.copy_cell("q", 0, 0, 6).unwrap().data, "last");
+        assert!(store.cell("q", 0, 0, 7, 0, 1).is_err());
+        // A statement with no columns still has rows to count.
+        store.begin("tab", "empty").unwrap();
+        assert!(store.columns("empty", Vec::new()));
+        assert!(store.row("empty", Vec::new()));
+        assert_eq!(store.descriptor("empty").unwrap().sets[0].row_count, 1);
+    }
+    /// The byte budget is for data. A wide table of small values used to spend
+    /// it on per-cell bookkeeping and stop at 37,863 of 100,000 rows.
+    #[test]
+    fn a_wide_table_of_small_values_retains_every_row_the_row_limit_allows() {
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        assert!(store.columns("q", columns(50)));
+        let mut rows = 0;
+        while !store.at_row_limit("q") {
+            let row = (0..50)
+                .map(|c| Cell::Text(((rows + c) % 1000).to_string()))
+                .collect();
+            assert!(store.row("q", row), "stopped after {rows} rows");
+            rows += 1;
+        }
+        let descriptor = store.descriptor("q").unwrap();
+        assert_eq!(descriptor.rows_retained, MAX_ROWS);
+        assert!(descriptor.retained_bytes <= QUERY_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod layout_measurement {
+    use super::*;
+    #[cfg(target_os = "macos")]
+    fn heap_in_use() -> Option<usize> {
+        #[repr(C)]
+        struct Statistics {
+            blocks_in_use: u32,
+            size_in_use: usize,
+            max_size_in_use: usize,
+            size_allocated: usize,
+        }
+        unsafe extern "C" {
+            fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Statistics);
+        }
+        let mut stats = Statistics {
+            blocks_in_use: 0,
+            size_in_use: 0,
+            max_size_in_use: 0,
+            size_allocated: 0,
+        };
+        // SAFETY: a null zone asks for every zone's totals, written into `stats`.
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+        Some(stats.size_in_use)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn heap_in_use() -> Option<usize> {
+        None
+    }
+    fn fill(columns: usize, value: impl Fn(usize, usize) -> Option<String>) -> serde_json::Value {
+        let before = heap_in_use();
+        let mut store = ResultStore::default();
+        store.begin("tab", "q").unwrap();
+        let descriptors = (0..columns)
+            .map(|i| ColumnDescriptor {
+                name: format!("c{i}"),
+                native_type: "text".into(),
+                native_type_id: None,
+                type_modifier: None,
+                nullable: None,
+                representation: "textOrBinary".into(),
+            })
+            .collect();
+        assert!(store.columns("q", descriptors));
+        let mut payload = 0;
+        let mut rows = 0;
+        while !store.at_row_limit("q") {
+            let row: Vec<Cell> = (0..columns)
+                .map(|c| match value(rows, c) {
+                    Some(v) => {
+                        payload += v.len();
+                        Cell::Text(v)
+                    }
+                    None => Cell::Null,
+                })
+                .collect();
+            if !store.row("q", row) {
+                break;
+            }
+            rows += 1;
+        }
+        let descriptor = store.descriptor("q").unwrap();
+        let heap = heap_in_use()
+            .zip(before)
+            .map(|(after, before)| after.saturating_sub(before));
+        let per_row = |bytes: usize| (bytes as f64 / rows.max(1) as f64 * 10.0).round() / 10.0;
+        serde_json::json!({
+            "rows_retained": descriptor.rows_retained,
+            "stopped_by_bytes": descriptor.limit_reason.is_some(),
+            "value_bytes_per_row": per_row(payload),
+            "accounted_bytes_per_row": per_row(descriptor.retained_bytes),
+            "heap_bytes_per_row": heap.map(per_row),
+        })
+    }
+    #[test]
+    #[ignore = "measurement; run with --ignored --nocapture"]
+    fn what_a_retained_row_costs() {
+        let report = serde_json::json!({
+            "narrow": fill(2, |r, c| Some(if c == 0 { r.to_string() } else { format!("{r:032}") })),
+            "mixed_12": fill(12, |r, c| match c % 4 {
+                0 => Some((r * 31 + c).to_string()),
+                1 => Some(format!("customer {r:011}")),
+                2 => Some("2026-09-24 15:05:00+00".into()),
+                _ => (r % 5 != 0).then(|| "42".into()),
+            }),
+            "small_ints_50": fill(50, |r, c| Some(((r + c) % 1000).to_string())),
+        });
+        println!("{report}");
     }
 }

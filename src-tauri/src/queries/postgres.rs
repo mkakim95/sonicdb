@@ -217,6 +217,8 @@ impl PostgresSession {
             observer.committed = false;
         }
         let operation = async {
+            // Reused for every row: a cell is copied once, into its stored row.
+            let mut built = super::results::RowBuilder::default();
             let stream = self
                 .client
                 .simple_query_raw(sql)
@@ -242,17 +244,14 @@ impl PostgresSession {
                     }
                     SimpleQueryMessage::Row(row) => {
                         rows += 1;
-                        let cells = (0..row.len())
-                            .map(|column| {
-                                row.try_get(column)
-                                    .map(|v| match v {
-                                        None => super::results::Cell::Null,
-                                        Some(v) => super::results::Cell::Text(v.into()),
-                                    })
-                                    .map_err(execution_error)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        if !control.row(cells) {
+                        built.clear();
+                        for column in 0..row.len() {
+                            match row.try_get(column).map_err(execution_error)? {
+                                None => built.null(),
+                                Some(value) => built.text(value),
+                            }
+                        }
+                        if !control.row(&built) {
                             return Ok(QueryStatus::Truncated);
                         }
                         if control.row_limit() {

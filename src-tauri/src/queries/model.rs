@@ -124,8 +124,8 @@ impl QueryControl {
             .unwrap()
             .columns(&self.result_id, columns)
     }
-    pub fn row(&self, row: Vec<super::results::Cell>) -> bool {
-        self.results.lock().unwrap().row(&self.result_id, row)
+    pub fn row(&self, row: &super::results::RowBuilder) -> bool {
+        self.results.lock().unwrap().push_row(&self.result_id, row)
     }
     pub fn row_limit(&self) -> bool {
         self.results.lock().unwrap().at_row_limit(&self.result_id)
