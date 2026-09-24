@@ -432,8 +432,123 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
 /// A shipped build has a stable code identity and stores passwords where they
 /// belong; the development store is not compiled into it at all.
 #[cfg(not(debug_assertions))]
-pub(super) fn vault(_directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
-    std::sync::Arc::new(OsCredentialStore)
+pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+    #[cfg(target_os = "macos")]
+    {
+        return std::sync::Arc::new(ReleaseCredentialStore::new(
+            std::sync::Arc::new(OsCredentialStore),
+            directory.join("dev-credentials.json"),
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = directory;
+        std::sync::Arc::new(OsCredentialStore)
+    }
+}
+
+/// A release build normally reads Keychain. A password saved by a SonicDB
+/// development build can still be in this same app's development file; a
+/// missing Keychain entry is the only reason to consult that file. This does
+/// not look at data from the old NimbleDB application.
+#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+struct ReleaseCredentialStore {
+    keychain: std::sync::Arc<dyn CredentialStore>,
+    development_file: std::path::PathBuf,
+}
+
+#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+impl ReleaseCredentialStore {
+    fn new(
+        keychain: std::sync::Arc<dyn CredentialStore>,
+        development_file: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            keychain,
+            development_file,
+        }
+    }
+
+    fn development_password(&self, reference: &str) -> Result<Option<String>, String> {
+        let bytes = match std::fs::read(&self.development_file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("Could not read SonicDB development credentials.".into()),
+        };
+        let stored: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Could not parse SonicDB development credentials.")?;
+        Ok(stored
+            .get("secrets")
+            .and_then(|secrets| secrets.get(reference))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned))
+    }
+
+    fn remove_development_password(&self, reference: &str) -> Result<(), String> {
+        use std::io::Write;
+        let bytes = match std::fs::read(&self.development_file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("Could not read SonicDB development credentials.".into()),
+        };
+        let mut stored: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Could not parse SonicDB development credentials.")?;
+        let secrets = stored
+            .get_mut("secrets")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("Could not parse SonicDB development credentials.")?;
+        if secrets.remove(reference).is_none() {
+            return Ok(());
+        }
+        let directory = self
+            .development_file
+            .parent()
+            .ok_or("Could not update SonicDB development credentials.")?;
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|_| "Could not update SonicDB development credentials.")?;
+        serde_json::to_writer_pretty(&mut temporary, &stored)
+            .map_err(|_| "Could not update SonicDB development credentials.")?;
+        temporary
+            .flush()
+            .and_then(|_| temporary.as_file().sync_all())
+            .map_err(|_| "Could not update SonicDB development credentials.")?;
+        temporary
+            .persist(&self.development_file)
+            .map_err(|_| "Could not update SonicDB development credentials.")?;
+        Ok(())
+    }
+}
+
+#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+impl CredentialStore for ReleaseCredentialStore {
+    fn get(&self, reference: &str) -> Result<String, String> {
+        super::model::validate_id(reference)?;
+        match self.keychain.get(reference) {
+            Ok(secret) => Ok(secret),
+            Err(error) if error == MISSING_PASSWORD => {
+                let Some(secret) = self.development_password(reference)? else {
+                    return Err(error);
+                };
+                if let Err(write_error) = self.keychain.set(reference, &secret) {
+                    eprintln!(
+                        "SonicDB: could not save a recovered password to Keychain: {write_error}"
+                    );
+                }
+                Ok(secret)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn set(&self, reference: &str, password: &str) -> Result<(), String> {
+        self.keychain.set(reference, password)
+    }
+
+    fn delete(&self, reference: &str) -> Result<(), String> {
+        super::model::validate_id(reference)?;
+        self.remove_development_password(reference)?;
+        self.keychain.delete(reference)
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -681,6 +796,71 @@ mod development_tests {
         );
         assert_eq!(vault.get(&reference).unwrap(), "saved-before-the-switch");
         assert_eq!(keychain.reads(), 1, "the keychain is asked once, not twice");
+    }
+
+    #[test]
+    fn release_recovers_a_current_sonicdb_development_password_once() {
+        let (directory, local) = store();
+        let reference = uuid::Uuid::new_v4().to_string();
+        local.set(&reference, "saved-in-this-app").unwrap();
+        let keychain = Fake::empty();
+        let release = ReleaseCredentialStore::new(
+            keychain.clone(),
+            directory.path().join("dev-credentials.json"),
+        );
+
+        assert_eq!(release.get(&reference).unwrap(), "saved-in-this-app");
+        assert_eq!(
+            keychain.peek(&reference).as_deref(),
+            Some("saved-in-this-app")
+        );
+        assert_eq!(release.get(&reference).unwrap(), "saved-in-this-app");
+        assert_eq!(keychain.reads(), 2);
+    }
+
+    #[test]
+    fn release_does_not_replace_a_keychain_password_with_a_development_one() {
+        let (directory, local) = store();
+        let reference = uuid::Uuid::new_v4().to_string();
+        local.set(&reference, "older-development-password").unwrap();
+        let keychain = Fake::holding(&reference, "current-keychain-password");
+        let release =
+            ReleaseCredentialStore::new(keychain, directory.path().join("dev-credentials.json"));
+
+        assert_eq!(
+            release.get(&reference).unwrap(),
+            "current-keychain-password"
+        );
+    }
+
+    #[test]
+    fn release_keeps_a_keychain_refusal_instead_of_reading_plain_text() {
+        let (directory, local) = store();
+        let reference = uuid::Uuid::new_v4().to_string();
+        local.set(&reference, "saved-in-this-app").unwrap();
+        let keychain = Fake::refusing("Keychain is locked.");
+        let release =
+            ReleaseCredentialStore::new(keychain, directory.path().join("dev-credentials.json"));
+
+        assert_eq!(release.get(&reference).unwrap_err(), "Keychain is locked.");
+    }
+
+    #[test]
+    fn release_delete_removes_the_development_fallback_too() {
+        let (directory, local) = store();
+        let reference = uuid::Uuid::new_v4().to_string();
+        local.set(&reference, "old-password").unwrap();
+        let keychain = Fake::empty();
+        let release = ReleaseCredentialStore::new(
+            keychain.clone(),
+            directory.path().join("dev-credentials.json"),
+        );
+
+        assert_eq!(release.get(&reference).unwrap(), "old-password");
+        release.delete(&reference).unwrap();
+        assert_eq!(release.get(&reference).unwrap_err(), MISSING_PASSWORD);
+        assert_eq!(local.get(&reference).unwrap_err(), MISSING_PASSWORD);
+        assert!(keychain.peek(&reference).is_none());
     }
 
     #[test]

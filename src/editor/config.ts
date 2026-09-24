@@ -31,47 +31,54 @@ import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import { tags } from "@lezer/highlight";
 
-const theme = EditorView.theme({
-  "&": {
-    height: "100%",
-    fontSize: "13px",
-    backgroundColor: "var(--editor)",
-    color: "var(--text)",
+const theme = EditorView.theme(
+  {
+    "&": {
+      height: "100%",
+      fontSize: "13px",
+      backgroundColor: "var(--editor)",
+      color: "var(--text)",
+    },
+    ".cm-scroller": {
+      fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+      lineHeight: "1.75",
+      overflow: "auto",
+    },
+    ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
+    ".cm-line": { padding: "0 20px 0 12px" },
+    ".cm-gutters": {
+      backgroundColor: "var(--editor)",
+      color: "var(--muted)",
+      border: "none",
+      padding: "0 6px 0 14px",
+    },
+    ".cm-activeLine": {
+      backgroundColor: "var(--editor-active-line)",
+    },
+    ".cm-activeLineGutter": { backgroundColor: "var(--active-line)" },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+    "&.cm-dark .cm-selectionBackground, .cm-content ::selection": {
+      backgroundColor: "var(--editor-selection)",
+    },
+    "&.cm-dark.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+      { backgroundColor: "var(--editor-selection)" },
+    ".cm-searchMatch": { backgroundColor: "var(--selection)" },
+    ".cm-panels": {
+      backgroundColor: "var(--surface)",
+      color: "var(--text)",
+      borderColor: "var(--border)",
+    },
+    ".cm-textfield, .cm-button": {
+      background: "var(--editor)",
+      color: "var(--text)",
+      border: "1px solid var(--border)",
+      borderRadius: "4px",
+    },
+    "&.cm-focused": { outline: "none" },
+    ".cm-placeholder": { color: "var(--muted)" },
   },
-  ".cm-scroller": {
-    fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    lineHeight: "1.75",
-    overflow: "auto",
-  },
-  ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
-  ".cm-line": { padding: "0 20px 0 12px" },
-  ".cm-gutters": {
-    backgroundColor: "var(--editor)",
-    color: "var(--muted)",
-    border: "none",
-    padding: "0 6px 0 14px",
-  },
-  ".cm-activeLine, .cm-activeLineGutter": {
-    backgroundColor: "var(--active-line)",
-  },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
-  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-    { backgroundColor: "var(--selection)" },
-  ".cm-searchMatch": { backgroundColor: "var(--selection)" },
-  ".cm-panels": {
-    backgroundColor: "var(--surface)",
-    color: "var(--text)",
-    borderColor: "var(--border)",
-  },
-  ".cm-textfield, .cm-button": {
-    background: "var(--editor)",
-    color: "var(--text)",
-    border: "1px solid var(--border)",
-    borderRadius: "4px",
-  },
-  "&.cm-focused": { outline: "none" },
-  ".cm-placeholder": { color: "var(--muted)" },
-});
+  { dark: true },
+);
 const highlight = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--syntax-keyword)" },
   {

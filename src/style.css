@@ -17,6 +17,8 @@
   --accent-soft: #233f34;
   --active-line: #202a2a;
   --selection: #334e46;
+  --editor-active-line: #202a2a40;
+  --editor-selection: #273d59;
   --syntax-keyword: #c9a4ed;
   --syntax-string: #8dcfa5;
   --syntax-number: #e2b085;
