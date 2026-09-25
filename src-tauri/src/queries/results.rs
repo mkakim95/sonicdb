@@ -302,18 +302,10 @@ impl ResultStore {
             return Err("Query result identifier is already owned by another tab.".into());
         }
         let bytes = 512 + owner.len() + id.len() * 2;
-        let reclaim: usize = self
-            .entries
-            .values()
-            .filter(|e| e.owner == owner)
-            .map(|e| e.bytes)
-            .sum();
         let evictable: usize = self
             .entries
             .values()
-            .filter(|e| {
-                e.owner != owner && !e.active && e.status != "running" && e.status != "evicted"
-            })
+            .filter(|e| !e.active && e.status != "running" && e.status != "evicted")
             .map(|e| {
                 e.bytes
                     .saturating_sub(512 + e.owner.capacity() + e.id.capacity() * 2)
@@ -322,7 +314,7 @@ impl ResultStore {
         if bytes > self.query_limit
             || self
                 .total_bytes()
-                .saturating_sub(reclaim + evictable)
+                .saturating_sub(evictable)
                 .saturating_add(bytes)
                 > self.global_limit
         {
@@ -331,7 +323,6 @@ impl ResultStore {
                     .into(),
             );
         }
-        self.close(owner);
         self.clock += 1;
         while self.total_bytes() + bytes > self.global_limit {
             let key = self
@@ -926,7 +917,7 @@ mod tests {
         assert!(store.find("q", 1, "a", 0, false).is_err());
     }
     #[test]
-    fn accounting_eviction_replacement_and_cleanup() {
+    fn accounting_eviction_retention_and_cleanup() {
         let mut store = ResultStore {
             global_limit: 4096,
             query_limit: 4096,
@@ -943,10 +934,23 @@ mod tests {
         assert_eq!(store.descriptor("a").unwrap().status, "evicted");
         assert!(store.total_bytes() <= 4096);
         store.begin("two", "c").unwrap();
-        assert!(store.descriptor("b").is_err());
+        assert!(store.descriptor("b").is_ok());
         store.close("one");
         store.close("two");
         assert_eq!(store.total_bytes(), 0);
+    }
+    #[test]
+    fn a_new_submission_does_not_delete_previous_results_from_its_tab() {
+        let mut store = ResultStore::default();
+        store.begin("tab", "first").unwrap();
+        store.columns("first", vec![column()]);
+        store.row("first", vec![Cell::Text("one".into())]);
+        store.finish("first", "completed");
+        store.begin("tab", "second").unwrap();
+        assert_eq!(store.descriptor("first").unwrap().sets[0].row_count, 1);
+        store.close("tab");
+        assert!(store.descriptor("first").is_err());
+        assert!(store.descriptor("second").is_err());
     }
     #[test]
     fn decoded_overhead_and_active_results_enforce_limits() {

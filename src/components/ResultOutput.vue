@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
-import type { QueryOutcome } from "../queries/sessions";
+import type { QueryOutcome, ResultTab } from "../queries/sessions";
 import { resultApi } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
@@ -24,6 +24,9 @@ import ResultGrid from "./ResultGrid.vue";
 import { useMenu } from "./useMenu";
 const props = defineProps<{
   outcome: QueryOutcome | null;
+  latestExecution: QueryOutcome | null;
+  tabs: ResultTab[];
+  selectedSetIndex: number;
   busy: boolean;
   canNavigate: boolean;
   /**
@@ -46,6 +49,8 @@ const emit = defineEmits<{
   filter: [clause: string];
   order: [clause: string];
   openRow: [target: RowTarget];
+  selectTab: [resultId: string, setIndex: number];
+  pinTab: [resultId: string, setIndex: number];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
@@ -147,20 +152,34 @@ function onFindInput(event: Event) {
 }
 defineExpose({ openFind });
 watch(
-  () => props.outcome?.queryId,
+  () =>
+    [
+      props.outcome?.queryId,
+      props.selectedSetIndex,
+      props.latestExecution?.queryId,
+    ] as const,
   () => {
     generation++;
     found.value = null;
     findStatus.value = "";
-    setIndex.value = 0;
+    setIndex.value = props.selectedSetIndex;
     exportMessage.value = "";
     busyAction.value = null;
     closeExportMenu(false);
-    panel.value = props.outcome?.status === "failed" ? "messages" : "results";
+    panel.value =
+      props.latestExecution?.status === "failed" ? "messages" : "results";
   },
   { immediate: true },
 );
 const result = computed(() => props.outcome?.result);
+const messageOutcome = computed(() => props.latestExecution ?? props.outcome);
+const selectedTab = computed(() =>
+  props.tabs.find(
+    (tab) =>
+      tab.outcome.queryId === props.outcome?.queryId &&
+      tab.setIndex === setIndex.value,
+  ),
+);
 const hasData = computed(
   () =>
     !!result.value &&
@@ -171,9 +190,9 @@ const incomplete = computed(
   () => !!props.outcome && props.outcome.status !== "completed",
 );
 const outputStatus = computed(() => {
-  if (!props.outcome)
-    return props.busy ? "Running query…" : "No query executed";
-  const outcome = props.outcome;
+  const outcome =
+    panel.value === "messages" ? messageOutcome.value : props.outcome;
+  if (!outcome) return props.busy ? "Running query…" : "No query executed";
   const rows = formatRows(outcome.rowsSeen);
   const summary = `${rows} · ${formatCount(outcome.elapsedMs)} ms`;
   if (outcome.status === "completed") return summary;
@@ -288,9 +307,44 @@ async function copyResult() {
           :aria-selected="panel === 'messages'"
           @click="panel = 'messages'"
         >
-          Messages<span v-if="outcome?.messages?.length">
-            ({{ outcome.messages.length }})</span
+          Messages<span v-if="messageOutcome?.messages?.length">
+            ({{ messageOutcome.messages.length }})</span
           >
+        </button>
+      </div>
+      <div v-if="tabs.length" class="result-tabs-row">
+        <div class="result-tabs" role="tablist" aria-label="Query result tabs">
+          <button
+            v-for="tab in tabs"
+            :key="`${tab.outcome.queryId}:${tab.setIndex}`"
+            role="tab"
+            class="result-tab"
+            :aria-selected="
+              tab.outcome.queryId === outcome?.queryId &&
+              tab.setIndex === setIndex
+            "
+            @click="
+              panel = 'results';
+              emit('selectTab', tab.outcome.result.resultId, tab.setIndex);
+            "
+          >
+            {{ tab.pinned ? "📌 " : "" }}Result {{ tab.ordinal }}
+          </button>
+        </div>
+        <button
+          v-if="selectedTab"
+          class="secondary-button result-pin"
+          :aria-label="selectedTab.pinned ? 'Unpin result' : 'Pin result'"
+          :aria-pressed="selectedTab.pinned"
+          @click="
+            emit(
+              'pinTab',
+              selectedTab.outcome.result.resultId,
+              selectedTab.setIndex,
+            )
+          "
+        >
+          {{ selectedTab.pinned ? "Unpin" : "Pin" }}
         </button>
       </div>
       <span class="output-status">{{ outputStatus }}</span>
@@ -318,18 +372,7 @@ async function copyResult() {
       </div>
       <template v-else-if="hasData && result">
         <div class="result-actions">
-          <label
-            >Result set
-            <select v-model.number="setIndex" aria-label="Result set">
-              <option
-                v-for="(set, index) in result.sets"
-                :key="index"
-                :value="index"
-              >
-                {{ formatCount(index + 1) }} · {{ formatRows(set.rowCount) }}
-              </option>
-            </select></label
-          >
+          <span>{{ formatRows(result.sets[setIndex]?.rowCount ?? 0) }}</span>
           <span>{{
             formatColumns(result.sets[setIndex]?.columns.length ?? 0)
           }}</span>
@@ -463,6 +506,7 @@ async function copyResult() {
         <div class="grid-panel" role="tabpanel" aria-label="Results">
           <ResultGrid
             ref="grid"
+            :key="`${result.resultId}:${setIndex}`"
             :result="result"
             :set-index="setIndex"
             :row-offset="page && setIndex === 0 ? page.offset : 0"
@@ -577,14 +621,16 @@ async function copyResult() {
       </div>
     </template>
     <div v-else class="messages-panel" role="tabpanel" aria-label="Messages">
-      <template v-if="outcome">
-        <p v-if="!outcome.messages?.length">
+      <template v-if="messageOutcome">
+        <p v-if="!messageOutcome.messages?.length">
           {{
-            outcome.status === "completed" ? "No messages." : outcome.message
+            messageOutcome.status === "completed"
+              ? "No messages."
+              : messageOutcome.message
           }}
         </p>
         <article
-          v-for="(message, index) in outcome.messages"
+          v-for="(message, index) in messageOutcome.messages"
           :key="index"
           class="query-message"
           :class="`message-${message.kind}`"
@@ -607,7 +653,7 @@ async function copyResult() {
         <p
           v-if="
             !canNavigate &&
-            outcome.messages?.some(
+            messageOutcome.messages?.some(
               (m) => m.kind === 'error' && m.position !== null,
             )
           "
@@ -615,7 +661,9 @@ async function copyResult() {
           SQL changed since execution. Error positions are no longer
           highlighted.
         </p>
-        <p v-if="outcome.messagesTruncated">More messages are unavailable.</p>
+        <p v-if="messageOutcome.messagesTruncated">
+          More messages are unavailable.
+        </p>
       </template>
       <div v-else class="output-empty">
         <h2>No messages yet</h2>

@@ -123,6 +123,8 @@ export interface RelationInfo {
 }
 
 export interface MetadataApi {
+  /** Effective schema lookup order for this role in a PostgreSQL database. */
+  searchPath(profileId: string, database: string): Promise<string[]>;
   children(
     profileId: string,
     parentId: string | null,

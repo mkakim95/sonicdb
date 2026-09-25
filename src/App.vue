@@ -208,6 +208,7 @@ const { databases, databasesLoading, loadDatabases, completion } =
   useConsoleMetadata({
     profile: activeProfile,
     database: activeDatabase,
+    searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
   });
 function chooseDatabase(name: string) {
   const profile = activeProfile.value;
@@ -445,7 +446,10 @@ const edits = useTableEdits({
   relation: metadataApi.relation,
   copyRange: resultApi.copyRange,
   run: (id, sql) => sessions.run(id, sql),
-  session: (id) => sessions.get(id),
+  session: (id) => ({
+    outcome: sessions.get(id).latestExecution,
+    snapshot: sessions.get(id).snapshot,
+  }),
   reloadPage,
 });
 watch(
@@ -454,7 +458,14 @@ watch(
     const id = activeId.value;
     const page = activePage.value;
     const result = session.value.outcome?.result;
-    if (!resultId || !result || !page || edits.count(id) === 0) return;
+    if (
+      !resultId ||
+      resultId !== session.value.latestResultId ||
+      !result ||
+      !page ||
+      edits.count(id) === 0
+    )
+      return;
     void edits.relocate(
       id,
       resultId,
@@ -742,6 +753,8 @@ watch(
           @disconnect="disconnect"
           @history="historyDialog?.open()"
           @settings="settingsDialog?.showModal()"
+          @mode="sessions.setTransactionMode(activeId, $event)"
+          @transaction="sessions.transaction(activeId, $event)"
         />
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
@@ -767,9 +780,16 @@ watch(
           ref="resultOutput"
           :key="activeId"
           :outcome="session.outcome"
+          :latest-execution="session.latestExecution"
+          :tabs="session.results"
+          :selected-set-index="session.selectedSetIndex"
           :busy="session.busy"
           :can-navigate="canNavigate"
-          :page="activePage"
+          :page="
+            session.outcome?.result?.resultId === session.latestResultId
+              ? activePage
+              : null
+          "
           :edits="activeEdits"
           @navigate="navigateError"
           @goto="guarded(() => goToPage($event))"
@@ -779,6 +799,14 @@ watch(
           @filter="guarded(() => filterPage($event))"
           @order="guarded(() => orderPage($event))"
           @open-row="openRelatedRow"
+          @select-tab="
+            (resultId, setIndex) =>
+              sessions.selectResult(activeId, resultId, setIndex)
+          "
+          @pin-tab="
+            (resultId, setIndex) =>
+              sessions.toggleResultPin(activeId, resultId, setIndex)
+          "
         />
       </section>
     </div>
@@ -823,6 +851,7 @@ watch(
             step="1"
             :value="warningSeconds"
             @change="saveWarning"
+            @blur="saveWarning"
           />
           seconds
         </span>

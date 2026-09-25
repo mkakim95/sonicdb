@@ -1,11 +1,15 @@
 import { computed, onBeforeUnmount, reactive, type Ref } from "vue";
 import type { SQLConfig } from "@codemirror/lang-sql";
+import type { Completion } from "@codemirror/autocomplete";
 import type { ConnectionProfile } from "../connections/types";
 import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
 import {
   loadCompletionSchema,
+  loadRelationColumns,
+  completionForSearchPath,
   sqlNamespace,
   type CompletionSchema,
+  type RelationHint,
 } from "./completion";
 import { SEPARATOR } from "./tree";
 import type { MetadataApi } from "./types";
@@ -20,7 +24,10 @@ interface Entry<T> {
 }
 
 /** The editor's language settings for one database's hints. */
-export type CompletionConfig = Pick<SQLConfig, "schema" | "defaultSchema">;
+export type CompletionConfig = Pick<SQLConfig, "schema" | "defaultSchema"> & {
+  schemaInfo: CompletionSchema;
+  columns: (relation: RelationHint) => Promise<Completion[]>;
+};
 /**
  * Hints for one database, read the first time the editor asks for them. The
  * same function for as long as the tab stays on that database, so the editor
@@ -46,7 +53,8 @@ export type CompletionLoader = () => Promise<CompletionConfig | null>;
 export function useConsoleMetadata(options: {
   profile: Ref<ConnectionProfile | undefined>;
   database: Ref<string>;
-  api?: Pick<MetadataApi, "children">;
+  searchPath?: Ref<string[] | null>;
+  api?: Pick<MetadataApi, "children" | "searchPath">;
   desktop?: boolean;
   onInvalidated?: typeof onMetadataInvalidated;
 }) {
@@ -54,6 +62,7 @@ export function useConsoleMetadata(options: {
   const desktop = options.desktop ?? metadataAvailable();
   const databaseLists = reactive(new Map<string, Entry<string[]>>());
   const schemas = reactive(new Map<string, Entry<CompletionSchema>>());
+  const columns = reactive(new Map<string, Entry<Completion[]>>());
 
   const routeKey = (profile: ConnectionProfile) =>
     [profile.id, profile.targetKey ?? ""].join(SEPARATOR);
@@ -122,7 +131,7 @@ export function useConsoleMetadata(options: {
     return !!profile && !!databaseLists.get(routeKey(profile))?.pending;
   });
 
-  const configs = new WeakMap<object, CompletionConfig>();
+  const configs = new WeakMap<object, Map<string, CompletionConfig>>();
   const loaders = new Map<string, CompletionLoader>();
   /** One loader per database, built once so the editor can compare them. */
   const completion = computed<CompletionLoader | null>(() => {
@@ -130,7 +139,12 @@ export function useConsoleMetadata(options: {
     const database = options.database.value;
     if (!desktop || !profile || !database) return null;
     const key = schemaKey(profile, database);
-    let loader = loaders.get(key);
+    const sessionPath = options.searchPath?.value
+      ? [...options.searchPath.value]
+      : null;
+    const pathKey = sessionPath?.join(SEPARATOR) ?? "";
+    const loaderKey = [key, pathKey].join(SEPARATOR);
+    let loader = loaders.get(loaderKey);
     if (!loader) {
       loader = async () => {
         await ensure(schemas, key, () =>
@@ -138,17 +152,41 @@ export function useConsoleMetadata(options: {
         );
         const schema = schemas.get(key)?.value;
         if (!schema) return null;
-        let config = configs.get(schema);
+        let variants = configs.get(schema);
+        if (!variants) {
+          variants = new Map();
+          configs.set(schema, variants);
+        }
+        let config = variants.get(pathKey);
         if (!config) {
+          const effective = sessionPath
+            ? completionForSearchPath(schema, sessionPath)
+            : schema;
           config = {
-            schema: sqlNamespace(schema),
-            defaultSchema: schema.defaultSchema,
+            schema: sqlNamespace(effective),
+            defaultSchema: effective.defaultSchema,
+            schemaInfo: effective,
+            columns: async (relation) => {
+              const columnKey = [key, relation.namespace, relation.name].join(
+                SEPARATOR,
+              );
+              await ensure(columns, columnKey, () =>
+                loadRelationColumns(
+                  api,
+                  profile.id,
+                  database,
+                  relation,
+                  profile.engine,
+                ),
+              );
+              return columns.get(columnKey)?.value ?? [];
+            },
           };
-          configs.set(schema, config);
+          variants.set(pathKey, config);
         }
         return config;
       };
-      loaders.set(key, loader);
+      loaders.set(loaderKey, loader);
     }
     return loader;
   });
@@ -161,7 +199,7 @@ export function useConsoleMetadata(options: {
    */
   function forget(profileId: string) {
     const prefix = profileId + SEPARATOR;
-    for (const entries of [databaseLists, schemas] as Map<
+    for (const entries of [databaseLists, schemas, columns] as Map<
       string,
       Entry<unknown>
     >[])

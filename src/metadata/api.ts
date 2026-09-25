@@ -31,6 +31,10 @@ function desktopOnly(): never {
 }
 
 export const metadataApi: MetadataApi = {
+  searchPath(profileId: string, database: string): Promise<string[]> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_search_path", { profileId, database });
+  },
   children(
     profileId: string,
     parentId: string | null,

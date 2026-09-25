@@ -36,6 +36,7 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { sql, PostgreSQL, schemaCompletionSource } from "@codemirror/lang-sql";
+import { relationForQualifier } from "../metadata/completion";
 import type {
   CompletionConfig,
   CompletionLoader,
@@ -149,6 +150,25 @@ function hintSource(loader: CompletionLoader): CompletionSource {
   return async (context) => {
     const hints = await loader();
     if (!hints || context.aborted) return null;
+    const qualified = context.matchBefore(
+      /(?:"(?:[^"]|"")*"|[A-Za-z_][\w$]*)\.[A-Za-z_0-9$]*$/,
+    );
+    if (qualified) {
+      const dot = qualified.text.lastIndexOf(".");
+      const qualifier = qualified.text.slice(0, dot);
+      const relation = relationForQualifier(
+        context.state.doc.toString(),
+        context.pos,
+        qualifier,
+        hints.schemaInfo,
+      );
+      if (relation) {
+        const columns = await hints.columns(relation);
+        return context.aborted
+          ? null
+          : { from: qualified.from + dot + 1, options: columns };
+      }
+    }
     let source = sources.get(hints);
     if (!source) {
       source = schemaCompletionSource({ dialect: PostgreSQL, ...hints });

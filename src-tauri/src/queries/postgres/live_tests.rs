@@ -12,6 +12,7 @@ fn control() -> Arc<QueryControl> {
         query_id: None,
         transaction_started_at: None,
         capabilities: vec![],
+        search_path: None,
     }))))
 }
 fn draft() -> ConnectionDraft {

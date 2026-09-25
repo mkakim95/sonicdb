@@ -316,14 +316,17 @@ test("keeps one compact result status and copies the chosen set from Export", as
   await expect(page.locator(".result-summary")).toHaveCount(0);
   await expect(page.getByLabel("Export format")).toHaveCount(0);
   await expect(
-    page.getByLabel("Result set").locator("option").first(),
-  ).toHaveText("1 · 100 000 rows");
+    page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
+  ).toHaveCount(3);
   await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect(
     page.getByText("This result is too large to copy. Export as CSV or JSON."),
   ).toBeVisible();
-  await page.getByLabel("Result set").selectOption("2");
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab", { name: "Result 3" })
+    .click();
   await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect
@@ -420,7 +423,10 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
         .map((c: any) => c.command),
     ),
   ).toEqual(["export_result_csv", "export_result_json"]);
-  await page.getByLabel("Result set", { exact: true }).selectOption("1");
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab", { name: "Result 2" })
+    .click();
   await expect(page.getByText("No rows returned")).toBeVisible();
   await grid.focus();
   await page.keyboard.press("ArrowDown");

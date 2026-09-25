@@ -117,6 +117,7 @@ impl SessionManager {
                         query_id: None,
                         transaction_started_at: None,
                         capabilities: vec![],
+                        search_path: None,
                     })),
                     adapter: AsyncMutex::new(None),
                     control: Mutex::new(None),
@@ -224,6 +225,7 @@ impl SessionManager {
                 {
                     let mut state = slot.state.lock().unwrap();
                     state.engine = draft.engine.clone();
+                    state.search_path = None;
                     state.capabilities = vec!["sessionState".into(), "cancellation".into()];
                     if draft.engine == Engine::PostgreSql {
                         state.capabilities.push("manualTransactions".into());
@@ -308,6 +310,9 @@ impl SessionManager {
         let snapshot = {
             let mut state = slot.state.lock().unwrap();
             state.connected = result.reusable && adapter.is_some();
+            if !state.connected {
+                state.search_path = None;
+            }
             *slot.control.lock().unwrap() = None;
             state.activity = Activity::Idle;
             state.query_id = None;
@@ -330,9 +335,15 @@ impl SessionManager {
         }
     }
     pub async fn close(&self, tab: &str) -> Result<(), String> {
+        self.close_with_results(tab, false).await
+    }
+    pub async fn close_with_results(&self, tab: &str, keep_results: bool) -> Result<(), String> {
         let slot = {
             let sessions = self.sessions.lock().unwrap();
             let Some(slot) = sessions.get(tab) else {
+                if !keep_results {
+                    self.results.lock().unwrap().close(tab);
+                }
                 return Ok(());
             };
             slot.closing.store(true, Ordering::SeqCst);
@@ -365,7 +376,9 @@ impl SessionManager {
             .is_some_and(|current| Arc::ptr_eq(current, &slot))
         {
             sessions.remove(tab);
-            self.results.lock().unwrap().close(tab);
+            if !keep_results {
+                self.results.lock().unwrap().close(tab);
+            }
         }
         Ok(())
     }

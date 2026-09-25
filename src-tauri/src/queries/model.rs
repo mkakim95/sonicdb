@@ -43,6 +43,8 @@ pub struct SessionSnapshot {
     pub query_id: Option<String>,
     pub transaction_started_at: Option<u64>,
     pub capabilities: Vec<String>,
+    /** Effective PostgreSQL lookup path on this exact SQL session. */
+    pub search_path: Option<Vec<String>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -437,6 +437,27 @@ impl MetadataManager {
         .await
     }
 
+    /// Read the role's effective schema resolution order in this database.
+    pub async fn search_path<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        database: String,
+    ) -> Result<Vec<String>, String> {
+        self.until_disconnected(&profile, async {
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.search_path(&database).await,
+                Some(Catalog::ClickHouse(_)) => Ok(vec![database]),
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
     /// Read a relation's columns and keys uncached for editing and navigation.
     pub async fn relation<R: tauri::Runtime>(
         &self,
@@ -693,6 +714,21 @@ pub async fn metadata_search<R: tauri::Runtime>(
             databases.unwrap_or_default(),
             objects_only.unwrap_or(false),
         )
+        .await
+}
+
+#[tauri::command]
+pub async fn metadata_search_path<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    database: String,
+) -> Result<Vec<String>, String> {
+    crate::connections::model::validate_id(&profile_id)?;
+    state
+        .inner()
+        .clone()
+        .search_path(app, profile_id, database)
         .await
 }
 

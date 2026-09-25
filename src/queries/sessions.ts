@@ -13,6 +13,7 @@ export interface SessionSnapshot {
   queryId: string | null;
   transactionStartedAt: number | null;
   capabilities: readonly string[];
+  searchPath?: string[] | null;
 }
 export interface QueryMessage {
   kind: "notice" | "error" | "command";
@@ -32,6 +33,12 @@ export interface QueryOutcome {
   messages: QueryMessage[];
   messagesTruncated: boolean;
 }
+export interface ResultTab {
+  outcome: QueryOutcome;
+  setIndex: number;
+  ordinal: number;
+  pinned: boolean;
+}
 export interface QueryApi {
   execute(
     tabId: string,
@@ -44,9 +51,11 @@ export interface QueryApi {
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
   close(tabId: string): Promise<void>;
+  closeKeepingResults?(tabId: string): Promise<void>;
   closeAll(): Promise<void>;
   resultDescriptor(resultId: string): Promise<ResultDescriptor>;
   setResultActive(resultId: string, active: boolean): Promise<void>;
+  releaseResult?(resultId: string): Promise<void>;
 }
 export interface QueryTab {
   profileId: string;
@@ -63,6 +72,13 @@ export interface QueryTab {
   queryId: string | null;
   snapshot: SessionSnapshot | null;
   outcome: QueryOutcome | null;
+  /** Most recent user statement, even when an older result stays visible. */
+  latestExecution: QueryOutcome | null;
+  results: ResultTab[];
+  nextResultOrdinal: number;
+  selectedSetIndex: number;
+  latestResultId: string | null;
+  transactionMode: "auto" | "manual";
   error: string;
   /** Why this tab has no connection chosen for it, when something chose not
    *  to choose one. Cleared as soon as the user picks one. */
@@ -74,7 +90,7 @@ export function selectedSql(state: EditorState): string {
 export class QuerySessions {
   readonly states = reactive<Record<string, QueryTab>>({});
   private closing = new Map<string, Promise<void>>();
-  private pending = new Map<string, Promise<void>>();
+  private pending = new Map<string, Promise<unknown>>();
   private shuttingDown = false;
   private activeId = "";
   private origins = new Map<string, ExecutionOrigin>();
@@ -82,7 +98,7 @@ export class QuerySessions {
     return this.origins.get(id);
   }
   private visibility = Promise.resolve();
-  private pinnedResult: string | null = null;
+  private activeResults = new Set<string>();
   constructor(
     private api: QueryApi,
     private uuid = () => crypto.randomUUID(),
@@ -94,33 +110,44 @@ export class QuerySessions {
   private syncVisibility(): Promise<void> {
     this.visibility = this.visibility.then(async () => {
       const tab = this.states[this.activeId];
-      const next = tab?.outcome?.result?.resultId ?? null;
-      if (next === this.pinnedResult) return;
-      const previous = this.pinnedResult;
-      // Protect the new visible result before releasing the previous pin.
-      if (next) {
+      const selected = tab?.results.some(
+        (entry) =>
+          entry.outcome.result.resultId === tab.outcome?.result?.resultId,
+      )
+        ? (tab.outcome?.result?.resultId ?? null)
+        : null;
+      const next = new Set<string>();
+      for (const state of Object.values(this.states))
+        for (const result of state.results)
+          if (result.pinned) next.add(result.outcome.result.resultId);
+      if (selected) next.add(selected);
+      // Protect new results before releasing any old visible handle.
+      for (const id of next) {
+        if (this.activeResults.has(id)) continue;
         try {
-          await this.api.setResultActive(next, true);
+          await this.api.setResultActive(id, true);
         } catch {
           // An inactive result may already have been evicted or replaced.
         }
       }
-      if (next) {
+      if (selected) {
         try {
-          const descriptor = await this.api.resultDescriptor(next);
+          const descriptor = await this.api.resultDescriptor(selected);
           if (
-            descriptor?.resultId === next &&
-            tab?.outcome?.result?.resultId === next
+            descriptor?.resultId === selected &&
+            tab?.outcome?.result?.resultId === selected
           )
             tab.outcome.result = descriptor;
         } catch {
           // The result may have been released while switching tabs.
         }
       }
-      this.pinnedResult = next;
-      if (previous) {
+      const previous = this.activeResults;
+      this.activeResults = next;
+      for (const id of previous) {
+        if (next.has(id)) continue;
         try {
-          await this.api.setResultActive(previous, false);
+          await this.api.setResultActive(id, false);
         } catch {
           // Backend replacement/close may already have released this handle.
         }
@@ -141,6 +168,12 @@ export class QuerySessions {
         queryId: null,
         snapshot: null,
         outcome: null,
+        latestExecution: null,
+        results: [],
+        nextResultOrdinal: 1,
+        selectedSetIndex: 0,
+        latestResultId: null,
+        transactionMode: "auto",
         error: "",
         notice: "",
       })
@@ -163,6 +196,28 @@ export class QuerySessions {
   note(id: string, text: string) {
     this.get(id).notice = text;
   }
+  selectResult(id: string, resultId: string, setIndex: number) {
+    const s = this.get(id);
+    const tab = s.results.find(
+      (entry) =>
+        entry.outcome.result.resultId === resultId &&
+        entry.setIndex === setIndex,
+    );
+    if (!tab) return;
+    s.outcome = tab.outcome;
+    s.selectedSetIndex = setIndex;
+    void this.syncVisibility();
+  }
+  toggleResultPin(id: string, resultId: string, setIndex: number) {
+    const tab = this.get(id).results.find(
+      (entry) =>
+        entry.outcome.result.resultId === resultId &&
+        entry.setIndex === setIndex,
+    );
+    if (!tab) return;
+    tab.pinned = !tab.pinned;
+    void this.syncVisibility();
+  }
   needsProtection(id: string) {
     const s = this.states[id];
     return (
@@ -174,31 +229,127 @@ export class QuerySessions {
           s.snapshot.transaction !== "none"))
     );
   }
-  run(id: string, sql: string, origin?: ExecutionOrigin): Promise<void> {
+  setTransactionMode(id: string, mode: "auto" | "manual"): boolean {
+    const s = this.get(id);
+    if (s.busy || s.closing) return false;
+    if (
+      mode === "auto" &&
+      s.snapshot?.transaction !== "none" &&
+      s.snapshot?.connected
+    ) {
+      s.error =
+        "Commit or roll back the open transaction before selecting Auto.";
+      return false;
+    }
+    s.transactionMode = mode;
+    s.error = "";
+    return true;
+  }
+  async transaction(
+    id: string,
+    action: "commit" | "rollback",
+  ): Promise<boolean> {
+    const s = this.get(id);
+    if (
+      !s.profileId ||
+      !s.snapshot?.connected ||
+      s.snapshot.transaction === "none"
+    )
+      return false;
+    return this.submit(
+      id,
+      action === "commit" ? "COMMIT" : "ROLLBACK",
+      undefined,
+      false,
+    );
+  }
+  async run(id: string, sql: string, origin?: ExecutionOrigin): Promise<void> {
+    const s = this.get(id);
+    if (s.busy || s.closing || !s.profileId || !sql.trim()) return;
+    if (
+      s.transactionMode === "manual" &&
+      (!s.snapshot || s.snapshot.transaction === "none")
+    ) {
+      if (!(await this.submit(id, "BEGIN", undefined, false))) return;
+    }
+    await this.submit(id, sql, origin, true);
+  }
+  private submit(
+    id: string,
+    sql: string,
+    origin: ExecutionOrigin | undefined,
+    display: boolean,
+  ): Promise<boolean> {
     const s = this.get(id);
     if (this.shuttingDown || s.busy || s.closing || !s.profileId || !sql.trim())
-      return Promise.resolve();
-    if (origin) this.origins.set(id, origin);
-    else this.origins.delete(id);
+      return Promise.resolve(false);
+    if (display) {
+      if (origin) this.origins.set(id, origin);
+      else this.origins.delete(id);
+      s.latestExecution = null;
+    }
     s.busy = true;
     s.bound = true;
     s.cancelling = false;
     s.error = "";
-    s.outcome = null;
     const queryId = this.uuid();
     s.queryId = queryId;
+    let accepted = false;
     const work = this.api
       .execute(id, s.profileId, queryId, sql, s.database)
-      .then((outcome) => {
+      .then(async (outcome) => {
         if (
           this.states[id] === s &&
           s.queryId === queryId &&
           !s.closing &&
           outcome.queryId === queryId
         ) {
-          s.outcome = outcome;
+          accepted =
+            outcome.status === "completed" || outcome.status === "truncated";
+          if (display) {
+            s.latestExecution = outcome;
+            const count =
+              outcome.result?.sets?.length ??
+              (outcome.result?.resultId ? 1 : 0);
+            if (count) {
+              const previous = new Set(
+                s.results.map((tab) => tab.outcome.result.resultId),
+              );
+              s.results = [
+                ...s.results.filter((tab) => tab.pinned),
+                ...Array.from({ length: count }, (_, setIndex) => ({
+                  outcome,
+                  setIndex,
+                  ordinal: s.nextResultOrdinal++,
+                  pinned: false,
+                })),
+              ];
+              s.outcome = outcome;
+              s.selectedSetIndex = 0;
+              s.latestResultId = outcome.result.resultId;
+              await this.syncVisibility();
+              const retained = new Set(
+                s.results.map((tab) => tab.outcome.result.resultId),
+              );
+              for (const id of previous)
+                if (!retained.has(id))
+                  await this.api.releaseResult?.(id).catch(() => {});
+            } else if (!s.results.length) {
+              s.outcome = outcome;
+              void this.syncVisibility();
+            } else if (!accepted) {
+              s.error = outcome.message || "Query failed.";
+            }
+            if (!count && outcome.result?.resultId)
+              await this.api
+                .releaseResult?.(outcome.result.resultId)
+                .catch(() => {});
+          } else if (!accepted) s.error = outcome.message || `${sql} failed.`;
           s.snapshot = outcome.session;
-          void this.syncVisibility();
+          if (!display && outcome.result?.resultId)
+            await this.api
+              .releaseResult?.(outcome.result.resultId)
+              .catch(() => {});
         }
       })
       .catch(() => {
@@ -213,7 +364,8 @@ export class QuerySessions {
           s.cancelling = false;
         }
         this.pending.delete(id);
-      });
+      })
+      .then(() => accepted);
     this.pending.set(id, work);
     return work;
   }
@@ -243,23 +395,43 @@ export class QuerySessions {
       /* Execution outcome is authoritative; transient polling errors never replace it. */
     }
   }
-  close(id: string): Promise<void> {
+  async rebind(id: string, profileId: string, database = "") {
+    const s = this.get(id);
+    const saved = {
+      results: s.results,
+      nextResultOrdinal: s.nextResultOrdinal,
+      outcome: s.outcome,
+      latestExecution: s.latestExecution,
+      selectedSetIndex: s.selectedSetIndex,
+      latestResultId: s.latestResultId,
+      transactionMode: s.transactionMode,
+    };
+    if (s.bound) await this.close(id, true);
+    this.select(id, profileId, database);
+    Object.assign(this.get(id), saved);
+    await this.syncVisibility();
+  }
+  close(id: string, keepResults = false): Promise<void> {
     const existing = this.closing.get(id);
     if (existing) return existing;
-    const work = this.finishClose(id).finally(() => this.closing.delete(id));
+    const work = this.finishClose(id, keepResults).finally(() =>
+      this.closing.delete(id),
+    );
     this.closing.set(id, work);
     return work;
   }
-  private async finishClose(id: string) {
+  private async finishClose(id: string, keepResults: boolean) {
     const s = this.get(id);
     s.closing = true;
     try {
       if (s.busy) await this.cancel(id);
       await this.pending.get(id);
-      await this.api.close(id);
+      if (keepResults && this.api.closeKeepingResults)
+        await this.api.closeKeepingResults(id);
+      else await this.api.close(id);
       delete this.states[id];
       this.origins.delete(id);
-      await this.syncVisibility();
+      if (!keepResults) await this.syncVisibility();
     } catch {
       s.closing = false;
       s.error = "Could not disconnect. Try again before closing.";

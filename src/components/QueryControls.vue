@@ -40,6 +40,8 @@ const emit = defineEmits<{
   disconnect: [];
   history: [];
   settings: [];
+  mode: [mode: "auto" | "manual"];
+  transaction: [action: "commit" | "rollback"];
 }>();
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
@@ -87,7 +89,12 @@ const transaction = computed(() =>
   transactionStatus(props.session, now.value, props.warnAfterSeconds),
 );
 const transactionName = computed(() =>
-  transaction.value.label === "None" ? "Auto" : transaction.value.label,
+  props.session.transactionMode === "manual" &&
+  transaction.value.label !== "Failed"
+    ? "Manual"
+    : transaction.value.label === "None"
+      ? "Auto"
+      : transaction.value.label,
 );
 const activity = computed(() => sessionState(props.session));
 function toggleTransactionMenu() {
@@ -97,6 +104,10 @@ function toggleTransactionMenu() {
 function openTransactionSettings() {
   closeTransactionMenu();
   emit("settings");
+}
+function chooseTransactionMode(mode: "auto" | "manual") {
+  closeTransactionMenu();
+  emit("mode", mode);
 }
 // Connecting reservations carry no capabilities yet; their engine is a placeholder.
 const established = computed(
@@ -274,12 +285,70 @@ const manualTransactions = computed(() =>
       >
         <button
           class="menu-item"
+          role="menuitemradio"
+          :aria-checked="session.transactionMode === 'auto'"
+          :disabled="
+            session.transactionMode !== 'auto' &&
+            session.snapshot?.connected &&
+            session.snapshot?.transaction !== 'none'
+          "
+          @click="chooseTransactionMode('auto')"
+        >
+          Auto
+        </button>
+        <button
+          class="menu-item"
+          role="menuitemradio"
+          :aria-checked="session.transactionMode === 'manual'"
+          @click="chooseTransactionMode('manual')"
+        >
+          Manual
+        </button>
+        <button
+          class="menu-item"
           role="menuitem"
           @click="openTransactionSettings"
         >
           Transaction settings…
         </button>
       </div>
+    </div>
+    <div
+      v-if="session.profileId && manualTransactions"
+      class="transaction-actions"
+      role="group"
+      aria-label="Transaction actions"
+    >
+      <button
+        class="transaction-action"
+        aria-label="Commit transaction"
+        title="Commit transaction"
+        :disabled="
+          !desktop ||
+          session.busy ||
+          session.closing ||
+          !session.snapshot?.connected ||
+          session.snapshot?.transaction !== 'active'
+        "
+        @click="emit('transaction', 'commit')"
+      >
+        ✓
+      </button>
+      <button
+        class="transaction-action"
+        aria-label="Roll back transaction"
+        title="Roll back transaction"
+        :disabled="
+          !desktop ||
+          session.busy ||
+          session.closing ||
+          !session.snapshot?.connected ||
+          session.snapshot?.transaction === 'none'
+        "
+        @click="emit('transaction', 'rollback')"
+      >
+        ↶
+      </button>
     </div>
     <span v-if="transaction.warn" class="sr-only" role="status"
       >Transaction open too long</span

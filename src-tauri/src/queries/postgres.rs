@@ -308,6 +308,20 @@ impl PostgresSession {
             self.task.abort();
             message.push_str(" Session state was lost; disconnect explicitly before reconnecting.");
         }
+        // Read from the SQL connection itself: SET [LOCAL] search_path in this
+        // tab may differ from the role's metadata connection. A failed block
+        // cannot answer until it is rolled back, so retain the last good path.
+        if reusable && control.state.lock().unwrap().transaction != Transaction::Failed {
+            if let Ok(Ok(row)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                self.client
+                    .query_one("SELECT pg_catalog.current_schemas(false)", &[]),
+            )
+            .await
+            {
+                control.state.lock().unwrap().search_path = Some(row.get(0));
+            }
+        }
         *control.messages.lock().unwrap() =
             std::mem::take(&mut self.observer.lock().unwrap().messages);
         ExecutionSummary {

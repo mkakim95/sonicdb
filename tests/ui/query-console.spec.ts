@@ -35,6 +35,7 @@ async function native(page: Page) {
     };
     /** A session left in a transaction by `BEGIN`, until it is closed. */
     const open = new Set<string>();
+    const paths: Record<string, string[]> = {};
     Object.assign(window, {
       __consoleTest: state,
       isTauri: true,
@@ -55,6 +56,7 @@ async function native(page: Page) {
       ],
       [id("d", "analytics")]: [
         node(id("n", "analytics", "public"), "namespace", "public"),
+        node(id("n", "analytics", "sales"), "namespace", "sales"),
       ],
       [id("n", "analytics", "public")]: [
         node(id("t", "analytics", "public", "orders"), "table", "orders"),
@@ -63,6 +65,17 @@ async function native(page: Page) {
           "view",
           "order_totals",
         ),
+      ],
+      [id("t", "analytics", "public", "orders")]: [
+        node(id("c", "analytics", "public", "orders", "id"), "column", "id"),
+        node(
+          id("c", "analytics", "public", "orders", "total"),
+          "column",
+          "total",
+        ),
+      ],
+      [id("n", "analytics", "sales")]: [
+        node(id("t", "analytics", "sales", "invoices"), "table", "invoices"),
       ],
       [id("d", "reporting")]: [
         node(id("n", "reporting", "marts"), "namespace", "marts"),
@@ -78,6 +91,8 @@ async function native(page: Page) {
         if (command === "plugin:event|listen") return args.handler;
         if (command === "plugin:event|unlisten") return null;
         if (command === "list_connections") return [only];
+        if (command === "metadata_search_path")
+          return args.database === "reporting" ? ["marts"] : ["public"];
         if (command === "metadata_children") {
           const parent = (args.parentId as string | null) ?? null;
           state.children.push(parent);
@@ -91,22 +106,45 @@ async function native(page: Page) {
         }
         if (command === "metadata_search")
           return { hits: [], truncated: false, scope: [] };
-        if (command === "close_session") {
+        if (command === "result_viewport")
+          return {
+            rowStart: args.rowStart,
+            columnStart: args.columnStart,
+            rows: [
+              [
+                {
+                  text: String(args.resultId),
+                  isNull: false,
+                  truncated: false,
+                  encoding: "utf8",
+                },
+              ],
+            ],
+          };
+        if (
+          command === "close_session" ||
+          command === "close_session_keep_results"
+        ) {
           state.closed.push(String(args.tabId));
           open.delete(String(args.tabId));
+          delete paths[String(args.tabId)];
           return null;
         }
         if (command === "execute_query") {
           const sql = String(args.sql ?? "");
+          const failed = sql.includes("bad_name");
           const tab = String(args.tabId);
           state.executed.push(`${args.database ?? ""}|${sql}`);
           if (/^\s*BEGIN/i.test(sql)) open.add(tab);
+          if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
+            paths[tab] = ["sales", "public"];
+          if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
           return {
             queryId: args.queryId,
-            status: "completed",
+            status: failed ? "failed" : "completed",
             elapsedMs: 1,
             rowsSeen: "0",
-            message: "Done",
+            message: failed ? "Query failed." : "Done",
             session: {
               profileId: only.id,
               engine: "postgresql",
@@ -117,16 +155,46 @@ async function native(page: Page) {
               queryId: null,
               transactionStartedAt: open.has(tab) ? Date.now() : null,
               capabilities: ["sessionState", "manualTransactions"],
+              searchPath: paths[tab] ?? [
+                args.database === "reporting" ? "marts" : "public",
+              ],
             },
             result: {
               resultId: String(args.queryId),
-              status: "completed",
-              sets: [],
-              rowsRetained: 0,
+              status: failed ? "failed" : "completed",
+              sets:
+                /^\s*SELECT/i.test(sql) && !failed
+                  ? [
+                      {
+                        rowCount: 1,
+                        columns: [
+                          {
+                            name: "n",
+                            nativeType: "int4",
+                            nativeTypeId: 23,
+                            typeModifier: -1,
+                            nullable: false,
+                            representation: "textOrBinary",
+                          },
+                        ],
+                      },
+                    ]
+                  : [],
+              rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
               retainedBytes: 0,
               limitReason: null,
             },
-            messages: [],
+            messages: failed
+              ? [
+                  {
+                    kind: "error",
+                    text: "column bad_name does not exist",
+                    sqlState: "42703",
+                    position: 8,
+                    truncated: false,
+                  },
+                ]
+              : [],
             messagesTruncated: false,
           };
         }
@@ -256,6 +324,47 @@ test("the console switches database while it is connected", async ({
     .toEqual(["|SELECT 1", "reporting|SELECT 2", "|SELECT 3"]);
 });
 
+test("a pinned result remains selectable after switching databases and running another query", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  await run(page, "SELECT 1");
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  await page.getByRole("button", { name: "Pin result" }).click();
+  await chooseDatabase(page, "reporting");
+  await expect(
+    page.getByRole("button", { name: "Unpin result" }),
+  ).toBeVisible();
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  await run(page, "SELECT 2");
+  const tabs = page.getByRole("tablist", { name: "Query result tabs" });
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+  await tabs.getByRole("tab", { name: /📌 Result 1/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Unpin result" }),
+  ).toBeVisible();
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+});
+
+test("a failed query shows its error while the previous result remains available", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  await run(page, "SELECT 1");
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  await run(page, "SELECT bad_name");
+  await expect(page.getByRole("tabpanel", { name: "Messages" })).toContainText(
+    "column bad_name does not exist",
+  );
+  await expect(
+    page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
+  ).toHaveCount(1);
+  await page.getByRole("tab", { name: "Results", exact: true }).click();
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+});
+
 test("switching database asks first when it would roll a transaction back", async ({
   page,
 }) => {
@@ -301,6 +410,7 @@ test("typing completes the tables and views of the console's database", async ({
     null,
     `d${unit}analytics`,
     `n${unit}analytics${unit}public`,
+    `n${unit}analytics${unit}sales`,
   ]);
 
   // Another database's relations are offered once the console is there.
@@ -317,4 +427,40 @@ test("typing completes the tables and views of the console's database", async ({
   await expect(
     page.getByRole("listbox").getByRole("option", { name: /^orders/ }),
   ).toHaveCount(0);
+});
+
+test("completion offers a referenced table's columns through its alias", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  await editor(page).fill("SELECT o. FROM orders o");
+  await editor(page).press("Home");
+  for (let i = 0; i < 9; i++) await editor(page).press("ArrowRight");
+  await editor(page).press("Control+Space");
+  await expect(
+    page.getByRole("listbox").getByRole("option", { name: /^id/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("listbox").getByRole("option", { name: /^total/ }),
+  ).toBeVisible();
+});
+
+test("SET search_path changes unqualified completion in the active SQL session", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  await editor(page).click();
+  await page.keyboard.type("SELECT * FROM inv");
+  await expect(
+    page.getByRole("listbox").getByRole("option", { name: /^invoices/ }),
+  ).toHaveCount(0);
+  await run(page, "SET search_path TO sales, public");
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type("SELECT * FROM inv");
+  await expect(
+    page.getByRole("listbox").getByRole("option", { name: /^invoices/ }),
+  ).toBeVisible();
 });

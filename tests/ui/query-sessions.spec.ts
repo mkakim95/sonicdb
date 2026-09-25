@@ -23,6 +23,16 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
     const snapshots: Record<string, any> = {};
     const pending: Record<string, () => void> = {};
     const reads: Record<string, number> = {};
+    const columns = [
+      {
+        name: "value",
+        nativeType: "int4",
+        nativeTypeId: 23,
+        typeModifier: -1,
+        nullable: false,
+        representation: "textOrBinary",
+      },
+    ];
     Object.assign(window, {
       isTauri: true,
       __queryCalls: calls,
@@ -65,7 +75,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
               result: {
                 resultId: args.queryId,
                 status: "completed",
-                sets: [],
+                sets: [{ columns, rowCount: 1 }],
                 rowsRetained: 1,
                 retainedBytes: 128,
                 limitReason: null,
@@ -79,12 +89,27 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
             return {
               resultId: args.resultId,
               status: reads[args.resultId] > 1 ? "evicted" : "completed",
-              sets: [],
+              sets: [{ columns, rowCount: 1 }],
               rowsRetained: 0,
               retainedBytes: 0,
               limitReason: null,
             };
           }
+          if (command === "result_viewport")
+            return {
+              rowStart: args.rowStart,
+              columnStart: args.columnStart,
+              rows: [
+                [
+                  {
+                    text: "1",
+                    isNull: false,
+                    truncated: false,
+                    encoding: "utf8",
+                  },
+                ],
+              ],
+            };
           if (command === "session_snapshot")
             return snapshots[args.tabId] ?? null;
           if (command === "cancel_query") pending[args.tabId]?.();
@@ -206,19 +231,27 @@ async function workbench(page: import("@playwright/test").Page) {
             // `commit` ends it. The start is stamped when the block opens, the
             // way the ReadyForQuery observer stamps it.
             const opens = /begin|fail/i.test(args.sql);
+            const ends = /^(commit|rollback)$/i.test(args.sql.trim());
+            const previous = snapshots[args.tabId];
+            const transaction = opens
+              ? /fail/i.test(args.sql)
+                ? "failed"
+                : "active"
+              : ends
+                ? "none"
+                : (previous?.transaction ?? "none");
             const session = {
               profileId: args.profileId,
               engine: "postgresql",
               activity: "running",
-              transaction: opens
-                ? /fail/i.test(args.sql)
-                  ? "failed"
-                  : "active"
-                : "none",
+              transaction,
               affinity: "clean",
               connected: true,
               queryId: args.queryId,
-              transactionStartedAt: opens ? Date.now() : null,
+              transactionStartedAt:
+                transaction === "none"
+                  ? null
+                  : (previous?.transactionStartedAt ?? Date.now()),
               capabilities: ["manualTransactions"],
             };
             snapshots[args.tabId] = session;
@@ -324,6 +357,56 @@ test("Tx stays compact and opens settings without replacing query results", asyn
   expect(await page.evaluate(() => (window as any).__statements)).toEqual([
     "select 1",
   ]);
+});
+
+test("Manual starts a transaction before SQL and Commit or Rollback leaves the grid visible", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p1", "select 1");
+  await page.getByRole("button", { name: /Tx: Auto/ }).click();
+  await page.getByRole("menuitemradio", { name: "Manual" }).click();
+  await page.locator(".cm-content").fill("select 2");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.locator(".transaction-trigger")).toContainText(
+    "Tx: Manual",
+  );
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__statements))
+    .toEqual(["select 1", "BEGIN", "select 2"]);
+  await page.getByRole("button", { name: "Commit transaction" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__statements))
+    .toEqual(["select 1", "BEGIN", "select 2", "COMMIT"]);
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  await page.locator(".cm-content").fill("select 3");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Roll back transaction" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__statements))
+    .toEqual([
+      "select 1",
+      "BEGIN",
+      "select 2",
+      "COMMIT",
+      "BEGIN",
+      "select 3",
+      "ROLLBACK",
+    ]);
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+});
+
+test("Manual can be switched back to Auto before the first query", async ({
+  page,
+}) => {
+  await workbench(page);
+  await page.getByLabel("Query connection").selectOption("p1");
+  await page.getByRole("button", { name: /Tx: Auto/ }).click();
+  await page.getByRole("menuitemradio", { name: "Manual" }).click();
+  await page.getByRole("button", { name: /Tx: Manual/ }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Auto" })).toBeEnabled();
+  await page.getByRole("menuitemradio", { name: "Auto" }).click();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Auto");
 });
 
 test("each connection shows its own session state without a redundant header", async ({

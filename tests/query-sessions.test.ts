@@ -31,6 +31,8 @@ function fixture() {
     closeAll: vi.fn(async () => {}),
     resultDescriptor: vi.fn(async (_id: string) => null as any),
     setResultActive: vi.fn(async (_id: string, _active: boolean) => {}),
+    releaseResult: vi.fn(async (_id: string) => {}),
+    closeKeepingResults: vi.fn(async (_id: string) => {}),
   };
   let sequence = 0;
   return {
@@ -40,6 +42,51 @@ function fixture() {
   };
 }
 describe("query session ownership", () => {
+  it("runs manual statements inside BEGIN and keeps the visible result on Commit", async () => {
+    const { sessions, api } = fixture();
+    let transaction: "none" | "active" = "none";
+    api.execute.mockImplementation(async (_tab, _profile, queryId, sql) => {
+      if (sql === "BEGIN") transaction = "active";
+      if (sql === "COMMIT") transaction = "none";
+      return {
+        queryId,
+        status: "completed",
+        session: { ...snapshot, transaction },
+        result: {
+          resultId: queryId,
+          status: "completed",
+          sets: sql.startsWith("select") ? [{ columns: [], rowCount: 1 }] : [],
+        },
+      };
+    });
+    sessions.select("a", "p");
+    expect(sessions.setTransactionMode("a", "manual")).toBe(true);
+    await sessions.run("a", "select 1");
+    expect(api.execute.mock.calls.map((call) => call[3])).toEqual([
+      "BEGIN",
+      "select 1",
+    ]);
+    const visible = sessions.get("a").outcome;
+    expect(await sessions.transaction("a", "commit")).toBe(true);
+    expect(sessions.get("a").outcome).toBe(visible);
+    expect(sessions.get("a").transactionMode).toBe("manual");
+    await sessions.run("a", "select 2");
+    expect(api.execute.mock.calls.map((call) => call[3])).toEqual([
+      "BEGIN",
+      "select 1",
+      "COMMIT",
+      "BEGIN",
+      "select 2",
+    ]);
+  });
+
+  it("requires settling an open transaction before selecting Auto", async () => {
+    const { sessions } = fixture();
+    sessions.select("a", "p");
+    sessions.get("a").snapshot = snapshot;
+    expect(sessions.setTransactionMode("a", "auto")).toBe(false);
+    expect(sessions.get("a").error).toMatch(/Commit or roll back/);
+  });
   it("executes selection exactly, otherwise only the statement under the cursor", () => {
     expect(
       selectedSql(
@@ -164,6 +211,84 @@ describe("query session ownership", () => {
 });
 
 describe("result visibility", () => {
+  it("keeps the grid after a failed command and records that command's error", async () => {
+    const { sessions, api } = fixture();
+    api.execute.mockImplementation(async (_tab, _profile, queryId, sql) => ({
+      queryId,
+      status: sql === "select 1" ? "completed" : "failed",
+      message: sql === "select 1" ? "Done" : "Bad column",
+      messages:
+        sql === "select 1"
+          ? []
+          : [{ kind: "error", text: "Bad column", position: 8 }],
+      session: { ...snapshot, transaction: "none" },
+      result: {
+        resultId: queryId,
+        status: sql === "select 1" ? "completed" : "failed",
+        sets: sql === "select 1" ? [{ columns: [], rowCount: 1 }] : [],
+      },
+    }));
+    sessions.select("a", "p");
+    await sessions.run("a", "select 1");
+    const visible = sessions.get("a").outcome;
+    await sessions.run("a", "select bad_name");
+    expect(sessions.get("a").outcome).toBe(visible);
+    expect(sessions.get("a").latestExecution?.status).toBe("failed");
+    expect(sessions.get("a").latestExecution?.messages[0]?.text).toBe(
+      "Bad column",
+    );
+    expect(api.releaseResult).toHaveBeenCalledWith("query-2");
+    expect(api.releaseResult).not.toHaveBeenCalledWith("query-1");
+    api.execute.mockRejectedValueOnce(new Error("transport unavailable"));
+    await sessions.run("a", "select after_disconnect");
+    expect(sessions.get("a").latestExecution).toBeNull();
+    expect(sessions.get("a").outcome).toBe(visible);
+  });
+  it("keeps one result tab per SELECT, preserves pinned tabs on the next run and survives database rebind", async () => {
+    const { sessions, api } = fixture();
+    api.execute.mockImplementation(async (_tab, _profile, queryId, sql) => ({
+      queryId,
+      status: "completed",
+      session: { ...snapshot, transaction: "none" },
+      result: {
+        resultId: queryId,
+        status: "completed",
+        sets:
+          sql === "select 1; select 2"
+            ? [
+                { columns: [], rowCount: 1 },
+                { columns: [], rowCount: 1 },
+              ]
+            : [{ columns: [], rowCount: 1 }],
+      },
+    }));
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    await sessions.run("a", "select 1; select 2");
+    expect(sessions.get("a").results.map((tab) => tab.setIndex)).toEqual([
+      0, 1,
+    ]);
+    sessions.selectResult("a", "query-1", 1);
+    sessions.toggleResultPin("a", "query-1", 1);
+    await sessions.run("a", "select 3");
+    expect(sessions.get("a").results.map((tab) => tab.ordinal)).toEqual([2, 3]);
+    expect(
+      sessions
+        .get("a")
+        .results.map((tab) => [tab.outcome.queryId, tab.setIndex, tab.pinned]),
+    ).toEqual([
+      ["query-1", 1, true],
+      ["query-2", 0, false],
+    ]);
+    expect(api.releaseResult).not.toHaveBeenCalledWith("query-1");
+    await sessions.rebind("a", "p", "reporting");
+    expect(api.closeKeepingResults).toHaveBeenCalledWith("a");
+    expect(api.setResultActive).not.toHaveBeenCalledWith("query-1", false);
+    expect(sessions.get("a").database).toBe("reporting");
+    expect(sessions.get("a").results).toHaveLength(2);
+    sessions.selectResult("a", "query-1", 1);
+    expect(sessions.get("a").outcome?.queryId).toBe("query-1");
+  });
   it("pins a completed result only when its tab is active and transfers visibility on tab switch", async () => {
     const { sessions, api, execution } = fixture();
     sessions.activate("a");

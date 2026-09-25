@@ -33,12 +33,12 @@ export function useQueryExecution(options: {
 
   const canNavigate = computed(
     () =>
-      !!session.value.outcome &&
+      !!session.value.latestExecution &&
       sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
   );
 
   const errorPosition = computed(() => {
-    const message = session.value.outcome?.messages?.find(
+    const message = session.value.latestExecution?.messages.find(
       (m) => m.kind === "error" && m.position !== null,
     );
     return positionInEditor(
@@ -73,7 +73,7 @@ export function useQueryExecution(options: {
     // query's result to the pager. Do not recreate a closed session here.
     const session = sessions.states[id];
     if (!session || session.closing || sessions.origin(id) !== origin) return;
-    return { sql: origin.sql, outcome: session.outcome };
+    return { sql: origin.sql, outcome: session.latestExecution };
   }
 
   async function disconnect() {
@@ -104,14 +104,11 @@ export function useQueryExecution(options: {
     if (current.busy || current.closing || !current.profileId) return;
     if (current.database === database) return;
     const profileId = current.profileId;
-    if (current.bound) {
-      try {
-        await sessions.close(id);
-      } catch {
-        return; /* Error is visible in session controls. */
-      }
+    try {
+      await sessions.rebind(id, profileId, database);
+    } catch {
+      return; /* Error is visible in session controls. */
     }
-    sessions.select(id, profileId, database);
   }
 
   /**
@@ -124,14 +121,11 @@ export function useQueryExecution(options: {
     const current = session.value;
     if (current.closing) return false;
     if (current.profileId === profileId && !current.database) return true;
-    if (current.bound) {
-      try {
-        await sessions.close(id);
-      } catch {
-        return false; /* Error is visible in session controls. */
-      }
+    try {
+      await sessions.rebind(id, profileId);
+    } catch {
+      return false; /* Error is visible in session controls. */
     }
-    sessions.select(id, profileId);
     return sessions.get(id).profileId === profileId;
   }
 

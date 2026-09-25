@@ -207,6 +207,18 @@ async fn query(
 }
 
 impl PostgresCatalog {
+    /// PostgreSQL resolves `$user` and drops inaccessible or absent schemas.
+    pub async fn search_path(&mut self, database: &str) -> Result<Vec<String>, String> {
+        let client = self.client(Some(database)).await?;
+        let row = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            client.query_one("SELECT pg_catalog.current_schemas(false)", &[]),
+        )
+        .await
+        .map_err(|_| "Reading search_path timed out.".to_string())?
+        .map_err(catalog_error)?;
+        Ok(row.get(0))
+    }
     #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
         Self::connect_with_tunnel(draft, password, None).await

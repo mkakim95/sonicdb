@@ -86,8 +86,26 @@ pub async fn close_session<R: tauri::Runtime>(
     state: tauri::State<'_, SessionManager>,
     tab_id: String,
 ) -> Result<(), String> {
+    close_session_inner(app, state, tab_id, false).await
+}
+
+#[tauri::command]
+pub async fn close_session_keep_results<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+) -> Result<(), String> {
+    close_session_inner(app, state, tab_id, true).await
+}
+
+async fn close_session_inner<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    keep_results: bool,
+) -> Result<(), String> {
     let profile = state.snapshot(&tab_id).map(|snapshot| snapshot.profile_id);
-    state.close(&tab_id).await?;
+    state.close_with_results(&tab_id, keep_results).await?;
     if let Some(profile) = profile.filter(|id| !state.has_live_profile(id)) {
         app.state::<crate::metadata::MetadataManager>()
             .forget(&profile);

@@ -1,5 +1,22 @@
 use super::*;
 
+#[tokio::test]
+async fn closing_an_unbound_tab_releases_results_kept_during_rebind() {
+    let manager = SessionManager::default();
+    {
+        let mut results = manager.results.lock().unwrap();
+        results.begin("sql-1", "old-result").unwrap();
+        results.finish("old-result", "completed");
+    }
+    manager.close("sql-1").await.unwrap();
+    assert!(manager
+        .results
+        .lock()
+        .unwrap()
+        .descriptor("old-result")
+        .is_err());
+}
+
 #[test]
 fn snapshot_is_lazy_and_invalid_requests_never_create_sessions() {
     let manager = SessionManager::default();
@@ -159,6 +176,7 @@ fn left(transaction: Transaction, connected: bool) -> SessionSnapshot {
         query_id: None,
         transaction_started_at: None,
         capabilities: vec![],
+        search_path: None,
     }
 }
 
