@@ -556,3 +556,56 @@ test("SET search_path changes unqualified completion in the active SQL session",
     page.getByRole("listbox").getByRole("option", { name: /^invoices/ }),
   ).toBeVisible();
 });
+
+test("the completion popup keeps Escape, Enter and undo, and ⌘Enter still runs", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  await editor(page).click();
+  await page.keyboard.type("SELECT o. FROM orders o");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "SELECT o.".length; i++)
+    await page.keyboard.press("ArrowRight");
+  const hints = page.getByRole("listbox");
+
+  // Ctrl+Space asks; Escape closes and changes nothing.
+  await page.keyboard.press("Control+Space");
+  await expect(hints.getByRole("option", { name: /^total/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hints).toHaveCount(0);
+  await expect(editor(page)).toHaveText("SELECT o. FROM orders o");
+
+  // Enter takes the chosen name; one undo step takes it back.
+  await page.keyboard.press("Control+Space");
+  await expect(hints.getByRole("option", { name: /^total/ })).toBeVisible();
+  // As fast as a person, not faster: CodeMirror ignores list keys for 75 ms
+  // after the list changes.
+  await page.waitForTimeout(150);
+  await page.keyboard.press("ArrowDown");
+  await expect(hints.getByRole("option", { name: /^total/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Enter");
+  await expect(editor(page)).toHaveText("SELECT o.total FROM orders o");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(editor(page)).toHaveText("SELECT o. FROM orders o");
+
+  // ⌘Enter and ⇧⌘Enter run what is written, with the popup open, and accept
+  // nothing into it.
+  for (const shortcut of ["Meta+Enter", "Shift+Meta+Enter"]) {
+    const before = (await executed(page)).length;
+    await page.keyboard.press("Control+Space");
+    await expect(hints.getByRole("option", { name: /^total/ })).toBeVisible();
+    await page.waitForTimeout(150);
+    await page.keyboard.press(shortcut);
+    await expect
+      .poll(async () => (await executed(page)).slice(before))
+      .toEqual(["|SELECT o. FROM orders o"]);
+    await expect(editor(page)).toHaveText("SELECT o. FROM orders o");
+    await page.keyboard.press("Escape");
+  }
+});

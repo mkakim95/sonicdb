@@ -82,6 +82,36 @@ The local workspace restores SQL text, tab names and order, the active tab, and 
 
 **Open SQL File…** uses the macOS file chooser and opens one UTF-8 `.sql` file (up to 1 MiB) in a separate tab. Opening does not run SQL or connect. Save writes the whole document to the same file; an unbound tab opens Save As. Open Data's Save As writes a copy of its page SQL and leaves the table page and pending data edits alone. File tabs show a dot when their text differs from the last file save. Workspace autosave preserves drafts between launches but does not write the SQL file or clear that dot. A changed or removed disk file blocks Save and leaves the draft available for Save As to a different path. On close, choose Save, Don't Save or Cancel; Quit can save files or keep drafts if workspace persistence succeeds. LF/CRLF and UTF-8 BOM are preserved for uniform files; mixed line endings are normalized to LF with a notice.
 
+### SQL completion
+
+Completion follows the tab's connection. PostgreSQL and ClickHouse each have their own dialect and their own keywords, types and functions — `ON CONFLICT`, `jsonb`, `date_trunc` on one; `PREWHERE`, `ARRAY JOIN`, `LowCardinality`, `uniqExact` on the other — and these work offline, before anything is read from the server. Functions are inserted as their bare name. Nothing is offered inside a comment or string literal, even on Ctrl+Space; inside an unfinished quoted name it is.
+
+Tables and columns come from the catalog of the tab's database and from the SQL around the cursor:
+
+- **Tables after FROM, JOIN, UPDATE and INSERT INTO.** PostgreSQL resolves an unqualified name by the session's own `search_path`, as the server confirmed it after the last statement (`SET`, `RESET`, and a `SET LOCAL` a rollback undid, all count). `schema.` offers that schema's tables and nothing else. On ClickHouse, unqualified names mean the session's current database as the server confirmed it after a `USE`; `other_db.` reads that database. A `USE` or `SET` that has only been typed changes nothing. When a moved ClickHouse session's database cannot be confirmed, only qualified names are completed, and the database button shows `?`.
+- **Columns of the tables the statement actually names.** They are offered through an alias (`o.`), bare, and for `UPDATE … SET`, `INSERT INTO t (` and `DELETE … WHERE`. A column two tables share is offered as `o.id` / `u.id`, never as a bare `id`, unless `USING` merged it. An alias hides its table's own name, and an unknown qualifier gets nothing rather than some other table's columns.
+- **Scope follows the SQL.** A FROM after the cursor counts. Each statement, subquery and UNION branch keeps its own aliases, and an inner alias hides an outer one. A PostgreSQL correlated subquery sees the outer query's aliases.
+- **Simple CTEs and derived tables** offer the columns their SELECT states: an explicit column list, `AS` aliases, bare column references, and `*` / `alias.*` expanded from the catalog. An expression with no name is left out, never guessed. ClickHouse's scalar `WITH 10 AS x` is offered as a name, not a table.
+- **Names are inserted exactly.** Only the name being typed is replaced. A name is quoted when it has to be — `"Order Total"`, `"UserID"` on PostgreSQL, `` `a.b` `` on ClickHouse — and a quote you already opened is finished once.
+
+The catalog is read lazily, over the metadata connection and never the tab's own session, only when completion asks:
+
+- **What is read.** PostgreSQL reads the schemas on the search path, up to 50, without being asked; any other schema is read once named. ClickHouse reads only the current database. Columns are read only for tables the statement mentions — at most 16 per attempt, two reads at a time per connection.
+- **How long it waits.** An attempt waits at most 2 seconds and keeps what it has.
+- **How long answers last.** Answers are kept for 15 minutes, shown as possibly out of date while they are read again, and dropped by Refresh or by DDL any tab commits — DDL still inside an open transaction is not seen until it commits.
+- **Failures.** A failed read is retried by typing only after 30 seconds; Ctrl+Space retries at once.
+- **Answers that arrive too late.** They are not shown once the tab, engine, connection route, database or search path has changed, or once the statement was edited elsewhere.
+- **The status bar.** It says `Completion is partial`, `may be out of date` or `paused`, with the reason on hover. Every listing is capped at 1,000 items, and a cut is reported, not hidden.
+
+What completion does not see, and does not promise:
+
+- **Objects only your own session can see.** Temporary tables, and DDL not yet committed in the tab's PostgreSQL transaction, are invisible to the separate metadata connection.
+- **DDL run by other clients.** It appears after Refresh or the 15-minute expiry.
+- **Session state beyond the search path and the current database.** `SET ROLE` and changed parser settings are not tracked.
+- **Full SQL analysis.** Recursive CTEs offer only their explicit column list. Beyond the supported subset — more than 32 nested query blocks or a statement over 100,000 characters — only keywords and functions are offered.
+
+It is not a full SQL analyser. Editing and running SQL never depend on it. Latency is measured in [the completion reference](docs/benchmarks/2026-09-25-completion.md).
+
 ## Connections
 
 Use **+** in the connection sidebar to add PostgreSQL or ClickHouse. Choose the host, port, database, username and TLS mode; optionally paste a PEM CA certificate. In a new profile, **Import URL** can fill the same editable form without testing, connecting or saving. It replaces connection settings while retaining the name, folder and history choice. Examples with disposable credentials:

@@ -187,6 +187,20 @@ describe("identifiers and qualifiers", () => {
       qualifier: ["o"],
     });
     expect(rest.scope.bindings.map(({ name }) => name)).toEqual(["o"]);
+    // An unclosed quote does not pair with a later quoted name on its line.
+    const before = at('SELECT o."Tot| FROM orders AS "o"');
+    expect(before.context).toMatchObject({
+      mode: "expression",
+      qualifier: ["o"],
+      quoteClosed: false,
+      replaceTo: before.pos,
+    });
+    expect(before.scope.bindings.map(({ name }) => name)).toEqual(["o"]);
+    // A name with a space in it, cursor inside, is still one name.
+    expect(at('SELECT o."Order To|tal" FROM orders o').context).toMatchObject({
+      prefix: "Order To",
+      quoteClosed: true,
+    });
     const backtick = at("SELECT * FROM `Ev|", "clickhouse");
     expect(backtick.context).toMatchObject({ quote: "`", prefix: "Ev" });
   });

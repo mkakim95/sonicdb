@@ -269,12 +269,12 @@ export interface CompletionRequestContext {
 | БД offline, затем повторный явный запрос | Редактор доступен; retry ограничен; локальные hints остаются |
 | CH выполнен `USE analytics`, затем `FROM |` | Подсказки analytics; неисполненный USE ничего не меняет |
 
-- [ ] Unit-тесты проверяют labels, источник, lookup, apply-текст и отсутствие лишних metadata calls. UI-тесты проверяют принятие Enter, Escape, undo, Ctrl+Space и Run с открытым popup.
-- [ ] Добавь детерминированный тест большого документа: небольшой активный statement среди длинного скрипта не вызывает перечитывание каталога и quadratic scanning; превышение лимита активного statement даёт fallback без зависания.
-- [ ] Замерь отдельно локальные/warm-cache completion на репрезентативном SQL и холодный каталог. Ориентир p95 локального ответа — до 100 ms на машине проверки. Запиши размер документа, число relations/columns, окружение и измерения; не выдавай этот ориентир за гарантированный SLA и не делай flaky CI-assert на wall clock.
-- [ ] На disposable PostgreSQL/ClickHouse проверь metadata и применение получившихся SQL identifiers независимым SELECT, затем смену search_path/USE и refresh после DDL. Не используй реальные подключения пользователя.
-- [ ] Укажи различие committed DDL, внешнего DDL до Refresh/TTL и объектов, видимых только рабочей сессии. Не объявляй mocked UI проверкой SQL-семантики сервера.
-- [ ] Обнови README и раздел completion в ADR-007: возможности, lazy loading, limits, session-only ограничения и поддержанное подмножество SQL. Не меняй остальной roadmap.
+- [x] Unit-тесты проверяют labels, источник, lookup, apply-текст и отсутствие лишних metadata calls. UI-тесты проверяют принятие Enter, Escape, undo, Ctrl+Space и Run с открытым popup.
+- [x] Добавь детерминированный тест большого документа: небольшой активный statement среди длинного скрипта не вызывает перечитывание каталога и quadratic scanning; превышение лимита активного statement даёт fallback без зависания.
+- [x] Замерь отдельно локальные/warm-cache completion на репрезентативном SQL и холодный каталог. Ориентир p95 локального ответа — до 100 ms на машине проверки. Запиши размер документа, число relations/columns, окружение и измерения; не выдавай этот ориентир за гарантированный SLA и не делай flaky CI-assert на wall clock.
+- [x] На disposable PostgreSQL/ClickHouse проверь metadata и применение получившихся SQL identifiers независимым SELECT, затем смену search_path/USE и refresh после DDL. Не используй реальные подключения пользователя.
+- [x] Укажи различие committed DDL, внешнего DDL до Refresh/TTL и объектов, видимых только рабочей сессии. Не объявляй mocked UI проверкой SQL-семантики сервера.
+- [x] Обнови README и раздел completion в ADR-007: возможности, lazy loading, limits, session-only ограничения и поддержанное подмножество SQL. Не меняй остальной roadmap.
 
 ## Проверки реализации
 

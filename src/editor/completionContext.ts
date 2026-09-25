@@ -92,6 +92,9 @@ interface Token {
 const wordStart = /[A-Za-z_\u0080-￿]/;
 const wordPart = /[A-Za-z0-9_$\u0080-￿]/;
 const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+/** Text after the cursor that reads as SQL clauses, not as part of a name. */
+const pairedTooFar =
+  /\s(?:from|where|join|as|on|group|order|select|union|limit|prewhere)\s/i;
 
 /**
  * The lexical rules completion shares with `statementAt`: comments, string
@@ -176,6 +179,18 @@ function scan(
       }
       i = Math.min(i, to);
       if (!closed && start < cursor && cursor <= i) i = cursor;
+      else if (
+        closed &&
+        start < cursor &&
+        cursor < i - 1 &&
+        pairedTooFar.test(doc.slice(cursor, i - 1))
+      ) {
+        // The quote at the cursor is still open and this "closing" quote
+        // opens a later name: `o."Tot| FROM orders AS "o"`. A name does not
+        // hold a clause, so the rest of the line is read as SQL again.
+        i = cursor;
+        closed = false;
+      }
       emit("quoted", start, i, closed);
     } else if (
       char === "$" &&
@@ -214,6 +229,12 @@ function decode(text: string, engine: Engine): string {
   return inner.replace(/""/g, '"');
 }
 
+/**
+ * How many tokens analysis has built, for tests that prove only the active
+ * statement is tokenized however long the script around it is.
+ */
+export const analysisCounters = { tokens: 0 };
+
 function tokenize(
   doc: string,
   from: number,
@@ -225,6 +246,7 @@ function tokenize(
   scan(doc, from, to, engine, cursor, (kind, start, end, closed) => {
     const text = doc.slice(start, end);
     const quoted = kind === "quoted";
+    analysisCounters.tokens++;
     tokens.push({
       kind,
       from: start,

@@ -15,7 +15,8 @@
     "check:all": "node scripts/check.mjs",
     "build:desktop": "tauri build --bundles app && cargo build --manifest-path src-tauri/Cargo.toml --release --example disclaimed-launch",
     "format": "prettier --write src tests scripts *.ts",
-    "format:check": "prettier --check src tests scripts *.ts"
+    "format:check": "prettier --check src tests scripts *.ts",
+    "bench:completion": "vitest run --config vitest.measure.config.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
