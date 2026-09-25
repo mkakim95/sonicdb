@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import {
+  CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
+import { sqlLanguageFor } from "../src/editor/config";
+import type { Engine } from "../src/connections/types";
 import { consoleDatabase } from "../src/metadata/completion";
 import {
   CompletionCatalog,
@@ -289,5 +296,159 @@ describe("read bounds", () => {
     await all;
     request.finish();
     expect(most).toBe(MAX_PROFILE_READS);
+  });
+});
+
+describe("CTE and derived table columns", () => {
+  const shop = {
+    [databaseId("shop")]: [node("namespace", "public")],
+    [namespaceId("shop", "public")]: [
+      node("table", "orders"),
+      node("table", "users"),
+    ],
+    [relationId("shop", "public", "orders")]: [
+      node("column", "id", "int4"),
+      node("column", "total", "numeric"),
+      node("column", "user_id", "int4"),
+    ],
+    [relationId("shop", "public", "users")]: [
+      node("column", "id", "int4"),
+      node("column", "name", "text"),
+    ],
+  };
+  const events = {
+    "": [node("database", "analytics")],
+    [databaseId("analytics")]: [node("table", "Events")],
+    [relationId(null, "analytics", "Events")]: [
+      node("column", "UserID", "UInt64"),
+    ],
+  };
+
+  /** The catalog source's labels at `|`, and the column listings it read. */
+  async function offered(sql: string, engine: Engine = "postgresql") {
+    const { api, asked } = server(engine === "clickhouse" ? events : shop);
+    const config = new CompletionCatalog(api).config(
+      engine === "clickhouse" ? clickhouse : postgres,
+      engine === "clickhouse" ? "analytics" : "shop",
+      null,
+    );
+    const pos = sql.indexOf("|");
+    const doc = sql.slice(0, pos) + sql.slice(pos + 1);
+    const state = EditorState.create({
+      doc,
+      extensions: sqlLanguageFor(engine, async () => config),
+    });
+    const [, source] = state.languageDataAt<
+      (context: CompletionContext) => Promise<CompletionResult | null>
+    >("autocomplete", pos);
+    const result = await source(new CompletionContext(state, pos, true));
+    return {
+      result,
+      labels: result?.options.map((o) => o.displayLabel ?? o.label) ?? [],
+      columnReads: asked.filter((parent) => parent?.startsWith("t") ?? false),
+    };
+  }
+
+  it("offers a CTE's explicit column list, not its source's columns", async () => {
+    const { labels, columnReads } = await offered(
+      "WITH recent(order_id) AS (SELECT id FROM orders) SELECT r.| FROM recent r",
+    );
+    expect(labels).toEqual(["order_id"]);
+    expect(columnReads).toEqual([]);
+  });
+
+  it("offers a derived table's projection only", async () => {
+    const derived = await offered(
+      "SELECT x.| FROM (SELECT id AS order_id FROM orders) x",
+    );
+    expect(derived.labels).toEqual(["order_id"]);
+    expect(derived.columnReads).toEqual([]);
+    expect(
+      (
+        await offered(
+          "SELECT x.| FROM (SELECT id, total FROM orders) AS x(a, b)",
+        )
+      ).labels,
+    ).toEqual(["a", "b"]);
+    expect(
+      (await offered("SELECT x.| FROM (SELECT id + 1, total FROM orders) x"))
+        .labels,
+    ).toEqual(["total"]);
+  });
+
+  it("follows a chain of two CTEs", async () => {
+    const { labels, columnReads } = await offered(
+      "WITH a AS (SELECT id AS x FROM orders), b AS (SELECT x AS y, * FROM a) SELECT b.| FROM b",
+    );
+    expect(labels).toEqual(["y", "x"]);
+    expect(columnReads).toEqual([]);
+  });
+
+  it("expands alias.* and * from the catalog, each name once", async () => {
+    const star = await offered(
+      "WITH r AS (SELECT o.*, 1 AS flag FROM orders o) SELECT r.| FROM r",
+    );
+    expect(star.labels).toEqual(["id", "total", "user_id", "flag"]);
+    expect(star.columnReads).toEqual([relationId("shop", "public", "orders")]);
+    const joined = await offered(
+      "SELECT s.| FROM (SELECT * FROM orders o JOIN users u ON true) s",
+    );
+    expect(joined.labels).toEqual(["id", "total", "user_id", "name"]);
+  });
+
+  it("lets a CTE hide the physical table of its name, and not its own body", async () => {
+    const hidden = await offered(
+      "WITH orders AS (SELECT 1 AS one) SELECT o.| FROM orders o",
+    );
+    expect(hidden.labels).toEqual(["one"]);
+    expect(hidden.columnReads).toEqual([]);
+    // Inside a non-recursive CTE its own name is still the table.
+    const own = await offered(
+      "WITH orders AS (SELECT * FROM orders) SELECT o.| FROM orders o",
+    );
+    expect(own.labels).toEqual(["id", "total", "user_id"]);
+  });
+
+  it("offers a recursive CTE's column list and never loops on itself", async () => {
+    expect(
+      (
+        await offered(
+          "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) SELECT t.| FROM t",
+        )
+      ).labels,
+    ).toEqual(["n"]);
+    expect(
+      (await offered("WITH RECURSIVE t AS (SELECT * FROM t) SELECT t.| FROM t"))
+        .labels,
+    ).toEqual([]);
+  });
+
+  it("completes a CTE's columns unqualified, and no source columns beside them", async () => {
+    const { labels } = await offered(
+      "WITH r AS (SELECT id AS order_id FROM orders) SELECT | FROM r",
+    );
+    expect(labels).toContain("order_id");
+    expect(labels).not.toContain("total");
+  });
+
+  it("tells ClickHouse's relation CTE from its scalar WITH", async () => {
+    expect(
+      (
+        await offered(
+          "WITH r AS (SELECT UserID FROM Events) SELECT r.| FROM r",
+          "clickhouse",
+        )
+      ).labels,
+    ).toEqual(["UserID"]);
+    const scalar = await offered(
+      "WITH 10 AS lim, (SELECT max(UserID) FROM Events) AS m SELECT | FROM Events",
+      "clickhouse",
+    );
+    expect(scalar.labels).toEqual(
+      expect.arrayContaining(["lim", "m", "UserID"]),
+    );
+    expect(
+      scalar.result?.options.find((option) => option.label === "lim")?.detail,
+    ).toBe("WITH");
   });
 });

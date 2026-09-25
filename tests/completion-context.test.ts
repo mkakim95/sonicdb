@@ -329,3 +329,85 @@ describe("limits", () => {
     expect(at(sql).context).toMatchObject({ mode: "none", partial: true });
   });
 });
+
+describe("CTEs and derived tables", () => {
+  it("binds a CTE by name, and never a scalar WITH alias", () => {
+    const cte = at("WITH r AS (SELECT 1) SELECT | FROM r", "clickhouse");
+    expect(cte.scope.bindings).toMatchObject([{ name: "r", kind: "cte" }]);
+    const scalar = at(
+      "WITH 10 AS lim, (SELECT max(id) FROM t) AS m SELECT | FROM events",
+      "clickhouse",
+    );
+    expect(scalar.scope.ctes).toEqual([]);
+    expect(scalar.scope.scalars).toEqual(["lim", "m"]);
+    expect(scalar.scope.bindings).toMatchObject([
+      { name: "events", kind: "relation" },
+    ]);
+    // PostgreSQL has no scalar WITH; the same text names nothing.
+    expect(at("WITH 10 AS lim SELECT | FROM events").scope.scalars).toEqual([]);
+  });
+
+  it("sees an outer query's CTE from a subquery", () => {
+    const { scope } = at(
+      "WITH a AS (SELECT 1 AS x) SELECT * FROM (SELECT s.| FROM a s) t",
+    );
+    expect(scope.bindings).toMatchObject([{ name: "s", kind: "cte" }]);
+  });
+
+  it("lets a CTE body see only the CTEs before it", () => {
+    const later = at("WITH a AS (SELECT b.| FROM b), b AS (SELECT 1) SELECT 1");
+    expect(later.scope.bindings).toMatchObject([
+      { name: "b", kind: "relation" },
+    ]);
+    const earlier = at(
+      "WITH a AS (SELECT 1), b AS (SELECT a.| FROM a) SELECT 1",
+    );
+    expect(earlier.scope.bindings).toMatchObject([{ name: "a", kind: "cte" }]);
+  });
+
+  it("names projected columns from AS, bare references and column lists", () => {
+    const { scope } = at(
+      "SELECT x.| FROM (SELECT id AS order_id, o.total, lower(name) lname, total * 2, count(*) FROM orders o) x",
+    );
+    expect(scope.bindings[0].projection?.items).toEqual([
+      { name: "order_id" },
+      { name: "total" },
+      { name: "lname" },
+    ]);
+    expect(scope.bindings[0].projection?.partial).toBe(true);
+    const listed = at(
+      "WITH recent(order_id) AS (SELECT id FROM orders) SELECT r.| FROM recent r",
+    );
+    expect(listed.scope.bindings[0].columnList).toEqual(["order_id"]);
+    const aliased = at(
+      "SELECT x.| FROM (SELECT id, total FROM orders) AS x(a, b)",
+    );
+    expect(aliased.scope.bindings[0].columnList).toEqual(["a", "b"]);
+  });
+
+  it("keeps a star as the sources it expands to", () => {
+    const { scope } = at(
+      "WITH r AS (SELECT o.*, 1 AS flag FROM orders o JOIN users u ON true) SELECT r.| FROM r",
+    );
+    const items = scope.bindings[0].projection!.items;
+    expect(items).toHaveLength(2);
+    expect("star" in items[0] && items[0].star.map(({ name }) => name)).toEqual(
+      ["o"],
+    );
+    expect(items[1]).toEqual({ name: "flag" });
+  });
+
+  it("stops at a recursive CTE's reference to itself and at the depth limit", () => {
+    const recursive = at(
+      "WITH RECURSIVE t AS (SELECT * FROM t) SELECT t.| FROM t",
+    );
+    const star = recursive.scope.bindings[0].projection!.items[0];
+    expect("star" in star && star.star[0].projection?.partial).toBe(true);
+    const deep =
+      "SELECT x.| FROM " +
+      "(SELECT * FROM ".repeat(MAX_QUERY_BLOCKS + 8) +
+      "orders" +
+      ") y".repeat(MAX_QUERY_BLOCKS + 8).replace(/ y$/, " x");
+    expect(() => at(deep)).not.toThrow();
+  });
+});

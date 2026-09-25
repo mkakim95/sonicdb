@@ -141,7 +141,8 @@ async function complete(
   const doc = sql.slice(0, pos) + sql.slice(pos + 1);
   const state = EditorState.create({
     doc,
-    extensions: sqlLanguageFor("postgresql", loader),
+    // Installed as the editor installs it, so "still current" means the same.
+    extensions: sqlLanguage.of(sqlLanguageFor("postgresql", loader)),
   });
   const view = options.view
     ? ({
@@ -390,6 +391,34 @@ describe("invalidation and switching", () => {
       await new Promise((go) => setTimeout(go, 0));
     }
     expect(await started.catalog).toBeNull();
+  });
+
+  it("drops a CTE's columns if its projection changed while they were read", async () => {
+    const sql = "WITH r AS (SELECT * FROM orders) SELECT r.| FROM r";
+    for (const [edit, expected] of [
+      // The CTE was rewritten: the list would describe text that is gone.
+      [
+        { from: sql.indexOf("*"), to: sql.indexOf("*") + 1, insert: "id AS x" },
+        null,
+      ],
+      // Only the name at the cursor grew: the list still applies.
+      [{ from: sql.indexOf("|"), insert: "i" }, ["id", "total"]],
+    ] as const) {
+      const { api, hold, release } = server();
+      hold();
+      const { metadata } = mount(api);
+      let viewState: EditorState | null = null;
+      const started = await complete(sql, metadata.completion.value!, {
+        view: () => viewState!,
+      });
+      viewState = started.state.update({ changes: edit }).state;
+      hold(false);
+      for (let i = 0; i < 5; i++) {
+        release();
+        await new Promise((go) => setTimeout(go, 0));
+      }
+      expect(labels(await started.catalog)).toEqual(expected);
+    }
   });
 
   it("stops reporting when its component goes away", async () => {

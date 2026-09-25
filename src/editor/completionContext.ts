@@ -30,12 +30,28 @@ export interface CompletionRequestContext {
  * derived table or a table function, under its alias or its own name.
  */
 export interface Binding {
-  /** The name columns are qualified with, decoded. */
+  /** The name columns are qualified with, decoded; empty when unaliased. */
   name: string;
   aliased: boolean;
   kind: "relation" | "cte" | "derived" | "function";
   /** The relation reference as written, decoded — empty for a derived table. */
   parts: string[];
+  /** Output names a column list gives it: `cte(a, b)`, `AS x(a, b)`. */
+  columnList?: string[];
+  /** What a CTE's or derived table's SELECT outputs, where the SQL says. */
+  projection?: Projection;
+}
+
+/**
+ * The output columns of a query block, in order: a name the SQL states —
+ * `AS alias`, a bare column reference — or a star standing for every
+ * column of the sources it covers. An expression without a name is left
+ * out and makes the projection partial; nothing is guessed for it.
+ */
+export type ProjectionItem = { name: string } | { star: Binding[] };
+export interface Projection {
+  items: ProjectionItem[];
+  partial: boolean;
 }
 
 export interface CompletionScope {
@@ -47,6 +63,8 @@ export interface CompletionScope {
   using: Set<string>;
   /** CTE names a FROM here could name. */
   ctes: string[];
+  /** ClickHouse `WITH expression AS name` names, which are not relations. */
+  scalars: string[];
 }
 
 export interface CompletionAnalysis {
@@ -308,6 +326,10 @@ interface Cte {
   name: string;
   /** Index of the CTE body's `(`. */
   body: number;
+  /** The explicit `name(a, b)` column list, if there is one. */
+  columns: string[] | null;
+  /** The CTEs its body can name: the ones before it, itself if recursive. */
+  visible: () => Cte[];
 }
 
 /**
@@ -377,6 +399,7 @@ function segmentsOf(statement: Statement, group: number, end: number) {
   const items = statement.children(group);
   const { tokens } = statement;
   const ctes: Cte[] = [];
+  const scalars: string[] = [];
   let recursive = false;
   let start = 0;
   if (tokens[items[0]]?.keyword === "with") {
@@ -396,15 +419,24 @@ function segmentsOf(statement: Statement, group: number, end: number) {
         itemStart = i + 1;
         continue;
       }
-      if (token.keyword !== "as" || !isName(tokens[items[itemStart]])) continue;
+      if (token.keyword !== "as") continue;
       let body = i + 1;
       while (["not", "materialized"].includes(tokens[items[body]]?.keyword))
         body++;
+      const listed =
+        i === itemStart + 2 && statement.isOpen(items[itemStart + 1]);
       const named =
-        i === itemStart + 1 ||
-        (i === itemStart + 2 && statement.isOpen(items[itemStart + 1]));
-      if (named && statement.isOpen(items[body]))
-        ctes.push({ name: tokens[items[itemStart]].value, body: items[body] });
+        isName(tokens[items[itemStart]]) && (i === itemStart + 1 || listed);
+      if (named && statement.isOpen(items[body])) {
+        ctes.push({
+          name: tokens[items[itemStart]].value,
+          body: items[body],
+          columns: listed ? namesIn(statement, items[itemStart + 1]) : null,
+          visible: () => [],
+        });
+        i = body;
+      } else if (isName(tokens[items[i + 1]]))
+        scalars.push(tokens[items[i + 1]].value);
     }
     start = i;
   }
@@ -438,8 +470,40 @@ function segmentsOf(statement: Statement, group: number, end: number) {
     current.push(items[i]);
   }
   flush();
-  return { segments, ctes, recursive, prefixEnd: items[start] };
+  return { segments, ctes, scalars, recursive };
 }
+
+/** The bare names listed in a group: `(a, b)`. */
+function namesIn(statement: Statement, group: number): string[] {
+  return statement
+    .children(group)
+    .map((index) => statement.tokens[index])
+    .filter(isName)
+    .map(({ value }) => value);
+}
+
+/**
+ * Give each CTE of one WITH the CTEs its body can name, and return what the
+ * query after the WITH can name: its own CTEs before the outer ones.
+ */
+function scoped(ctes: Cte[], recursive: boolean, outer: Cte[]): Cte[] {
+  ctes.forEach((cte, i) => {
+    cte.visible = () => [...ctes.slice(0, recursive ? i + 1 : i), ...outer];
+  });
+  return [...ctes, ...outer];
+}
+
+/** Words that end an expression rather than alias it. */
+const NOT_ALIAS = new Set(
+  "null true false end unknown asc desc nulls first last".split(" "),
+);
+/** Where a SELECT list ends on its own level. */
+const LIST_END = new Set(
+  `from into where group having order limit offset window qualify prewhere
+  settings format fetch`.split(/\s+/),
+);
+
+type Projector = (group: number, visible: Cte[]) => Projection;
 
 interface Parsed {
   bindings: Binding[];
@@ -453,8 +517,9 @@ interface Parsed {
 function bindingsOf(
   statement: Statement,
   segment: Segment,
-  ctes: string[],
+  ctes: Cte[],
   engine: Engine,
+  project: Projector,
 ): Parsed {
   const { tokens } = statement;
   const items = segment.items;
@@ -473,7 +538,13 @@ function bindingsOf(
     if (statement.isOpen(items[i])) {
       if (statement.isQuery(items[i])) {
         parsed.derived.add(items[i]);
-        binding = { name: "", aliased: false, kind: "derived", parts: [] };
+        binding = {
+          name: "",
+          aliased: false,
+          kind: "derived",
+          parts: [],
+          projection: project(items[i], ctes),
+        };
       }
       i++;
     } else if (isName(at(i)) && !ALIAS_STOP.has(at(i).keyword)) {
@@ -483,8 +554,10 @@ function bindingsOf(
         parts.push(at(i + 1).value);
         i += 2;
       }
-      let kind: Binding["kind"] =
-        parts.length === 1 && ctes.includes(parts[0]) ? "cte" : "relation";
+      // The innermost CTE of that name hides any table of it.
+      const cte =
+        parts.length === 1 ? ctes.find(({ name }) => name === parts[0]) : null;
+      let kind: Binding["kind"] = cte ? "cte" : "relation";
       // After an INSERT target the parenthesis lists its columns.
       if (statement.isOpen(items[i]) && !target) {
         kind = "function";
@@ -496,6 +569,10 @@ function bindingsOf(
         kind,
         parts,
       };
+      if (cte && kind === "cte") {
+        if (cte.columns) binding.columnList = cte.columns;
+        else binding.projection = project(cte.body, cte.visible());
+      }
     } else return i;
     if (engine === "clickhouse") {
       if (at(i)?.keyword === "final") i++;
@@ -518,9 +595,14 @@ function bindingsOf(
         binding.aliased = true;
       }
       i++;
-      if (statement.isOpen(items[i])) i++;
+      if (statement.isOpen(items[i])) {
+        if (binding) binding.columnList = namesIn(statement, items[i]);
+        i++;
+      }
     }
-    if (binding && (binding.kind !== "derived" || binding.aliased)) {
+    // An unaliased derived table still lends its columns to the block,
+    // unqualified — ClickHouse allows one.
+    if (binding) {
       parsed.bindings.push(binding);
       if (target && !parsed.target) parsed.target = binding;
     }
@@ -548,6 +630,68 @@ function bindingsOf(
   return parsed;
 }
 
+/** The output columns of one SELECT, over the bindings of its block. */
+function projectionOf(
+  statement: Statement,
+  segment: Segment,
+  bindings: Binding[],
+): Projection {
+  const { tokens } = statement;
+  const items = segment.items;
+  let i = items.findIndex((index) => tokens[index].keyword === "select") + 1;
+  while (["distinct", "all"].includes(tokens[items[i]]?.keyword)) {
+    i++;
+    if (
+      tokens[items[i - 1]].keyword === "distinct" &&
+      tokens[items[i]]?.keyword === "on"
+    )
+      i += 2;
+  }
+  const parts: Token[][] = [[]];
+  for (; i < items.length; i++) {
+    const token = tokens[items[i]];
+    if (token.kind === "word" && LIST_END.has(token.keyword)) break;
+    if (token.kind === "punct" && token.text === ",") parts.push([]);
+    else parts[parts.length - 1].push(token);
+  }
+  const projection: Projection = { items: [], partial: false };
+  for (const part of parts) {
+    const n = part.length;
+    const last = part[n - 1];
+    const chain =
+      n % 2 === 1 &&
+      part.every((token, k) =>
+        k % 2 === 0
+          ? isName(token)
+          : token.kind === "punct" && token.text === ".",
+      );
+    if (n === 1 && last.kind === "punct" && last.text === "*")
+      projection.items.push({ star: bindings });
+    else if (
+      n === 3 &&
+      isName(part[0]) &&
+      part[1].text === "." &&
+      last.text === "*"
+    ) {
+      const source = bindings.filter(({ name }) => name === part[0].value);
+      if (source.length) projection.items.push({ star: source });
+      else projection.partial = true;
+    } else if (n >= 2 && part[n - 2].keyword === "as" && isName(last))
+      projection.items.push({ name: last.value });
+    else if (chain && !(n === 1 && NOT_ALIAS.has(last.keyword)))
+      projection.items.push({ name: last.value });
+    else if (
+      n >= 2 &&
+      isName(last) &&
+      !NOT_ALIAS.has(last.keyword) &&
+      (part[n - 2].kind !== "punct" || part[n - 2].text === "(")
+    )
+      projection.items.push({ name: last.value });
+    else if (n) projection.partial = true;
+  }
+  return projection;
+}
+
 function emptyAnalysis(
   engine: Engine,
   pos: number,
@@ -568,7 +712,13 @@ function emptyAnalysis(
       quoteClosed: false,
       partial,
     },
-    scope: { bindings: [], target: null, using: new Set(), ctes: [] },
+    scope: {
+      bindings: [],
+      target: null,
+      using: new Set(),
+      ctes: [],
+      scalars: [],
+    },
   };
 }
 
@@ -657,7 +807,76 @@ export function analyzeCompletion(
     return found;
   };
 
-  const visibleCtes: string[] = [];
+  const groupEnd = (group: number) =>
+    group < 0 ? bounds.to : (tokens[statement.close[group]]?.from ?? bounds.to);
+
+  /**
+   * What a query group outputs, from its first SELECT: memoised per group,
+   * and partial rather than endless for a group already being projected —
+   * a recursive CTE naming itself — or one nested past the block limit.
+   */
+  const projections = new Map<number, Projection>();
+  const projecting = new Set<number>();
+  const project = (group: number, outer: Cte[]): Projection => {
+    const known = projections.get(group);
+    if (known) return known;
+    if (projecting.has(group) || projecting.size >= MAX_QUERY_BLOCKS)
+      return { items: [], partial: true };
+    projecting.add(group);
+    try {
+      const { segments, ctes, recursive } = segmentsOf(
+        statement,
+        group,
+        groupEnd(group),
+      );
+      const visible = scoped(ctes, recursive, outer);
+      const first = segments.find(
+        (segment) => tokens[segment.items[0]]?.keyword === "select",
+      );
+      const projection = first
+        ? projectionOf(
+            statement,
+            first,
+            bindingsOf(statement, first, visible, engine, project).bindings,
+          )
+        : { items: [], partial: true };
+      projections.set(group, projection);
+      return projection;
+    } finally {
+      projecting.delete(group);
+    }
+  };
+
+  // Every level on the way out, with the CTEs it can name: its own before
+  // its ancestors', and only the earlier ones inside a CTE body.
+  const levels = queries.map((group) => {
+    const { segments, ctes, scalars, recursive } = segmentsOf(
+      statement,
+      group,
+      groupEnd(group),
+    );
+    const anchor = anchorIn(group);
+    return {
+      group,
+      segments,
+      ctes,
+      scalars,
+      recursive,
+      anchor,
+      inBody: ctes.findIndex((cte) => cte.body === anchor),
+      visible: [] as Cte[],
+    };
+  });
+  for (let q = levels.length - 1; q >= 0; q--) {
+    const level = levels[q];
+    const outer = levels[q + 1]?.visible ?? [];
+    const all = scoped(level.ctes, level.recursive, outer);
+    level.visible = level.inBody < 0 ? all : level.ctes[level.inBody].visible();
+  }
+  scope.ctes = [...new Set(levels[0]?.visible.map(({ name }) => name))];
+  if (engine === "clickhouse")
+    scope.scalars = [...new Set(levels.flatMap(({ scalars }) => scalars))];
+
   const shadowed = new Set<string>();
   let current: {
     parsed: Parsed;
@@ -666,25 +885,11 @@ export function analyzeCompletion(
   } | null = null;
   let allTarget: Binding | null = null;
 
-  for (let q = 0; q < queries.length; q++) {
-    const group = queries[q];
-    const end =
-      group < 0
-        ? bounds.to
-        : (tokens[statement.close[group]]?.from ?? bounds.to);
-    const { segments, ctes, recursive } = segmentsOf(statement, group, end);
-    // Which CTEs this level shows: all of them to its query, only the
-    // earlier ones to a CTE body — itself too, when recursive.
-    const anchor = anchorIn(group);
+  for (let q = 0; q < levels.length; q++) {
+    const { group, segments, anchor, inBody, visible } = levels[q];
     const position = anchor >= 0 ? tokens[anchor].from : pos;
-    const inBody = ctes.findIndex((cte) => cte.body === anchor);
-    const shown =
-      inBody < 0 ? ctes : ctes.slice(0, recursive ? inBody + 1 : inBody);
-    for (const cte of shown)
-      if (!visibleCtes.includes(cte.name)) visibleCtes.push(cte.name);
-
+    // A CTE body sees no bindings of the query it belongs to.
     if (inBody >= 0) {
-      // A CTE body sees no bindings of the query it belongs to.
       if (q === 0) return finish();
       break;
     }
@@ -693,14 +898,14 @@ export function analyzeCompletion(
       if (q === 0) return finish();
       break;
     }
-    const parsed = bindingsOf(statement, segment, visibleCtes, engine);
+    const parsed = bindingsOf(statement, segment, visible, engine, project);
     if (q === 0) {
       current = { parsed, segment, group };
       for (const s of segments) {
         const other =
           s === segment
             ? parsed
-            : bindingsOf(statement, s, visibleCtes, engine);
+            : bindingsOf(statement, s, visible, engine, project);
         if (other.target) {
           allTarget = other.target;
           break;
@@ -709,11 +914,10 @@ export function analyzeCompletion(
     } else {
       // An outer block: visible from a PostgreSQL correlated subquery, but
       // not from a derived table in its FROM, nor on ClickHouse at all.
-      const child = anchorIn(group);
-      if (engine === "clickhouse" || parsed.derived.has(child)) break;
+      if (engine === "clickhouse" || parsed.derived.has(anchor)) break;
     }
     for (const binding of parsed.bindings) {
-      if (shadowed.has(binding.name)) continue;
+      if (binding.name && shadowed.has(binding.name)) continue;
       scope.bindings.push(binding);
     }
     for (const binding of parsed.bindings) shadowed.add(binding.name);
@@ -721,7 +925,6 @@ export function analyzeCompletion(
   return finish();
 
   function finish(): CompletionAnalysis {
-    scope.ctes = visibleCtes;
     if (!current) return result;
     scope.target = allTarget;
     scope.using = new Set(current.parsed.using);

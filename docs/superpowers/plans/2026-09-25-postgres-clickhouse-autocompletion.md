@@ -228,11 +228,11 @@ export interface CompletionRequestContext {
 
 **Изменить:** `src/editor/completionContext.ts`, `src/editor/config.ts`, `tests/completion-context.test.ts`, `tests/console-completion.test.ts`.
 
-- [ ] Добавь тесты CTE с явными именами, SELECT aliases, chain из двух CTE, derived SELECT и `alias.*` при известном metadata.
-- [ ] Реализуй output-column projection для ограниченного подмножества из 5.3. Не запрашивай columns physical table по имени совпавшего CTE.
-- [ ] Добавь проверки shadowing, self-reference и depth limit; неизвестное выражение не создаёт выдуманную колонку.
-- [ ] Для ClickHouse различи relation CTE и scalar WITH alias. Не переносить PostgreSQL correlated visibility в неподдержанный ClickHouse контекст.
-- [ ] Проверь изменение CTE projection во время pending metadata: принятый список относится к новому документу или отклоняется как устаревший.
+- [x] Добавь тесты CTE с явными именами, SELECT aliases, chain из двух CTE, derived SELECT и `alias.*` при известном metadata.
+- [x] Реализуй output-column projection для ограниченного подмножества из 5.3. Не запрашивай columns physical table по имени совпавшего CTE.
+- [x] Добавь проверки shadowing, self-reference и depth limit; неизвестное выражение не создаёт выдуманную колонку.
+- [x] Для ClickHouse различи relation CTE и scalar WITH alias. Не переносить PostgreSQL correlated visibility в неподдержанный ClickHouse контекст.
+- [x] Проверь изменение CTE projection во время pending metadata: принятый список относится к новому документу или отклоняется как устаревший.
 
 ### E5. Состояние search_path и ClickHouse USE
 

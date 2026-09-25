@@ -172,14 +172,38 @@ function applied(
 const describe = (...parts: (string | undefined)[]) =>
   parts.filter(Boolean).join(" · ");
 
-/** The columns of a binding that names a table or view the catalog knows. */
+/**
+ * The columns of a binding: a table or view from the catalog; a CTE or
+ * derived table from its column list, or else the names its SELECT states
+ * and the catalog columns its stars stand for — each name once. Never the
+ * catalog columns of a table that merely shares a CTE's name.
+ */
 async function columnsOf(
   catalog: CatalogRequest,
   binding: Binding | null,
 ): Promise<ColumnHint[] | null> {
-  if (!binding || binding.kind !== "relation") return null;
-  const relation = await catalog.resolve(binding.parts);
-  return relation ? catalog.columns(relation) : null;
+  if (!binding) return null;
+  if (binding.kind === "relation") {
+    const relation = await catalog.resolve(binding.parts);
+    return relation ? catalog.columns(relation) : null;
+  }
+  if (binding.columnList)
+    return binding.columnList.map((name) => ({ name, type: "" }));
+  if (!binding.projection) return null;
+  const found: ColumnHint[] = [];
+  const seen = new Set<string>();
+  const add = (column: ColumnHint) => {
+    if (seen.has(column.name)) return;
+    seen.add(column.name);
+    found.push(column);
+  };
+  for (const item of binding.projection.items)
+    if ("name" in item) add({ name: item.name, type: "" });
+    else
+      for (const source of item.star)
+        for (const column of (await columnsOf(catalog, source)) ?? [])
+          add(column);
+  return found;
 }
 
 const sameRelation = (a: RelationHint | null, b: RelationHint | null) =>
@@ -268,15 +292,25 @@ async function expressionOptions(
   for (const { columns } of sources)
     for (const name of new Set(columns.map(({ name }) => name)))
       count.set(name, (count.get(name) ?? 0) + 1);
-  const options: Completion[] = scope.bindings
-    .filter((binding) => binding.name)
-    .map((binding) => ({
-      label: binding.name,
+  const options: Completion[] = [
+    ...scope.bindings
+      .filter((binding) => binding.name)
+      .map((binding) => ({
+        label: binding.name,
+        type: "variable",
+        detail: binding.parts.join(".") || binding.kind,
+        apply: applied(request, binding.name),
+        boost: 2,
+      })),
+    // ClickHouse's `WITH expression AS name`: a name, of no known type.
+    ...scope.scalars.map((name) => ({
+      label: name,
       type: "variable",
-      detail: binding.parts.join(".") || binding.kind,
-      apply: applied(request, binding.name),
+      detail: "WITH",
+      apply: applied(request, name),
       boost: 2,
-    }));
+    })),
+  ];
   const bare = new Set<string>();
   for (const { binding, columns } of sources)
     for (const found of columns) {
@@ -295,6 +329,28 @@ async function expressionOptions(
       }
     }
   return options;
+}
+
+/**
+ * Whether the statement around the cursor still reads as it did when the
+ * attempt began, apart from the name being typed. Anything else — a CTE's
+ * projection edited while its columns were being read — makes the list an
+ * answer about text that is gone.
+ */
+function unchanged(
+  context: CompletionContext,
+  request: CompletionRequestContext,
+): boolean {
+  const then = context.state.doc;
+  const now = context.view?.state.doc;
+  if (!now || now === then) return true;
+  const shift = now.length - then.length;
+  return (
+    now.sliceString(request.statementFrom, request.replaceFrom) ===
+      then.sliceString(request.statementFrom, request.replaceFrom) &&
+    now.sliceString(request.replaceTo + shift, request.statementTo + shift) ===
+      then.sliceString(request.replaceTo, request.statementTo)
+  );
 }
 
 /**
@@ -358,7 +414,13 @@ function hintSource(
     } finally {
       catalog.finish();
     }
-    if (!options || context.aborted || !current(context)) return null;
+    if (
+      !options ||
+      context.aborted ||
+      !current(context) ||
+      !unchanged(context, request)
+    )
+      return null;
     return {
       from: request.replaceFrom,
       to: request.replaceTo,
