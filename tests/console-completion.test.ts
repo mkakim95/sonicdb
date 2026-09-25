@@ -199,6 +199,29 @@ describe("PostgreSQL catalog", () => {
     await request.visibleRelations();
     expect(asked).toContain(namespaceId("shop", "late"));
   });
+
+  it("does not resolve a later schema past an earlier truncated relation list", async () => {
+    const { api } = server(
+      {
+        [databaseId("shop")]: [
+          node("namespace", "public"),
+          node("namespace", "sales"),
+        ],
+        [namespaceId("shop", "public")]: [node("table", "a_first")],
+        [namespaceId("shop", "sales")]: [node("table", "orders")],
+      },
+      ["public", "sales"],
+      [namespaceId("shop", "public")],
+    );
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    expect(await request.resolve(["orders"])).toBeNull();
+    expect((await request.visibleRelations()).map(({ name }) => name)).toEqual([
+      "a_first",
+    ]);
+    expect(request.reasons.has("truncated")).toBe(true);
+  });
 });
 
 describe("ClickHouse catalog", () => {
@@ -376,6 +399,26 @@ describe("CTE and derived table columns", () => {
     ).toEqual(["total"]);
   });
 
+  it("omits output names guessed from expression operands", async () => {
+    expect(
+      (await offered("SELECT x.| FROM (SELECT NOT active FROM orders) x"))
+        .labels,
+    ).toEqual([]);
+    expect(
+      (
+        await offered(
+          "SELECT x.| FROM (SELECT total BETWEEN 0 AND tax FROM orders) x",
+        )
+      ).labels,
+    ).toEqual([]);
+  });
+
+  it("does not suggest an ambiguous output name twice selected by a subquery", async () => {
+    expect(
+      (await offered("SELECT x.| FROM (SELECT 1 AS id, 2 AS id) x")).labels,
+    ).toEqual([]);
+  });
+
   it("follows a chain of two CTEs", async () => {
     const { labels, columnReads } = await offered(
       "WITH a AS (SELECT id AS x FROM orders), b AS (SELECT x AS y, * FROM a) SELECT b.| FROM b",
@@ -393,7 +436,11 @@ describe("CTE and derived table columns", () => {
     const joined = await offered(
       "SELECT s.| FROM (SELECT * FROM orders o JOIN users u ON true) s",
     );
-    expect(joined.labels).toEqual(["id", "total", "user_id", "name"]);
+    expect(joined.labels).toEqual(["total", "user_id", "name"]);
+    const merged = await offered(
+      "SELECT s.| FROM (SELECT * FROM orders o JOIN users u USING (id)) s",
+    );
+    expect(merged.labels).toEqual(["id", "total", "user_id", "name"]);
   });
 
   it("lets a CTE hide the physical table of its name, and not its own body", async () => {

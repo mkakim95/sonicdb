@@ -228,6 +228,9 @@ describe("statements, comments and literals", () => {
     expect(names("SELECT o.| FROM t x # JOIN orders o", "clickhouse")).toEqual([
       "x",
     ]);
+    expect(names("SELECT o.| FROM t x // JOIN orders u", "clickhouse")).toEqual(
+      ["x"],
+    );
     expect(names('SELECT "a;b", o.| FROM t x')).toEqual(["x"]);
   });
 

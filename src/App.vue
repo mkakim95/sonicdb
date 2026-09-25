@@ -292,10 +292,17 @@ const {
 });
 function chooseDatabase(name: string) {
   const profile = activeProfile.value;
-  if (profile)
+  if (profile) {
+    const snapshot = session.value.snapshot;
+    const reconnect =
+      snapshot?.connected &&
+      snapshot.engine === "clickhouse" &&
+      snapshot.currentDatabase !== undefined &&
+      snapshot.currentDatabase !== name;
     void guarded(() =>
-      switchDatabase(consoleDatabase(profile, name)).then(() => {}),
+      switchDatabase(consoleDatabase(profile, name), reconnect).then(() => {}),
     );
+  }
 }
 /**
  * What a console is called: the database it runs in when that is not the

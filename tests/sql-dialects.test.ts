@@ -118,6 +118,19 @@ describe("sqlLanguageFor", () => {
 });
 
 describe("local keywords, types and functions", () => {
+  it("does not offer SQL words inside a ClickHouse // comment", async () => {
+    const loader = countingLoader();
+    const result = await complete(
+      "SELECT 1 // comment FROM ord|",
+      "clickhouse",
+      {
+        loader,
+      },
+    );
+    expect(result.labels).toEqual([]);
+    expect(loader.calls).toBe(0);
+  });
+
   it("offers PostgreSQL's own words without a connection", async () => {
     for (const [typed, expected] of [
       ["SELECT 1 retur|", "returning"],
@@ -242,6 +255,14 @@ describe("local keywords, types and functions", () => {
 });
 
 describe("no SQL hints inside comments and literals", () => {
+  it("checks the cursor when CodeMirror has not parsed a long script yet", async () => {
+    const prefix = "SELECT 1;\n".repeat(1_000);
+    const inside = await complete(`${prefix}SELECT 'FROM ord|`, "postgresql");
+    expect(inside.results).toEqual([]);
+    const outside = await complete(`${prefix}SELECT ret|`, "postgresql");
+    expect(outside.labels).toContain("returning");
+  });
+
   const silent: [Engine, string][] = [
     ["postgresql", "SELECT 'FROM ord|"],
     ["postgresql", "SELECT 'a;b', 'FROM ord|'"],

@@ -54,7 +54,7 @@ function toggle() {
 
 function choose(name: string) {
   closeMenu();
-  if (name !== props.current) emit("choose", name);
+  if (name !== shown.value || props.confirmed === null) emit("choose", name);
 }
 </script>
 
@@ -87,11 +87,11 @@ function choose(name: string) {
         :key="name"
         role="menuitem"
         class="menu-item"
-        :aria-current="name === current || undefined"
+        :aria-current="(confirmed !== null && name === shown) || undefined"
         @click="choose(name)"
       >
         <span class="tree-icon menu-glyph" aria-hidden="true">{{
-          name === current ? "✓" : ""
+          confirmed !== null && name === shown ? "✓" : ""
         }}</span>
         <span class="menu-label">{{ name }}</span>
       </button>

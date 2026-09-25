@@ -21,6 +21,9 @@ describe("identifierSql", () => {
     expect(identifierSql("postgresql", "Order Total")).toBe('"Order Total"');
     expect(identifierSql("postgresql", "order-total")).toBe('"order-total"');
     expect(identifierSql("postgresql", "select")).toBe('"select"');
+    expect(identifierSql("postgresql", "current_schema")).toBe(
+      '"current_schema"',
+    );
     expect(identifierSql("postgresql", 'we"ird')).toBe('"we""ird"');
     expect(identifierSql("postgresql", "a.b")).toBe('"a.b"');
     expect(identifierSql("postgresql", "1st")).toBe('"1st"');
@@ -248,6 +251,31 @@ describe("relations", () => {
 });
 
 describe("columns", () => {
+  it("keeps a current_schema column distinct from PostgreSQL's special expression", async () => {
+    const { accept } = await hints(
+      'SELECT cur| FROM (SELECT 42 AS "current_schema") x',
+      shop(),
+    );
+    expect(accept("current_schema")).toBe(
+      'SELECT "current_schema" FROM (SELECT 42 AS "current_schema") x',
+    );
+  });
+
+  it("replaces an identifier whose quoted name contains FROM after the cursor", async () => {
+    const source = catalog(
+      "postgresql",
+      { "public/orders": [["Order from partner", "text"]] },
+      ["public"],
+    );
+    const { accept } = await hints(
+      'SELECT * FROM orders o WHERE o."Order| from partner" = 1',
+      source,
+    );
+    expect(accept("Order from partner")).toBe(
+      'SELECT * FROM orders o WHERE o."Order from partner" = 1',
+    );
+  });
+
   it("offers qualified variants for a name two sources share, never a bare one", async () => {
     const { options, labels, accept } = await hints(
       "SELECT | FROM public.orders o JOIN users u ON o.user_id = u.id",
@@ -278,6 +306,20 @@ describe("columns", () => {
     expect(
       options.filter((option) => option.label === "id").map((o) => o.apply),
     ).toEqual([undefined]);
+  });
+
+  it("qualifies a USING name when another joined table has that column", async () => {
+    const { labels, options, accept } = await hints(
+      "SELECT | FROM public.orders o JOIN users u USING (id) JOIN sales.invoices t ON true",
+      shop(),
+    );
+    expect(labels).toEqual(expect.arrayContaining(["o.id", "u.id", "t.id"]));
+    expect(
+      options.find((option) => option.label === "id" && !option.displayLabel),
+    ).toBeUndefined();
+    expect(accept("t.id")).toBe(
+      "SELECT t.id FROM public.orders o JOIN users u USING (id) JOIN sales.invoices t ON true",
+    );
   });
 
   it("offers only the qualified alias's columns, and the name quoted", async () => {

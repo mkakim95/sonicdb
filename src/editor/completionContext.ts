@@ -48,7 +48,8 @@ export interface Binding {
  * column of the sources it covers. An expression without a name is left
  * out and makes the projection partial; nothing is guessed for it.
  */
-export type ProjectionItem = { name: string } | { star: Binding[] };
+export type ProjectionItem =
+  { name: string } | { star: Binding[]; using?: string[] };
 export interface Projection {
   items: ProjectionItem[];
   partial: boolean;
@@ -99,9 +100,9 @@ const pairedTooFar =
 /**
  * The lexical rules completion shares with `statementAt`: comments, string
  * literals and quoted names are single tokens, so a `;`, a dot or a keyword
- * inside one means nothing. `emit` is called for every token that is not a
- * comment; `cursor` ends an unclosed quoted name there, so the rest of its
- * line is still read as SQL.
+ * inside one means nothing. `emit` also reports comments for callers that
+ * need cursor context; tokenization ignores them. `cursor` ends an unclosed
+ * quoted name there, so the rest of its line is still read as SQL.
  */
 function scan(
   doc: string,
@@ -110,7 +111,7 @@ function scan(
   engine: Engine,
   cursor: number,
   emit: (
-    kind: Token["kind"],
+    kind: Token["kind"] | "comment",
     start: number,
     end: number,
     closed: boolean,
@@ -124,12 +125,17 @@ function scan(
     const next = doc[i + 1];
     if (char === " " || char === "\n" || char === "\t" || char === "\r") {
       i++;
-    } else if (char === "-" && next === "-") {
+    } else if (
+      (char === "-" && next === "-") ||
+      (clickhouse && char === "/" && next === "/")
+    ) {
       i = doc.indexOf("\n", i);
       if (i < 0 || i > to) i = to;
+      emit("comment", start, i, false);
     } else if (clickhouse && char === "#") {
       i = doc.indexOf("\n", i);
       if (i < 0 || i > to) i = to;
+      emit("comment", start, i, false);
     } else if (char === "/" && next === "*") {
       let depth = 1;
       i += 2;
@@ -142,6 +148,7 @@ function scan(
           i += 2;
         } else i++;
       }
+      emit("comment", start, i, depth === 0);
     } else if (
       char === "'" ||
       (/[eEbBxXnN]/.test(char) &&
@@ -183,7 +190,8 @@ function scan(
         closed &&
         start < cursor &&
         cursor < i - 1 &&
-        pairedTooFar.test(doc.slice(cursor, i - 1))
+        pairedTooFar.test(doc.slice(cursor, i - 1)) &&
+        wordStart.test(doc[i] ?? "")
       ) {
         // The quote at the cursor is still open and this "closing" quote
         // opens a later name: `o."Tot| FROM orders AS "o"`. A name does not
@@ -218,6 +226,24 @@ function scan(
   }
 }
 
+/** Cursor context when CodeMirror has not yet parsed this part of a script. */
+export function lexicalContextAt(
+  doc: string,
+  pos: number,
+  engine: Engine,
+): "comment" | "string" | "quoted" | null {
+  let context: "comment" | "string" | "quoted" | null = null;
+  scan(doc, 0, pos, engine, pos, (kind, start, end, closed) => {
+    if (
+      (kind === "comment" || kind === "string" || kind === "quoted") &&
+      start < pos &&
+      (pos < end || (pos === end && !closed))
+    )
+      context = kind;
+  });
+  return context;
+}
+
 function decode(text: string, engine: Engine): string {
   const quote = text[0];
   const closed = text.length > 1 && text.endsWith(quote);
@@ -244,6 +270,7 @@ function tokenize(
 ): Token[] {
   const tokens: Token[] = [];
   scan(doc, from, to, engine, cursor, (kind, start, end, closed) => {
+    if (kind === "comment") return;
     const text = doc.slice(start, end);
     const quoted = kind === "quoted";
     analysisCounters.tokens++;
@@ -519,6 +546,12 @@ function scoped(ctes: Cte[], recursive: boolean, outer: Cte[]): Cte[] {
 const NOT_ALIAS = new Set(
   "null true false end unknown asc desc nulls first last".split(" "),
 );
+/** These words take the next name as an operand, not as an implicit alias. */
+const BEFORE_OPERAND = new Set(
+  "not and or between is in like ilike similar escape when then else exists any all some".split(
+    " ",
+  ),
+);
 /** Where a SELECT list ends on its own level. */
 const LIST_END = new Set(
   `from into where group having order limit offset window qualify prewhere
@@ -656,9 +689,10 @@ function bindingsOf(
 function projectionOf(
   statement: Statement,
   segment: Segment,
-  bindings: Binding[],
+  parsed: Parsed,
 ): Projection {
   const { tokens } = statement;
+  const { bindings } = parsed;
   const items = segment.items;
   let i = items.findIndex((index) => tokens[index].keyword === "select") + 1;
   while (["distinct", "all"].includes(tokens[items[i]]?.keyword)) {
@@ -688,7 +722,7 @@ function projectionOf(
           : token.kind === "punct" && token.text === ".",
       );
     if (n === 1 && last.kind === "punct" && last.text === "*")
-      projection.items.push({ star: bindings });
+      projection.items.push({ star: bindings, using: parsed.using });
     else if (
       n === 3 &&
       isName(part[0]) &&
@@ -706,6 +740,7 @@ function projectionOf(
       n >= 2 &&
       isName(last) &&
       !NOT_ALIAS.has(last.keyword) &&
+      !BEFORE_OPERAND.has(part[n - 2].keyword) &&
       (part[n - 2].kind !== "punct" || part[n - 2].text === "(")
     )
       projection.items.push({ name: last.value });
@@ -859,7 +894,7 @@ export function analyzeCompletion(
         ? projectionOf(
             statement,
             first,
-            bindingsOf(statement, first, visible, engine, project).bindings,
+            bindingsOf(statement, first, visible, engine, project),
           )
         : { items: [], partial: true };
       projections.set(group, projection);

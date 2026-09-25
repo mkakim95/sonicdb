@@ -107,11 +107,11 @@ export function useQueryExecution(options: {
    * just changes what it will connect to. The toolbar asks first when that
    * would roll back an open transaction.
    */
-  async function switchDatabase(database: string) {
+  async function switchDatabase(database: string, reconnect = false) {
     const id = activeId.value;
     const current = session.value;
     if (current.busy || current.closing || !current.profileId) return;
-    if (current.database === database) return;
+    if (current.database === database && !reconnect) return;
     const profileId = current.profileId;
     try {
       await sessions.rebind(id, profileId, database);

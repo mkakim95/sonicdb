@@ -379,7 +379,7 @@ export class CompletionCatalog {
           truncated: children.truncated,
         };
       });
-      return found?.items ?? [];
+      return found;
     };
     /**
      * The path unqualified names resolve by: the session's own after SET,
@@ -416,9 +416,13 @@ export class CompletionCatalog {
         const path = await lookupPath();
         const listings = await Promise.all(path.map(relationsOf));
         const seen = new Map<string, RelationHint>();
-        for (const relations of listings)
-          for (const relation of relations)
+        for (const listing of listings) {
+          if (!listing) break;
+          for (const relation of listing.items)
             if (!seen.has(relation.name)) seen.set(relation.name, relation);
+          // A missing name in this schema may shadow one from a later one.
+          if (listing.truncated) break;
+        }
         return [...seen.values()];
       },
       async relationsIn(namespace) {
@@ -427,7 +431,7 @@ export class CompletionCatalog {
         // A schema the complete list does not have is not read.
         if (known && !known.truncated && !known.items.includes(namespace))
           return [];
-        return relationsOf(namespace);
+        return (await relationsOf(namespace))?.items ?? [];
       },
       async resolve(parts) {
         if (parts.length === 2)
@@ -439,10 +443,11 @@ export class CompletionCatalog {
         if (parts.length !== 1) return null;
         // Schema by schema, in path order, stopping at the first that has it.
         for (const namespace of await lookupPath()) {
-          const found = (await relationsOf(namespace)).find(
-            ({ name }) => name === parts[0],
-          );
+          const listing = await relationsOf(namespace);
+          const found = listing?.items.find(({ name }) => name === parts[0]);
           if (found) return found;
+          // An incomplete earlier schema could hold this same relation.
+          if (!listing || listing.truncated) return null;
         }
         return null;
       },

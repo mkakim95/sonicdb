@@ -188,22 +188,44 @@ async function columnsOf(
     return relation ? catalog.columns(relation) : null;
   }
   if (binding.columnList)
-    return binding.columnList.map((name) => ({ name, type: "" }));
+    return unambiguousColumns(
+      binding.columnList.map((name) => ({ name, type: "" })),
+    );
   if (!binding.projection) return null;
   const found: ColumnHint[] = [];
-  const seen = new Set<string>();
-  const add = (column: ColumnHint) => {
-    if (seen.has(column.name)) return;
-    seen.add(column.name);
-    found.push(column);
-  };
-  for (const item of binding.projection.items)
-    if ("name" in item) add({ name: item.name, type: "" });
-    else
-      for (const source of item.star)
-        for (const column of (await columnsOf(catalog, source)) ?? [])
-          add(column);
-  return found;
+  for (const item of binding.projection.items) {
+    if ("name" in item) found.push({ name: item.name, type: "" });
+    else {
+      const expanded = await Promise.all(
+        item.star.map((source) => columnsOf(catalog, source)),
+      );
+      if (expanded.some((columns) => columns === null)) return null;
+      const merged = new Set(
+        item.star.length === 2
+          ? (item.using ?? []).filter((name) =>
+              expanded.every((columns) =>
+                columns!.some((column) => column.name === name),
+              ),
+            )
+          : [],
+      );
+      const seenInStar = new Set<string>();
+      for (const columns of expanded)
+        for (const column of columns!) {
+          if (merged.has(column.name) && seenInStar.has(column.name)) continue;
+          found.push(column);
+          seenInStar.add(column.name);
+        }
+    }
+  }
+  return unambiguousColumns(found);
+}
+
+/** A derived relation can expose a name twice, but SQL cannot resolve it. */
+function unambiguousColumns(columns: ColumnHint[]): ColumnHint[] {
+  const counts = new Map<string, number>();
+  for (const { name } of columns) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return columns.filter(({ name }) => counts.get(name) === 1);
 }
 
 const sameRelation = (a: RelationHint | null, b: RelationHint | null) =>
@@ -285,12 +307,13 @@ async function expressionOptions(
   const sources = await Promise.all(
     scope.bindings.map(async (binding) => ({
       binding,
-      columns: (await columnsOf(catalog, binding)) ?? [],
+      columns: await columnsOf(catalog, binding),
     })),
   );
+  const uncertain = sources.some(({ columns }) => columns === null);
   const count = new Map<string, number>();
   for (const { columns } of sources)
-    for (const name of new Set(columns.map(({ name }) => name)))
+    for (const name of new Set((columns ?? []).map(({ name }) => name)))
       count.set(name, (count.get(name) ?? 0) + 1);
   const options: Completion[] = [
     ...scope.bindings
@@ -313,9 +336,14 @@ async function expressionOptions(
   ];
   const bare = new Set<string>();
   for (const { binding, columns } of sources)
-    for (const found of columns) {
+    for (const found of columns ?? []) {
       const name = found.name;
-      if ((count.get(name) ?? 0) > 1 && !scope.using.has(name)) {
+      const mergedByUsing =
+        !uncertain &&
+        scope.bindings.length === 2 &&
+        count.get(name) === 2 &&
+        scope.using.has(name);
+      if (uncertain || ((count.get(name) ?? 0) > 1 && !mergedByUsing)) {
         // Inside a quote the user opened, only a bare name can be finished.
         if (request.quote) continue;
         options.push({

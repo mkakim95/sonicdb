@@ -10,6 +10,7 @@ import type { CompletionRequestContext } from "./completionContext";
 const RESERVED = new Set(
   `all analyse analyze and any array as asc asymmetric both case cast check
   collate column constraint create current_catalog current_date current_role
+  current_schema
   current_time current_timestamp current_user default deferrable desc distinct
   do else end except false fetch for foreign from grant group having in
   initially intersect into lateral leading limit localtime localtimestamp not

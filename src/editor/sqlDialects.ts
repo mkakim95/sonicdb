@@ -9,10 +9,15 @@ import {
   StandardSQL,
   keywordCompletionSource,
 } from "@codemirror/lang-sql";
-import { syntaxTree } from "@codemirror/language";
+import {
+  ensureSyntaxTree,
+  syntaxTree,
+  syntaxTreeAvailable,
+} from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 import { builtinsFor } from "./sqlBuiltins";
+import { lexicalContextAt } from "./completionContext";
 
 /** The words a lang-sql dialect already knows, as it would complete them. */
 function dictionary(dialect: SQLDialect): readonly Completion[] {
@@ -31,7 +36,7 @@ const clickhouseBuiltins = builtinsFor("clickhouse");
  * double quotes or backticks and keep their case, so a name with capitals
  * needs no quotes — lang-sql calls that `caseInsensitiveIdentifiers`. Its
  * strings take backslash escapes and `$tag$` heredocs; its line comments
- * start with `--`, `# ` or `#!`. A bare `#` is not valid ClickHouse anywhere
+ * start with `--`, `//`, `# ` or `#!`. A bare `#` is not valid ClickHouse anywhere
  * outside a literal, so reading every `#` as a comment only misreads text
  * the server would reject — where the narrower reading would let the `'` of
  * `# it's` open a string that swallows the rest of the script.
@@ -50,6 +55,7 @@ const ClickHouse = SQLDialect.define({
   backslashEscapes: true,
   doubleDollarQuotedStrings: true,
   hashComments: true,
+  slashComments: true,
   specialVar: "",
 });
 
@@ -114,7 +120,12 @@ export function inCommentOrLiteral(
   pos: number,
   engine: Engine,
 ): boolean {
-  const node = syntaxTree(state).resolveInner(pos, -1);
+  const tree = ensureSyntaxTree(state, pos, 5);
+  if (!tree) {
+    const kind = lexicalContextAt(state.doc.toString(), pos, engine);
+    return kind === "comment" || kind === "string";
+  }
+  const node = tree.resolveInner(pos, -1);
   if (
     node.name !== "String" &&
     node.name !== "LineComment" &&
@@ -142,6 +153,12 @@ export function localCompletionSource(engine: Engine): CompletionSource {
       if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
       const node = syntaxTree(context.state).resolveInner(context.pos, -1);
       if (node.name === "QuotedIdentifier" || node.name === ".") return null;
+      if (
+        !syntaxTreeAvailable(context.state, context.pos) &&
+        lexicalContextAt(context.state.doc.toString(), context.pos, engine) ===
+          "quoted"
+      )
+        return null;
       const token = context.matchBefore(word);
       if (!token || (token.from === token.to && !context.explicit)) return null;
       if (context.state.sliceDoc(token.from - 1, token.from) === ".")

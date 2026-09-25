@@ -210,6 +210,13 @@ async function clickhouseDesktop(page: Page) {
             loadedAtMs: Date.now(),
             warning: null,
           };
+        if (
+          command === "close_session" ||
+          command === "close_session_keep_results"
+        ) {
+          current = null;
+          return null;
+        }
         if (command === "execute_query") {
           const sql = String(args.sql).trim();
           current ??= "default";
@@ -315,4 +322,22 @@ test("ClickHouse completes where a confirmed USE left the session, and nowhere a
   await expect(page.locator(".status-bar")).toContainText(
     "Completion is partial",
   );
+});
+
+test("the database menu returns a ClickHouse session to its original database after USE", async ({
+  page,
+}) => {
+  await clickhouseDesktop(page);
+  await useConnection(page, clickhouse.id);
+  await runStatement(page, "USE analytics");
+  const database = page.getByRole("button", { name: "Query database" });
+  await expect(database).toHaveText(/analytics/);
+
+  await database.click();
+  await page.getByRole("menuitem", { name: "default" }).click();
+  await runStatement(page, "SELECT 1");
+  await expect(database).toHaveText(/default/);
+  const offered = await tablesOffered(page, "SELECT * FROM ");
+  expect(offered).toContain("hits");
+  expect(offered).not.toContain("Events");
 });

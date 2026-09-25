@@ -67,6 +67,7 @@ const PG_COLUMNS: [string, string][] = [
   ["a.b", "text", "dotted"],
   ['we"ird', "text", "quoted"],
   ["select", "int", "7"],
+  ["current_schema", "text", "from_column"],
   ["заказ", "text", "кириллица"],
 ].map(([name, type, value]) => [name, `${type}|${value}`]);
 const CH_COLUMNS: [string, string][] = [
@@ -203,6 +204,16 @@ describe("PostgreSQL runs what completion inserts", () => {
     );
     expect(sql).toBe('SELECT count(*) FROM sales."Order Items"');
     expect(pg(`${sql};`)).toBe("1");
+  });
+
+  it("unqualified current_schema means the column, not the server expression", async () => {
+    const sql = await completed(
+      'SELECT cur| FROM sales."Order Items"',
+      "postgresql",
+      "current_schema",
+    );
+    expect(sql).toBe('SELECT "current_schema" FROM sales."Order Items"');
+    expect(pg(`${sql};`)).toBe("from_column");
   });
 });
 
