@@ -608,6 +608,17 @@ p {
   font-size: 11px;
   color: var(--muted);
 }
+.unloaded-table {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.unloaded-table .output-empty {
+  gap: 8px;
+  padding-bottom: 48px;
+}
 .message-icon {
   font-size: 30px;
   color: var(--muted);

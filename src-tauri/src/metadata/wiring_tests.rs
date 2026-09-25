@@ -162,6 +162,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         uuid::Uuid::new_v4().to_string(),
         "DROP TABLE IF EXISTS wiring_probe".into(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -195,6 +196,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         profile.clone(),
         uuid::Uuid::new_v4().to_string(),
         "CREATE TABLE wiring_probe (id integer)".into(),
+        None,
         None,
     )
     .await
@@ -237,6 +239,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         profile.clone(),
         uuid::Uuid::new_v4().to_string(),
         "DROP TABLE wiring_probe".into(),
+        None,
         None,
     )
     .await
@@ -336,6 +339,7 @@ async fn ssh_wiring(engine: Engine) {
         uuid::Uuid::new_v4().to_string(),
         "SELECT 1".into(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -392,6 +396,7 @@ async fn live_review_disconnect_releases_metadata_connection() {
         uuid::Uuid::new_v4().to_string(),
         "SELECT 1".into(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -403,6 +408,7 @@ async fn live_review_disconnect_releases_metadata_connection() {
         profile.clone(),
         uuid::Uuid::new_v4().to_string(),
         "SELECT 2".into(),
+        None,
         None,
     )
     .await

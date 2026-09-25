@@ -1,5 +1,9 @@
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import {
+  restoreTablePage,
+  type TableTabSnapshot,
+} from "../queries/tableTabSnapshot";
 
 export interface SqlTab {
   id: string;
@@ -13,6 +17,7 @@ export interface SqlTab {
   state: EditorState;
   scroll?: ReturnType<EditorView["scrollSnapshot"]>;
   binding?: ConsoleBinding;
+  table?: TableTabSnapshot;
 }
 
 export interface ConsoleBinding {
@@ -21,8 +26,7 @@ export interface ConsoleBinding {
   targetKey: string;
 }
 
-export interface WorkspaceSnapshot {
-  version: 1;
+interface WorkspaceSnapshotBase {
   nextId: number;
   activeId: string;
   tabs: {
@@ -31,19 +35,32 @@ export interface WorkspaceSnapshot {
     doc: string;
     binding?: ConsoleBinding;
     auto?: boolean;
+    table?: TableTabSnapshot;
   }[];
+}
+export interface WorkspaceSnapshot extends WorkspaceSnapshotBase {
+  version: 2;
+}
+export interface WorkspaceSnapshotV1 extends Omit<
+  WorkspaceSnapshotBase,
+  "tabs"
+> {
+  version: 1;
+  tabs: Omit<WorkspaceSnapshotBase["tabs"][number], "table">[];
 }
 
 /** What an untitled tab is called before it runs anywhere. */
 export const DEFAULT_TITLE = /^Query \d+$/;
 
-export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
+export function parseWorkspaceDetailed(
+  raw: string,
+): { snapshot: WorkspaceSnapshot; discardedTable: boolean } | null {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const saved = value as WorkspaceSnapshot;
+    const saved = value as WorkspaceSnapshot | WorkspaceSnapshotV1;
     if (
-      saved.version !== 1 ||
+      (saved.version !== 1 && saved.version !== 2) ||
       !Number.isSafeInteger(saved.nextId) ||
       saved.nextId < 1 ||
       !Array.isArray(saved.tabs) ||
@@ -73,10 +90,30 @@ export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
         return null;
       ids.add(tab.id);
     }
-    return ids.has(saved.activeId) ? saved : null;
+    if (!ids.has(saved.activeId)) return null;
+    let discardedTable = false;
+    const tabs = saved.tabs.map((tab) => {
+      if (saved.version !== 2 || !("table" in tab)) return { ...tab };
+      if (restoreTablePage(tab.table, tab.doc, tab.binding)) return { ...tab };
+      discardedTable = true;
+      const { table: _table, ...sqlTab } = tab;
+      return sqlTab;
+    });
+    return {
+      snapshot: {
+        version: 2,
+        nextId: saved.nextId,
+        activeId: saved.activeId,
+        tabs,
+      },
+      discardedTable,
+    };
   } catch {
     return null;
   }
+}
+export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
+  return parseWorkspaceDetailed(raw)?.snapshot ?? null;
 }
 
 /** Owns in-memory documents. Keep this object outside Vue's deep reactivity. */
@@ -99,6 +136,7 @@ export class Workspace {
           title: tab.title,
           state: this.createState(tab.doc),
           binding: tab.binding,
+          table: tab.table,
           // Saved before titles followed anything: an untitled tab still
           // carries the name it was given, and that is the one to replace.
           auto: tab.auto ?? DEFAULT_TITLE.test(tab.title),
@@ -109,7 +147,7 @@ export class Workspace {
   }
   snapshot(): WorkspaceSnapshot {
     return {
-      version: 1,
+      version: 2,
       nextId: this.nextId,
       activeId: this.activeId,
       tabs: this.tabs.map((tab) => ({
@@ -117,7 +155,11 @@ export class Workspace {
         title: tab.title,
         doc: tab.state.doc.toString(),
         ...(tab.binding ? { binding: tab.binding } : {}),
-        ...(tab.auto ? { auto: true } : {}),
+        ...(tab.table &&
+        restoreTablePage(tab.table, tab.state.doc.toString(), tab.binding)
+          ? { table: tab.table }
+          : {}),
+        auto: !!tab.auto,
       })),
     };
   }
@@ -152,6 +194,22 @@ export class Workspace {
   }
   update(state: EditorState): void {
     this.active.state = state;
+    if (this.active.table?.sql !== state.doc.toString())
+      this.active.table = undefined;
+  }
+  setText(id: string, text: string, table?: TableTabSnapshot | null): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab) return;
+    if (tab.state.doc.toString() !== text)
+      tab.state = tab.state.update({
+        changes: { from: 0, to: tab.state.doc.length, insert: text },
+        selection: { anchor: text.length },
+      }).state;
+    tab.table = table && table.sql === text ? table : undefined;
+  }
+  setTable(id: string, table: TableTabSnapshot | null): void {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (tab) tab.table = table ?? undefined;
   }
   /**
    * The user's own name for a tab, which nothing replaces afterwards. An

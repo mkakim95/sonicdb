@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { Workspace, parseWorkspace } from "../src/editor/workspace";
+import { restoreTablePage } from "../src/queries/tableTabSnapshot";
 
 const make = () =>
   new Workspace(() =>
@@ -11,6 +12,111 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("round-trips PostgreSQL and ClickHouse table settings without runtime results", () => {
+    const pgSql =
+      'SELECT * FROM "public"."orders" WHERE status = \'paid\' ORDER BY id DESC LIMIT 100 OFFSET 200';
+    const chSql = "SELECT * FROM `analytics`.`events` LIMIT 500 OFFSET 1000";
+    const raw = {
+      version: 2,
+      nextId: 4,
+      activeId: "sql-2",
+      tabs: [
+        {
+          id: "sql-1",
+          title: "orders",
+          auto: false,
+          doc: pgSql,
+          binding: {
+            profileId: "pg",
+            database: "analytics",
+            targetKey: "pg-route",
+          },
+          table: {
+            engine: "postgresql",
+            nodeId: "t\x1fanalytics\x1fpublic\x1forders",
+            sql: pgSql,
+            size: 100,
+            offset: 200,
+            filter: "status = 'paid'",
+            order: "id DESC",
+          },
+        },
+        {
+          id: "sql-2",
+          title: "events",
+          auto: false,
+          doc: chSql,
+          binding: { profileId: "ch", database: "", targetKey: "ch-route" },
+          table: {
+            engine: "clickhouse",
+            nodeId: "t\x1fanalytics\x1fevents",
+            sql: chSql,
+            size: 500,
+            offset: 1000,
+            filter: "",
+            order: "",
+          },
+        },
+      ],
+    };
+    const restored = new Workspace(
+      (doc = "") => EditorState.create({ doc }),
+      parseWorkspace(JSON.stringify(raw)),
+    );
+    expect(restored.snapshot()).toEqual(raw);
+    for (const tab of restored.snapshot().tabs) {
+      const page = restoreTablePage(tab.table, tab.doc, tab.binding);
+      expect(page).toMatchObject({
+        rows: -1,
+        total: -1,
+        complete: false,
+        size: tab.table?.size,
+        offset: tab.table?.offset,
+      });
+    }
+  });
+  it("migrates v1 SQL tabs to v2 without guessing a table", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      nextId: 5,
+      activeId: "sql-2",
+      tabs: [
+        {
+          id: "sql-3",
+          title: "Draft",
+          auto: false,
+          doc: "SELECT * FROM orders LIMIT 100",
+          binding: {
+            profileId: "p",
+            database: "analytics",
+            targetKey: "route",
+          },
+        },
+        { id: "sql-2", title: "Query 2", auto: true, doc: "unfinished" },
+      ],
+    });
+    const parsed = parseWorkspace(raw)!;
+    const ws = new Workspace((doc = "") => EditorState.create({ doc }), parsed);
+    expect(ws.snapshot()).toEqual({
+      version: 2,
+      nextId: 5,
+      activeId: "sql-2",
+      tabs: [
+        {
+          id: "sql-3",
+          title: "Draft",
+          doc: "SELECT * FROM orders LIMIT 100",
+          auto: false,
+          binding: {
+            profileId: "p",
+            database: "analytics",
+            targetKey: "route",
+          },
+        },
+        { id: "sql-2", title: "Query 2", doc: "unfinished", auto: true },
+      ],
+    });
+  });
   it("opens one empty tab and replaces the last closed tab", () => {
     const ws = make();
     const first = ws.active.id;
@@ -157,5 +263,18 @@ describe("SQL workspace", () => {
         }),
       ),
     ).toBeNull();
+  });
+  it("persists an explicitly fixed title even when it looks like an automatic one", () => {
+    const ws = make();
+    ws.rename(ws.active.id, "Query 7", "Query 1");
+    const snapshot = ws.snapshot();
+    expect(snapshot.tabs[0]?.auto).toBe(false);
+    const restored = new Workspace(
+      (doc = "") => EditorState.create({ doc }),
+      parseWorkspace(JSON.stringify(snapshot)),
+    );
+    expect(restored.active.auto).toBe(false);
+    expect(restored.retitle(restored.active.id, "other — console")).toBe(false);
+    expect(restored.active.title).toBe("Query 7");
   });
 });

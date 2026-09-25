@@ -12,6 +12,8 @@ import {
   type EditableTable,
   type PendingRow,
   type PendingInsert,
+  type RowVersion,
+  validRowVersion,
 } from "./tableEdits";
 
 export interface TableEditsDeps {
@@ -30,6 +32,13 @@ export interface TableEditsDeps {
     snapshot: SessionSnapshot | null;
   };
   reloadPage(id: string): Promise<void>;
+  readVersion(
+    tabId: string,
+    resultId: string,
+    nodeId: string,
+    row: number,
+  ): Promise<RowVersion | null>;
+  currentResult?(id: string): string | null;
 }
 export interface TabEdits {
   state: "loading" | "editable" | "readonly";
@@ -51,6 +60,7 @@ export interface TabEdits {
    * number on the result it was read from.
    */
   resultId: string | null;
+  nodeId: string;
 }
 /** What the active table grid and its toolbar need of the tab state. */
 export interface GridEdits {
@@ -95,6 +105,7 @@ const empty = (): TabEdits => ({
   relocationToken: 0,
   relocating: false,
   resultId: null,
+  nodeId: "",
 });
 const changed = (row: PendingRow) => Object.keys(row.changes).length > 0;
 const keyId = (key: string[]) => JSON.stringify(key);
@@ -111,6 +122,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     from: string,
   ) {
     const tab = empty();
+    tab.nodeId = nodeId;
     tabs[id] = tab;
     const current = tabs[id]!;
     try {
@@ -196,6 +208,8 @@ export function useTableEdits(deps: TableEditsDeps) {
   ): Promise<PendingRow | null> {
     const tab = tabs[id];
     if (!tab?.table || tab.state !== "editable") return null;
+    if (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+      return null;
     adopt(tab, resultId);
     const table = tab.table;
     const known = tab.rows[row]?.original ?? {};
@@ -210,7 +224,12 @@ export function useTableEdits(deps: TableEditsDeps) {
         tab.error = `Could not read this row: ${errorText(error)}`;
       return null;
     }
-    if (tabs[id] !== tab || tab.resultId !== resultId) return null;
+    if (
+      tabs[id] !== tab ||
+      tab.resultId !== resultId ||
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+    )
+      return null;
     let pending = tab.rows[row];
     if (!pending) {
       const key = table.key.map((name) => read[name]);
@@ -219,10 +238,39 @@ export function useTableEdits(deps: TableEditsDeps) {
       const earlier = tab.elsewhere.findIndex(
         (item) => keyId(item.key) === keyId(key as string[]),
       );
-      pending =
-        earlier >= 0
-          ? tab.elsewhere.splice(earlier, 1)[0]!
-          : { key: key as string[], original: {}, changes: {} };
+      if (earlier >= 0) pending = tab.elsewhere.splice(earlier, 1)[0]!;
+      else {
+        let version: RowVersion | null;
+        try {
+          version = await deps.readVersion(id, resultId, tab.nodeId, row);
+        } catch (error) {
+          if (tabs[id] === tab)
+            tab.error = `Could not read this row's version: ${errorText(error)}`;
+          return null;
+        }
+        if (
+          tabs[id] !== tab ||
+          tab.resultId !== resultId ||
+          (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+        )
+          return null;
+        // Another edit start may have created and changed this draft while
+        // the version IPC was pending. Keep its original version and changes.
+        pending = tab.rows[row];
+        if (!pending) {
+          if (!validRowVersion(version)) {
+            tab.error =
+              "This row has no reliable version. Reload the page before editing.";
+            return null;
+          }
+          pending = {
+            key: key as string[],
+            original: {},
+            changes: {},
+            version,
+          };
+        }
+      }
       tab.rows[row] = pending;
     }
     for (const [name, value] of Object.entries(read))
@@ -396,34 +444,60 @@ export function useTableEdits(deps: TableEditsDeps) {
         "This session's transaction has failed. Roll it back before submitting changes.";
       return false;
     }
-    const sql = script(id);
+    let sql: string;
+    try {
+      sql = script(id);
+    } catch (error) {
+      tab.error = errorText(error);
+      return false;
+    }
     const wrapped = sql.startsWith("SAVEPOINT ");
     tab.submitting = true;
+    const refresh = async () => {
+      try {
+        await deps.reloadPage(id);
+      } catch (error) {
+        tab.error += ` Could not refresh the page: ${errorText(error)}`;
+      }
+    };
+    const recover = async () => {
+      if (!wrapped) return;
+      try {
+        await deps.run(id, RECOVER_SAVEPOINT);
+        const state = deps.session(id);
+        if (
+          state.outcome?.status !== "completed" ||
+          state.snapshot?.transaction !== "active"
+        )
+          tab.error +=
+            " Savepoint recovery was not confirmed; check this transaction before continuing.";
+      } catch (error) {
+        tab.error += ` Savepoint recovery failed: ${errorText(error)}`;
+      }
+    };
     try {
       await deps.run(id, sql);
       const outcome = deps.session(id).outcome;
       if (outcome?.status === "completed") {
         revertAll(id);
-        await deps.reloadPage(id);
+        await refresh();
         return true;
       }
+      const message = outcome?.messages.find(
+        (message) => message.kind === "error",
+      );
       tab.error =
-        outcome?.messages.find((message) => message.kind === "error")?.text ||
-        outcome?.message ||
-        "The changes could not be saved.";
-      if (wrapped) await deps.run(id, RECOVER_SAVEPOINT);
-      await deps.reloadPage(id);
+        message?.text || outcome?.message || "The changes could not be saved.";
+      if (message?.sqlState === "SDB01")
+        tab.error +=
+          " This row changed or is no longer available. None of this submission's changes were saved. Review the refreshed data, then discard and reapply your edits.";
+      await recover();
+      await refresh();
       return false;
     } catch (error) {
       tab.error = errorText(error);
-      if (wrapped) {
-        try {
-          await deps.run(id, RECOVER_SAVEPOINT);
-        } catch {
-          /* keep the first error */
-        }
-      }
-      await deps.reloadPage(id);
+      await recover();
+      await refresh();
       return false;
     } finally {
       tab.submitting = false;
@@ -503,7 +577,10 @@ export function useTableEdits(deps: TableEditsDeps) {
         ];
         tab.rows = {};
         tab.deletes = {};
-        tab.error = `Could not match pending rows to this page: ${errorText(error)}`;
+        const relocationError = `Could not match pending rows to this page: ${errorText(error)}`;
+        tab.error = tab.error
+          ? `${tab.error} ${relocationError}`
+          : relocationError;
       }
     } finally {
       if (tabs[id] === tab && tab.relocationToken === token)

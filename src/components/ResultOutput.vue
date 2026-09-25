@@ -34,6 +34,7 @@ const props = defineProps<{
   selectedSetIndex: number;
   busy: boolean;
   canNavigate: boolean;
+  canLoad: boolean;
   /**
    * The relation this tab is paging through, or null for a statement the user
    * wrote — nothing may rewrite SQL a user typed, so nothing pages it.
@@ -57,6 +58,7 @@ const emit = defineEmits<{
   selectTab: [resultId: string, setIndex: number];
   pinTab: [resultId: string, setIndex: number];
   selectionSummary: [summary: SelectionSummary | null];
+  load: [];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
@@ -232,7 +234,12 @@ const incomplete = computed(
 const outputStatus = computed(() => {
   const outcome =
     panel.value === "messages" ? messageOutcome.value : props.outcome;
-  if (!outcome) return props.busy ? "Running query…" : "No query executed";
+  if (!outcome)
+    return props.busy
+      ? "Running query…"
+      : props.page?.rows === -1
+        ? "Data not loaded"
+        : "No query executed";
   const rows = formatRows(outcome.rowsSeen);
   const summary = `${rows} · ${formatCount(outcome.elapsedMs)} ms`;
   if (outcome.status === "completed") return summary;
@@ -409,6 +416,78 @@ async function copyResult() {
         aria-label="Results"
       >
         <p>Results were cleared. Run the query again.</p>
+      </div>
+      <div
+        v-else-if="page && page.rows < 0"
+        class="unloaded-table"
+        role="tabpanel"
+        aria-label="Results"
+      >
+        <ClauseBar
+          :filter="page.filter"
+          :order="page.order"
+          :busy="busy"
+          @filter="emit('filter', $event)"
+          @order="emit('order', $event)"
+        />
+        <div class="output-empty">
+          <h2>Data not loaded</h2>
+          <p>
+            Rows {{ formatCount(page.offset + 1) }}–{{
+              formatCount(page.offset + page.size)
+            }}
+            · {{ formatCount(page.size) }} rows per page
+          </p>
+          <button :disabled="busy || !canLoad" @click="emit('load')">
+            Load data
+          </button>
+        </div>
+        <div class="pager" role="group" aria-label="Result pages">
+          <button
+            aria-label="First page"
+            :disabled="busy || page.offset === 0"
+            @click="emit('goto', 0)"
+          >
+            |‹
+          </button>
+          <button
+            aria-label="Previous page"
+            :disabled="busy || page.offset === 0"
+            @click="emit('goto', Math.max(0, page.offset - page.size))"
+          >
+            ‹
+          </button>
+          <span class="pager-range"
+            >{{ formatCount(page.offset + 1) }}–{{
+              formatCount(page.offset + page.size)
+            }}</span
+          >
+          <button
+            aria-label="Next page"
+            :disabled="busy"
+            @click="emit('goto', page.offset + page.size)"
+          >
+            ›
+          </button>
+          <label class="pager-size"
+            >Rows
+            <select
+              aria-label="Rows per page"
+              :value="page.size"
+              :disabled="busy"
+              @change="
+                emit(
+                  'resize',
+                  Number(($event.target as HTMLSelectElement).value),
+                )
+              "
+            >
+              <option v-for="size in PAGE_SIZES" :key="size" :value="size">
+                {{ formatCount(size) }}
+              </option>
+            </select>
+          </label>
+        </div>
       </div>
       <template v-else-if="hasData && result">
         <div class="result-actions">

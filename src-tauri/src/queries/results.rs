@@ -158,6 +158,7 @@ impl Row {
 pub struct SetDescriptor {
     pub columns: Vec<ColumnDescriptor>,
     pub row_count: usize,
+    pub row_versions: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +169,36 @@ pub struct ResultDescriptor {
     pub rows_retained: usize,
     pub retained_bytes: usize,
     pub limit_reason: Option<String>,
+    pub table_node_id: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowVersion {
+    pub table_oid: String,
+    pub xmin: String,
+    pub ctid: String,
+}
+impl RowVersion {
+    pub fn valid(&self) -> bool {
+        fn xid(raw: &str) -> bool {
+            !raw.is_empty()
+                && raw.len() <= 10
+                && raw.bytes().all(|b| b.is_ascii_digit())
+                && raw.parse::<u32>().is_ok()
+        }
+        xid(&self.table_oid)
+            && self.table_oid != "0"
+            && xid(&self.xmin)
+            && self.ctid.len() <= 32
+            && self.ctid.starts_with('(')
+            && self.ctid.ends_with(')')
+            && self.ctid[1..self.ctid.len() - 1]
+                .split_once(',')
+                .is_some_and(|(block, offset)| xid(block) && offset.parse::<u16>().is_ok())
+    }
+    fn bytes(&self) -> usize {
+        self.table_oid.capacity() + self.xmin.capacity() + self.ctid.capacity()
+    }
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +258,7 @@ fn contains_folded(haystack: &[u8], needle: &str) -> bool {
 struct ResultSet {
     columns: Box<[ColumnDescriptor]>,
     rows: Vec<Row>,
+    versions: Option<Vec<Option<RowVersion>>>,
 }
 impl ResultSet {
     fn cell(&self, row: usize, column: usize) -> Option<Value<'_>> {
@@ -244,6 +276,7 @@ struct StoredResult {
     active: bool,
     touched: u64,
     limit_reason: Option<String>,
+    table_node_id: Option<String>,
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,6 +384,7 @@ impl ResultStore {
                 active: true,
                 touched: self.clock,
                 limit_reason: None,
+                table_node_id: None,
             },
         );
         Ok(())
@@ -428,11 +462,43 @@ impl ResultStore {
         e.sets.push(ResultSet {
             columns: columns.into_boxed_slice(),
             rows: Vec::new(),
+            versions: None,
         });
+        true
+    }
+    pub fn columns_versioned(
+        &mut self,
+        id: &str,
+        columns: Vec<ColumnDescriptor>,
+        node_id: &str,
+    ) -> bool {
+        if node_id.len() > 1024 || !self.columns(id, columns) || !self.allow(id, node_id.len()) {
+            return false;
+        }
+        let e = self.entries.get_mut(id).unwrap();
+        e.bytes += node_id.len();
+        e.table_node_id = Some(node_id.into());
+        e.sets.last_mut().unwrap().versions = Some(Vec::new());
         true
     }
     /// Retain one decoded row. False once the result stops taking rows.
     pub fn push_row(&mut self, id: &str, row: &RowBuilder) -> bool {
+        self.push_row_inner(id, row, None)
+    }
+    pub fn push_row_versioned(
+        &mut self,
+        id: &str,
+        row: &RowBuilder,
+        version: Option<RowVersion>,
+    ) -> bool {
+        self.push_row_inner(id, row, Some(version))
+    }
+    fn push_row_inner(
+        &mut self,
+        id: &str,
+        row: &RowBuilder,
+        version: Option<Option<RowVersion>>,
+    ) -> bool {
         let Some(e) = self.entries.get(id) else {
             return false;
         };
@@ -440,6 +506,9 @@ impl ResultStore {
             return false;
         };
         if row.len() != set.columns.len() {
+            return false;
+        }
+        if set.versions.is_some() != version.is_some() {
             return false;
         }
         if e.rows >= self.max_rows {
@@ -458,15 +527,57 @@ impl ResultStore {
             self.limit(id, "Decoded result reached its configured byte limit.");
             return false;
         };
-        let bytes = packed.allocation() + growth;
+        let version_growth = if let Some(versions) = &set.versions {
+            if versions.len() == versions.capacity() {
+                versions.capacity().max(4) * std::mem::size_of::<Option<RowVersion>>()
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let version_bytes = version
+            .as_ref()
+            .and_then(|value| value.as_ref())
+            .map_or(0, RowVersion::bytes);
+        let bytes = packed.allocation() + growth + version_growth + version_bytes;
         if !self.allow(id, bytes) {
             return false;
         }
         let e = self.entries.get_mut(id).unwrap();
         e.bytes += bytes;
         e.rows += 1;
-        e.sets.last_mut().unwrap().rows.push(packed);
+        let set = e.sets.last_mut().unwrap();
+        set.rows.push(packed);
+        if let (Some(versions), Some(version)) = (&mut set.versions, version) {
+            versions.push(version.filter(RowVersion::valid));
+        }
         true
+    }
+    pub fn row_version(
+        &mut self,
+        id: &str,
+        owner: &str,
+        node_id: &str,
+        row: usize,
+    ) -> Result<Option<RowVersion>, String> {
+        let e = self.get(id)?;
+        if e.status != "completed" {
+            return Err("Only a completed table result can be edited.".into());
+        }
+        if e.owner != owner || e.table_node_id.as_deref() != Some(node_id) {
+            return Err("This row version does not belong to the requested table tab.".into());
+        }
+        let set = e.sets.first().ok_or("Result has no table rows.")?;
+        if row >= set.rows.len() {
+            return Err("The row is no longer in this result.".into());
+        }
+        Ok(set
+            .versions
+            .as_ref()
+            .and_then(|versions| versions.get(row))
+            .cloned()
+            .flatten())
     }
     /// `push_row` for a row built by hand.
     #[cfg(test)]
@@ -525,11 +636,15 @@ impl ResultStore {
                 .map(|s| SetDescriptor {
                     columns: s.columns.to_vec(),
                     row_count: s.rows.len(),
+                    row_versions: s.versions.as_ref().is_some_and(|versions| {
+                        versions.len() == s.rows.len() && versions.iter().all(Option::is_some)
+                    }),
                 })
                 .collect(),
             rows_retained: e.rows,
             retained_bytes: e.bytes,
             limit_reason: e.limit_reason.clone(),
+            table_node_id: e.table_node_id.clone(),
         })
     }
     fn get(&mut self, id: &str) -> Result<&StoredResult, String> {
@@ -850,6 +965,100 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn table_versions_are_bound_to_result_owner_source_and_lifetime() {
+        let mut store = ResultStore::default();
+        store.begin("sql-1", "page-1").unwrap();
+        assert!(store.columns_versioned(
+            "page-1",
+            vec![column()],
+            "t\u{1f}db\u{1f}public\u{1f}orders"
+        ));
+        let mut row = RowBuilder::default();
+        row.text("visible");
+        let version = RowVersion {
+            table_oid: "16384".into(),
+            xmin: "9".into(),
+            ctid: "(0,1)".into(),
+        };
+        assert!(store.push_row_versioned("page-1", &row, Some(version.clone())));
+        store.finish("page-1", "completed");
+        assert_eq!(store.descriptor("page-1").unwrap().sets[0].columns.len(), 1);
+        assert_eq!(store.copy_cell("page-1", 0, 0, 0).unwrap().data, "visible");
+        assert_eq!(
+            store
+                .row_version("page-1", "sql-1", "t\u{1f}db\u{1f}public\u{1f}orders", 0)
+                .unwrap(),
+            Some(version)
+        );
+        assert!(store
+            .row_version("page-1", "sql-2", "t\u{1f}db\u{1f}public\u{1f}orders", 0)
+            .is_err());
+        assert!(store
+            .row_version("page-1", "sql-1", "t\u{1f}db\u{1f}public\u{1f}other", 0)
+            .is_err());
+        store.release("page-1").unwrap();
+        assert!(store
+            .row_version("page-1", "sql-1", "t\u{1f}db\u{1f}public\u{1f}orders", 0)
+            .is_err());
+    }
+    #[test]
+    fn cancelled_table_result_never_issues_edit_versions() {
+        let mut store = ResultStore::default();
+        store.begin("sql-1", "page").unwrap();
+        assert!(store.columns_versioned(
+            "page",
+            vec![column()],
+            "t\u{1f}db\u{1f}public\u{1f}orders"
+        ));
+        let mut row = RowBuilder::default();
+        row.text("visible");
+        assert!(store.push_row_versioned(
+            "page",
+            &row,
+            Some(RowVersion {
+                table_oid: "16384".into(),
+                xmin: "8".into(),
+                ctid: "(0,1)".into()
+            })
+        ));
+        store.finish("page", "cancelled");
+        assert!(store
+            .row_version("page", "sql-1", "t\u{1f}db\u{1f}public\u{1f}orders", 0)
+            .is_err());
+    }
+    #[test]
+    fn evicted_table_result_releases_visible_rows_and_versions_together() {
+        let mut store = ResultStore {
+            global_limit: 4096,
+            query_limit: 4096,
+            ..Default::default()
+        };
+        let node = "t\u{1f}db\u{1f}public\u{1f}orders";
+        store.begin("one", "old").unwrap();
+        assert!(store.columns_versioned("old", vec![column()], node));
+        let mut row = RowBuilder::default();
+        row.text(&"x".repeat(1600));
+        assert!(store.push_row_versioned(
+            "old",
+            &row,
+            Some(RowVersion {
+                table_oid: "16384".into(),
+                xmin: "8".into(),
+                ctid: "(0,1)".into()
+            })
+        ));
+        store.finish("old", "completed");
+        store.set_active("old", false).unwrap();
+        store.begin("two", "new").unwrap();
+        assert!(store.columns("new", vec![column()]));
+        assert!(store.row("new", vec![Cell::Text("y".repeat(1600))]));
+        let old = store.descriptor("old").unwrap();
+        assert_eq!(old.status, "evicted");
+        assert!(old.sets.is_empty());
+        assert!(store.row_version("old", "one", node, 0).is_err());
+        assert!(store.total_bytes() <= 4096);
+    }
     fn column() -> ColumnDescriptor {
         ColumnDescriptor {
             name: "exact".into(),

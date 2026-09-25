@@ -35,6 +35,7 @@ async fn run(
         uuid::Uuid::new_v4().to_string(),
         sql.into(),
         None,
+        None,
     )
     .await
     .expect("a submission that cannot connect is still an outcome")

@@ -366,7 +366,7 @@ pub async fn choose_destination(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::queries::results::{Cell, ColumnDescriptor, ResultStore};
+    use crate::queries::results::{Cell, ColumnDescriptor, ResultStore, RowBuilder, RowVersion};
     use std::sync::{Arc, Mutex};
     fn source() -> Arc<Mutex<ResultStore>> {
         let mut s = ResultStore::default();
@@ -404,6 +404,51 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
             "\"exact,header\"\r\n\\N\r\n\"\"\r\n\"\\N\"\r\n\"a,\"\"b\r\n🙂\"\r\n\"\\x00ff\"\r\n"
+        );
+    }
+    #[test]
+    fn versioned_table_export_contains_only_visible_user_columns() {
+        let mut s = ResultStore::default();
+        s.begin("tab", "q").unwrap();
+        let column = |name: &str| ColumnDescriptor {
+            name: name.into(),
+            native_type: "text".into(),
+            native_type_id: None,
+            type_modifier: None,
+            nullable: None,
+            representation: "textOrBinary".into(),
+        };
+        assert!(s.columns_versioned(
+            "q",
+            vec![column("id"), column("__sonicdb_xmin")],
+            "t\u{1f}db\u{1f}public\u{1f}orders"
+        ));
+        let mut row = RowBuilder::default();
+        row.text("1");
+        row.text("visible");
+        assert!(s.push_row_versioned(
+            "q",
+            &row,
+            Some(RowVersion {
+                table_oid: "16384".into(),
+                xmin: "99".into(),
+                ctid: "(0,1)".into(),
+            })
+        ));
+        s.finish("q", "completed");
+        let store = Arc::new(Mutex::new(s));
+        let plan = ExportPlan::new(&store, "q", 0).unwrap();
+        let mut csv = Vec::new();
+        stream_csv(&store, &plan, &mut csv).unwrap();
+        assert_eq!(
+            String::from_utf8(csv).unwrap(),
+            "\"id\",\"__sonicdb_xmin\"\r\n\"1\",\"visible\"\r\n"
+        );
+        let mut json = Vec::new();
+        stream_json(&store, &plan, &plan.headers, &mut json).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!([{"id":"1","__sonicdb_xmin":"visible"}])
         );
     }
     #[test]

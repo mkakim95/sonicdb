@@ -202,6 +202,7 @@ impl PostgresSession {
         control.activity(Activity::Running);
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
+        let table_read = control.table_read.lock().unwrap().clone();
         {
             let previous_start = control.state.lock().unwrap().transaction_started_at;
             let mut observer = self.observer.lock().unwrap();
@@ -217,18 +218,42 @@ impl PostgresSession {
             observer.committed = false;
         }
         let operation = async {
+            // The catalog check is part of this query's timeout and
+            // cancellation window. A view or foreign table stays readable,
+            // but cannot publish a heap version for editing.
+            let versioned = if let Some(read) = &table_read {
+                self.client.query_opt(
+                    "SELECT c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
+                    &[&read.namespace, &read.relation],
+                ).await.ok().flatten().and_then(|row| row.try_get::<_, String>(0).ok())
+                    .is_some_and(|kind| kind == "r" || kind == "p")
+            } else {
+                false
+            };
+            if table_read.is_some() {
+                let mut observer = self.observer.lock().unwrap();
+                observer.descriptions.clear();
+                observer.messages = Default::default();
+            }
             // Reused for every row: a cell is copied once, into its stored row.
             let mut built = super::results::RowBuilder::default();
+            let submitted_sql = if versioned {
+                &table_read.as_ref().unwrap().internal_sql
+            } else {
+                sql
+            };
             let stream = self
                 .client
-                .simple_query_raw(sql)
+                .simple_query_raw(submitted_sql)
                 .await
                 .map_err(execution_error)?;
             futures_util::pin_mut!(stream);
+            let mut set_index = 0;
+            let mut versioned_set = false;
             while let Some(message) = stream.next().await {
                 match message.map_err(execution_error)? {
                     SimpleQueryMessage::RowDescription(_) => {
-                        let columns = self
+                        let mut columns = self
                             .observer
                             .lock()
                             .unwrap()
@@ -238,20 +263,72 @@ impl PostgresSession {
                                 status: QueryStatus::Failed,
                                 message: "PostgreSQL native metadata was not available.".into(),
                             })?;
-                        if !control.columns(columns) {
+                        versioned_set = versioned && set_index == 0;
+                        if versioned_set {
+                            if columns.len() < 3
+                                || columns[columns.len() - 3..]
+                                    .iter()
+                                    .map(|column| column.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    != table_read
+                                        .as_ref()
+                                        .unwrap()
+                                        .version_columns
+                                        .iter()
+                                        .map(String::as_str)
+                                        .collect::<Vec<_>>()
+                            {
+                                return Err(PostgresFailure {
+                                    status: QueryStatus::Failed,
+                                    message: "Open Data row version metadata was unavailable."
+                                        .into(),
+                                });
+                            }
+                            columns.truncate(columns.len() - 3);
+                        }
+                        let stored = if versioned_set {
+                            control.table_columns(columns, &table_read.as_ref().unwrap().node_id)
+                        } else {
+                            control.columns(columns)
+                        };
+                        set_index += 1;
+                        if !stored {
                             return Ok(QueryStatus::Truncated);
                         }
                     }
                     SimpleQueryMessage::Row(row) => {
                         rows += 1;
                         built.clear();
-                        for column in 0..row.len() {
+                        let visible = row.len() - if versioned_set { 3 } else { 0 };
+                        for column in 0..visible {
                             match row.try_get(column).map_err(execution_error)? {
                                 None => built.null(),
                                 Some(value) => built.text(value),
                             }
                         }
-                        if !control.row(&built) {
+                        let version = if versioned_set {
+                            match (
+                                row.try_get(visible),
+                                row.try_get(visible + 1),
+                                row.try_get(visible + 2),
+                            ) {
+                                (Ok(Some(table_oid)), Ok(Some(xmin)), Ok(Some(ctid))) => {
+                                    Some(super::results::RowVersion {
+                                        table_oid: table_oid.into(),
+                                        xmin: xmin.into(),
+                                        ctid: ctid.into(),
+                                    })
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        if !(if versioned_set {
+                            control.table_row(&built, version)
+                        } else {
+                            control.row(&built)
+                        }) {
                             return Ok(QueryStatus::Truncated);
                         }
                         if control.row_limit() {

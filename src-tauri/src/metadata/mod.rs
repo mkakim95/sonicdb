@@ -1,7 +1,7 @@
 mod cache;
 mod clickhouse;
 mod ddl;
-mod model;
+pub(crate) mod model;
 mod postgres;
 pub mod relation;
 #[cfg(test)]

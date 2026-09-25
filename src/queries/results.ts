@@ -25,10 +25,20 @@ export interface ColumnDescriptor {
 export interface ResultDescriptor {
   resultId: string;
   status: ResultStatus;
-  sets: { columns: ColumnDescriptor[]; rowCount: number }[];
+  sets: {
+    columns: ColumnDescriptor[];
+    rowCount: number;
+    rowVersions?: boolean;
+  }[];
   rowsRetained: number;
   retainedBytes: number;
   limitReason: string | null;
+  tableNodeId?: string | null;
+}
+export interface RowVersion {
+  tableOid: string;
+  xmin: string;
+  ctid: string;
 }
 export interface ViewCell {
   text: string;
@@ -73,6 +83,13 @@ export interface FoundCell {
   matches: number;
 }
 export const resultApi = {
+  rowVersion: (tabId: string, resultId: string, nodeId: string, row: number) =>
+    invoke<RowVersion | null>("result_row_version", {
+      tabId,
+      resultId,
+      nodeId,
+      row,
+    }),
   /**
    * The next cell from `start` — a row-major cell index, one past either end
    * allowed — whose text contains `term` ignoring case, wrapping round.

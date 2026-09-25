@@ -2,13 +2,15 @@ import { computed, ref, shallowRef, triggerRef } from "vue";
 import type { EditorState } from "@codemirror/state";
 import {
   Workspace,
-  parseWorkspace,
+  parseWorkspaceDetailed,
   type ConsoleBinding,
   type SqlTab,
   type WorkspaceSnapshot,
 } from "./workspace";
+import type { TableTabSnapshot } from "../queries/tableTabSnapshot";
 
-const STORAGE_KEY = "sonicdb.sql-workspace.v1";
+const STORAGE_KEY = "sonicdb.sql-workspace.v2";
+const OLD_STORAGE_KEY = "sonicdb.sql-workspace.v1";
 
 export interface TabSummary {
   id: string;
@@ -30,18 +32,38 @@ export function useWorkspace(
   let saved: WorkspaceSnapshot | null = null;
   let lastSaved = "";
   let canOverwrite = true;
+  let migrated = false;
   try {
     const raw = storage?.getItem(STORAGE_KEY);
-    if (raw) {
-      saved = parseWorkspace(raw);
-      if (saved) lastSaved = raw;
-      else {
+    if (raw !== null && raw !== undefined) {
+      const parsed = parseWorkspaceDetailed(raw);
+      saved = parsed?.snapshot ?? null;
+      if (saved) {
+        lastSaved = raw;
+        if (parsed?.discardedTable) {
+          canOverwrite = false;
+          saveError.value =
+            "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
+        }
+      } else {
         canOverwrite = false;
         saveError.value =
           "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
       }
+    } else {
+      const old = storage?.getItem(OLD_STORAGE_KEY);
+      if (old !== null && old !== undefined) {
+        saved = parseWorkspaceDetailed(old)?.snapshot ?? null;
+        if (saved) migrated = true;
+        else {
+          canOverwrite = false;
+          saveError.value =
+            "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
+        }
+      }
     }
   } catch {
+    canOverwrite = false;
     saveError.value = "SQL text could not be read from local storage.";
   }
   const model = shallowRef(new Workspace(createState, saved));
@@ -105,6 +127,7 @@ export function useWorkspace(
       return false;
     }
   }
+  if (migrated) persist();
 
   return {
     tabs,
@@ -155,6 +178,12 @@ export function useWorkspace(
       model.value.tabs.find((tab) => tab.id === id)?.state,
     getBinding: (id: string) =>
       model.value.tabs.find((tab) => tab.id === id)?.binding,
+    getTable: (id: string) =>
+      model.value.tabs.find((tab) => tab.id === id)?.table,
+    setTable: (id: string, table: TableTabSnapshot | null) =>
+      mutate((workspace) => workspace.setTable(id, table)),
+    setPage: (id: string, sql: string, table: TableTabSnapshot) =>
+      mutate((workspace) => workspace.setText(id, sql, table)),
     setBinding: (id: string, binding: ConsoleBinding | null) => {
       const current = model.value.tabs.find((tab) => tab.id === id)?.binding;
       if (
@@ -169,10 +198,7 @@ export function useWorkspace(
       mutate((workspace) => {
         const tab = workspace.tabs.find((tab) => tab.id === id);
         if (!tab || tab.state.doc.toString() === text) return;
-        tab.state = tab.state.update({
-          changes: { from: 0, to: tab.state.doc.length, insert: text },
-          selection: { anchor: text.length },
-        }).state;
+        workspace.setText(id, text, null);
       }),
     update: (state: EditorState) =>
       mutate(

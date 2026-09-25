@@ -10,6 +10,127 @@ const make = () =>
   );
 
 describe("workspace presentation state", () => {
+  it("migrates v1 SQL tabs to v2 without deleting the old payload", () => {
+    const old = JSON.stringify({
+      version: 1,
+      nextId: 4,
+      activeId: "sql-2",
+      tabs: [
+        { id: "sql-1", title: "mine", doc: "unfinished", auto: false },
+        {
+          id: "sql-2",
+          title: "report",
+          doc: "SELECT 1",
+          binding: { profileId: "p", database: "db", targetKey: "route" },
+        },
+      ],
+    });
+    const values = new Map([["sonicdb.sql-workspace.v1", old]]);
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    } as Storage;
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), storage);
+    expect(ws.activeId.value).toBe("sql-2");
+    expect(ws.getState("sql-1")?.doc.toString()).toBe("unfinished");
+    expect(values.get("sonicdb.sql-workspace.v1")).toBe(old);
+    expect(JSON.parse(values.get("sonicdb.sql-workspace.v2")!)).toMatchObject({
+      version: 2,
+      nextId: 4,
+      activeId: "sql-2",
+    });
+  });
+  it("keeps malformed v2 raw and restores SQL when only a table field is invalid", () => {
+    const raw = JSON.stringify({
+      version: 2,
+      nextId: 2,
+      activeId: "sql-1",
+      tabs: [
+        {
+          id: "sql-1",
+          title: "orders",
+          doc: "SELECT 1",
+          binding: {
+            profileId: "p",
+            database: "analytics",
+            targetKey: "route",
+          },
+          table: {
+            engine: "postgresql",
+            nodeId: "t\x1fanalytics\x1fpublic\x1forders",
+            sql: "SELECT 1",
+            size: 100,
+            offset: -1,
+            filter: "",
+            order: "",
+          },
+        },
+      ],
+    });
+    const values = new Map([["sonicdb.sql-workspace.v2", raw]]);
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    } as Storage;
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), storage);
+    expect(ws.getState("sql-1")?.doc.toString()).toBe("SELECT 1");
+    expect(ws.getTable("sql-1")).toBeUndefined();
+    expect(ws.saveError.value).toMatch(/table context was invalid/i);
+    ws.setText("sql-1", "SELECT 2");
+    expect(values.get("sonicdb.sql-workspace.v2")).toBe(raw);
+  });
+  it.each([
+    "{",
+    JSON.stringify({
+      version: 99,
+      nextId: 2,
+      activeId: "sql-1",
+      tabs: [{ id: "sql-1", title: "x", doc: "SELECT 1" }],
+    }),
+    JSON.stringify({
+      version: 2,
+      nextId: 2,
+      activeId: "sql-1",
+      tabs: [
+        { id: "sql-1", title: "x", doc: "A" },
+        { id: "sql-1", title: "y", doc: "B" },
+      ],
+    }),
+    JSON.stringify({
+      version: 2,
+      nextId: 2,
+      activeId: "sql-9",
+      tabs: [{ id: "sql-1", title: "x", doc: "SELECT 1" }],
+    }),
+  ])("refuses malformed v2 without falling back to v1", (raw) => {
+    const values = new Map([
+      ["sonicdb.sql-workspace.v2", raw],
+      [
+        "sonicdb.sql-workspace.v1",
+        JSON.stringify({
+          version: 1,
+          nextId: 2,
+          activeId: "sql-1",
+          tabs: [{ id: "sql-1", title: "old", doc: "SELECT old" }],
+        }),
+      ],
+    ]);
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    } as Storage;
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), storage);
+    expect(ws.activeTab.value.state.doc.toString()).toBe("");
+    expect(ws.saveError.value).toMatch(/could not be restored/i);
+    ws.setText(ws.activeId.value, "SELECT fresh");
+    expect(values.get("sonicdb.sql-workspace.v2")).toBe(raw);
+  });
   it("restores open SQL tabs, their active tab and numbering after reload", () => {
     const values = new Map<string, string>();
     const storage = {

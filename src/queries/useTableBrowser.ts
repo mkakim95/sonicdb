@@ -17,7 +17,8 @@ import {
   type PageState,
 } from "./paging";
 import { resultApi } from "./results";
-import type { QueryOutcome } from "./sessions";
+import { tableSnapshot, type TableTabSnapshot } from "./tableTabSnapshot";
+import type { QueryOutcome, TableReadContext } from "./sessions";
 
 /**
  * What the pager needs of the session store, and no more: it binds the tab it
@@ -43,10 +44,12 @@ export interface TableBrowserOptions {
   openTab: (sql: string, title: string) => string;
   /** Write the pager's statement into the tab it belongs to. */
   setText: (id: string, sql: string) => void;
+  setPage?: (id: string, sql: string, table: TableTabSnapshot) => void;
   /** Submit what that tab holds — the same path the Run button takes. */
   runQuery: (
     id: string,
     fullDocument?: boolean,
+    tableRead?: TableReadContext,
   ) => Promise<{ sql: string; outcome: QueryOutcome | null } | undefined>;
   /** The first cell of a result, which is how `count(*)` becomes a number. */
   readCell?: (resultId: string) => Promise<string | undefined>;
@@ -79,6 +82,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
    */
   const pages = reactive<Record<string, PageState>>({});
   const displayedSql = reactive<Record<string, string>>({});
+  const unloaded = new Set<string>();
   /**
    * The pager is drawn only while the tab still holds the statement the pager
    * wrote. Editing that text makes the tab an ordinary SQL tab, because the
@@ -98,7 +102,17 @@ export function useTableBrowser(options: TableBrowserOptions) {
   async function execute(id: string, fullDocument = false) {
     const page = pages[id];
     const sql = page?.sql;
-    const result = await runQuery(id, fullDocument);
+    const tableRead =
+      page?.source.engine === "postgresql" && sql === text(id)
+        ? {
+            nodeId: page.source.nodeId,
+            filter: page.filter,
+            order: page.order,
+            size: page.size,
+            offset: page.offset,
+          }
+        : undefined;
+    const result = await runQuery(id, fullDocument, tableRead);
     if (!page || pages[id] !== page || page.sql !== sql || !result) return;
     displayedSql[id] = result.sql;
     if (result.sql !== sql || text(id) !== sql) return;
@@ -113,6 +127,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
       outcome.status === "completed" && outcome.result.status === "completed";
     if (page.complete) page.total = totalAfterPage(page, rows);
     page.rows = rows;
+    unloaded.delete(id);
   }
 
   /**
@@ -150,6 +165,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
     size: number,
     offset: number,
     clauses?: { filter?: string; order?: string },
+    load = false,
   ) {
     const page = pages[id];
     if (!page) return;
@@ -164,8 +180,11 @@ export function useTableBrowser(options: TableBrowserOptions) {
     }
     if (clauses?.order !== undefined) page.order = clauses.order;
     page.sql = pageSql(page);
-    setText(id, page.sql);
+    if (options.setPage) options.setPage(id, page.sql, tableSnapshot(page));
+    else setText(id, page.sql);
+    if (unloaded.has(id) && !load) return;
     await execute(id, true);
+    if (load && page.rows >= 0) unloaded.delete(id);
   }
 
   /**
@@ -230,6 +249,15 @@ export function useTableBrowser(options: TableBrowserOptions) {
 
   return {
     activePage,
+    restorePage: (id: string, page: PageState) => {
+      pages[id] = page;
+      delete displayedSql[id];
+      unloaded.add(id);
+    },
+    loadPage: () =>
+      onActivePage((id, page) =>
+        runPage(id, page.size, page.offset, undefined, true),
+      ),
     openTableRows,
     reloadPage: (id: string) => {
       const page = pages[id];
@@ -294,6 +322,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
     closePage: (id: string) => {
       delete pages[id];
       delete displayedSql[id];
+      unloaded.delete(id);
     },
   };
 }

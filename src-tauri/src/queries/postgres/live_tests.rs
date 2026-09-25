@@ -1,6 +1,8 @@
 use super::*;
 use crate::connections::model::Engine;
 use crate::queries::model::SessionSnapshot;
+use crate::queries::results::RowVersion;
+use crate::queries::table_read::{TableRead, TableReadRequest};
 fn control() -> Arc<QueryControl> {
     Arc::new(QueryControl::new(Arc::new(Mutex::new(SessionSnapshot {
         profile_id: uuid::Uuid::new_v4().to_string(),
@@ -14,6 +16,441 @@ fn control() -> Arc<QueryControl> {
         capabilities: vec![],
         search_path: None,
     }))))
+}
+fn conflict_schema() -> String {
+    format!("sonicdb_conflict_{}", uuid::Uuid::new_v4().simple())
+}
+async fn read_version_for(
+    session: &mut PostgresSession,
+    schema: &str,
+    relation: &str,
+    filter: &str,
+) -> RowVersion {
+    let node_id = format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}{relation}");
+    let sql = format!("SELECT * FROM \"{schema}\".\"{relation}\" WHERE {filter} LIMIT 100");
+    let control = control();
+    *control.table_read.lock().unwrap() = Some(
+        TableRead::validate(
+            TableReadRequest {
+                node_id: node_id.clone(),
+                filter: filter.into(),
+                order: String::new(),
+                size: 100,
+                offset: 0,
+            },
+            &sql,
+        )
+        .unwrap(),
+    );
+    let outcome = session.execute(&sql, control.clone()).await;
+    assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+    let mut results = control.results.lock().unwrap();
+    results.finish("test", "completed");
+    let descriptor = results.descriptor("test").unwrap();
+    assert!(descriptor.sets[0].row_versions);
+    results
+        .row_version("test", "test", &node_id, 0)
+        .unwrap()
+        .unwrap()
+}
+async fn read_version(session: &mut PostgresSession, schema: &str, id: i64) -> RowVersion {
+    read_version_for(session, schema, "accounts", &format!("id = {id}")).await
+}
+fn guarded_update(schema: &str, id: i64, version: &RowVersion, name: &str) -> String {
+    assert!(version.valid());
+    format!("DO $sonicdb$ DECLARE affected bigint; BEGIN UPDATE \"{schema}\".\"accounts\" SET name = E'{name}' WHERE id = {id} AND tableoid = E'{}'::oid AND xmin = E'{}'::xid AND ctid = E'{}'::tid; GET DIAGNOSTICS affected = ROW_COUNT; IF affected <> 1 THEN RAISE EXCEPTION USING MESSAGE = 'The row with id = {id} matched ' || affected || ' rows, so nothing was saved.', ERRCODE = 'SDB01'; END IF; END $sonicdb$;", version.table_oid, version.xmin, version.ctid)
+}
+fn guarded_delete(schema: &str, id: i64, version: &RowVersion) -> String {
+    assert!(version.valid());
+    format!("DO $sonicdb$ DECLARE affected bigint; BEGIN DELETE FROM \"{schema}\".\"accounts\" WHERE id = {id} AND tableoid = E'{}'::oid AND xmin = E'{}'::xid AND ctid = E'{}'::tid; GET DIAGNOSTICS affected = ROW_COUNT; IF affected <> 1 THEN RAISE EXCEPTION USING MESSAGE = 'The row with id = {id} matched ' || affected || ' rows, so nothing was saved.', ERRCODE = 'SDB01'; END IF; END $sonicdb$;", version.table_oid, version.xmin, version.ctid)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_other_session_update_and_delete() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text, note text); INSERT INTO \"{schema}\".accounts VALUES (9007199254740993, 'old', NULL), (2, 'two', NULL)")).await;
+    let old = read_version(&mut a, &schema, 9007199254740993).await;
+    succeeds(
+        &mut b,
+        &format!(
+            "UPDATE \"{schema}\".accounts SET note = 'other column' WHERE id = 9007199254740993"
+        ),
+    )
+    .await;
+    let failed = a
+        .execute(
+            &guarded_update(&schema, 9007199254740993, &old, "lost"),
+            control(),
+        )
+        .await;
+    assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 9007199254740993) <> 'old' THEN RAISE EXCEPTION 'overwritten'; END IF; END $$")).await;
+    let deleted = read_version(&mut a, &schema, 2).await;
+    succeeds(&mut b, &format!("DELETE FROM \"{schema}\".accounts WHERE id = 2; INSERT INTO \"{schema}\".accounts VALUES (2, 'replacement', NULL)")).await;
+    assert_eq!(
+        a.execute(&guarded_update(&schema, 2, &deleted, "lost"), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 2) <> 'replacement' THEN RAISE EXCEPTION 'replacement overwritten'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_stale_delete_and_fresh_retry() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'old'), (2, 'remove')")).await;
+    let old = read_version(&mut a, &schema, 1).await;
+    let deleted = read_version(&mut a, &schema, 2).await;
+    succeeds(&mut b, &format!("UPDATE \"{schema}\".accounts SET name = 'fresh' WHERE id = 1; DELETE FROM \"{schema}\".accounts WHERE id = 2")).await;
+    assert_eq!(
+        a.execute(&guarded_delete(&schema, 1, &old), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    assert_eq!(
+        a.execute(&guarded_update(&schema, 2, &deleted, "lost"), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    // Retrying the draft unchanged still fails. A new read yields a token
+    // which can save an intentional edit of the fresh version.
+    assert_eq!(
+        a.execute(&guarded_update(&schema, 1, &old, "lost"), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    let fresh = read_version(&mut a, &schema, 1).await;
+    succeeds(&mut a, &guarded_update(&schema, 1, &fresh, "reviewed")).await;
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'reviewed' OR EXISTS (SELECT 1 FROM \"{schema}\".accounts WHERE id = 2) THEN RAISE EXCEPTION 'wrong final rows'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_savepoint_preserves_outer_transaction() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text, note text); INSERT INTO \"{schema}\".accounts VALUES (1, 'one', NULL), (2, 'two', NULL)")).await;
+    let version = read_version(&mut a, &schema, 1).await;
+    succeeds(&mut a, "BEGIN").await;
+    succeeds(
+        &mut a,
+        &format!("UPDATE \"{schema}\".accounts SET note = 'outer' WHERE id = 2"),
+    )
+    .await;
+    succeeds(
+        &mut b,
+        &format!("UPDATE \"{schema}\".accounts SET name = 'fresh' WHERE id = 1"),
+    )
+    .await;
+    let script = format!("SAVEPOINT sonicdb_edit; DO $sonicdb$ DECLARE affected bigint; BEGIN UPDATE \"{schema}\".accounts SET name = 'batch' WHERE id = 2; INSERT INTO \"{schema}\".accounts VALUES (3, 'new', NULL); {} END $sonicdb$; RELEASE SAVEPOINT sonicdb_edit;", guarded_update(&schema, 1, &version, "stale").replace("DO $sonicdb$ DECLARE affected bigint; BEGIN ", "").replace(" END $sonicdb$;", ""));
+    // The helper above yields one checked UPDATE body after a successful one.
+    let failed = a.execute(&script, control()).await;
+    assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
+    succeeds(
+        &mut a,
+        "ROLLBACK TO SAVEPOINT sonicdb_edit; RELEASE SAVEPOINT sonicdb_edit;",
+    )
+    .await;
+    succeeds(&mut a, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 2) <> 'two' OR (SELECT note FROM \"{schema}\".accounts WHERE id = 2) <> 'outer' OR EXISTS (SELECT 1 FROM \"{schema}\".accounts WHERE id = 3) THEN RAISE EXCEPTION 'batch or outer wrong'; END IF; END $$")).await;
+    succeeds(&mut a, "COMMIT").await;
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT note FROM \"{schema}\".accounts WHERE id = 2) <> 'outer' OR (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'fresh' THEN RAISE EXCEPTION 'wrong final values'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_same_xmin_new_ctid() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'old')")).await;
+    succeeds(&mut a, "BEGIN").await;
+    succeeds(
+        &mut a,
+        &format!("UPDATE \"{schema}\".accounts SET name = 'first' WHERE id = 1"),
+    )
+    .await;
+    let first = read_version(&mut a, &schema, 1).await;
+    succeeds(
+        &mut a,
+        &format!("UPDATE \"{schema}\".accounts SET name = 'second' WHERE id = 1"),
+    )
+    .await;
+    let second = read_version(&mut a, &schema, 1).await;
+    assert_eq!(first.xmin, second.xmin);
+    assert_ne!(first.ctid, second.ctid);
+    succeeds(&mut a, "SAVEPOINT sonicdb_edit").await;
+    assert_eq!(
+        a.execute(&guarded_update(&schema, 1, &first, "stale"), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    succeeds(
+        &mut a,
+        "ROLLBACK TO SAVEPOINT sonicdb_edit; RELEASE SAVEPOINT sonicdb_edit; COMMIT",
+    )
+    .await;
+    succeeds(&mut a, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'second' THEN RAISE EXCEPTION 'stale version saved'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_waits_for_locked_row_then_rechecks() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'old')")).await;
+    let old = read_version(&mut a, &schema, 1).await;
+    let pid: i32 = a
+        .client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    succeeds(&mut a, "SET statement_timeout = '8s'").await;
+    succeeds(&mut b, "BEGIN").await;
+    succeeds(
+        &mut b,
+        &format!("UPDATE \"{schema}\".accounts SET name = 'fresh' WHERE id = 1"),
+    )
+    .await;
+    let sql = guarded_update(&schema, 1, &old, "stale");
+    let pending = tokio::spawn(async move { a.execute(&sql, control()).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = b
+                .client
+                .query_one("SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid])
+                .await
+                .unwrap()
+                .get(0);
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("A did not reach the row lock");
+    succeeds(&mut b, "COMMIT").await;
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'fresh' THEN RAISE EXCEPTION 'concurrent update overwritten'; END IF; END $$")).await;
+    succeeds(&mut b, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_composite_exact_key_and_large_values() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    let key = "part = 9007199254740993 AND token = 'b7c65478-281b-4cff-9b79-01364ac9da32' AND tenant = E'O''Brien'";
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (part bigint NOT NULL, token uuid NOT NULL, tenant text NOT NULL, name text, note text, payload jsonb, bytes bytea, body text, PRIMARY KEY (part, token, tenant)); INSERT INTO \"{schema}\".accounts VALUES (9007199254740993, 'b7c65478-281b-4cff-9b79-01364ac9da32', E'O''Brien', 'old', NULL, '{{\"n\":1}}', decode('00ff', 'hex'), repeat('x', 100000))")).await;
+    let old = read_version_for(&mut a, &schema, "accounts", key).await;
+    succeeds(
+        &mut b,
+        &format!("UPDATE \"{schema}\".accounts SET note = 'changed' WHERE {key}"),
+    )
+    .await;
+    let guarded = |version: &RowVersion, name: &str| {
+        format!("DO $sonicdb$ DECLARE affected bigint; BEGIN UPDATE \"{schema}\".accounts SET name = {name} WHERE part = E'9007199254740993' AND token = E'b7c65478-281b-4cff-9b79-01364ac9da32' AND tenant = E'O''Brien' AND tableoid = E'{}'::oid AND xmin = E'{}'::xid AND ctid = E'{}'::tid; GET DIAGNOSTICS affected = ROW_COUNT; IF affected <> 1 THEN RAISE EXCEPTION USING MESSAGE = 'conflict', ERRCODE = 'SDB01'; END IF; END $sonicdb$;", version.table_oid, version.xmin, version.ctid)
+    };
+    assert_eq!(
+        a.execute(&guarded(&old, "'lost'"), control()).await.status,
+        QueryStatus::Failed
+    );
+    let fresh = read_version_for(&mut a, &schema, "accounts", key).await;
+    succeeds(&mut a, &guarded(&fresh, "E'O''Brien \\\\ reviewed'")).await;
+    let row = b.client.query_one(&format!("SELECT part, tenant, name, note, payload::text, encode(bytes, 'hex'), length(body) FROM \"{schema}\".accounts WHERE {key}"), &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 9007199254740993);
+    assert_eq!(row.get::<_, String>(1), "O'Brien");
+    assert_eq!(row.get::<_, String>(2), "O'Brien \\ reviewed");
+    assert_eq!(row.get::<_, String>(3), "changed");
+    assert_eq!(row.get::<_, String>(4), "{\"n\": 1}");
+    assert_eq!(row.get::<_, String>(5), "00ff");
+    assert_eq!(row.get::<_, i32>(6), 100000);
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_partition_move_changes_tableoid() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint, region integer NOT NULL, name text, PRIMARY KEY (id, region)) PARTITION BY LIST (region); CREATE TABLE \"{schema}\".accounts_one PARTITION OF \"{schema}\".accounts FOR VALUES IN (1); CREATE TABLE \"{schema}\".accounts_two PARTITION OF \"{schema}\".accounts FOR VALUES IN (2); INSERT INTO \"{schema}\".accounts VALUES (1, 1, 'old')")).await;
+    let old = read_version(&mut a, &schema, 1).await;
+    succeeds(
+        &mut b,
+        &format!("UPDATE \"{schema}\".accounts SET region = 2 WHERE id = 1"),
+    )
+    .await;
+    let fresh = read_version(&mut a, &schema, 1).await;
+    assert_ne!(old.table_oid, fresh.table_oid);
+    assert_eq!(
+        a.execute(&guarded_update(&schema, 1, &old, "lost"), control())
+            .await
+            .status,
+        QueryStatus::Failed
+    );
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT region FROM \"{schema}\".accounts WHERE id = 1) <> 2 OR (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'old' THEN RAISE EXCEPTION 'moved row overwritten'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_repeatable_read_does_not_retry() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'old')")).await;
+    succeeds(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ").await;
+    let old = read_version(&mut a, &schema, 1).await;
+    succeeds(
+        &mut b,
+        &format!("UPDATE \"{schema}\".accounts SET name = 'fresh' WHERE id = 1"),
+    )
+    .await;
+    let check = control();
+    let failed = a
+        .execute(&guarded_update(&schema, 1, &old, "lost"), check.clone())
+        .await;
+    assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
+    assert!(check
+        .messages
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .any(|message| message.sql_state.as_deref() == Some("40001")));
+    assert_eq!(check.state.lock().unwrap().transaction, Transaction::Failed);
+    assert_eq!(
+        a.execute("SELECT 1", control()).await.status,
+        QueryStatus::Failed
+    );
+    succeeds(&mut a, "ROLLBACK").await;
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'fresh' THEN RAISE EXCEPTION 'serialization overwrote data'; END IF; END $$")).await;
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_user_column_named_like_hidden_alias_sorts_normally() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, \"__sonicdb_xmin\" text); INSERT INTO \"{schema}\".accounts VALUES (1, 'z'), (2, 'a')")).await;
+    let sql =
+        format!("SELECT * FROM \"{schema}\".\"accounts\" ORDER BY \"__sonicdb_xmin\" LIMIT 100");
+    let node_id = format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}accounts");
+    let control = control();
+    *control.table_read.lock().unwrap() = Some(
+        TableRead::validate(
+            TableReadRequest {
+                node_id: node_id.clone(),
+                filter: String::new(),
+                order: "\"__sonicdb_xmin\"".into(),
+                size: 100,
+                offset: 0,
+            },
+            &sql,
+        )
+        .unwrap(),
+    );
+    let outcome = a.execute(&sql, control.clone()).await;
+    assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+    let mut results = control.results.lock().unwrap();
+    results.finish("test", "completed");
+    let descriptor = results.descriptor("test").unwrap();
+    assert_eq!(
+        descriptor.sets[0]
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "__sonicdb_xmin"]
+    );
+    assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "a");
+    assert!(results
+        .row_version("test", "test", &node_id, 0)
+        .unwrap()
+        .is_some());
+    drop(results);
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_conflict_view_and_plain_sql_keep_user_columns() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, \"__sonicdb_xmin\" text); INSERT INTO \"{schema}\".accounts VALUES (1, 'visible'); CREATE VIEW \"{schema}\".accounts_view AS SELECT * FROM \"{schema}\".accounts")).await;
+    let sql = format!("SELECT * FROM \"{schema}\".\"accounts_view\" LIMIT 100");
+    let read_control = control();
+    *read_control.table_read.lock().unwrap() = Some(
+        TableRead::validate(
+            TableReadRequest {
+                node_id: format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}accounts_view"),
+                filter: String::new(),
+                order: String::new(),
+                size: 100,
+                offset: 0,
+            },
+            &sql,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        a.execute(&sql, read_control.clone()).await.status,
+        QueryStatus::Completed
+    );
+    let mut results = read_control.results.lock().unwrap();
+    results.finish("test", "completed");
+    let descriptor = results.descriptor("test").unwrap();
+    assert_eq!(
+        descriptor.sets[0]
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "__sonicdb_xmin"]
+    );
+    assert!(!descriptor.sets[0].row_versions);
+    assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "visible");
+    drop(results);
+    let plain = control();
+    assert_eq!(
+        a.execute(
+            &format!("SELECT * FROM \"{schema}\".accounts LIMIT 100"),
+            plain.clone()
+        )
+        .await
+        .status,
+        QueryStatus::Completed
+    );
+    let results = plain.results.lock().unwrap();
+    let descriptor = results.descriptor("test").unwrap();
+    assert_eq!(descriptor.sets[0].columns[1].name, "__sonicdb_xmin");
+    assert!(!descriptor.sets[0].row_versions);
+    drop(results);
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
 }
 fn draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
@@ -786,6 +1223,24 @@ IF (SELECT name FROM edit_live.accounts WHERE id = 9007199254740993) \
   <> E'O''Brien \\\\ \u{1F600}\\nline two' THEN RAISE EXCEPTION 'name'; END IF; \
 IF (SELECT note FROM edit_live.accounts WHERE id = 9007199254740993) IS NOT NULL THEN RAISE EXCEPTION 'note'; END IF; \
 IF (SELECT name FROM edit_live.accounts WHERE id = 2) <> '' THEN RAISE EXCEPTION 'empty'; END IF; END $$";
+async fn fixture_with_versions(session: &PostgresSession, script: &str) -> String {
+    let mut script = script.to_string();
+    for row in session
+        .client
+        .query(
+            "SELECT id, tableoid::text, xmin::text, ctid::text FROM edit_live.accounts",
+            &[],
+        )
+        .await
+        .unwrap()
+    {
+        let id: i64 = row.get(0);
+        let old = format!("WHERE \"id\" = E'{id}' AND tableoid = E'16384'::oid AND xmin = E'123456'::xid AND ctid = E'(0,7)'::tid");
+        let new = format!("WHERE \"id\" = E'{id}' AND tableoid = E'{}'::oid AND xmin = E'{}'::xid AND ctid = E'{}'::tid", row.get::<_, String>(1), row.get::<_, String>(2), row.get::<_, String>(3));
+        script = script.replace(&old, &new);
+    }
+    script
+}
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
@@ -793,14 +1248,16 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
     let mut session = session().await;
     // Outside a transaction: the block saves every row exactly.
     succeeds(&mut session, EDIT_TABLE).await;
-    succeeds(&mut session, UPDATE).await;
+    let update = fixture_with_versions(&session, UPDATE).await;
+    succeeds(&mut session, &update).await;
     succeeds(&mut session, CHECK_EDITED).await;
 
     // A row deleted underneath: nothing is saved, and the message names it.
     succeeds(&mut session, EDIT_TABLE).await;
+    let update = fixture_with_versions(&session, UPDATE).await;
     succeeds(&mut session, "DELETE FROM edit_live.accounts WHERE id = 2").await;
     let failed_control = control();
-    let failed = session.execute(UPDATE, failed_control.clone()).await;
+    let failed = session.execute(&update, failed_control.clone()).await;
     assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
     assert!(
         failed_control
@@ -822,13 +1279,14 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
     // Inside the user's transaction: saved by a savepoint, transaction still open.
     let control = control();
     succeeds(&mut session, EDIT_TABLE).await;
+    let update_savepoint = fixture_with_versions(&session, UPDATE_SAVEPOINT).await;
     assert_eq!(
         session.execute("BEGIN", control.clone()).await.status,
         QueryStatus::Completed
     );
     assert_eq!(
         session
-            .execute(UPDATE_SAVEPOINT, control.clone())
+            .execute(&update_savepoint, control.clone())
             .await
             .status,
         QueryStatus::Completed
@@ -851,7 +1309,7 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
     );
     assert_eq!(
         session
-            .execute(UPDATE_SAVEPOINT, control.clone())
+            .execute(&update_savepoint, control.clone())
             .await
             .status,
         QueryStatus::Failed
@@ -874,9 +1332,10 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
     );
 
     succeeds(&mut session, EDIT_TABLE).await;
-    succeeds(&mut session, ROWS).await;
+    let rows = fixture_with_versions(&session, ROWS).await;
+    succeeds(&mut session, &rows).await;
     succeeds(&mut session, "DO $$ BEGIN IF (SELECT name FROM edit_live.accounts WHERE id = 1) <> 'A' OR EXISTS (SELECT 1 FROM edit_live.accounts WHERE id = 2) OR (SELECT name FROM edit_live.accounts WHERE id = 3) <> 'c' THEN RAISE EXCEPTION 'row batch'; END IF; END $$").await;
-    let repeated = session.execute(ROWS, control.clone()).await;
+    let repeated = session.execute(&rows, control.clone()).await;
     assert_eq!(repeated.status, QueryStatus::Failed, "{repeated:?}");
     assert!(control
         .messages

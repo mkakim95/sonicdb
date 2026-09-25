@@ -1,0 +1,500 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const pg = {
+  id: "pg",
+  name: "Warehouse",
+  engine: "postgresql",
+  host: "db.example.test",
+  port: 5432,
+  database: "analytics",
+  username: "analyst",
+  tlsMode: "disable",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  ssh: null,
+  historyEnabled: false,
+  databases: [],
+  hasPassword: true,
+  targetKey: "pg-route",
+};
+const ch = {
+  ...pg,
+  id: "ch",
+  name: "ClickHouse",
+  engine: "clickhouse",
+  port: 8123,
+  targetKey: "ch-route",
+};
+
+async function native(
+  page: Page,
+  options: { seed?: unknown; profiles?: unknown[] } = {},
+) {
+  await page.addInitScript(
+    ({ seed, profiles }) => {
+      const unit = String.fromCharCode(31);
+      if (seed && !localStorage.getItem("sonicdb.sql-workspace.v2"))
+        localStorage.setItem("sonicdb.sql-workspace.v2", JSON.stringify(seed));
+      const calls: { command: string; args: Record<string, any> }[] = [];
+      const results: Record<
+        string,
+        { offset: number; rows: number; table: boolean }
+      > = {};
+      const activeProfiles = profiles as any[];
+      Object.assign(window, {
+        isTauri: true,
+        __restoreTest: { calls },
+        __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+      });
+      let handler = 0;
+      const node = (id: string, kind: string, name: string) => ({
+        id,
+        kind,
+        name,
+        detail: "",
+        expandable: true,
+      });
+      const reply = (nodes: unknown[]) => ({
+        nodes,
+        truncated: false,
+        source: "server",
+        loadedAtMs: Date.now(),
+        warning: null,
+      });
+      Object.assign(window.__TAURI_INTERNALS__ as object, {
+        transformCallback: () => ++handler,
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === "plugin:event|listen") return args.handler;
+          if (command === "plugin:event|unlisten") return null;
+          calls.push({ command, args });
+          if (command === "list_connections") return activeProfiles;
+          if (command === "metadata_children") {
+            const parent = args.parentId ?? null;
+            if (parent === null)
+              return reply([
+                node(`d${unit}analytics`, "database", "analytics"),
+              ]);
+            if (parent === `d${unit}analytics`)
+              return reply([
+                node(`n${unit}analytics${unit}public`, "namespace", "public"),
+              ]);
+            if (parent === `n${unit}analytics${unit}public`)
+              return reply([
+                node(
+                  `t${unit}analytics${unit}public${unit}orders`,
+                  "table",
+                  "orders",
+                ),
+              ]);
+            return reply([]);
+          }
+          if (command === "metadata_search")
+            return { hits: [], truncated: false, scope: [] };
+          if (command === "metadata_relation")
+            return {
+              view: false,
+              columns: ["id", "name"].map((name) => ({
+                name,
+                dataType: name === "id" ? "bigint" : "text",
+                notNull: name === "id",
+                hasDefault: false,
+                generated: false,
+                identityAlways: false,
+              })),
+              rowKey: { kind: "primary", name: "orders_pkey", columns: ["id"] },
+              keys: [],
+              foreignKeys: [],
+              referencedBy: [],
+              indexes: [],
+            };
+          if (command === "execute_query") {
+            const profile = activeProfiles.find(
+              (item) => item.id === args.profileId,
+            );
+            const sql = String(args.sql);
+            const count = sql.startsWith("SELECT count(*)");
+            const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+            const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 100);
+            const rows = count
+              ? 1
+              : Math.max(0, Math.min(limit, 1000 - offset));
+            results[String(args.queryId)] = {
+              offset,
+              rows,
+              table: !!args.tableRead,
+            };
+            return {
+              queryId: args.queryId,
+              status: "completed",
+              elapsedMs: 1,
+              rowsSeen: String(rows),
+              message: "Done",
+              session: {
+                profileId: args.profileId,
+                engine: profile.engine,
+                activity: "idle",
+                transaction: "none",
+                affinity: "clean",
+                connected: true,
+                queryId: null,
+                transactionStartedAt: null,
+                capabilities: ["sessionState"],
+              },
+              result: {
+                resultId: args.queryId,
+                status: "completed",
+                sets: [
+                  {
+                    columns: ["id", "name"].map((name) => ({
+                      name,
+                      nativeType: name === "id" ? "int8" : "text",
+                      nativeTypeId: null,
+                      typeModifier: null,
+                      nullable: name !== "id",
+                      representation: "text",
+                    })),
+                    rowCount: rows,
+                    rowVersions:
+                      !!args.tableRead && profile.engine === "postgresql",
+                  },
+                ],
+                rowsRetained: rows,
+                retainedBytes: rows * 16,
+                limitReason: null,
+                tableNodeId: args.tableRead?.nodeId ?? null,
+              },
+              messages: [],
+              messagesTruncated: false,
+            };
+          }
+          if (
+            command === "result_viewport" ||
+            command === "result_copy_range"
+          ) {
+            const result = results[String(args.resultId)];
+            const start = Number(args.rowStart);
+            const end =
+              command === "result_viewport"
+                ? start + Number(args.rowCount)
+                : Number(args.rowEnd);
+            const first = Number(args.columnStart);
+            const last =
+              command === "result_viewport"
+                ? first + Number(args.columnCount)
+                : Number(args.columnEnd);
+            const rows = Array.from(
+              { length: Math.max(0, Math.min(end, result?.rows ?? 0) - start) },
+              (_, n) =>
+                [
+                  String((result?.offset ?? 0) + start + n + 1),
+                  `name ${start + n + 1}`,
+                ]
+                  .slice(first, last)
+                  .map((value) =>
+                    command === "result_viewport"
+                      ? {
+                          text: value,
+                          isNull: false,
+                          truncated: false,
+                          encoding: "utf8",
+                        }
+                      : { data: value, isNull: false, encoding: "utf8" },
+                  ),
+            );
+            return command === "result_viewport"
+              ? { rowStart: start, columnStart: first, rows }
+              : rows;
+          }
+          if (command === "result_row_version")
+            return {
+              tableOid: "16384",
+              xmin: "8",
+              ctid: `(0,${Number(args.row) + 1})`,
+            };
+          if (
+            command === "close_session" ||
+            command === "close_session_keep_results" ||
+            command === "set_result_active" ||
+            command === "release_result"
+          )
+            return null;
+          return null;
+        },
+      });
+    },
+    { seed: options.seed ?? null, profiles: options.profiles ?? [pg, ch] },
+  );
+  await page.goto("/");
+}
+const calls = (page: Page, command: string) =>
+  page.evaluate(
+    (command) =>
+      (window as any).__restoreTest.calls.filter(
+        (call: any) => call.command === command,
+      ),
+    command,
+  );
+const pager = (page: Page) => page.getByRole("group", { name: "Result pages" });
+const pgTable = {
+  engine: "postgresql",
+  nodeId: ["t", "analytics", "public", "orders"].join("\x1f"),
+  sql: 'SELECT * FROM "public"."orders" WHERE id > 10 ORDER BY id DESC LIMIT 100 OFFSET 200',
+  size: 100,
+  offset: 200,
+  filter: "id > 10",
+  order: "id DESC",
+};
+const seed = (
+  table: typeof pgTable,
+  binding = { profileId: "pg", database: "", targetKey: "pg-route" },
+) => ({
+  version: 2,
+  nextId: 3,
+  activeId: "sql-2",
+  tabs: [
+    { id: "sql-1", title: "saved orders", doc: table.sql, binding, table },
+    { id: "sql-2", title: "Query 2", doc: "SELECT 42", auto: true },
+  ],
+});
+const editor = (page: Page) =>
+  page.getByRole("textbox", { name: "SQL editor" });
+
+test("persists a renamed, reordered PostgreSQL table and restores its page after reload", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("pg");
+  const tree = page.getByRole("tree", { name: "Connections and objects" });
+  await tree.getByRole("treeitem", { name: "analytics" }).click();
+  await tree.getByRole("treeitem", { name: "public" }).click();
+  await tree.getByRole("treeitem", { name: "orders" }).dblclick();
+  await expect(pager(page)).toBeVisible();
+  await page.getByLabel("WHERE clause").fill("id > 10");
+  await page.getByLabel("WHERE clause").press("Enter");
+  await page.getByLabel("ORDER BY clause").fill("id DESC");
+  await page.getByLabel("ORDER BY clause").press("Enter");
+  await pager(page).getByLabel("Rows per page").selectOption("100");
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await page.getByRole("tab", { name: "public.orders" }).dblclick();
+  await page.getByLabel("Tab name").fill("saved orders");
+  await page.getByLabel("Tab name").press("Enter");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await editor(page).fill("SELECT 42");
+  await page
+    .locator(".tab-item")
+    .first()
+    .dragTo(page.locator(".tab-item").nth(2), {
+      targetPosition: { x: 110, y: 20 },
+    });
+  const before = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v2")!),
+  );
+  expect(before.tabs.map((tab: any) => tab.title)).toEqual([
+    "saved orders",
+    "Query 3",
+    "Warehouse — console",
+  ]);
+  expect(
+    before.tabs.find((tab: any) => tab.title === "saved orders").table,
+  ).toMatchObject({
+    filter: "id > 10",
+    order: "id DESC",
+    size: 100,
+    offset: 200,
+  });
+  expect(before.activeId).toBe("sql-3");
+  await page.reload();
+  await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(3);
+  expect(await calls(page, "execute_query")).toEqual([]);
+  expect(await calls(page, "metadata_relation")).toEqual([]);
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
+  await expect(pager(page)).toContainText("201–300");
+  await page.getByRole("button", { name: "Load data" }).click();
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).length)
+    .toBe(1);
+  expect((await calls(page, "execute_query"))[0].args.sql).toBe(pgTable.sql);
+});
+
+test("restores Open Data without executing or loading relation metadata until Load data", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable) });
+  expect(await calls(page, "execute_query")).toEqual([]);
+  expect(await calls(page, "metadata_relation")).toEqual([]);
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await expect(
+    page.getByText("Data not loaded", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue("id > 10");
+  await expect(page.getByLabel("ORDER BY clause")).toHaveValue("id DESC");
+  await expect(pager(page)).toContainText("201–300");
+  await expect(pager(page).getByLabel("Rows per page")).toHaveValue("100");
+  expect(await calls(page, "execute_query")).toEqual([]);
+  expect(await calls(page, "metadata_relation")).toEqual([]);
+  await page.getByRole("button", { name: "Load data" }).click();
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).length)
+    .toBe(1);
+  const read = (await calls(page, "execute_query"))[0];
+  expect(read.args).toMatchObject({
+    profileId: "pg",
+    database: "",
+    sql: pgTable.sql,
+    tableRead: {
+      nodeId: pgTable.nodeId,
+      filter: pgTable.filter,
+      order: pgTable.order,
+      size: 100,
+      offset: 200,
+    },
+  });
+  await expect
+    .poll(async () => (await calls(page, "metadata_relation")).length)
+    .toBe(1);
+  await expect(page.getByRole("grid")).toBeVisible();
+  await expect(
+    page.getByText("This result has no reliable row versions."),
+  ).toHaveCount(0);
+});
+
+test("restored PostgreSQL rows become editable only after a fresh read and version lookup", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable) });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  expect(await calls(page, "result_row_version")).toEqual([]);
+  await page.getByRole("button", { name: "Load data" }).click();
+  const cell = page.getByRole("gridcell", { name: "Row 201, name" });
+  await expect(cell).toBeVisible();
+  await cell.dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("reviewed");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeVisible();
+  expect((await calls(page, "result_row_version"))[0].args).toMatchObject({
+    tabId: "sql-1",
+    nodeId: pgTable.nodeId,
+    row: 0,
+  });
+});
+
+test("ClickHouse page waits for Load data and remains read-only", async ({
+  page,
+}) => {
+  const table = {
+    ...pgTable,
+    engine: "clickhouse",
+    nodeId: ["t", "analytics", "orders"].join("\x1f"),
+    sql: "SELECT * FROM `analytics`.`orders` LIMIT 100",
+    filter: "",
+    order: "",
+    offset: 0,
+  };
+  await native(page, {
+    seed: seed(table as typeof pgTable, {
+      profileId: "ch",
+      database: "",
+      targetKey: "ch-route",
+    }),
+  });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await page.getByRole("button", { name: "Load data" }).click();
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).length)
+    .toBe(1);
+  expect(
+    (await calls(page, "execute_query"))[0].args.tableRead,
+  ).toBeUndefined();
+  await expect(
+    page.getByText("ClickHouse tables are read-only here."),
+  ).toBeVisible();
+});
+
+test("changed profile route preserves SQL and blocks automatic table read", async ({
+  page,
+}) => {
+  await native(page, {
+    seed: seed(pgTable),
+    profiles: [{ ...pg, targetKey: "different-route" }],
+  });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText(pgTable.sql);
+  await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("removed profile leaves saved SQL and page settings without a database read", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable), profiles: [ch] });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await expect(editor(page)).toContainText(pgTable.sql);
+  await expect(pager(page)).toContainText("201–300");
+  await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("closing and restoring a table tab restores context without a result", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable) });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await page.getByRole("button", { name: "Close saved orders" }).click();
+  await expect(page.getByRole("tab", { name: "saved orders" })).toHaveCount(0);
+  await editor(page).press(
+    `${process.platform === "darwin" ? "Meta" : "Control"}+Shift+t`,
+  );
+  await expect(page.getByRole("tab", { name: "saved orders" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
+  expect(await calls(page, "execute_query")).toEqual([]);
+  expect(await calls(page, "metadata_relation")).toEqual([]);
+});
+
+test("editing generated SQL removes pager ownership before and after reload", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable) });
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await editor(page).fill("SELECT 1");
+  await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v2")!),
+  );
+  expect(saved.tabs[0].doc).toBe("SELECT 1");
+  expect(saved.tabs[0].table).toBeUndefined();
+  await page.reload();
+  await expect(editor(page)).toContainText("SELECT 1");
+  await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("a localStorage save error leaves SQL and other tabs usable", async ({
+  page,
+}) => {
+  await native(page, { seed: seed(pgTable) });
+  const original = await page.evaluate(() =>
+    localStorage.getItem("sonicdb.sql-workspace.v2"),
+  );
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error("quota");
+    };
+  });
+  await editor(page).fill("SELECT 99");
+  await expect(
+    page.getByText(/SQL text could not be saved to local storage/),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem("sonicdb.sql-workspace.v2")),
+  ).toBe(original);
+  await page.getByRole("tab", { name: "saved orders" }).click();
+  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
+  await page.getByRole("tab", { name: "Query 2" }).click();
+  await expect(editor(page)).toContainText("SELECT 99");
+});

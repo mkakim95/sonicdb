@@ -15,9 +15,14 @@ pub async fn execute_query<R: tauri::Runtime>(
     // tree browses a whole server, so a table opened from it may live
     // elsewhere; `None` and an empty string both mean the profile's own.
     database: Option<String>,
+    table_read: Option<super::table_read::TableReadRequest>,
 ) -> Result<QueryOutcome, String> {
     let wanted = database.unwrap_or_default();
+    let read = table_read
+        .map(|request| super::table_read::TableRead::validate(request, &sql))
+        .transpose()?;
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
+    *control.table_read.lock().unwrap() = read;
     let session = slot.clone();
     // Kept for history, which records what was submitted whatever becomes of
     // it. The submission is already bounded at 1 MiB by `reserve`.
@@ -135,6 +140,20 @@ pub fn result_descriptor(
     result_id: String,
 ) -> Result<results::ResultDescriptor, String> {
     state.results.lock().unwrap().descriptor(&result_id)
+}
+#[tauri::command]
+pub fn result_row_version(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    result_id: String,
+    node_id: String,
+    row: usize,
+) -> Result<Option<results::RowVersion>, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .row_version(&result_id, &tab_id, &node_id, row)
 }
 #[tauri::command]
 pub fn result_viewport(

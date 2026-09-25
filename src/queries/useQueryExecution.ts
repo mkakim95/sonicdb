@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, type Ref, watch } from "vue";
 import type { EditorState } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 import { captureExecution, positionInEditor } from "./errors";
-import { QuerySessions } from "./sessions";
+import { QuerySessions, type TableReadContext } from "./sessions";
 import { queryApi, queriesAvailable } from "./api";
 
 export function useQueryExecution(options: {
@@ -59,7 +59,11 @@ export function useQueryExecution(options: {
 
   // Returns the submission so a caller that owns the statement — the pager —
   // can read what came back before deciding what to draw.
-  async function runQuery(id: string, fullDocument = false) {
+  async function runQuery(
+    id: string,
+    fullDocument = false,
+    tableRead?: TableReadContext,
+  ) {
     const state = options.getState(id);
     if (!desktop || !state) return;
     const origin = fullDocument
@@ -68,7 +72,12 @@ export function useQueryExecution(options: {
           state,
           options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine,
         );
-    await sessions.run(id, origin.sql, origin);
+    await sessions.run(
+      id,
+      origin.sql,
+      origin,
+      tableRead && origin.sql === state.doc.toString() ? tableRead : undefined,
+    );
     // A refused, superseded or closing submission must not publish another
     // query's result to the pager. Do not recreate a closed session here.
     const session = sessions.states[id];

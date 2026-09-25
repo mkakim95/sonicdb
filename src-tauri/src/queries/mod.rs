@@ -10,6 +10,7 @@ pub mod export;
 pub mod model;
 mod postgres;
 pub mod results;
+mod table_read;
 #[cfg(test)]
 mod tests;
 
@@ -222,6 +223,15 @@ impl SessionManager {
                     Ok(value) => value,
                     Err(error) => return summary(QueryStatus::Failed, &error, false),
                 };
+                if let Some(read) = control.table_read.lock().unwrap().as_ref() {
+                    if draft.engine != Engine::PostgreSql || read.database != draft.database {
+                        return summary(
+                            QueryStatus::Failed,
+                            "Open Data relation does not match this PostgreSQL database.",
+                            false,
+                        );
+                    }
+                }
                 {
                     let mut state = slot.state.lock().unwrap();
                     state.engine = draft.engine.clone();
@@ -272,6 +282,17 @@ impl SessionManager {
             }
             if control.is_cancelled() {
                 return summary(QueryStatus::Cancelled, "Cancelled before execution.", true);
+            }
+            if let Some(read) = control.table_read.lock().unwrap().as_ref() {
+                if slot.state.lock().unwrap().engine != Engine::PostgreSql
+                    || slot.database.lock().unwrap().as_deref() != Some(read.database.as_str())
+                {
+                    return summary(
+                        QueryStatus::Failed,
+                        "Open Data relation does not match this PostgreSQL database.",
+                        true,
+                    );
+                }
             }
             control.activity(Activity::Running);
             match adapter.as_mut().unwrap() {

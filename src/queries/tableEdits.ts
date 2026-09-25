@@ -19,6 +19,12 @@ export interface PendingRow {
   key: string[];
   original: Record<string, string | null>;
   changes: Record<string, CellValue>;
+  version: RowVersion;
+}
+export interface RowVersion {
+  tableOid: string;
+  xmin: string;
+  ctid: string;
 }
 export interface PendingInsert {
   id: number;
@@ -76,22 +82,54 @@ export function keyText(key: string[], columns: string[] = []): string {
     .join(", ");
 }
 
-function where(table: EditableTable, key: string[]): string {
+export function validRowVersion(
+  version: RowVersion | undefined | null,
+): version is RowVersion {
+  const xid = (value: string) =>
+    /^\d{1,10}$/.test(value) && BigInt(value) <= 0xffffffffn;
+  return (
+    !!version &&
+    typeof version.tableOid === "string" &&
+    typeof version.xmin === "string" &&
+    typeof version.ctid === "string" &&
+    xid(version.tableOid) &&
+    BigInt(version.tableOid) > 0n &&
+    xid(version.xmin) &&
+    /^\(\d{1,10},\d{1,5}\)$/.test(version.ctid)
+  );
+}
+function versionPredicate(version: RowVersion | undefined): string {
+  if (!validRowVersion(version))
+    throw new Error("This row has no valid version. Reload it before editing.");
+  return `tableoid = ${literal({ text: version.tableOid })}::oid AND xmin = ${literal({ text: version.xmin })}::xid AND ctid = ${literal({ text: version.ctid })}::tid`;
+}
+
+function where(table: EditableTable, row: PendingRow): string {
+  if (
+    row.key.length !== table.key.length ||
+    row.key.some((part) => typeof part !== "string")
+  )
+    throw new Error("This row has no valid key.");
   return table.key
     .map(
       (column, index) =>
-        `${quoteIdentifier("postgresql", column)} = ${literal({ text: key[index]! })}`,
+        `${quoteIdentifier("postgresql", column)} = ${literal({ text: row.key[index]! })}`,
     )
+    .concat(versionPredicate(row.version))
     .join(" AND ");
 }
 
 /** One statement, then the check that it touched exactly one row. */
-export function checked(statement: string, described: string): string {
+export function checked(
+  statement: string,
+  described: string,
+  conflict = false,
+): string {
   return [
     `  ${statement};`,
     "  GET DIAGNOSTICS affected = ROW_COUNT;",
     "  IF affected <> 1 THEN",
-    `    RAISE EXCEPTION USING MESSAGE = ${literal({ text: `${described} matched ` })} || affected || ${literal({ text: " rows, so nothing was saved." })};`,
+    `    RAISE EXCEPTION USING MESSAGE = ${literal({ text: `${described} matched ` })} || affected || ${literal({ text: " rows, so nothing was saved." })}${conflict ? ", ERRCODE = 'SDB01'" : ""};`,
     "  END IF;",
   ].join("\n");
 }
@@ -112,8 +150,9 @@ function updateStatements(table: EditableTable, rows: PendingRow[]): string[] {
       .join(", ");
     out.push(
       checked(
-        `UPDATE ${table.from} SET ${set} WHERE ${where(table, row.key)}`,
+        `UPDATE ${table.from} SET ${set} WHERE ${where(table, row)}`,
         `The row with ${keyText(row.key, table.key)}`,
+        true,
       ),
     );
   }
@@ -143,8 +182,9 @@ export function updateScript(table: EditableTable, rows: PendingRow[]): string {
 export function batchScript(table: EditableTable, batch: EditBatch): string {
   const deletes = batch.deletes.map((row) =>
     checked(
-      `DELETE FROM ${table.from} WHERE ${where(table, row.key)}`,
+      `DELETE FROM ${table.from} WHERE ${where(table, row)}`,
       `The row with ${keyText(row.key, table.key)}`,
+      true,
     ),
   );
   const removed = new Set(batch.deletes.map((row) => JSON.stringify(row.key)));

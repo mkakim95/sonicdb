@@ -100,6 +100,7 @@ pub struct QueryControl {
     pub state: Arc<Mutex<SessionSnapshot>>,
     pub results: Arc<Mutex<super::results::ResultStore>>,
     pub result_id: String,
+    pub table_read: Mutex<Option<super::table_read::TableRead>>,
     cancelled: AtomicBool,
     notify: Notify,
     limited: AtomicBool,
@@ -113,6 +114,7 @@ impl QueryControl {
             messages: Mutex::new(MessageLog::default()),
             results,
             result_id: "test".into(),
+            table_read: Mutex::new(None),
             state,
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
@@ -126,8 +128,28 @@ impl QueryControl {
             .unwrap()
             .columns(&self.result_id, columns)
     }
+    pub fn table_columns(
+        &self,
+        columns: Vec<super::results::ColumnDescriptor>,
+        node_id: &str,
+    ) -> bool {
+        self.results
+            .lock()
+            .unwrap()
+            .columns_versioned(&self.result_id, columns, node_id)
+    }
     pub fn row(&self, row: &super::results::RowBuilder) -> bool {
         self.results.lock().unwrap().push_row(&self.result_id, row)
+    }
+    pub fn table_row(
+        &self,
+        row: &super::results::RowBuilder,
+        version: Option<super::results::RowVersion>,
+    ) -> bool {
+        self.results
+            .lock()
+            .unwrap()
+            .push_row_versioned(&self.result_id, row, version)
     }
     pub fn row_limit(&self) -> bool {
         self.results.lock().unwrap().at_row_limit(&self.result_id)

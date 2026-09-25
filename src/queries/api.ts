@@ -3,8 +3,15 @@ import { resultApi } from "./results";
 import type { QueryApi } from "./sessions";
 export const queriesAvailable = isTauri;
 export const queryApi: QueryApi = {
-  execute: (tabId, profileId, queryId, sql, database) =>
-    invoke("execute_query", { tabId, profileId, queryId, sql, database }),
+  execute: (tabId, profileId, queryId, sql, database, tableRead) =>
+    invoke("execute_query", {
+      tabId,
+      profileId,
+      queryId,
+      sql,
+      database,
+      tableRead,
+    }),
   resultDescriptor: resultApi.descriptor,
   setResultActive: (resultId, active) =>
     invoke("set_result_active", { resultId, active }),

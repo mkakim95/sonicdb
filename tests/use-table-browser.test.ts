@@ -5,6 +5,7 @@ import type { MetadataKind, MetadataNode } from "../src/metadata/types";
 import type { ConnectionProfile, Engine } from "../src/connections/types";
 import type { QueryOutcome } from "../src/queries/sessions";
 import { useTableBrowser } from "../src/queries/useTableBrowser";
+import { restoreTablePage } from "../src/queries/tableTabSnapshot";
 
 const node = (
   id: string,
@@ -65,6 +66,7 @@ function browser(
   const bound: Record<string, { profileId: string; database: string }> = {};
   const counts: Record<string, number> = {};
   const submitted: string[] = [];
+  const readContexts: unknown[] = [];
   let tabCount = 0;
   let resultCount = 0;
 
@@ -106,8 +108,9 @@ function browser(
     setText: (id, sql) => {
       tabs[id].text = sql;
     },
-    runQuery: async (id) => {
+    runQuery: async (id, _fullDocument, context) => {
       const sql = tabs[id].text;
+      readContexts.push(context);
       submit(id, sql);
       return { sql, outcome: outcomes[id] };
     },
@@ -121,6 +124,7 @@ function browser(
     tabs,
     bound,
     submitted,
+    readContexts,
     /** The statement the tab in front is holding, pager-written or not. */
     text: () => tabs[activeId.value].text,
     type: (sql: string) => {
@@ -130,6 +134,104 @@ function browser(
 }
 
 describe("opening a relation from the tree", () => {
+  it("restores a page without reading and loads its saved parameters only on demand", async () => {
+    const pager = browser();
+    const sql =
+      'SELECT * FROM "public"."orders" WHERE status = \'paid\' ORDER BY id DESC LIMIT 100 OFFSET 200';
+    const page = restoreTablePage(
+      {
+        engine: "postgresql",
+        nodeId: orders.id,
+        sql,
+        size: 100,
+        offset: 200,
+        filter: "status = 'paid'",
+        order: "id DESC",
+      },
+      sql,
+      { profileId: "p1", database: "analytics", targetKey: "route" },
+    )!;
+    pager.tabs["sql-9"] = { title: "orders", text: sql };
+    pager.activeId.value = "sql-9";
+    pager.restorePage("sql-9", page);
+    expect(pager.submitted).toEqual([]);
+    expect(pager.activePage.value).toMatchObject({
+      rows: -1,
+      total: -1,
+      complete: false,
+      offset: 200,
+    });
+    await pager.resizePage(500);
+    expect(pager.submitted).toEqual([]);
+    await pager.loadPage();
+    expect(pager.submitted).toEqual([
+      'SELECT * FROM "public"."orders" WHERE status = \'paid\' ORDER BY id DESC LIMIT 500',
+    ]);
+  });
+  it("ordinary Run of a restored page enables subsequent pager reads", async () => {
+    const pager = browser();
+    const sql = 'SELECT * FROM "public"."orders" LIMIT 100';
+    const page = restoreTablePage(
+      {
+        engine: "postgresql",
+        nodeId: orders.id,
+        sql,
+        size: 100,
+        offset: 0,
+        filter: "",
+        order: "",
+      },
+      sql,
+      { profileId: "p1", database: "analytics", targetKey: "route" },
+    )!;
+    pager.tabs["sql-9"] = { title: "orders", text: sql };
+    pager.activeId.value = "sql-9";
+    pager.restorePage("sql-9", page);
+    await pager.runQuery();
+    await pager.goToPage(100);
+    expect(pager.submitted).toEqual([
+      sql,
+      'SELECT * FROM "public"."orders" LIMIT 100 OFFSET 100',
+    ]);
+  });
+  it("keeps an empty restored offset visible and lets the user return to the first page", async () => {
+    const pager = browser({ rows: 3 });
+    const sql = 'SELECT * FROM "public"."orders" LIMIT 100 OFFSET 200';
+    const page = restoreTablePage(
+      {
+        engine: "postgresql",
+        nodeId: orders.id,
+        sql,
+        size: 100,
+        offset: 200,
+        filter: "",
+        order: "",
+      },
+      sql,
+      { profileId: "p1", database: "analytics", targetKey: "route" },
+    )!;
+    pager.tabs["sql-9"] = { title: "orders", text: sql };
+    pager.activeId.value = "sql-9";
+    pager.restorePage("sql-9", page);
+    await pager.loadPage();
+    expect(pager.activePage.value).toMatchObject({ rows: 0, offset: 200, sql });
+    await pager.goToPage(0);
+    expect(pager.submitted).toEqual([
+      sql,
+      'SELECT * FROM "public"."orders" LIMIT 100',
+    ]);
+  });
+  it("sends an explicit versioned read context only for a PostgreSQL page", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.readContexts[0]).toEqual({
+      nodeId: orders.id,
+      filter: "",
+      order: "",
+      size: 500,
+      offset: 0,
+    });
+  });
   it("opens a target with its filter in the first page statement", async () => {
     const pager = browser();
     await pager.openTableRows(

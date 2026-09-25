@@ -33,6 +33,13 @@ export interface QueryOutcome {
   messages: QueryMessage[];
   messagesTruncated: boolean;
 }
+export interface TableReadContext {
+  nodeId: string;
+  filter: string;
+  order: string;
+  size: number;
+  offset: number;
+}
 export interface ResultTab {
   outcome: QueryOutcome;
   setIndex: number;
@@ -47,6 +54,7 @@ export interface QueryApi {
     sql: string,
     /** The database to run in, empty for the one the profile names. */
     database: string,
+    tableRead?: TableReadContext,
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
@@ -263,7 +271,12 @@ export class QuerySessions {
       false,
     );
   }
-  async run(id: string, sql: string, origin?: ExecutionOrigin): Promise<void> {
+  async run(
+    id: string,
+    sql: string,
+    origin?: ExecutionOrigin,
+    tableRead?: TableReadContext,
+  ): Promise<void> {
     const s = this.get(id);
     if (s.busy || s.closing || !s.profileId || !sql.trim()) return;
     if (
@@ -272,13 +285,14 @@ export class QuerySessions {
     ) {
       if (!(await this.submit(id, "BEGIN", undefined, false))) return;
     }
-    await this.submit(id, sql, origin, true);
+    await this.submit(id, sql, origin, true, tableRead);
   }
   private submit(
     id: string,
     sql: string,
     origin: ExecutionOrigin | undefined,
     display: boolean,
+    tableRead?: TableReadContext,
   ): Promise<boolean> {
     const s = this.get(id);
     if (this.shuttingDown || s.busy || s.closing || !s.profileId || !sql.trim())
@@ -295,8 +309,18 @@ export class QuerySessions {
     const queryId = this.uuid();
     s.queryId = queryId;
     let accepted = false;
-    const work = this.api
-      .execute(id, s.profileId, queryId, sql, s.database)
+    const execution =
+      tableRead === undefined
+        ? this.api.execute(id, s.profileId, queryId, sql, s.database)
+        : this.api.execute(
+            id,
+            s.profileId,
+            queryId,
+            sql,
+            s.database,
+            tableRead,
+          );
+    const work = execution
       .then(async (outcome) => {
         if (
           this.states[id] === s &&

@@ -18,6 +18,7 @@ import { useTableBrowser } from "./queries/useTableBrowser";
 import { useTableEdits, type GridEdits } from "./queries/useTableEdits";
 import { metadataApi } from "./metadata/api";
 import { parseRelationId } from "./metadata/tableData";
+import { restoreTablePage } from "./queries/tableTabSnapshot";
 import { relationId } from "./metadata/tree";
 import type { RowTarget } from "./queries/references";
 import { resultApi } from "./queries/results";
@@ -66,8 +67,11 @@ const {
   saveScroll,
   getState,
   getBinding,
+  getTable,
   setBinding,
   setText,
+  setPage,
+  setTable,
   recent,
   rename,
   retitle,
@@ -153,7 +157,18 @@ watch(profiles, (available) => {
     const binding = getBinding(tab.id);
     if (!binding) continue;
     const profile = available.find((item) => item.id === binding.profileId);
-    if (profile?.targetKey && profile.targetKey === binding.targetKey)
+    const table = getTable(tab.id);
+    const relation = table ? parseRelationId(table.nodeId) : null;
+    const tableMatches =
+      !table ||
+      (profile?.engine === table.engine &&
+        (table.engine !== "postgresql" ||
+          relation?.database === (binding.database || profile?.database)));
+    if (
+      profile?.targetKey &&
+      profile.targetKey === binding.targetKey &&
+      tableMatches
+    )
       sessions.select(tab.id, binding.profileId, binding.database);
     else if (available.length)
       sessions.note(
@@ -178,7 +193,20 @@ watch(
 );
 async function doSelectConnection(profileId: string) {
   const id = activeId.value;
+  const previousBinding = getBinding(id);
   if (!(await switchConnection(profileId))) return;
+  const table = getTable(id);
+  const chosen = profiles.value.find((profile) => profile.id === profileId);
+  if (
+    table &&
+    (!chosen ||
+      chosen.engine !== table.engine ||
+      chosen.targetKey !== previousBinding?.targetKey)
+  ) {
+    closePage(id);
+    setTable(id, null);
+    edits.forget(id);
+  }
   if (
     !profileId ||
     !profiles.value.find((profile) => profile.id === profileId)?.targetKey
@@ -423,6 +451,8 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
 const {
   activePage,
   openTableRows,
+  restorePage,
+  loadPage,
   reloadPage,
   goToPage,
   resizePage,
@@ -441,16 +471,72 @@ const {
     return add(sql, title).id;
   },
   setText,
+  setPage,
   runQuery: executeQuery,
   onOpened: (id, source, profile) => {
+    if (profile.targetKey)
+      setBinding(id, {
+        profileId: profile.id,
+        database: source.database,
+        targetKey: profile.targetKey,
+      });
     if (profile.engine === "postgresql")
       void edits.load(id, profile.id, source.nodeId, source.from);
     else edits.readonly(id, "ClickHouse tables are read-only here.");
   },
 });
+for (const tab of tabs.value) {
+  const table = getTable(tab.id);
+  const binding = getBinding(tab.id);
+  const page = table
+    ? restoreTablePage(table, getState(tab.id)?.doc.toString() ?? "", binding)
+    : null;
+  if (page) restorePage(tab.id, page);
+}
+async function loadRestoredPage() {
+  const id = activeId.value;
+  const page = activePage.value;
+  const profile = profiles.value.find(
+    (item) => item.id === sessions.get(id).profileId,
+  );
+  const binding = getBinding(id);
+  if (
+    !page ||
+    !profile ||
+    !binding ||
+    profile.targetKey !== binding.targetKey ||
+    profile.engine !== page.source.engine ||
+    (profile.engine === "postgresql" &&
+      parseRelationId(page.source.nodeId)?.database !==
+        (binding.database || profile.database)) ||
+    !canRunQuery(sessions.get(id), desktop, !!getState(id)?.doc.length)
+  )
+    return;
+  await loadPage();
+  const state = sessions.get(id);
+  if (
+    activeId.value !== id ||
+    activePage.value !== page ||
+    state.outcome?.result?.resultId !== state.latestResultId ||
+    state.outcome?.status !== "completed"
+  )
+    return;
+  if (!edits.tabs[id]) {
+    if (profile.engine === "postgresql")
+      await edits.load(id, profile.id, page.source.nodeId, page.source.from);
+    else edits.readonly(id, "ClickHouse tables are read-only here.");
+  }
+}
 const edits = useTableEdits({
   relation: metadataApi.relation,
   copyRange: resultApi.copyRange,
+  readVersion: resultApi.rowVersion,
+  currentResult: (id) => {
+    const state = sessions.get(id);
+    return state.outcome?.result?.resultId === state.latestResultId
+      ? state.latestResultId
+      : "__no_current_table_result__";
+  },
   run: (id, sql) => sessions.run(id, sql),
   session: (id) => ({
     outcome: sessions.get(id).latestExecution,
@@ -468,16 +554,43 @@ watch(
       !resultId ||
       resultId !== session.value.latestResultId ||
       !result ||
-      !page ||
-      edits.count(id) === 0
+      !page
     )
       return;
-    void edits.relocate(
-      id,
-      resultId,
-      result.sets[0]?.rowCount ?? 0,
-      result.sets[0]?.columns.map((column) => column.name) ?? [],
+    if (edits.count(id) > 0) {
+      void edits.relocate(
+        id,
+        resultId,
+        result.sets[0]?.rowCount ?? 0,
+        result.sets[0]?.columns.map((column) => column.name) ?? [],
+      );
+      return;
+    }
+    // A restored tab also supports the ordinary Run action. It must first
+    // finish reading the page before fetching keys and enabling edits.
+    if (
+      edits.tabs[id] ||
+      session.value.outcome?.status !== "completed" ||
+      result.status !== "completed"
+    )
+      return;
+    const profile = profiles.value.find(
+      (item) => item.id === sessions.get(id).profileId,
     );
+    const binding = getBinding(id);
+    if (
+      !profile ||
+      !binding ||
+      profile.targetKey !== binding.targetKey ||
+      profile.engine !== page.source.engine ||
+      (profile.engine === "postgresql" &&
+        parseRelationId(page.source.nodeId)?.database !==
+          (binding.database || profile.database))
+    )
+      return;
+    if (profile.engine === "postgresql")
+      void edits.load(id, profile.id, page.source.nodeId, page.source.from);
+    else edits.readonly(id, "ClickHouse tables are read-only here.");
   },
 );
 const activeEdits = computed<GridEdits | null>(() => {
@@ -485,9 +598,21 @@ const activeEdits = computed<GridEdits | null>(() => {
   const id = activeId.value;
   const tab = edits.tabs[id];
   if (!tab) return null;
+  const result = session.value.outcome?.result;
+  const versioned =
+    session.value.outcome?.status === "completed" &&
+    result?.status === "completed" &&
+    result.resultId === session.value.latestResultId &&
+    result.tableNodeId === activePage.value.source.nodeId &&
+    result.sets[0]?.rowVersions === true;
+  const guardedState = versioned ? tab.state : "readonly";
+  const guardedReason =
+    versioned || tab.state === "readonly"
+      ? tab.reason
+      : "This result has no reliable row versions. Load the table again to edit.";
   return {
-    state: tab.relocating ? "loading" : tab.state,
-    reason: tab.reason,
+    state: tab.relocating ? "loading" : guardedState,
+    reason: guardedReason,
     error: tab.error,
     submitting: tab.submitting,
     count: edits.count(id),
@@ -521,9 +646,11 @@ const activeEdits = computed<GridEdits | null>(() => {
     setNew: (insertId, column, value) =>
       edits.setNew(id, insertId, column, value),
     removeInsert: (insertId) => edits.removeInsert(id, insertId),
-    editable: (column) => !tab.relocating && edits.editable(id, column),
+    editable: (column) =>
+      versioned && !tab.relocating && edits.editable(id, column),
     value: (row, column) => edits.value(id, row, column),
     begin: async (row, column) => {
+      if (!versioned) return undefined;
       const result = sessions.get(id).outcome?.result;
       if (!result?.resultId) return undefined;
       const pending = await edits.begin(
@@ -577,6 +704,14 @@ async function closeTab(id: string, discard = false) {
 function restoreTab() {
   editor.value?.captureScroll();
   const tab = restoreClosed();
+  if (tab?.table) {
+    const page = restoreTablePage(
+      tab.table,
+      tab.state.doc.toString(),
+      tab.binding,
+    );
+    if (page) restorePage(tab.id, page);
+  }
   if (!tab?.binding) return;
   const profile = profiles.value.find(
     (item) => item.id === tab.binding?.profileId,
@@ -899,10 +1034,12 @@ watch(
           :busy="session.busy"
           :can-navigate="canNavigate"
           :page="
+            !session.outcome ||
             session.outcome?.result?.resultId === session.latestResultId
               ? activePage
               : null
           "
+          :can-load="!!session.profileId && !session.busy && !session.closing"
           :edits="activeEdits"
           @selection-summary="selectionSummary = $event"
           @navigate="navigateError"
@@ -912,6 +1049,7 @@ watch(
           @sort="guarded(() => sortPage($event))"
           @filter="guarded(() => filterPage($event))"
           @order="guarded(() => orderPage($event))"
+          @load="guarded(loadRestoredPage)"
           @open-row="openRelatedRow"
           @select-tab="
             (resultId, setIndex) =>

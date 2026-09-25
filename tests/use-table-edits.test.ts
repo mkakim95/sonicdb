@@ -22,12 +22,17 @@ const info: RelationInfo = {
   indexes: [],
 };
 const COLUMNS = ["id", "name", "note"];
+const version = { tableOid: "16384", xmin: "8", ctid: "(0,1)" };
 
 function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
   const ran: string[] = [];
   let status: "completed" | "failed" = "completed";
   let transaction: "none" | "active" | "failed" = "none";
   let reloads = 0;
+  let conflict = false;
+  let reloadFailure = false;
+  let currentResult: string | null = null;
+  const versionReads: string[] = [];
   const deps: TableEditsDeps = {
     relation: async () => relationInfo,
     copyRange: async (_r, _s, rowStart, rowEnd, columnStart, columnEnd) =>
@@ -40,6 +45,11 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
       ),
     run: async (_id, sql) => {
       ran.push(sql);
+      if (
+        sql ===
+        "ROLLBACK TO SAVEPOINT sonicdb_edit;\nRELEASE SAVEPOINT sonicdb_edit;\n"
+      )
+        status = "completed";
     },
     session: () => ({
       outcome: {
@@ -54,6 +64,7 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
                 {
                   kind: "error",
                   text: "ERROR: The row with id = 2 matched 0 rows, so nothing was saved.",
+                  sqlState: conflict ? "SDB01" : "P0001",
                 },
               ]
             : [],
@@ -62,6 +73,12 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
     }),
     reloadPage: async () => {
       reloads++;
+      if (reloadFailure) throw new Error("relation disappeared");
+    },
+    currentResult: () => currentResult,
+    readVersion: async (tabId, resultId, nodeId, row) => {
+      versionReads.push(`${tabId}:${resultId}:${nodeId}:${row}`);
+      return version;
     },
   };
   const edits = useTableEdits(deps);
@@ -73,14 +90,141 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
     fail: () => {
       status = "failed";
     },
+    failConflict: () => {
+      status = "failed";
+      conflict = true;
+    },
+    failReload: () => {
+      reloadFailure = true;
+    },
     inTransaction: (value: typeof transaction) => {
       transaction = value;
     },
     reloads: () => reloads,
+    versionReads,
+    setCurrentResult: (id: string) => {
+      currentResult = id;
+    },
   };
 }
 
 describe("useTableEdits", () => {
+  it("keeps the old token and draft after a conflict, including a failed refresh", async () => {
+    const h = harness([["2", "b", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "B" });
+    h.failConflict();
+    h.failReload();
+    expect(await h.edits.submit("t")).toBe(false);
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.edits.tabs.t!.rows[0]!.version).toEqual(version);
+    expect(h.edits.tabs.t!.error).toContain(
+      "This row changed or is no longer available. None of this submission's changes were saved.",
+    );
+    expect(h.edits.tabs.t!.error).toContain("id = 2");
+    expect(h.edits.tabs.t!.error).toContain("Could not refresh");
+    expect(await h.edits.submit("t")).toBe(false);
+    expect(h.ran[0]).toBe(h.ran[1]);
+  });
+  it("keeps the submit conflict visible when matching refreshed rows fails", async () => {
+    const h = harness([["2", "b", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "B" });
+    h.failConflict();
+    expect(await h.edits.submit("t")).toBe(false);
+    const previous = h.deps.copyRange;
+    h.deps.copyRange = async () => {
+      throw new Error("result expired");
+    };
+    await h.edits.relocate("t", "fresh", 1, COLUMNS);
+    h.deps.copyRange = previous;
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.edits.tabs.t!.error).toContain(
+      "This row changed or is no longer available",
+    );
+    expect(h.edits.tabs.t!.error).toContain("Could not match pending rows");
+  });
+  it("keeps an outer transaction open after a conflict and savepoint recovery", async () => {
+    const h = harness([["2", "b", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "B" });
+    h.inTransaction("active");
+    h.failConflict();
+    expect(await h.edits.submit("t")).toBe(false);
+    expect(h.ran).toHaveLength(2);
+    expect(h.ran[1]).toBe(
+      "ROLLBACK TO SAVEPOINT sonicdb_edit;\nRELEASE SAVEPOINT sonicdb_edit;\n",
+    );
+    expect(h.edits.tabs.t!.error).toContain("This row changed");
+  });
+  it("takes the version from the stored result once and keeps it after relocation", async () => {
+    const h = harness([["1", "a", null]]);
+    h.setCurrentResult("r");
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "A" });
+    expect(h.versionReads).toEqual(["t:r:node:0"]);
+    expect(h.edits.tabs.t!.rows[0]!.version).toEqual(version);
+    h.setCurrentResult("r2");
+    await h.edits.relocate("t", "r2", 1, COLUMNS);
+    expect(h.edits.tabs.t!.rows[0]!.version).toEqual(version);
+    expect(h.versionReads).toHaveLength(1);
+  });
+  it("concurrent edit starts on one row preserve the first draft", async () => {
+    const h = harness([["1", "a", null]]);
+    const resolve: ((value: typeof version) => void)[] = [];
+    h.deps.readVersion = async () => new Promise((done) => resolve.push(done));
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const first = h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    const second = h.edits.begin("t", "r", 0, COLUMNS, ["note"]);
+    await new Promise<void>((done) => setImmediate(done));
+    expect(resolve).toHaveLength(2);
+    resolve[0]!(version);
+    await first;
+    h.edits.set("t", 0, "name", { text: "new" });
+    resolve[1]!(version);
+    await second;
+    expect(h.edits.tabs.t!.rows[0]!.changes).toEqual({ name: { text: "new" } });
+    expect(h.edits.tabs.t!.rows[0]!.original).toEqual({
+      id: "1",
+      name: "a",
+      note: null,
+    });
+  });
+  it("ignores a late version after the page or table target changes", async () => {
+    const h = harness([["1", "a", null]]);
+    let resolve!: (value: typeof version) => void;
+    h.deps.readVersion = async () =>
+      new Promise((done) => {
+        resolve = done;
+      });
+    h.setCurrentResult("old");
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const started = h.edits.begin("t", "old", 0, COLUMNS, ["name"]);
+    await new Promise<void>((done) => setImmediate(done));
+    h.setCurrentResult("new");
+    resolve(version);
+    expect(await started).toBeNull();
+    expect(h.edits.tabs.t!.rows).toEqual({});
+    h.setCurrentResult("new");
+    const closed = h.edits.begin("t", "new", 0, COLUMNS, ["name"]);
+    await new Promise<void>((done) => setImmediate(done));
+    h.edits.forget("t");
+    resolve(version);
+    expect(await closed).toBeNull();
+    expect(h.edits.tabs.t).toBeUndefined();
+  });
+  it("refuses a missing version without creating a key-only draft", async () => {
+    const h = harness([["1", "a", null]]);
+    h.deps.readVersion = async () => null;
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    expect(await h.edits.begin("t", "r", 0, COLUMNS)).toBeNull();
+    expect(h.edits.tabs.t!.rows).toEqual({});
+    expect(h.edits.tabs.t!.error).toMatch(/version/i);
+  });
   it("adds and removes an insert without touching the page", async () => {
     const h = harness([["1", "a", null]]);
     await h.edits.load("t", "p", "node", `"public"."accounts"`);
@@ -339,6 +483,7 @@ function paged(pages: Record<string, (string | null)[][]>) {
     run: async () => {},
     session: () => ({ outcome: null, snapshot: null }),
     reloadPage: async () => {},
+    readVersion: async () => version,
   };
   return { edits: useTableEdits(deps), reads };
 }

@@ -16,6 +16,7 @@ const profile = {
   historyEnabled: false,
   databases: [],
   hasPassword: true,
+  targetKey: "route-1",
 };
 
 async function native(page: Page) {
@@ -252,11 +253,13 @@ async function native(page: Page) {
                         representation: "text",
                       })),
                       rowCount: rows.length,
+                      rowVersions: !!args.tableRead && !count,
                     },
                   ],
               rowsRetained: rows.length,
               retainedBytes: rows.length * 8,
               limitReason: null,
+              tableNodeId: args.tableRead?.nodeId ?? null,
             },
             messages: failed
               ? [
@@ -315,6 +318,16 @@ async function native(page: Page) {
           return command === "result_viewport"
             ? { rowStart: start, columnStart, rows }
             : rows;
+        }
+        if (command === "result_row_version") {
+          const result = state.results[String(args.resultId)];
+          return result?.rows[Number(args.row)]
+            ? {
+                tableOid: "16384",
+                xmin: "8",
+                ctid: `(0,${Number(args.row) + 1})`,
+              }
+            : null;
         }
         if (command === "result_copy_cell" || command === "result_cell") {
           if (state.cellDelayMs)

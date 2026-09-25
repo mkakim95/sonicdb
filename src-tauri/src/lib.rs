@@ -189,6 +189,7 @@ pub fn run_with_native_main_start(
             connections::choose_ssh_private_key,
             queries::execute_query,
             queries::result_descriptor,
+            queries::result_row_version,
             queries::result_viewport,
             queries::result_cell,
             queries::result_copy_cell,

@@ -73,6 +73,7 @@ async fn run(
         query.clone(),
         sql.into(),
         None,
+        None,
     )
     .await
     .unwrap();
