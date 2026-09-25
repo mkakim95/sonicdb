@@ -1,5 +1,4 @@
 import { computed, onBeforeUnmount, reactive, type Ref } from "vue";
-import type { SQLConfig } from "@codemirror/lang-sql";
 import type { Completion } from "@codemirror/autocomplete";
 import type { ConnectionProfile, Engine } from "../connections/types";
 import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
@@ -7,7 +6,6 @@ import {
   loadCompletionSchema,
   loadRelationColumns,
   completionForSearchPath,
-  sqlNamespace,
   type CompletionSchema,
   type RelationHint,
 } from "./completion";
@@ -23,13 +21,13 @@ interface Entry<T> {
   pending: Promise<void> | null;
 }
 
-/** The editor's language settings for one database's hints. */
-export type CompletionConfig = Pick<SQLConfig, "schema" | "defaultSchema"> & {
+/** What the editor completes one database's names from. */
+export interface CompletionConfig {
   /** The engine these names were read from; the editor refuses another's. */
   engine: Engine;
   schemaInfo: CompletionSchema;
   columns: (relation: RelationHint) => Promise<Completion[]>;
-};
+}
 /**
  * Hints for one database, read the first time the editor asks for them. The
  * same function for as long as the tab stays on that database, so the editor
@@ -175,8 +173,6 @@ export function useConsoleMetadata(options: {
             : schema;
           config = {
             engine: profile.engine,
-            schema: sqlNamespace(effective),
-            defaultSchema: effective.defaultSchema,
             schemaInfo: effective,
             columns: async (relation) => {
               const columnKey = [key, relation.namespace, relation.name].join(

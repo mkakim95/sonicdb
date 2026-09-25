@@ -203,12 +203,12 @@ export interface CompletionRequestContext {
 // текущего EditorState; их внутреннюю структуру держи в completionContext.ts.
 ```
 
-- [ ] Добавь тесты FROM после курсора, JOIN, DML target columns, quoted aliases, comments/literals, двух statements и alias shadowing.
-- [ ] Реализуй clause classification и scope bindings с явным engine; unknown/неоднозначный контекст даёт ограниченный результат, а не случайную таблицу.
-- [ ] Раздели поиск relation и unqualified search_path resolution. Исправь подмешивание чужих relations в явно квалифицированную первую схему.
-- [ ] Реализуй apply identifiers с точными replaceFrom/replaceTo и engine-aware escaping. Тестируй фактически получившийся текст, а не только список labels.
-- [ ] Добавь тесты Unicode/emoji offsets, кавычки в имени, точка внутри имени, незакрытая кавычка и курсор в середине token.
-- [ ] Проверь точную вставку разных JOIN columns; отсутствие неразрешённого bare id при двух источниках.
+- [x] Добавь тесты FROM после курсора, JOIN, DML target columns, quoted aliases, comments/literals, двух statements и alias shadowing.
+- [x] Реализуй clause classification и scope bindings с явным engine; unknown/неоднозначный контекст даёт ограниченный результат, а не случайную таблицу.
+- [x] Раздели поиск relation и unqualified search_path resolution. Исправь подмешивание чужих relations в явно квалифицированную первую схему.
+- [x] Реализуй apply identifiers с точными replaceFrom/replaceTo и engine-aware escaping. Тестируй фактически получившийся текст, а не только список labels.
+- [x] Добавь тесты Unicode/emoji offsets, кавычки в имени, точка внутри имени, незакрытая кавычка и курсор в середине token.
+- [x] Проверь точную вставку разных JOIN columns; отсутствие неразрешённого bare id при двух источниках.
 
 ### E3. Ленивый каталог, bounded cache и stale-response guards
 

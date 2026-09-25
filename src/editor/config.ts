@@ -34,16 +34,30 @@ import {
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
+  type Completion,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { schemaCompletionSource } from "@codemirror/lang-sql";
 import {
   dialectFor,
   inCommentOrLiteral,
   localCompletionSource,
 } from "./sqlDialects";
 import type { Engine } from "../connections/types";
-import { relationForQualifier } from "../metadata/completion";
+import {
+  namespacesOf,
+  relationsIn,
+  resolveRelation,
+  visibleRelations,
+  type RelationHint,
+} from "../metadata/completion";
+import {
+  analyzeCompletion,
+  bindingFor,
+  type Binding,
+  type CompletionRequestContext,
+  type CompletionScope,
+} from "./completionContext";
+import { applyIdentifier } from "./completionApply";
 import type {
   CompletionConfig,
   CompletionLoader,
@@ -146,48 +160,190 @@ const highlight = HighlightStyle.define([
 export const sqlLanguage = new Compartment();
 const hintless = new Map<Engine, Extension>();
 const configured = new Map<Engine, WeakMap<CompletionLoader, Extension>>();
-const sources = new WeakMap<CompletionConfig, CompletionSource>();
+
+const names = /^[\p{L}\p{N}_$]*$/u;
+const insideQuotes = { '"': /^[^"]*$/, "`": /^[^`]*$/ };
+
+/** What the context's own apply would insert, when that is not the label. */
+function applied(
+  request: CompletionRequestContext,
+  name: string,
+): string | undefined {
+  const text = applyIdentifier(request, name);
+  return text === name ? undefined : text;
+}
+
+const describe = (...parts: (string | undefined)[]) =>
+  parts.filter(Boolean).join(" · ");
+
+/** The columns of a binding that names a table or view the catalog knows. */
+async function columnsOf(
+  hints: CompletionConfig,
+  binding: Binding | null,
+): Promise<Completion[] | null> {
+  if (!binding || binding.kind !== "relation") return null;
+  const relation = resolveRelation(hints.schemaInfo, binding.parts);
+  return relation ? hints.columns(relation) : null;
+}
+
+function relationOptions(
+  request: CompletionRequestContext,
+  scope: CompletionScope,
+  hints: CompletionConfig,
+): Completion[] | null {
+  const schema = hints.schemaInfo;
+  const option = (relation: RelationHint): Completion => ({
+    label: relation.name,
+    type: relation.kind,
+    detail: describe(relation.kind, relation.namespace),
+    apply: applied(request, relation.name),
+  });
+  if (request.qualifier.length === 1) {
+    const found = relationsIn(schema, request.qualifier[0]);
+    return found.length ? found.map(option) : null;
+  }
+  if (request.qualifier.length) return null;
+  return [
+    ...scope.ctes.map((name) => ({
+      label: name,
+      type: "table",
+      detail: "CTE",
+      apply: applied(request, name),
+      boost: 1,
+    })),
+    ...visibleRelations(schema)
+      .filter((relation) => !scope.ctes.includes(relation.name))
+      .map(option),
+    ...namespacesOf(schema).map((name) => ({
+      label: name,
+      type: "namespace",
+      apply: applied(request, name),
+    })),
+  ];
+}
 
 /**
- * Tables and views, completed from hints read the first time they are asked
- * for. Keywords are a source of their own and never wait on this one, so a
- * slow catalog delays only the names it is reading.
+ * Columns of the relations the block actually names. A name two of them
+ * share is offered qualified — `o.id`, `u.id` — and never bare, unless a
+ * USING merged it into one.
+ */
+async function expressionOptions(
+  request: CompletionRequestContext,
+  scope: CompletionScope,
+  hints: CompletionConfig,
+): Promise<Completion[] | null> {
+  const column = (binding: Binding, found: Completion): Completion => ({
+    label: found.label,
+    type: "property",
+    detail: describe(found.detail, binding.name),
+    apply: applied(request, found.label),
+    boost: 1,
+  });
+  if (request.qualifier.length) {
+    let binding = bindingFor(scope, request.qualifier);
+    if (!binding && request.qualifier.length > 1) {
+      const wanted = resolveRelation(hints.schemaInfo, request.qualifier);
+      binding =
+        (wanted &&
+          scope.bindings.find(
+            (candidate) =>
+              !candidate.aliased &&
+              candidate.kind === "relation" &&
+              resolveRelation(hints.schemaInfo, candidate.parts) === wanted,
+          )) ||
+        null;
+    }
+    const found = await columnsOf(hints, binding);
+    return found && found.map((item) => column(binding!, item));
+  }
+  const sources = await Promise.all(
+    scope.bindings.map(async (binding) => ({
+      binding,
+      columns: (await columnsOf(hints, binding)) ?? [],
+    })),
+  );
+  const count = new Map<string, number>();
+  for (const { columns } of sources)
+    for (const name of new Set(columns.map(({ label }) => label)))
+      count.set(name, (count.get(name) ?? 0) + 1);
+  const options: Completion[] = scope.bindings
+    .filter((binding) => binding.name)
+    .map((binding) => ({
+      label: binding.name,
+      type: "variable",
+      detail: binding.parts.join(".") || binding.kind,
+      apply: applied(request, binding.name),
+      boost: 2,
+    }));
+  const bare = new Set<string>();
+  for (const { binding, columns } of sources)
+    for (const found of columns) {
+      const name = found.label;
+      if ((count.get(name) ?? 0) > 1 && !scope.using.has(name)) {
+        // Inside a quote the user opened, only a bare name can be finished.
+        if (request.quote) continue;
+        options.push({
+          ...column(binding, found),
+          displayLabel: `${binding.name}.${name}`,
+          apply: applyIdentifier(request, name, binding.name),
+        });
+      } else if (!bare.has(name)) {
+        bare.add(name);
+        options.push(column(binding, found));
+      }
+    }
+  return options;
+}
+
+/**
+ * Tables, views and columns from the catalog, for the clause and scope the
+ * cursor is in. Keywords are a source of their own and never wait on this
+ * one, so a slow catalog delays only the names it is reading.
  */
 function hintSource(
   engine: Engine,
   loader: CompletionLoader,
 ): CompletionSource {
-  const dialect = dialectFor(engine);
   return async (context) => {
     if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
+    const { context: request, scope } = analyzeCompletion(
+      context.state.doc.toString(),
+      context.pos,
+      engine,
+    );
+    if (request.mode === "none" || request.mode === "type") return null;
+    if (
+      !context.explicit &&
+      !request.prefix &&
+      !request.qualifier.length &&
+      !request.quote
+    )
+      return null;
     const hints = await loader();
     // Hints read for another engine are another server's names.
     if (!hints || hints.engine !== engine || context.aborted) return null;
-    const qualified = context.matchBefore(
-      /(?:"(?:[^"]|"")*"|[A-Za-z_][\w$]*)\.[A-Za-z_0-9$]*$/,
-    );
-    if (qualified) {
-      const dot = qualified.text.lastIndexOf(".");
-      const qualifier = qualified.text.slice(0, dot);
-      const relation = relationForQualifier(
-        context.state.doc.toString(),
-        context.pos,
-        qualifier,
-        hints.schemaInfo,
-      );
-      if (relation) {
-        const columns = await hints.columns(relation);
-        return context.aborted
-          ? null
-          : { from: qualified.from + dot + 1, options: columns };
-      }
-    }
-    let source = sources.get(hints);
-    if (!source) {
-      source = schemaCompletionSource({ dialect, ...hints });
-      sources.set(hints, source);
-    }
-    return source(context);
+    const options =
+      request.mode === "relation"
+        ? relationOptions(request, scope, hints)
+        : request.mode === "targetColumn"
+          ? await columnsOf(hints, scope.target).then(
+              (found) =>
+                found &&
+                found.map((item) => ({
+                  label: item.label,
+                  type: "property",
+                  detail: describe(item.detail, scope.target!.name),
+                  apply: applied(request, item.label),
+                })),
+            )
+          : await expressionOptions(request, scope, hints);
+    if (!options || context.aborted) return null;
+    return {
+      from: request.replaceFrom,
+      to: request.replaceTo,
+      options,
+      validFor: request.quote ? insideQuotes[request.quote] : names,
+    };
   };
 }
 

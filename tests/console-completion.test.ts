@@ -4,15 +4,16 @@ import {
   CompletionContext,
   type CompletionResult,
 } from "@codemirror/autocomplete";
-import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import {
   consoleDatabase,
   completionForSearchPath,
   loadCompletionSchema,
   loadRelationColumns,
   MAX_COMPLETION_NAMESPACES,
-  relationForQualifier,
-  sqlNamespace,
+  namespacesOf,
+  relationsIn,
+  resolveRelation,
+  visibleRelations,
 } from "../src/metadata/completion";
 import { databaseId, namespaceId, relationId } from "../src/metadata/tree";
 import type { MetadataChildren, MetadataNode } from "../src/metadata/types";
@@ -163,76 +164,61 @@ describe("loadCompletionSchema", () => {
   });
 });
 
-/** What the editor offers at the end of `doc`, with these hints installed. */
-async function offered(
-  doc: string,
-  hints: ReturnType<typeof sqlNamespace>,
-  defaultSchema = "public",
-) {
-  const state = EditorState.create({
-    doc,
-    extensions: sql({
-      dialect: PostgreSQL,
-      schema: hints,
-      defaultSchema,
-    }),
-  });
-  const context = new CompletionContext(state, doc.length, false);
-  const sources = state.languageDataAt<
-    (
-      context: CompletionContext,
-    ) => CompletionResult | null | Promise<CompletionResult | null>
-  >("autocomplete", doc.length);
-  const options = [];
-  for (const source of sources) {
-    const result = await source(context);
-    if (result) options.push(...result.options);
-  }
-  return options;
-}
-
-describe("sqlNamespace", () => {
-  const hints = sqlNamespace({
+describe("relation lookup", () => {
+  const schema = {
     relations: [
-      { namespace: "public", name: "orders", kind: "table" },
-      { namespace: "public", name: "order_totals", kind: "view" },
-      { namespace: "sales", name: "monthly", kind: "view" },
+      { namespace: "public", name: "orders", kind: "table" as const },
+      { namespace: "public", name: "order_totals", kind: "view" as const },
+      { namespace: "sales", name: "orders", kind: "table" as const },
+      { namespace: "sales", name: "monthly", kind: "view" as const },
     ],
-    defaultSchema: "public",
+    searchPath: ["sales", "public"],
+    defaultSchema: "sales",
     truncated: false,
+  };
+
+  it("offers each unqualified name once, from the first schema on the path", () => {
+    expect(visibleRelations(schema)).toEqual([
+      schema.relations[2],
+      schema.relations[3],
+      schema.relations[1],
+    ]);
   });
 
-  it("offers the default schema's tables and views unqualified, typed as such", async () => {
-    const options = await offered("SELECT * FROM ord", hints);
-    expect(options).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ label: "orders", type: "table" }),
-        expect.objectContaining({ label: "order_totals", type: "view" }),
-        expect.objectContaining({ label: "sales", type: "namespace" }),
-      ]),
+  it("keeps a schema's own relations apart from the path's", () => {
+    expect(relationsIn(schema, "public")).toEqual([
+      schema.relations[0],
+      schema.relations[1],
+    ]);
+    expect(namespacesOf(schema)).toEqual(["public", "sales"]);
+  });
+
+  it("offers later search_path relations when the first schema is empty", () => {
+    expect(
+      visibleRelations({ ...schema, searchPath: ["empty", "public"] }).map(
+        ({ name }) => name,
+      ),
+    ).toEqual(["orders", "order_totals"]);
+  });
+
+  it("resolves by search_path unqualified and exactly when qualified", () => {
+    expect(resolveRelation(schema, ["orders"])).toBe(schema.relations[2]);
+    expect(resolveRelation(schema, ["public", "orders"])).toBe(
+      schema.relations[0],
     );
-    expect(options.map(({ label }) => label)).not.toContain("monthly");
+    expect(resolveRelation(schema, ["public", "monthly"])).toBeNull();
+    expect(resolveRelation(schema, ["shop", "public", "orders"])).toBeNull();
   });
 
-  it("offers another schema's relations after its name", async () => {
-    const options = await offered("SELECT * FROM sales.", hints);
-    expect(options.map(({ label }) => label)).toContain("monthly");
-    expect(options.map(({ label }) => label)).not.toContain("orders");
-  });
-
-  it("offers later search_path relations when the first schema is empty", async () => {
-    const hints = sqlNamespace({
-      relations: [{ namespace: "public", name: "orders", kind: "table" }],
-      defaultSchema: "empty",
-      searchPath: ["empty", "public"],
-      truncated: false,
-    });
-    const options = await offered("SELECT * FROM ord", hints, "empty");
-    expect(options.map((option) => option.label)).toContain("orders");
+  it("applies the active SQL session's search_path after SET", () => {
+    const changed = completionForSearchPath(schema, ["public", "sales"]);
+    expect(changed.defaultSchema).toBe("public");
+    expect(changed.searchPath).toEqual(["public", "sales"]);
+    expect(resolveRelation(changed, ["orders"])).toBe(schema.relations[0]);
   });
 });
 
-describe("column completion context", () => {
+describe("column completion", () => {
   const schema = {
     relations: [
       { namespace: "public", name: "orders", kind: "table" as const },
@@ -242,50 +228,6 @@ describe("column completion context", () => {
     defaultSchema: "sales",
     truncated: false,
   };
-
-  it("applies the active SQL session's search_path after SET", () => {
-    const changed = completionForSearchPath(schema, ["public", "sales"]);
-    expect(changed.defaultSchema).toBe("public");
-    expect(changed.searchPath).toEqual(["public", "sales"]);
-    expect(
-      relationForQualifier("SELECT o. FROM orders o", 9, "o", changed),
-    ).toEqual(schema.relations[0]);
-  });
-
-  it("resolves an alias even when its FROM follows the cursor", () => {
-    const sql = "SELECT o. FROM orders o";
-    expect(
-      relationForQualifier(sql, sql.indexOf("o.") + 2, "o", schema),
-    ).toEqual(schema.relations[1]);
-  });
-
-  it("uses search_path order for an unqualified relation and honors an explicit schema", () => {
-    const sql = "SELECT o. FROM orders o JOIN public.orders p ON true";
-    expect(relationForQualifier(sql, 9, "o", schema)).toEqual(
-      schema.relations[1],
-    );
-    expect(relationForQualifier(sql, 9, "p", schema)).toEqual(
-      schema.relations[0],
-    );
-  });
-
-  it("does not resolve a mention inside a comment or string", () => {
-    const sql = "SELECT o. -- FROM orders o\nFROM other_table x";
-    expect(relationForQualifier(sql, 9, "o", schema)).toBeNull();
-  });
-
-  it("ignores dollar strings and nested block comments when finding aliases", () => {
-    const sql =
-      "SELECT o. , $$ FROM orders o $$ /* outer /* inner */ JOIN orders o */ FROM absent x";
-    expect(relationForQualifier(sql, 9, "o", schema)).toBeNull();
-  });
-
-  it("does not offer alias columns while the cursor is inside a string", () => {
-    const sql = "SELECT 'o.' FROM orders o";
-    expect(
-      relationForQualifier(sql, sql.indexOf("o.") + 2, "o", schema),
-    ).toBeNull();
-  });
 
   it("reads only the referenced table's columns and offers them after its alias", async () => {
     const id = relationId("shop", "sales", "orders");
@@ -300,8 +242,6 @@ describe("column completion context", () => {
       doc,
       extensions: sqlLanguageFor("postgresql", async () => ({
         engine: "postgresql",
-        schema: sqlNamespace(schema),
-        defaultSchema: "sales",
         schemaInfo: schema,
         columns: (relation) => loadRelationColumns(api, "p", "shop", relation),
       })),

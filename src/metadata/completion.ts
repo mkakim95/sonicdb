@@ -1,5 +1,4 @@
 import type { Completion } from "@codemirror/autocomplete";
-import type { SQLNamespace } from "@codemirror/lang-sql";
 import type { ConnectionProfile } from "../connections/types";
 import { databaseId, relationId } from "./tree";
 import type { MetadataApi, MetadataNode } from "./types";
@@ -41,158 +40,59 @@ export function completionForSearchPath(
   return { ...schema, searchPath: visible, defaultSchema: visible[0] };
 }
 
-type Token = { text: string; start: number; kind: "word" | "quoted" | "mark" };
-const identifier = (token: Token | undefined) =>
-  token?.kind === "quoted"
-    ? token.text.slice(1, -1).replace(/""/g, '"')
-    : token?.kind === "word"
-      ? token.text.toLowerCase()
-      : null;
-
-/** Only SQL code is tokenized: names inside a comment or literal cannot bind an alias. */
-function tokens(sql: string, ignored: [number, number][]): Token[] {
-  const found: Token[] = [];
-  for (let i = 0; i < sql.length;) {
-    const start = i;
-    if (/\s/.test(sql[i])) {
-      i++;
-    } else if (sql.startsWith("--", i)) {
-      i = sql.indexOf("\n", i + 2);
-      if (i < 0) i = sql.length;
-      ignored.push([start, i]);
-    } else if (sql.startsWith("/*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < sql.length && depth) {
-        if (sql.startsWith("/*", i)) {
-          depth++;
-          i += 2;
-        } else if (sql.startsWith("*/", i)) {
-          depth--;
-          i += 2;
-        } else i++;
-      }
-      ignored.push([start, i]);
-    } else if (sql[i] === "'") {
-      const escaped =
-        /[eE]/.test(sql[i - 1] ?? "") &&
-        (i < 2 || !/[A-Za-z0-9_$]/.test(sql[i - 2]));
-      i++;
-      while (i < sql.length) {
-        if (escaped && sql[i] === "\\" && i + 1 < sql.length) i += 2;
-        else if (sql[i] === "'") {
-          if (sql[i + 1] === "'") i += 2;
-          else {
-            i++;
-            break;
-          }
-        } else i++;
-      }
-      ignored.push([start, i]);
-    } else if (sql[i] === '"') {
-      i++;
-      while (i < sql.length) {
-        if (sql[i++] === '"' && sql[i] !== '"') break;
-        if (sql[i - 1] === '"' && sql[i] === '"') i++;
-      }
-      found.push({ text: sql.slice(start, i), start, kind: "quoted" });
-    } else if (/[A-Za-z_]/.test(sql[i])) {
-      i++;
-      while (i < sql.length && /[A-Za-z_0-9$]/.test(sql[i])) i++;
-      found.push({ text: sql.slice(start, i), start, kind: "word" });
-    } else if (
-      sql[i] === "$" &&
-      /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i))
-    ) {
-      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i))![0];
-      const end = sql.indexOf(tag, i + tag.length);
-      i = end < 0 ? sql.length : end + tag.length;
-      ignored.push([start, i]);
-    } else {
-      i++;
-      found.push({ text: sql.slice(start, i), start, kind: "mark" });
-    }
-  }
-  return found;
+/** The schemas (PostgreSQL) or database (ClickHouse) completion has read. */
+export function namespacesOf(schema: CompletionSchema): string[] {
+  return [...new Set(schema.relations.map(({ namespace }) => namespace))];
 }
 
-const ALIAS_STOP = new Set([
-  "where",
-  "join",
-  "left",
-  "right",
-  "full",
-  "inner",
-  "cross",
-  "on",
-  "group",
-  "order",
-  "limit",
-  "offset",
-  "having",
-  "union",
-  "returning",
-  "using",
-]);
-
-/** Resolve `o.` from a FROM/JOIN on either side of the cursor. */
-export function relationForQualifier(
-  sql: string,
-  position: number,
-  qualifier: string,
+/** The relations of one schema or database, and nothing merged in. */
+export function relationsIn(
   schema: CompletionSchema,
+  namespace: string,
+): RelationHint[] {
+  return schema.relations.filter(
+    (relation) => relation.namespace === namespace,
+  );
+}
+
+/** Where an unqualified name is looked up, in the server's order. */
+function lookupPath(schema: CompletionSchema): string[] {
+  return (
+    schema.searchPath ?? (schema.defaultSchema ? [schema.defaultSchema] : [])
+  );
+}
+
+/**
+ * What an unqualified name can mean: each name once, as the first schema
+ * on the path that has it — the one the server would pick. A same-named
+ * table later on the path is shadowed, and not offered as well.
+ */
+export function visibleRelations(schema: CompletionSchema): RelationHint[] {
+  const seen = new Map<string, RelationHint>();
+  for (const namespace of lookupPath(schema))
+    for (const relation of relationsIn(schema, namespace))
+      if (!seen.has(relation.name)) seen.set(relation.name, relation);
+  return [...seen.values()];
+}
+
+/**
+ * The relation a reference names, from its decoded parts: `name` by the
+ * lookup path, `namespace.name` exactly. Anything longer is not resolved —
+ * a PostgreSQL session cannot read another database's tables.
+ */
+export function resolveRelation(
+  schema: CompletionSchema,
+  parts: string[],
 ): RelationHint | null {
-  const ignored: [number, number][] = [];
-  const all = tokens(sql, ignored);
-  if (ignored.some(([start, end]) => start < position && position <= end))
-    return null;
-  const before = [...all]
-    .reverse()
-    .find((token) => token.text === ";" && token.start < position);
-  const after = all.find(
-    (token) => token.text === ";" && token.start >= position,
-  );
-  const scope = all.filter(
-    (token) =>
-      token.start > (before?.start ?? -1) &&
-      token.start < (after?.start ?? sql.length),
-  );
-  const wanted = qualifier.startsWith('"')
-    ? qualifier.slice(1, -1).replace(/""/g, '"')
-    : qualifier.toLowerCase();
-  for (let i = 0; i < scope.length; i++) {
-    if (!/^(from|join)$/i.test(scope[i].text) || scope[i].kind !== "word")
-      continue;
-    let part = identifier(scope[i + 1]);
-    if (!part) continue;
-    let namespace: string | null = null;
-    let name = part;
-    let end = i + 1;
-    if (scope[end + 1]?.text === ".") {
-      part = identifier(scope[end + 2]);
-      if (!part) continue;
-      namespace = name;
-      name = part;
-      end += 2;
-    }
-    let alias = name;
-    const next = scope[end + 1];
-    const explicit = next?.kind === "word" && next.text.toLowerCase() === "as";
-    const maybeAlias = identifier(scope[end + (explicit ? 2 : 1)]);
-    if (maybeAlias && (explicit || !ALIAS_STOP.has(maybeAlias)))
-      alias = maybeAlias;
-    if (alias !== wanted && name !== wanted) continue;
-    const matches = schema.relations.filter(
-      (r) => r.name === name && (!namespace || r.namespace === namespace),
+  if (parts.length === 1)
+    return (
+      visibleRelations(schema).find(({ name }) => name === parts[0]) ?? null
     );
-    const path =
-      schema.searchPath ?? (schema.defaultSchema ? [schema.defaultSchema] : []);
-    return namespace
-      ? (matches[0] ?? null)
-      : (path
-          .map((entry) => matches.find((r) => r.namespace === entry))
-          .find(Boolean) ?? null);
-  }
+  if (parts.length === 2)
+    return (
+      relationsIn(schema, parts[0]).find(({ name }) => name === parts[1]) ??
+      null
+    );
   return null;
 }
 
@@ -269,50 +169,6 @@ export async function loadCompletionSchema(
     searchPath: visible,
     truncated: listing.truncated || namespaces.length > read.length,
   };
-}
-
-/**
- * The shape `@codemirror/lang-sql` completes from: each schema, and under it
- * each relation, carrying whether it is a table or a view. Columns are left
- * empty; reading them would be one listing per relation.
- */
-export function sqlNamespace(schema: CompletionSchema): SQLNamespace {
-  const namespaces: Record<
-    string,
-    { self: Completion; children: Record<string, SQLNamespace> }
-  > = {};
-  for (const relation of schema.relations) {
-    const namespace = (namespaces[relation.namespace] ??= {
-      self: { label: relation.namespace, type: "namespace" },
-      children: {},
-    });
-    namespace.children[relation.name] = {
-      self: {
-        label: relation.name,
-        type: relation.kind,
-        detail: relation.kind,
-      },
-      children: [],
-    };
-  }
-  // The language package accepts one default schema. Add all visible search
-  // path relations there, in server lookup order, while keeping explicit
-  // `other_schema.table` completion in the original namespaces.
-  const first = schema.defaultSchema;
-  if (first) {
-    namespaces[first] ??= {
-      self: { label: first, type: "namespace" },
-      children: {},
-    };
-    const merged = { ...namespaces[first].children };
-    for (const name of schema.searchPath ?? [])
-      for (const [relation, hint] of Object.entries(
-        namespaces[name]?.children ?? {},
-      ))
-        merged[relation] ??= hint;
-    namespaces[first].children = merged;
-  }
-  return namespaces;
 }
 
 /** Fetch one relation only when completion actually needs its columns. */
