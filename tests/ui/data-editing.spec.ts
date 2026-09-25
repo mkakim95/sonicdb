@@ -284,6 +284,18 @@ async function native(page: Page) {
             command === "result_viewport"
               ? columnStart + Number(args.columnCount)
               : Number(args.columnEnd);
+          // The backend's 1 MiB bound on an exact copy, for a cell marked huge.
+          if (
+            command === "result_copy_range" &&
+            (result?.rows ?? [])
+              .slice(start, end)
+              .some((row) =>
+                row
+                  .slice(columnStart, columnEnd)
+                  .some((value) => value === "<huge>"),
+              )
+          )
+            throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
           const rows = (result?.rows ?? []).slice(start, end).map((row) =>
             row.slice(columnStart, columnEnd).map((value) =>
               command === "result_viewport"
@@ -684,4 +696,84 @@ test("foreign key cells and referenced rows open filtered target tabs", async ({
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "public.orders (user_id)" }).click();
   expect((await sql(page)).at(-1)).toContain(`WHERE "user_id" = E'42'`);
+});
+
+test("an edit abandoned before filtering never lands on the row the filter shows", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).press("Escape");
+  // Nothing changed, so filtering does not ask; the grid now shows id 2 first.
+  await page.getByLabel("WHERE clause").fill(`"id" = E'2'`);
+  await page.getByLabel("WHERE clause").press("Enter");
+  await expect(cell(page, 1, "name")).toHaveText("b");
+  await cell(page, 1, "name").dblclick();
+  await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveValue(
+    "b",
+  );
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Bee");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("1 update");
+  await page.getByRole("grid", { name: "Query results" }).press("Meta+Enter");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+  const submitted = (await sql(page)).find((statement) =>
+    statement.startsWith("DO "),
+  );
+  expect(submitted).toContain(`SET "name" = E'Bee' WHERE "id" = E'2'`);
+  expect(submitted).not.toContain(`WHERE "id" = E'1'`);
+});
+
+test("the inspector edits only the cell it was opened for", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    (window as any).__editTest.tables.accounts.rows[0][1] =
+      "line one\nline two";
+  });
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await expect(page.getByRole("textbox", { name: "Edit value" })).toBeVisible();
+  // Another cell is only inspected, never edited through the old editor.
+  await cell(page, 2, "note").click();
+  await expect(page.getByRole("textbox", { name: "Edit value" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Apply" })).toBeHidden();
+  // Back on the multi-line cell, a double-click edits it again and Apply lands.
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit value" }).fill("one\ntwo");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("1 update");
+});
+
+test("a huge value blocks only its own cell, and says so", async ({ page }) => {
+  await native(page);
+  await page.evaluate(() => {
+    (window as any).__editTest.tables.accounts.rows[0][2] = "<huge>";
+  });
+  await openTable(page, "accounts");
+  // Another column of the same row still edits.
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  // The huge cell itself cannot be read exactly, and the bar says why.
+  // By keyboard: the floating pager covers this cell at the test's width.
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.press("ArrowRight");
+  await grid.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Edit note" })).toBeHidden();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }).getByRole("alert"),
+  ).toHaveText(
+    "Could not read this row: Copy is limited to 1 MiB of exact values. Export this result instead.",
+  );
 });

@@ -306,3 +306,118 @@ describe("useTableEdits", () => {
     });
   });
 });
+
+/** A copyRange that answers per result, and refuses to read a cell marked huge. */
+function paged(pages: Record<string, (string | null)[][]>) {
+  const reads: string[] = [];
+  const deps: TableEditsDeps = {
+    relation: async () => info,
+    copyRange: async (
+      resultId,
+      _s,
+      rowStart,
+      rowEnd,
+      columnStart,
+      columnEnd,
+    ) => {
+      reads.push(
+        `${resultId}:${rowStart}-${rowEnd}:${columnStart}-${columnEnd}`,
+      );
+      const rows = pages[resultId]!.slice(rowStart, rowEnd).map((row) =>
+        row.slice(columnStart, columnEnd),
+      );
+      if (rows.some((row) => row.some((cell) => cell === "<huge>")))
+        throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
+      return rows.map((row) =>
+        row.map((cell) => ({
+          data: cell ?? "",
+          isNull: cell === null,
+          encoding: "utf8" as const,
+        })),
+      );
+    },
+    run: async () => {},
+    session: () => ({ outcome: null, snapshot: null }),
+    reloadPage: async () => {},
+  };
+  return { edits: useTableEdits(deps), reads };
+}
+
+describe("a pending row belongs to the page it was read from", () => {
+  it("an abandoned edit on one page never redirects an edit on the next", async () => {
+    const { edits } = paged({
+      page1: [["1", "a", null]],
+      page2: [["501", "z", null]],
+    });
+    await edits.load("t", "p", "node", `"public"."accounts"`);
+    // Double-click, then Escape: nothing changed, so nothing asks on paging.
+    await edits.begin("t", "page1", 0, COLUMNS, ["name"]);
+    const pending = await edits.begin("t", "page2", 0, COLUMNS, ["name"]);
+    expect(pending?.original.name).toBe("z");
+    edits.set("t", 0, "name", { text: "changed" });
+    expect(edits.script("t")).toContain(`WHERE "id" = E'501'`);
+    expect(edits.script("t")).not.toContain(`WHERE "id" = E'1'`);
+  });
+
+  it("an abandoned edit is neither counted nor summarised", async () => {
+    const { edits } = paged({
+      page1: [
+        ["1", "a", null],
+        ["2", "b", null],
+      ],
+    });
+    await edits.load("t", "p", "node", `"public"."accounts"`);
+    await edits.begin("t", "page1", 0, COLUMNS, ["name"]);
+    await edits.begin("t", "page1", 1, COLUMNS, ["name"]);
+    edits.set("t", 1, "name", { text: "B" });
+    expect(edits.summary("t")).toBe("1 update");
+    edits.release("t", 0);
+    expect(edits.tabs.t!.rows[0]).toBeUndefined();
+  });
+
+  it("a change made on an earlier page is found again by key, not duplicated", async () => {
+    const { edits } = paged({
+      page1: [
+        ["1", "a", null],
+        ["2", "b", null],
+      ],
+      page2: [
+        ["2", "b", null],
+        ["3", "c", null],
+      ],
+    });
+    await edits.load("t", "p", "node", `"public"."accounts"`);
+    await edits.begin("t", "page1", 1, COLUMNS, ["name"]);
+    edits.set("t", 1, "name", { text: "B" });
+    await edits.begin("t", "page2", 0, COLUMNS, ["note"]);
+    edits.set("t", 0, "note", { text: "n" });
+    const script = edits.script("t");
+    expect(script.match(/UPDATE/g)).toHaveLength(1);
+    expect(script).toContain(
+      `SET "name" = E'B', "note" = E'n' WHERE "id" = E'2'`,
+    );
+  });
+});
+
+describe("reading a row for an edit", () => {
+  it("reads only the key and the edited column, so a huge value elsewhere does not block it", async () => {
+    const { edits, reads } = paged({ page1: [["1", "a", "<huge>"]] });
+    await edits.load("t", "p", "node", `"public"."accounts"`);
+    const pending = await edits.begin("t", "page1", 0, COLUMNS, ["name"]);
+    expect(pending?.original).toEqual({ id: "1", name: "a" });
+    expect(reads.every((read) => !read.endsWith(":2-3"))).toBe(true);
+    edits.set("t", 0, "name", { text: "A" });
+    expect(edits.count("t")).toBe(1);
+  });
+
+  it("says why a value cannot be read instead of failing silently", async () => {
+    const { edits } = paged({ page1: [["1", "<huge>", null]] });
+    await edits.load("t", "p", "node", `"public"."accounts"`);
+    expect(await edits.begin("t", "page1", 0, COLUMNS, ["name"])).toBeNull();
+    expect(edits.tabs.t!.error).toBe(
+      "Could not read this row: Copy is limited to 1 MiB of exact values. Export this result instead.",
+    );
+    expect(await edits.deleteRows("t", "page1", [0], COLUMNS)).toBeUndefined();
+    expect(edits.deleted("t", 0)).toBe(true);
+  });
+});

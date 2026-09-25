@@ -45,6 +45,12 @@ export interface TabEdits {
   submitting: boolean;
   relocationToken: number;
   relocating: boolean;
+  /**
+   * The result `rows` and `deletes` are indexed into. A row number means
+   * nothing on another page, so a pending row is only ever found by its
+   * number on the result it was read from.
+   */
+  resultId: string | null;
 }
 /** What the active table grid and its toolbar need of the tab state. */
 export interface GridEdits {
@@ -66,6 +72,8 @@ export interface GridEdits {
   editable(column: string): boolean;
   value(row: number, column: string): CellValue | undefined;
   begin(row: number, column: string): Promise<string | null | undefined>;
+  /** Forget a row an editor was opened on and closed without a change. */
+  release(row: number): void;
   set(row: number, column: string, value: CellValue): void;
   revertCell(row: number, column: string): void;
   revertAll(): void;
@@ -86,7 +94,9 @@ const empty = (): TabEdits => ({
   submitting: false,
   relocationToken: 0,
   relocating: false,
+  resultId: null,
 });
+const changed = (row: PendingRow) => Object.keys(row.changes).length > 0;
 const keyId = (key: string[]) => JSON.stringify(key);
 const cell = (value: CopyCell): string | null =>
   value.isNull ? null : value.data;
@@ -133,28 +143,95 @@ export function useTableEdits(deps: TableEditsDeps) {
       ? undefined
       : tabs[id]?.rows[row]?.changes[column];
   }
+  /**
+   * Rows indexed into another result are carried by key alone: those with a
+   * change wait in `elsewhere` for a relocation to place them again, and
+   * those without one are dropped, so no later edit can reach them by number.
+   */
+  function adopt(tab: TabEdits, resultId: string) {
+    if (tab.resultId === resultId) return;
+    if (tab.resultId !== null) {
+      tab.elsewhere.push(...Object.values(tab.rows).filter(changed));
+      tab.deletedElsewhere.push(...Object.values(tab.deletes));
+      tab.rows = {};
+      tab.deletes = {};
+    }
+    tab.resultId = resultId;
+  }
+  /**
+   * Exact values of the named cells of one row, read cell by cell: a copy is
+   * bounded at 1 MiB, and a large value in a column nobody is editing must
+   * not stop the row from being edited.
+   */
+  async function readCells(
+    resultId: string,
+    row: number,
+    columns: string[],
+    names: string[],
+  ): Promise<Record<string, string | null>> {
+    const read = await Promise.all(
+      names.map(async (name) => {
+        const index = columns.indexOf(name);
+        if (index < 0) throw new Error(`${name} is not in this result.`);
+        const copied = (
+          await deps.copyRange(resultId, 0, row, row + 1, index, index + 1)
+        )[0]?.[0];
+        if (!copied) throw new Error("The row is no longer in this result.");
+        return [name, cell(copied)] as const;
+      }),
+    );
+    return Object.fromEntries(read);
+  }
+  /**
+   * The pending row an edit of `row` belongs to, reading the key and the
+   * `wanted` columns' exact values that are not known yet. Null when the tab
+   * cannot edit, or the row cannot be read — which the tab then says.
+   */
   async function begin(
     id: string,
     resultId: string,
     row: number,
     columns: string[],
+    wanted: string[] = columns,
   ): Promise<PendingRow | null> {
     const tab = tabs[id];
     if (!tab?.table || tab.state !== "editable") return null;
-    if (tab.rows[row]) return tab.rows[row];
-    const copied = (
-      await deps.copyRange(resultId, 0, row, row + 1, 0, columns.length)
-    )[0];
-    if (tabs[id] !== tab) return null;
-    if (!copied || copied.length !== columns.length) return null;
-    const original: Record<string, string | null> = {};
-    for (let i = 0; i < columns.length; i++)
-      original[columns[i]!] = cell(copied[i]!);
-    const key = tab.table.key.map((name) => original[name]);
-    if (key.some((part) => part === null || part === undefined)) return null;
-    const pending: PendingRow = { key: key as string[], original, changes: {} };
-    tab.rows[row] = pending;
+    adopt(tab, resultId);
+    const table = tab.table;
+    const known = tab.rows[row]?.original ?? {};
+    const names = [
+      ...new Set([...(tab.rows[row] ? [] : table.key), ...wanted]),
+    ].filter((name) => !(name in known));
+    let read: Record<string, string | null>;
+    try {
+      read = await readCells(resultId, row, columns, names);
+    } catch (error) {
+      if (tabs[id] === tab)
+        tab.error = `Could not read this row: ${errorText(error)}`;
+      return null;
+    }
+    if (tabs[id] !== tab || tab.resultId !== resultId) return null;
+    let pending = tab.rows[row];
+    if (!pending) {
+      const key = table.key.map((name) => read[name]);
+      if (key.some((part) => part === null || part === undefined)) return null;
+      // A change made to this row while another page was on screen.
+      const earlier = tab.elsewhere.findIndex(
+        (item) => keyId(item.key) === keyId(key as string[]),
+      );
+      pending =
+        earlier >= 0
+          ? tab.elsewhere.splice(earlier, 1)[0]!
+          : { key: key as string[], original: {}, changes: {} };
+      tab.rows[row] = pending;
+    }
+    for (const [name, value] of Object.entries(read))
+      if (!(name in pending.original)) pending.original[name] = value;
     return pending;
+  }
+  function release(id: string, row: number) {
+    const pending = tabs[id]?.rows[row];
+    if (pending && !changed(pending)) delete tabs[id]!.rows[row];
   }
   function set(id: string, row: number, column: string, value: CellValue) {
     const pending = tabs[id]?.rows[row];
@@ -183,7 +260,9 @@ export function useTableEdits(deps: TableEditsDeps) {
   }
   function allRows(id: string): PendingRow[] {
     const tab = tabs[id];
-    return tab ? [...Object.values(tab.rows), ...tab.elsewhere] : [];
+    return tab
+      ? [...Object.values(tab.rows), ...tab.elsewhere].filter(changed)
+      : [];
   }
   function count(id: string) {
     const tab = tabs[id];
@@ -242,8 +321,16 @@ export function useTableEdits(deps: TableEditsDeps) {
   ): Promise<number | null> {
     const tab = tabs[id];
     if (!tab?.table) return null;
-    const original = await begin(id, resultId, row, columns);
+    const had = !!tab.rows[row];
+    const original = await begin(
+      id,
+      resultId,
+      row,
+      columns,
+      [...tab.table.editable].filter((name) => columns.includes(name)),
+    );
     if (!original) return null;
+    if (!had) release(id, row);
     const insertId = addRow(id);
     for (const column of tab.info?.columns ?? []) {
       if (
@@ -272,8 +359,8 @@ export function useTableEdits(deps: TableEditsDeps) {
     if (!tab?.table) return;
     for (const row of rows) {
       if (tab.deletes[row]) continue;
-      const pending = await begin(id, resultId, row, columns);
-      if (!pending) continue;
+      const pending = await begin(id, resultId, row, columns, []);
+      if (!pending || tab.resultId !== resultId) continue;
       tab.deletes[row] = pending;
       delete tab.rows[row];
     }
@@ -389,6 +476,7 @@ export function useTableEdits(deps: TableEditsDeps) {
           }
         }
         tab.rows = next;
+        tab.resultId = resultId;
         tab.elsewhere = pending.filter((row) => !found.has(keyId(row.key)));
         tab.deletes = nextDeletes;
         tab.deletedElsewhere = pendingDeletes.filter(
@@ -397,6 +485,7 @@ export function useTableEdits(deps: TableEditsDeps) {
         return;
       }
       if (tabs[id] !== tab || tab.relocationToken !== token) return;
+      tab.resultId = resultId;
       tab.elsewhere = [...allRows(id)];
       tab.deletedElsewhere = [
         ...Object.values(tab.deletes),
@@ -406,6 +495,7 @@ export function useTableEdits(deps: TableEditsDeps) {
       tab.deletes = {};
     } catch (error) {
       if (tabs[id] === tab && tab.relocationToken === token) {
+        tab.resultId = resultId;
         tab.elsewhere = [...allRows(id)];
         tab.deletedElsewhere = [
           ...Object.values(tab.deletes),
@@ -430,6 +520,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     editable,
     value,
     begin,
+    release,
     set,
     revertCell,
     revertAll,

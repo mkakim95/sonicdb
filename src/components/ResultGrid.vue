@@ -7,6 +7,7 @@ import {
   shallowRef,
   useTemplateRef,
   ref,
+  watch,
 } from "vue";
 import { resultApi, type ResultDescriptor } from "../queries/results";
 import { copyErrorText } from "../queries/resultError";
@@ -28,6 +29,7 @@ import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
 import { useMenu } from "./useMenu";
 import type { GridEdits } from "../queries/useTableEdits";
+import type { CellValue } from "../queries/tableEdits";
 import {
   referencedRow,
   referencingRows,
@@ -69,7 +71,23 @@ const copyError = ref("");
 const copied = ref("");
 const editing = ref<{ row: number; column: number; text: string } | null>(null);
 const editInput = useTemplateRef<HTMLInputElement>("editInput");
-const inspectorEdit = ref(false);
+/**
+ * The one cell the inspector edits: a multi-line or long value opened for
+ * editing. Selecting any other cell only inspects it, so Apply can never
+ * land on a cell nobody asked to edit.
+ */
+const inspectorCell = ref<{ row: number; column: number } | null>(null);
+const inspectorEditing = computed(
+  () =>
+    !!inspectorCell.value &&
+    selection.value?.focus.row === inspectorCell.value.row &&
+    selection.value?.focus.column === inspectorCell.value.column,
+);
+watch(inspectorEditing, (editing) => {
+  if (editing || !inspectorCell.value) return;
+  releaseRow(inspectorCell.value.row);
+  inspectorCell.value = null;
+});
 const referencedTarget = ref<RowTarget | null>(null);
 const referencingTargets = ref<RowTarget[]>([]);
 const at = ref({ x: 0, y: 0 });
@@ -182,7 +200,13 @@ async function contextMenu(
   referencingTargets.value = [];
   if (position && position.row < rowCount.value && props.edits?.info) {
     try {
-      const row = await exactRow(position.row);
+      const info = props.edits.info;
+      const row = await exactRow(
+        position.row,
+        mode === "rows"
+          ? info.referencedBy.flatMap((reference) => reference.targetColumns)
+          : (foreignKey(position.column)?.columns ?? []),
+      );
       if (mode === "rows")
         referencingTargets.value = referencingRows(props.edits.info, row);
       else
@@ -205,24 +229,37 @@ async function contextMenu(
       y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
     };
 }
-async function exactRow(row: number): Promise<Record<string, string | null>> {
-  const copied =
-    (
-      await resultApi.copyRange(
-        props.result.resultId,
-        props.setIndex,
-        row,
-        row + 1,
-        0,
-        columns.value.length,
-      )
-    )[0] ?? [];
-  return Object.fromEntries(
-    columns.value.map((column, index) => [
-      column.name,
-      copied[index]?.isNull ? null : (copied[index]?.data ?? null),
-    ]),
+/**
+ * The exact values of the named cells of one row, read cell by cell: a copy
+ * is bounded at 1 MiB, and a large value in a column navigation does not
+ * use must not make a foreign key unreachable.
+ */
+async function exactRow(
+  row: number,
+  names: string[],
+): Promise<Record<string, string | null>> {
+  const wanted = [...new Set(names)]
+    .map(
+      (name) =>
+        [name, columns.value.findIndex((c) => c.name === name)] as const,
+    )
+    .filter(([, index]) => index >= 0);
+  const read = await Promise.all(
+    wanted.map(async ([name, index]) => {
+      const copied = (
+        await resultApi.copyRange(
+          props.result.resultId,
+          props.setIndex,
+          row,
+          row + 1,
+          index,
+          index + 1,
+        )
+      )[0]?.[0];
+      return [name, !copied || copied.isNull ? null : copied.data] as const;
+    }),
   );
+  return Object.fromEntries(read);
 }
 function foreignKey(column: number) {
   return props.edits?.info?.foreignKeys.find((item) =>
@@ -242,7 +279,7 @@ async function goToReference() {
     const target = referencedRow(
       props.edits.info,
       columnName(focus.column),
-      await exactRow(focus.row),
+      await exactRow(focus.row, foreignKey(focus.column)!.columns),
     );
     if (target) emit("openRow", target);
   } catch {
@@ -358,14 +395,20 @@ async function startEdit(row: number, column: number, typed?: string) {
   const text =
     typed ?? (pending === undefined ? (original ?? "") : (pending?.text ?? ""));
   if (typed === undefined && (text.includes("\n") || text.length > 1000)) {
-    inspectorEdit.value = true;
+    inspectorCell.value = { row, column };
     return;
   }
-  inspectorEdit.value = false;
+  inspectorCell.value = null;
   editing.value = { row, column, text };
   await nextTick();
   editInput.value?.focus();
   if (typed === undefined) editInput.value?.select();
+}
+function applyInspector(value: CellValue) {
+  const target = inspectorCell.value;
+  if (!target) return;
+  props.edits?.set(target.row, columnName(target.column), value);
+  inspectorCell.value = null;
 }
 function commitEdit() {
   const current = editing.value;
@@ -383,7 +426,12 @@ function commitEdit() {
   editing.value = null;
   host.value?.focus({ preventScroll: true });
 }
+/** A row opened for editing and left unchanged is not a pending row. */
+function releaseRow(row: number) {
+  if (row < rowCount.value) props.edits?.release(row);
+}
 function cancelEdit() {
+  if (editing.value) releaseRow(editing.value.row);
   editing.value = null;
   host.value?.focus({ preventScroll: true });
 }
@@ -861,18 +909,11 @@ defineExpose({
       :column="selection.focus.column"
       :name="columns[selection.focus.column]!.name"
       :native-type="columns[selection.focus.column]!.nativeType"
-      :editable="inspectorEdit"
+      :editable="inspectorEditing"
       :pending="
         edits?.value(selection.focus.row, columns[selection.focus.column]!.name)
       "
-      @apply="
-        edits?.set(
-          selection!.focus.row,
-          columns[selection!.focus.column]!.name,
-          $event,
-        );
-        inspectorEdit = false;
-      "
+      @apply="applyInspector"
       @close="selection = null"
     />
     <div

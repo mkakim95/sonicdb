@@ -514,9 +514,11 @@ const activeEdits = computed<GridEdits | null>(() => {
         result.resultId,
         row,
         result.sets[0]?.columns.map((item) => item.name) ?? [],
+        [column],
       );
       return pending?.original[column];
     },
+    release: (row) => edits.release(id, row),
     set: (row, column, value) => edits.set(id, row, column, value),
     revertCell: (row, column) => edits.revertCell(id, row, column),
     revertAll: () => edits.revertAll(id),
