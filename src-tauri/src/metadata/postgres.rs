@@ -324,7 +324,12 @@ impl PostgresCatalog {
 
     /// Read a relation's columns and keys uncached in its own database.
     pub async fn relation(&mut self, id: &NodeId) -> Result<super::relation::RelationInfo, String> {
-        let NodeId::Relation { database, namespace, relation } = id else {
+        let NodeId::Relation {
+            database,
+            namespace,
+            relation,
+        } = id
+        else {
             return Err("Only a table or a view has keys to read.".into());
         };
         let client = self.client(database.as_deref()).await?;
@@ -335,10 +340,19 @@ impl PostgresCatalog {
         &mut self,
         expansion: &Expansion,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
-        if let Expansion::Group { database, namespace, relation, group } = expansion {
+        if let Expansion::Group {
+            database,
+            namespace,
+            relation,
+            group,
+        } = expansion
+        {
             let client = self.client(database.as_deref()).await?;
             let info = super::relation::read_relation(client, namespace, relation).await?;
-            return Ok((super::relation::group_nodes(&info, database, namespace, relation, *group), false));
+            return Ok((
+                super::relation::group_nodes(&info, database, namespace, relation, *group),
+                false,
+            ));
         }
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
@@ -422,24 +436,34 @@ impl PostgresCatalog {
                 } => {
                     let data_type: String = row.try_get(1).map_err(catalog_error)?;
                     let not_null: bool = row.try_get(2).map_err(catalog_error)?;
-                    MetadataNode { id: NodeId::Column {
-                        database: database.clone(),
-                        namespace: namespace.clone(),
-                        relation: relation.clone(),
-                        column: name.clone(),
+                    MetadataNode {
+                        id: NodeId::Column {
+                            database: database.clone(),
+                            namespace: namespace.clone(),
+                            relation: relation.clone(),
+                            column: name.clone(),
+                        }
+                        .encode(),
+                        kind: MetadataKind::Column,
+                        detail: if not_null {
+                            format!("{data_type} NOT NULL")
+                        } else {
+                            data_type
+                        },
+                        name,
+                        expandable: false,
+                        primary_key: row.try_get(3).map_err(catalog_error)?,
                     }
-                    .encode(),
-                    kind: MetadataKind::Column,
-                    detail: if not_null { format!("{data_type} NOT NULL") } else { data_type },
-                    name,
-                    expandable: false,
-                    primary_key: row.try_get(3).map_err(catalog_error)?,
                 }
-                },
                 Expansion::Group { .. } => unreachable!(),
             });
         }
-        if let Expansion::Columns { database, namespace, relation } = expansion {
+        if let Expansion::Columns {
+            database,
+            namespace,
+            relation,
+        } = expansion
+        {
             let client = self.client(expansion.database()).await?;
             let counts = query(client, GROUPS_SQL, &[namespace, relation, &1i64]).await?;
             if let Some(row) = counts.first() {
@@ -447,8 +471,20 @@ impl PostgresCatalog {
                 for (index, group) in KeyGroup::ALL.into_iter().enumerate() {
                     let count: i64 = row.try_get(index).map_err(catalog_error)?;
                     if count > 0 {
-                        groups.push(MetadataNode { id: NodeId::Group { database: database.clone(), namespace: namespace.clone(), relation: relation.clone(), group }.encode(),
-                            kind: MetadataKind::Group, name: group.label().into(), detail: count.to_string(), expandable: true, primary_key: false });
+                        groups.push(MetadataNode {
+                            id: NodeId::Group {
+                                database: database.clone(),
+                                namespace: namespace.clone(),
+                                relation: relation.clone(),
+                                group,
+                            }
+                            .encode(),
+                            kind: MetadataKind::Group,
+                            name: group.label().into(),
+                            detail: count.to_string(),
+                            expandable: true,
+                            primary_key: false,
+                        });
                     }
                 }
                 nodes.splice(0..0, groups);
@@ -1253,7 +1289,12 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert_eq!(literal.hits.len(), 1);
         assert_eq!(literal.hits[0].object, "100%_rate");
         // The same characters unescaped would match far more than one object.
-        assert!(!catalog.search("100", &[], false).await.unwrap().hits.is_empty());
+        assert!(!catalog
+            .search("100", &[], false)
+            .await
+            .unwrap()
+            .hits
+            .is_empty());
 
         catalog
             .client(None)
@@ -1326,14 +1367,23 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             "meta_missing".to_string(),
         ];
         let both = catalog.search("invoice", &databases, true).await.unwrap();
-        assert_eq!(both.scope, vec!["sonicdb".to_string(), "meta_goto".to_string()]);
+        assert_eq!(
+            both.scope,
+            vec!["sonicdb".to_string(), "meta_goto".to_string()]
+        );
         let found: Vec<(Option<&str>, &str)> = both
             .hits
             .iter()
             .map(|hit| (hit.database.as_deref(), hit.object.as_str()))
             .collect();
-        assert!(found.contains(&(Some("sonicdb"), "Invoice Lines")), "{found:?}");
-        assert!(found.contains(&(Some("meta_goto"), "invoice_archive")), "{found:?}");
+        assert!(
+            found.contains(&(Some("sonicdb"), "Invoice Lines")),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&(Some("meta_goto"), "invoice_archive")),
+            "{found:?}"
+        );
         // Objects only: the `invoice_id` column is not a hit of its own.
         assert!(both.hits.iter().all(|hit| hit.column.is_none()));
         assert!(catalog
@@ -1372,7 +1422,10 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             })
             .await
             .unwrap();
-        assert!(view.starts_with("CREATE VIEW meta_ddl.big_lines AS\n"), "{view}");
+        assert!(
+            view.starts_with("CREATE VIEW meta_ddl.big_lines AS\n"),
+            "{view}"
+        );
         assert!(view.contains("amount > 100"), "{view}");
         assert!(catalog
             .ddl(&NodeId::Relation {
@@ -1439,7 +1492,9 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     async fn live_relation_reads_keys_foreign_keys_indexes_and_references() {
         use crate::metadata::relation;
         let draft = live_draft();
-        let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only").await.unwrap();
+        let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
+            .await
+            .unwrap();
         catalog.client(None).await.unwrap().batch_execute(
             "DROP SCHEMA IF EXISTS meta_keys CASCADE; CREATE SCHEMA meta_keys; \
              CREATE TABLE meta_keys.users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
@@ -1455,14 +1510,26 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
              CREATE VIEW meta_keys.big_orders AS SELECT * FROM meta_keys.orders WHERE total > 100;",
         ).await.unwrap();
         let id = |relation: &str| NodeId::Relation {
-            database: None, namespace: "meta_keys".into(), relation: relation.into(),
+            database: None,
+            namespace: "meta_keys".into(),
+            relation: relation.into(),
         };
 
         let users = catalog.relation(&id("users")).await.unwrap();
         assert_eq!(users.row_key.as_ref().unwrap().columns, vec!["id"]);
-        assert_eq!(users.row_key.as_ref().unwrap().kind, relation::RowKeyKind::Primary);
+        assert_eq!(
+            users.row_key.as_ref().unwrap().kind,
+            relation::RowKeyKind::Primary
+        );
         assert!(users.columns[0].identity_always && users.columns[0].has_default);
-        assert_eq!(users.keys.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["users_pkey", "users_email_key"]);
+        assert_eq!(
+            users
+                .keys
+                .iter()
+                .map(|k| k.name.as_str())
+                .collect::<Vec<_>>(),
+            ["users_pkey", "users_email_key"]
+        );
         assert_eq!(users.referenced_by.len(), 1);
         assert_eq!(users.referenced_by[0].source_relation, "orders");
         assert_eq!(users.referenced_by[0].columns, vec!["user_id"]);
@@ -1474,25 +1541,60 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert_eq!(orders.foreign_keys[0].target_columns, vec!["id"]);
         let doubled = orders.columns.iter().find(|c| c.name == "doubled").unwrap();
         assert!(doubled.generated);
-        let by_user = orders.indexes.iter().find(|i| i.name == "orders_user_idx").unwrap();
+        let by_user = orders
+            .indexes
+            .iter()
+            .find(|i| i.name == "orders_user_idx")
+            .unwrap();
         // INCLUDE columns are not key columns.
         assert_eq!(by_user.columns, vec!["user_id"]);
 
         let no_key = catalog.relation(&id("no_key")).await.unwrap();
-        assert_eq!(no_key.row_key.as_ref().unwrap().kind, relation::RowKeyKind::Unique);
+        assert_eq!(
+            no_key.row_key.as_ref().unwrap().kind,
+            relation::RowKeyKind::Unique
+        );
         assert_eq!(no_key.row_key.as_ref().unwrap().columns, vec!["code"]);
         // A partial unique index does not identify rows.
-        assert!(catalog.relation(&id("nothing")).await.unwrap().row_key.is_none());
+        assert!(catalog
+            .relation(&id("nothing"))
+            .await
+            .unwrap()
+            .row_key
+            .is_none());
         let view = catalog.relation(&id("big_orders")).await.unwrap();
         assert!(view.view && view.row_key.is_none());
         assert!(catalog.relation(&id("missing")).await.is_err());
-        let listing = catalog.children(&Expansion::Columns { database: None, namespace: "meta_keys".into(), relation: "orders".into() }).await.unwrap().0;
-        assert_eq!(listing.iter().take(3).map(|n| n.name.as_str()).collect::<Vec<_>>(), ["keys", "foreign keys", "indexes"]);
+        let listing = catalog
+            .children(&Expansion::Columns {
+                database: None,
+                namespace: "meta_keys".into(),
+                relation: "orders".into(),
+            })
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(
+            listing
+                .iter()
+                .take(3)
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+            ["keys", "foreign keys", "indexes"]
+        );
         assert!(listing.iter().find(|n| n.name == "id").unwrap().primary_key);
-        let fks = catalog.children(&Expansion::Group { database: None, namespace: "meta_keys".into(), relation: "orders".into(), group: KeyGroup::ForeignKeys }).await.unwrap().0;
+        let fks = catalog
+            .children(&Expansion::Group {
+                database: None,
+                namespace: "meta_keys".into(),
+                relation: "orders".into(),
+                group: KeyGroup::ForeignKeys,
+            })
+            .await
+            .unwrap()
+            .0;
         assert_eq!(fks[0].detail, "(user_id) → meta_keys.users(id)");
     }
-
 }
 
 #[cfg(test)]

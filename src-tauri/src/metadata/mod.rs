@@ -439,7 +439,10 @@ impl MetadataManager {
 
     /// Read a relation's columns and keys uncached for editing and navigation.
     pub async fn relation<R: tauri::Runtime>(
-        &self, app: tauri::AppHandle<R>, profile: String, node: String,
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
     ) -> Result<relation::RelationInfo, String> {
         self.until_disconnected(&profile, async {
             let id = model::NodeId::parse(&node)?;
@@ -448,11 +451,14 @@ impl MetadataManager {
             self.open(&app, &profile, &mut guard).await?;
             let read = match guard.as_mut() {
                 Some(Catalog::Postgres(catalog)) => catalog.relation(&id).await,
-                Some(Catalog::ClickHouse(_)) => Err("Keys, foreign keys and indexes are read from PostgreSQL only.".into()),
+                Some(Catalog::ClickHouse(_)) => {
+                    Err("Keys, foreign keys and indexes are read from PostgreSQL only.".into())
+                }
                 None => Err("The metadata connection is unavailable.".into()),
             };
             self.settle(&slot, &mut guard, read)
-        }).await
+        })
+        .await
     }
 
     /// Keep the connection only when the read succeeded. Telling a dead
@@ -703,10 +709,16 @@ pub async fn metadata_ddl<R: tauri::Runtime>(
 
 #[tauri::command]
 pub async fn metadata_relation<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>, state: tauri::State<'_, MetadataManager>,
-    profile_id: String, node_id: String,
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
 ) -> Result<relation::RelationInfo, String> {
-    state.inner().clone().relation(app, profile_id, node_id).await
+    state
+        .inner()
+        .clone()
+        .relation(app, profile_id, node_id)
+        .await
 }
 
 #[tauri::command]

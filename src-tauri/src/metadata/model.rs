@@ -27,14 +27,40 @@ pub enum MetadataKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyGroup { Keys, ForeignKeys, Indexes }
+pub enum KeyGroup {
+    Keys,
+    ForeignKeys,
+    Indexes,
+}
 impl KeyGroup {
     pub const ALL: [Self; 3] = [Self::Keys, Self::ForeignKeys, Self::Indexes];
-    pub fn slug(self) -> &'static str { match self { Self::Keys => "keys", Self::ForeignKeys => "foreign-keys", Self::Indexes => "indexes" } }
-    pub fn label(self) -> &'static str { match self { Self::Keys => "keys", Self::ForeignKeys => "foreign keys", Self::Indexes => "indexes" } }
-    pub fn from_slug(raw: &str) -> Option<Self> { Self::ALL.into_iter().find(|g| g.slug() == raw) }
-    pub fn from_label(raw: &str) -> Option<Self> { Self::ALL.into_iter().find(|g| g.label() == raw) }
-    pub fn entry_kind(self) -> MetadataKind { match self { Self::Keys => MetadataKind::Key, Self::ForeignKeys => MetadataKind::ForeignKey, Self::Indexes => MetadataKind::Index } }
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Keys => "keys",
+            Self::ForeignKeys => "foreign-keys",
+            Self::Indexes => "indexes",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keys => "keys",
+            Self::ForeignKeys => "foreign keys",
+            Self::Indexes => "indexes",
+        }
+    }
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.slug() == raw)
+    }
+    pub fn from_label(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.label() == raw)
+    }
+    pub fn entry_kind(self) -> MetadataKind {
+        match self {
+            Self::Keys => MetadataKind::Key,
+            Self::ForeignKeys => MetadataKind::ForeignKey,
+            Self::Indexes => MetadataKind::Index,
+        }
+    }
 }
 
 /// Where a node lives. A profile browses a server rather than one database, so
@@ -62,8 +88,19 @@ pub enum NodeId {
         relation: String,
         column: String,
     },
-    Group { database: Option<String>, namespace: String, relation: String, group: KeyGroup },
-    Entry { database: Option<String>, namespace: String, relation: String, group: KeyGroup, name: String },
+    Group {
+        database: Option<String>,
+        namespace: String,
+        relation: String,
+        group: KeyGroup,
+    },
+    Entry {
+        database: Option<String>,
+        namespace: String,
+        relation: String,
+        group: KeyGroup,
+        name: String,
+    },
 }
 
 /// What a caller asked to expand, once the parent id has been checked against
@@ -84,7 +121,12 @@ pub enum Expansion {
         namespace: String,
         relation: String,
     },
-    Group { database: Option<String>, namespace: String, relation: String, group: KeyGroup },
+    Group {
+        database: Option<String>,
+        namespace: String,
+        relation: String,
+        group: KeyGroup,
+    },
 }
 
 impl Expansion {
@@ -94,9 +136,9 @@ impl Expansion {
         match self {
             Self::Databases => None,
             Self::Namespaces { database } => Some(database),
-            Self::Relations { database, .. } | Self::Columns { database, .. } | Self::Group { database, .. } => {
-                database.as_deref()
-            }
+            Self::Relations { database, .. }
+            | Self::Columns { database, .. }
+            | Self::Group { database, .. } => database.as_deref(),
         }
     }
     /// The id of the node whose children this listing is, empty at the root.
@@ -135,9 +177,18 @@ impl Expansion {
                 relation: relation.clone(),
             }
             .encode(),
-            Self::Group { database, namespace, relation, group } => NodeId::Group {
-                database: database.clone(), namespace: namespace.clone(), relation: relation.clone(), group: *group,
-            }.encode(),
+            Self::Group {
+                database,
+                namespace,
+                relation,
+                group,
+            } => NodeId::Group {
+                database: database.clone(),
+                namespace: namespace.clone(),
+                relation: relation.clone(),
+                group: *group,
+            }
+            .encode(),
         }
     }
 }
@@ -353,10 +404,32 @@ impl NodeId {
                 relation: (*relation).into(),
                 column: (*column).into(),
             },
-            ("g", [namespace, relation, slug]) => Self::Group { database: None, namespace: (*namespace).into(), relation: (*relation).into(), group: KeyGroup::from_slug(slug).ok_or(MALFORMED)? },
-            ("g", [database, namespace, relation, slug]) => Self::Group { database: Some((*database).into()), namespace: (*namespace).into(), relation: (*relation).into(), group: KeyGroup::from_slug(slug).ok_or(MALFORMED)? },
-            ("e", [namespace, relation, slug, name]) => Self::Entry { database: None, namespace: (*namespace).into(), relation: (*relation).into(), group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?, name: (*name).into() },
-            ("e", [database, namespace, relation, slug, name]) => Self::Entry { database: Some((*database).into()), namespace: (*namespace).into(), relation: (*relation).into(), group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?, name: (*name).into() },
+            ("g", [namespace, relation, slug]) => Self::Group {
+                database: None,
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+                group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?,
+            },
+            ("g", [database, namespace, relation, slug]) => Self::Group {
+                database: Some((*database).into()),
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+                group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?,
+            },
+            ("e", [namespace, relation, slug, name]) => Self::Entry {
+                database: None,
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+                group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?,
+                name: (*name).into(),
+            },
+            ("e", [database, namespace, relation, slug, name]) => Self::Entry {
+                database: Some((*database).into()),
+                namespace: (*namespace).into(),
+                relation: (*relation).into(),
+                group: KeyGroup::from_slug(slug).ok_or(MALFORMED)?,
+                name: (*name).into(),
+            },
             _ => return Err(MALFORMED.into()),
         })
     }
@@ -408,7 +481,17 @@ pub fn expansion(engine: &Engine, parent: Option<&str>) -> Result<Expansion, Str
             relation,
         },
         NodeId::Column { .. } => return Err("A column has no children.".into()),
-        NodeId::Group { database, namespace, relation, group } => Expansion::Group { database, namespace, relation, group },
+        NodeId::Group {
+            database,
+            namespace,
+            relation,
+            group,
+        } => Expansion::Group {
+            database,
+            namespace,
+            relation,
+            group,
+        },
         NodeId::Entry { .. } => return Err("A key or an index has no children.".into()),
     })
 }
@@ -450,15 +533,34 @@ mod tests {
     fn groups_and_entries_round_trip_and_only_groups_expand() {
         for database in [None, Some("shop".to_string())] {
             for group in KeyGroup::ALL {
-                let id = NodeId::Group { database: database.clone(), namespace: "public".into(), relation: "orders".into(), group };
+                let id = NodeId::Group {
+                    database: database.clone(),
+                    namespace: "public".into(),
+                    relation: "orders".into(),
+                    group,
+                };
                 assert_eq!(NodeId::parse(&id.encode()).unwrap(), id);
-                let entry = NodeId::Entry { database: database.clone(), namespace: "public".into(), relation: "orders".into(), group, name: "some key".into() };
+                let entry = NodeId::Entry {
+                    database: database.clone(),
+                    namespace: "public".into(),
+                    relation: "orders".into(),
+                    group,
+                    name: "some key".into(),
+                };
                 assert_eq!(NodeId::parse(&entry.encode()).unwrap(), entry);
                 assert!(expansion(&Engine::PostgreSql, Some(&entry.encode())).is_err());
-                assert_eq!(expansion(&Engine::PostgreSql, Some(&id.encode())).unwrap().parent_id(), id.encode());
+                assert_eq!(
+                    expansion(&Engine::PostgreSql, Some(&id.encode()))
+                        .unwrap()
+                        .parent_id(),
+                    id.encode()
+                );
             }
         }
-        assert!(NodeId::parse(&format!("g{SEPARATOR}public{SEPARATOR}orders{SEPARATOR}bogus")).is_err());
+        assert!(NodeId::parse(&format!(
+            "g{SEPARATOR}public{SEPARATOR}orders{SEPARATOR}bogus"
+        ))
+        .is_err());
     }
 
     fn ids() -> Vec<NodeId> {

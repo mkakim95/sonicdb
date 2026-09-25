@@ -211,7 +211,9 @@ impl MetadataCache {
         now_ms: u64,
     ) -> Result<Option<CachedScope>, String> {
         // Group entries are small and must reflect an ALTER immediately.
-        if matches!(expansion, Expansion::Group { .. }) { return Ok(None); }
+        if matches!(expansion, Expansion::Group { .. }) {
+            return Ok(None);
+        }
         let scope = scope(expansion);
         // The scope record is the authority: without it, whatever rows exist
         // are a fragment, not a listing.
@@ -324,20 +326,46 @@ impl MetadataCache {
             .and_then(|mut statement| {
                 statement
                     .query_map([profile, database, namespace, relation], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
                     })?
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|_| STORAGE_ERROR.to_string())
-            .and_then(|rows| rows.into_iter().map(|(name, detail, kind, primary_key)| {
-                let kind = kind_from(&kind)?;
-                let id = match kind {
-                    MetadataKind::Group => super::model::NodeId::Group { database: owner.clone(), namespace: namespace.into(), relation: relation.into(), group: KeyGroup::from_label(&name).ok_or(STORAGE_ERROR)? },
-                    MetadataKind::Column => super::model::NodeId::Column { database: owner.clone(), namespace: namespace.into(), relation: relation.into(), column: name.clone() },
-                    _ => return Err(STORAGE_ERROR.into()),
-                };
-                Ok(MetadataNode { id: id.encode(), kind, name, detail, expandable: kind == MetadataKind::Group, primary_key: primary_key != 0 })
-            }).collect())
+            .and_then(|rows| {
+                rows.into_iter()
+                    .map(|(name, detail, kind, primary_key)| {
+                        let kind = kind_from(&kind)?;
+                        let id = match kind {
+                            MetadataKind::Group => super::model::NodeId::Group {
+                                database: owner.clone(),
+                                namespace: namespace.into(),
+                                relation: relation.into(),
+                                group: KeyGroup::from_label(&name).ok_or(STORAGE_ERROR)?,
+                            },
+                            MetadataKind::Column => super::model::NodeId::Column {
+                                database: owner.clone(),
+                                namespace: namespace.into(),
+                                relation: relation.into(),
+                                column: name.clone(),
+                            },
+                            _ => return Err(STORAGE_ERROR.into()),
+                        };
+                        Ok(MetadataNode {
+                            id: id.encode(),
+                            kind,
+                            name,
+                            detail,
+                            expandable: kind == MetadataKind::Group,
+                            primary_key: primary_key != 0,
+                        })
+                    })
+                    .collect()
+            })
     }
 
     /// Replace a scope and its record together, so a reader never sees rows
@@ -356,7 +384,9 @@ impl MetadataCache {
         fingerprint: &str,
     ) -> Result<bool, String> {
         // Group entries are uncached so an ALTER is visible on next expansion.
-        if matches!(expansion, Expansion::Group { .. }) { return Ok(false); }
+        if matches!(expansion, Expansion::Group { .. }) {
+            return Ok(false);
+        }
         if self.target(profile).as_deref() != Some(fingerprint) {
             return Ok(false);
         }
@@ -519,11 +549,24 @@ mod tests {
             node("keys", MetadataKind::Column, "text"),
             node("indexes", MetadataKind::Column, "text"),
         ];
-        cache.store(PROFILE, &columns(), &listing, false, NOW, TARGET).unwrap();
+        cache
+            .store(PROFILE, &columns(), &listing, false, NOW, TARGET)
+            .unwrap();
         let loaded = cache.children(PROFILE, &columns(), NOW).unwrap().unwrap();
         assert_eq!(loaded.nodes.len(), 4);
-        assert_eq!(loaded.nodes.iter().map(|node| node.kind).collect::<Vec<_>>(),
-            vec![MetadataKind::Group, MetadataKind::Group, MetadataKind::Column, MetadataKind::Column]);
+        assert_eq!(
+            loaded
+                .nodes
+                .iter()
+                .map(|node| node.kind)
+                .collect::<Vec<_>>(),
+            vec![
+                MetadataKind::Group,
+                MetadataKind::Group,
+                MetadataKind::Column,
+                MetadataKind::Column
+            ]
+        );
     }
 
     #[test]

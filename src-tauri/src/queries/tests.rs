@@ -67,9 +67,13 @@ fn lost_sessions_require_explicit_disconnect_and_sql_is_bounded() {
         "x".repeat(1024 * 1024 + 1),
         "SELECT\0 1".to_string(),
     ] {
-        assert!(manager.reserve("sql-1", &profile, "", &query, &sql).is_err());
+        assert!(manager
+            .reserve("sql-1", &profile, "", &query, &sql)
+            .is_err());
     }
-    let (slot, _, _) = manager.reserve("sql-1", &profile, "", &query, "BEGIN").unwrap();
+    let (slot, _, _) = manager
+        .reserve("sql-1", &profile, "", &query, "BEGIN")
+        .unwrap();
     slot.state.lock().unwrap().activity = Activity::Idle;
     assert!(manager
         .reserve(

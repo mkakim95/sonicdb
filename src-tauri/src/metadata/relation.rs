@@ -1,8 +1,8 @@
 //! One PostgreSQL relation as the tree's key groups, data editing and
 //! foreign-key navigation need it. Read uncached: an edit must act on the
 //! catalog as it is now, not as it was when the tree last listed it.
-use serde::Serialize;
 use super::model::{KeyGroup, MetadataNode, NodeId};
+use serde::Serialize;
 
 /// Finds the relation by name, with the same visibility rule as the tree.
 pub const RELATION_SQL: &str = "SELECT c.oid, c.relkind::text \
@@ -166,24 +166,77 @@ pub fn row_key(keys: &[Key], indexes: &[Index]) -> Option<RowKey> {
         })
 }
 
-pub fn group_nodes(info: &RelationInfo, database: &Option<String>, namespace: &str, relation: &str, group: KeyGroup) -> Vec<MetadataNode> {
+pub fn group_nodes(
+    info: &RelationInfo,
+    database: &Option<String>,
+    namespace: &str,
+    relation: &str,
+    group: KeyGroup,
+) -> Vec<MetadataNode> {
     let list = |columns: &[String]| columns.join(", ");
     let entries: Vec<(String, String)> = match group {
-        KeyGroup::Keys => info.keys.iter().map(|key| {
-            let what = if key.kind == RowKeyKind::Primary { "PRIMARY KEY" } else { "UNIQUE" };
-            (key.name.clone(), format!("{what} ({})", list(&key.columns)))
-        }).collect(),
-        KeyGroup::ForeignKeys => info.foreign_keys.iter().map(|fk| (
-            fk.name.clone(), format!("({}) → {}.{}({})", list(&fk.columns), fk.target_namespace, fk.target_relation, list(&fk.target_columns))
-        )).collect(),
-        KeyGroup::Indexes => info.indexes.iter().map(|index| (
-            index.name.clone(), format!("{} ({}){}", index.method, list(&index.columns), if index.unique { " unique" } else { "" })
-        )).collect(),
+        KeyGroup::Keys => info
+            .keys
+            .iter()
+            .map(|key| {
+                let what = if key.kind == RowKeyKind::Primary {
+                    "PRIMARY KEY"
+                } else {
+                    "UNIQUE"
+                };
+                (key.name.clone(), format!("{what} ({})", list(&key.columns)))
+            })
+            .collect(),
+        KeyGroup::ForeignKeys => info
+            .foreign_keys
+            .iter()
+            .map(|fk| {
+                (
+                    fk.name.clone(),
+                    format!(
+                        "({}) → {}.{}({})",
+                        list(&fk.columns),
+                        fk.target_namespace,
+                        fk.target_relation,
+                        list(&fk.target_columns)
+                    ),
+                )
+            })
+            .collect(),
+        KeyGroup::Indexes => info
+            .indexes
+            .iter()
+            .map(|index| {
+                (
+                    index.name.clone(),
+                    format!(
+                        "{} ({}){}",
+                        index.method,
+                        list(&index.columns),
+                        if index.unique { " unique" } else { "" }
+                    ),
+                )
+            })
+            .collect(),
     };
-    entries.into_iter().map(|(name, detail)| MetadataNode {
-        id: NodeId::Entry { database: database.clone(), namespace: namespace.into(), relation: relation.into(), group, name: name.clone() }.encode(),
-        kind: group.entry_kind(), name, detail, expandable: false, primary_key: false,
-    }).collect()
+    entries
+        .into_iter()
+        .map(|(name, detail)| MetadataNode {
+            id: NodeId::Entry {
+                database: database.clone(),
+                namespace: namespace.into(),
+                relation: relation.into(),
+                group,
+                name: name.clone(),
+            }
+            .encode(),
+            kind: group.entry_kind(),
+            name,
+            detail,
+            expandable: false,
+            primary_key: false,
+        })
+        .collect()
 }
 
 fn pg_error(error: tokio_postgres::Error) -> String {
@@ -235,14 +288,24 @@ pub async fn read_relation(
         match kind.as_str() {
             "p" | "u" => keys.push(Key {
                 name,
-                kind: if kind == "p" { RowKeyKind::Primary } else { RowKeyKind::Unique },
+                kind: if kind == "p" {
+                    RowKeyKind::Primary
+                } else {
+                    RowKeyKind::Unique
+                },
                 columns: key_columns,
             }),
             _ => foreign_keys.push(ForeignKey {
                 name,
                 columns: key_columns,
-                target_namespace: row.try_get::<_, Option<String>>(3).map_err(pg_error)?.unwrap_or_default(),
-                target_relation: row.try_get::<_, Option<String>>(4).map_err(pg_error)?.unwrap_or_default(),
+                target_namespace: row
+                    .try_get::<_, Option<String>>(3)
+                    .map_err(pg_error)?
+                    .unwrap_or_default(),
+                target_relation: row
+                    .try_get::<_, Option<String>>(4)
+                    .map_err(pg_error)?
+                    .unwrap_or_default(),
                 target_columns: row.try_get(5).map_err(pg_error)?,
             }),
         }
@@ -290,19 +353,57 @@ mod tests {
 
     #[test]
     fn group_entries_show_key_foreign_key_and_index_details() {
-        let info = RelationInfo { view: false, columns: vec![], row_key: None,
-            keys: vec![Key { name: "orders_pkey".into(), kind: RowKeyKind::Primary, columns: vec!["id".into()] }],
-            foreign_keys: vec![ForeignKey { name: "orders_user_fkey".into(), columns: vec!["user_id".into()], target_namespace: "public".into(), target_relation: "users".into(), target_columns: vec!["id".into()] }],
-            referenced_by: vec![], indexes: vec![Index { name: "orders_user_idx".into(), columns: vec!["user_id".into()], definition: String::new(), unique: false, primary: false, method: "btree".into(), identifies_rows: false }] };
+        let info = RelationInfo {
+            view: false,
+            columns: vec![],
+            row_key: None,
+            keys: vec![Key {
+                name: "orders_pkey".into(),
+                kind: RowKeyKind::Primary,
+                columns: vec!["id".into()],
+            }],
+            foreign_keys: vec![ForeignKey {
+                name: "orders_user_fkey".into(),
+                columns: vec!["user_id".into()],
+                target_namespace: "public".into(),
+                target_relation: "users".into(),
+                target_columns: vec!["id".into()],
+            }],
+            referenced_by: vec![],
+            indexes: vec![Index {
+                name: "orders_user_idx".into(),
+                columns: vec!["user_id".into()],
+                definition: String::new(),
+                unique: false,
+                primary: false,
+                method: "btree".into(),
+                identifies_rows: false,
+            }],
+        };
         let db = Some("shop".into());
-        assert_eq!(group_nodes(&info, &db, "public", "orders", KeyGroup::Keys)[0].detail, "PRIMARY KEY (id)");
-        assert_eq!(group_nodes(&info, &db, "public", "orders", KeyGroup::ForeignKeys)[0].detail, "(user_id) → public.users(id)");
-        assert_eq!(group_nodes(&info, &db, "public", "orders", KeyGroup::Indexes)[0].detail, "btree (user_id)");
+        assert_eq!(
+            group_nodes(&info, &db, "public", "orders", KeyGroup::Keys)[0].detail,
+            "PRIMARY KEY (id)"
+        );
+        assert_eq!(
+            group_nodes(&info, &db, "public", "orders", KeyGroup::ForeignKeys)[0].detail,
+            "(user_id) → public.users(id)"
+        );
+        assert_eq!(
+            group_nodes(&info, &db, "public", "orders", KeyGroup::Indexes)[0].detail,
+            "btree (user_id)"
+        );
     }
 
     #[test]
     fn relation_statements_bind_names_and_read_only_catalogs() {
-        for sql in [RELATION_SQL, COLUMN_INFO_SQL, CONSTRAINTS_SQL, INDEXES_SQL, REFERENCED_BY_SQL] {
+        for sql in [
+            RELATION_SQL,
+            COLUMN_INFO_SQL,
+            CONSTRAINTS_SQL,
+            INDEXES_SQL,
+            REFERENCED_BY_SQL,
+        ] {
             assert!(sql.contains("pg_catalog."));
             assert!(!sql.contains('{') && !sql.contains('}'));
         }
@@ -315,10 +416,35 @@ mod tests {
 
     #[test]
     fn primary_key_precedes_an_eligible_unique_index() {
-        let keys = vec![Key { name: "accounts_pkey".into(), kind: RowKeyKind::Primary, columns: vec!["id".into()] }];
-        let index = Index { name: "accounts_email_key".into(), columns: vec!["email".into()], definition: String::new(), unique: true, primary: false, method: "btree".into(), identifies_rows: true };
-        assert_eq!(row_key(&keys, &[index.clone()]).unwrap().columns, vec!["id"]);
-        assert_eq!(row_key(&[], &[index.clone()]).unwrap().columns, vec!["email"]);
-        assert!(row_key(&[], &[Index { identifies_rows: false, ..index }]).is_none());
+        let keys = vec![Key {
+            name: "accounts_pkey".into(),
+            kind: RowKeyKind::Primary,
+            columns: vec!["id".into()],
+        }];
+        let index = Index {
+            name: "accounts_email_key".into(),
+            columns: vec!["email".into()],
+            definition: String::new(),
+            unique: true,
+            primary: false,
+            method: "btree".into(),
+            identifies_rows: true,
+        };
+        assert_eq!(
+            row_key(&keys, &[index.clone()]).unwrap().columns,
+            vec!["id"]
+        );
+        assert_eq!(
+            row_key(&[], &[index.clone()]).unwrap().columns,
+            vec!["email"]
+        );
+        assert!(row_key(
+            &[],
+            &[Index {
+                identifies_rows: false,
+                ..index
+            }]
+        )
+        .is_none());
     }
 }

@@ -53,7 +53,8 @@ AND positionCaseInsensitive(name, {term:String}) > 0\
 ) ORDER BY database, object, field LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 
 /// Tables and views alone, for Go to Table.
-pub const OBJECT_SEARCH_SQL: &str = "SELECT database, name AS object, '' AS field, engine FROM system.tables \
+pub const OBJECT_SEARCH_SQL: &str =
+    "SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
 AND positionCaseInsensitive(name, {term:String}) > 0 \
 ORDER BY database, object LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
@@ -399,7 +400,10 @@ impl ClickHouseCatalog {
         let rows = self
             .rows(
                 DDL_SQL,
-                &[("database", namespace.as_str()), ("name", relation.as_str())],
+                &[
+                    ("database", namespace.as_str()),
+                    ("name", relation.as_str()),
+                ],
                 1,
             )
             .await?;

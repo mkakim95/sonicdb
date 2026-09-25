@@ -552,7 +552,9 @@ mod tests {
         store.delete(original.draft.id.as_deref().unwrap()).unwrap();
         let draft = copy.draft.clone();
         assert_eq!(
-            store.resolve_password(&draft, PasswordChange::Keep).unwrap(),
+            store
+                .resolve_password(&draft, PasswordChange::Keep)
+                .unwrap(),
             "db-secret"
         );
         assert_eq!(
