@@ -1,0 +1,450 @@
+import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+
+const modifier = process.platform === "darwin" ? "Meta" : "Control";
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const file = {
+  path: "/tmp/sonicdb-test/report.sql",
+  diskRevision: "a".repeat(64),
+  savedTextHash: hash("SELECT 1;"),
+  lineEnding: "lf",
+  bom: false,
+};
+
+async function native(page: Page) {
+  await page.addInitScript((binding) => {
+    const callbacks: Record<number, (event: unknown) => void> = {};
+    const eventHandlers: Record<string, number> = {};
+    let nextCallback = 0;
+    const state = {
+      saves: [] as string[],
+      saveBindings: [] as unknown[],
+      opens: 0,
+      openResults: [] as unknown[],
+      executed: 0,
+      confirmed: 0,
+      saveResult: "saved" as "saved" | "cancelled" | "conflict" | "error",
+      saveAsTexts: [] as string[],
+      emitClose: () => {
+        const callback = callbacks[eventHandlers["request-app-close"]];
+        callback?.({ event: "request-app-close", payload: null });
+      },
+      emitFileAction: (action: string) => {
+        const callback = callbacks[eventHandlers["sql-file-action"]];
+        callback?.({ event: "sql-file-action", payload: action });
+      },
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __fileMock: state,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: (callback: (event: unknown) => void) => {
+          const id = ++nextCallback;
+          callbacks[id] = callback;
+          return id;
+        },
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "plugin:event|listen") {
+            eventHandlers[String(args.event)] = Number(args.handler);
+            return args.handler;
+          }
+          if (command === "plugin:event|unlisten") return null;
+          if (command === "confirm_app_close") {
+            state.confirmed++;
+            return null;
+          }
+          if (command === "list_connections") return [];
+          if (command === "open_sql_file") {
+            state.opens++;
+            return (
+              state.openResults.shift() ?? {
+                status: "opened",
+                text: "SELECT 1;",
+                file: binding,
+                normalizationNotice: false,
+              }
+            );
+          }
+          if (command === "save_sql_file") {
+            state.saves.push(String(args.text));
+            state.saveBindings.push(args.file);
+            if (state.saveResult === "error") throw Error("disk unavailable");
+            if (state.saveResult === "cancelled")
+              return { status: "cancelled" };
+            if (state.saveResult === "conflict")
+              return { status: "conflict", reason: "changed" };
+            const digest = await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(String(args.text)),
+            );
+            return {
+              status: "saved",
+              file: {
+                ...binding,
+                diskRevision: "c".repeat(64),
+                savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
+                  byte.toString(16).padStart(2, "0"),
+                ).join(""),
+              },
+            };
+          }
+          if (command === "save_sql_file_as") {
+            state.saveAsTexts.push(String(args.text));
+            if (state.saveResult === "cancelled")
+              return { status: "cancelled" };
+            const digest = await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(String(args.text)),
+            );
+            return {
+              status: "saved",
+              file: {
+                ...binding,
+                path: "/tmp/sonicdb-test/copy.sql",
+                savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
+                  byte.toString(16).padStart(2, "0"),
+                ).join(""),
+              },
+            };
+          }
+          if (command === "execute_query") {
+            state.executed++;
+            throw Error("unexpected SQL execution");
+          }
+          return null;
+        },
+      },
+    });
+  }, file);
+  await page.goto("/");
+}
+
+test("Open, edit and Save use file commands without executing SQL", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT 1;",
+  );
+  await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT 2;");
+  await expect(page.locator(".tab-item.active .file-dirty")).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .press(`${modifier}+s`);
+  await expect(page.locator(".tab-item.active .file-dirty")).toHaveCount(0);
+  const state = await page.evaluate(() => (window as any).__fileMock);
+  expect(state.saves).toEqual(["SELECT 2;"]);
+  expect(state.executed).toBe(0);
+});
+
+test("native File menu actions leave another form's editable field alone", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Data Source" }).click();
+  await page.getByRole("menuitem", { name: "PostgreSQL" }).click();
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.focus();
+  await name.press(`${modifier}+s`);
+  await page.evaluate(() => (window as any).__fileMock.emitFileAction("save"));
+  expect(
+    (await page.evaluate(() => (window as any).__fileMock)).saveAsTexts,
+  ).toEqual([]);
+  await page.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("cancelled dialogs and a write error keep the SQL draft and file binding", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    (window as any).__fileMock.openResults.push({ status: "cancelled" });
+  });
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await expect(page.getByRole("tab", { name: "Query 1" })).toHaveCount(1);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT draft;");
+  await page.evaluate(() => ((window as any).__fileMock.saveResult = "error"));
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .press(`${modifier}+s`);
+  await expect(page.getByText(/could not be saved/i)).toBeVisible();
+  await expect(page.locator(".tab-item.active .file-dirty")).toBeVisible();
+  await page.evaluate(
+    () => ((window as any).__fileMock.saveResult = "cancelled"),
+  );
+  await page
+    .getByRole("tab", { name: "report.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Save SQL File As…" }).click();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT draft;",
+  );
+  await expect(page.locator(".tab-item.active .file-dirty")).toBeVisible();
+  expect(
+    (await page.evaluate(() => (window as any).__fileMock)).saveAsTexts,
+  ).toEqual(["SELECT draft;"]);
+});
+
+test("reopening a file preserves its draft while another path with the same name gets a tab", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT local;");
+  await page.evaluate(() => {
+    (window as any).__fileMock.openResults.push({
+      status: "alreadyOpen",
+      path: "/tmp/sonicdb-test/report.sql",
+    });
+  });
+  await page
+    .getByRole("tab", { name: "report.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT local;",
+  );
+  expect(await page.getByRole("tab", { name: "report.sql" }).count()).toBe(1);
+
+  await page.evaluate(() => {
+    (window as any).__fileMock.openResults.push({
+      status: "opened",
+      text: "SELECT elsewhere;",
+      file: {
+        path: "/tmp/other/report.sql",
+        diskRevision: "e".repeat(64),
+        savedTextHash: "f".repeat(64),
+        lineEnding: "lf",
+        bom: false,
+      },
+      normalizationNotice: false,
+    });
+  });
+  await page
+    .getByRole("tab", { name: "report.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  expect(await page.getByRole("tab", { name: "report.sql" }).count()).toBe(2);
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT elsewhere;",
+  );
+  await page.getByRole("tab", { name: "report.sql" }).first().click();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT local;",
+  );
+});
+
+test("dirty file close offers Save, Don't Save and Cancel; a conflict keeps the tab open", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT 2;");
+  await page.getByRole("button", { name: "Close report.sql" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Save report.sql?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
+  await page.evaluate(
+    () => ((window as any).__fileMock.saveResult = "conflict"),
+  );
+  await page.getByRole("button", { name: "Close report.sql" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    page.getByRole("dialog").getByText(/changed on disk/i),
+  ).toBeVisible();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
+  await page.getByRole("button", { name: "Don't Save" }).click();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toHaveCount(0);
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .press(`${modifier}+Shift+t`);
+  await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT 2;",
+  );
+});
+
+test("Close All resolves dirty files in order and Cancel stops the remaining queue", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT first;");
+  await page.evaluate(() => {
+    (window as any).__fileMock.openResults.push({
+      status: "opened",
+      text: "SELECT 2;",
+      file: {
+        path: "/tmp/sonicdb-test/second.sql",
+        diskRevision: "d".repeat(64),
+        savedTextHash: "e".repeat(64),
+        lineEnding: "lf",
+        bom: false,
+      },
+      normalizationNotice: false,
+    });
+  });
+  await page
+    .getByRole("tab", { name: "report.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT second;");
+  await page
+    .getByRole("tab", { name: "second.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close All" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Save report.sql?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Save second.sql?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("tab", { name: "report.sql" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "second.sql" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT second;",
+  );
+  expect((await page.evaluate(() => (window as any).__fileMock)).saves).toEqual(
+    ["SELECT first;"],
+  );
+});
+
+test("Save As on a background tab captures its own SQL and preserves the active editor", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT from_file;");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT active;");
+  await page
+    .getByRole("tab", { name: "report.sql" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Save SQL File As…" }).click();
+  const state = await page.evaluate(() => (window as any).__fileMock);
+  expect(state.saveAsTexts).toEqual(["SELECT from_file;"]);
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT active;",
+  );
+  await expect(page.getByRole("tab", { name: "copy.sql" })).toBeVisible();
+  await page.reload();
+  await page.getByRole("tab", { name: "copy.sql" }).click();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT from_file;",
+  );
+  await expect(page.locator(".tab-item.active .file-dirty")).toHaveCount(0);
+});
+
+test("Quit can keep a dirty file as a workspace draft without writing the file", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT changed;");
+  await page.evaluate(() => (window as any).__fileMock.emitClose());
+  await expect(
+    page.getByRole("heading", { name: "Save SQL files before quitting?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Keep Drafts" }).click();
+  const state = await page.evaluate(() => (window as any).__fileMock);
+  expect(state.saves).toEqual([]);
+  expect(state.confirmed).toBe(1);
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT changed;",
+  );
+  await expect(page.locator(".tab-item.active .file-dirty")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__fileMock.executed)).toBe(
+    0,
+  );
+  await page.evaluate(
+    () => ((window as any).__fileMock.saveResult = "conflict"),
+  );
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .press(`${modifier}+s`);
+  await expect(page.getByText(/changed on disk/i)).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
+    "SELECT changed;",
+  );
+  expect(
+    (await page.evaluate(() => (window as any).__fileMock)).saveBindings[0]
+      .diskRevision,
+  ).toBe(file.diskRevision);
+});
+
+test("Quit waits for a successful file save before closing", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT changed;");
+  await page.evaluate(() => {
+    (window as any).__fileMock.saveResult = "conflict";
+    (window as any).__fileMock.emitClose();
+  });
+  await page.getByRole("button", { name: "Save to Files" }).click();
+  await expect(
+    page.getByRole("dialog").getByText(/changed on disk/i),
+  ).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__fileMock.confirmed)).toBe(
+    0,
+  );
+  await page.evaluate(() => ((window as any).__fileMock.saveResult = "saved"));
+  await page.getByRole("button", { name: "Save to Files" }).click();
+  expect(await page.evaluate(() => (window as any).__fileMock.confirmed)).toBe(
+    1,
+  );
+});
+
+test("Quit does not offer Keep Drafts after workspace persistence fails", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw Error("quota");
+    };
+  });
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT unsaved;");
+  await page.evaluate(() => (window as any).__fileMock.emitClose());
+  await expect(
+    page.getByRole("button", { name: "Keep Drafts" }),
+  ).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).__fileMock.confirmed)).toBe(
+    0,
+  );
+});

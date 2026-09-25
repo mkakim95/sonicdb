@@ -26,6 +26,13 @@ describe("workbench shortcuts", () => {
     // A Russian layout types е on the T key and щ on the O key.
     expect(shortcutOf(key("KeyT", "е"), true)).toBe("newTab");
     expect(shortcutOf(key("KeyO", "щ"), true)).toBe("goToTable");
+    expect(shortcutOf(key("KeyO", "щ", { shiftKey: true }), true)).toBe(
+      "openSqlFile",
+    );
+    expect(shortcutOf(key("KeyS", "ы"), true)).toBe("saveSqlFile");
+    expect(shortcutOf(key("KeyS", "ы", { shiftKey: true }), true)).toBe(
+      "saveSqlFileAs",
+    );
     expect(shortcutOf(key("KeyE", "у"), true)).toBe("recentTabs");
     expect(shortcutOf(key("KeyW", "ц"), true)).toBe("closeTab");
     expect(shortcutOf(key("KeyF", "а"), true)).toBe("find");

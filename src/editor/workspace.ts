@@ -4,6 +4,11 @@ import {
   restoreTablePage,
   type TableTabSnapshot,
 } from "../queries/tableTabSnapshot";
+import {
+  sqlFileName,
+  validSqlFileBinding,
+  type SqlFileBinding,
+} from "./sqlFiles";
 
 export interface SqlTab {
   id: string;
@@ -18,6 +23,10 @@ export interface SqlTab {
   scroll?: ReturnType<EditorView["scrollSnapshot"]>;
   binding?: ConsoleBinding;
   table?: TableTabSnapshot;
+  file?: SqlFileBinding;
+  /** null means a restored file whose saved text has not been verified. */
+  fileBaseline?: string | null;
+  fileTitleAuto?: boolean;
 }
 
 export interface ConsoleBinding {
@@ -36,31 +45,43 @@ interface WorkspaceSnapshotBase {
     binding?: ConsoleBinding;
     auto?: boolean;
     table?: TableTabSnapshot;
+    file?: SqlFileBinding;
+    fileTitleAuto?: boolean;
   }[];
 }
 export interface WorkspaceSnapshot extends WorkspaceSnapshotBase {
+  version: 3;
+}
+interface WorkspaceSnapshotV2 extends Omit<WorkspaceSnapshotBase, "tabs"> {
   version: 2;
+  tabs: Omit<WorkspaceSnapshotBase["tabs"][number], "file" | "fileTitleAuto">[];
 }
 export interface WorkspaceSnapshotV1 extends Omit<
   WorkspaceSnapshotBase,
   "tabs"
 > {
   version: 1;
-  tabs: Omit<WorkspaceSnapshotBase["tabs"][number], "table">[];
+  tabs: Omit<
+    WorkspaceSnapshotBase["tabs"][number],
+    "table" | "file" | "fileTitleAuto"
+  >[];
 }
 
 /** What an untitled tab is called before it runs anywhere. */
 export const DEFAULT_TITLE = /^Query \d+$/;
 
-export function parseWorkspaceDetailed(
-  raw: string,
-): { snapshot: WorkspaceSnapshot; discardedTable: boolean } | null {
+export function parseWorkspaceDetailed(raw: string): {
+  snapshot: WorkspaceSnapshot;
+  discardedTable: boolean;
+  discardedFile: boolean;
+} | null {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const saved = value as WorkspaceSnapshot | WorkspaceSnapshotV1;
+    const saved = value as
+      WorkspaceSnapshot | WorkspaceSnapshotV2 | WorkspaceSnapshotV1;
     if (
-      (saved.version !== 1 && saved.version !== 2) ||
+      (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
       !Number.isSafeInteger(saved.nextId) ||
       saved.nextId < 1 ||
       !Array.isArray(saved.tabs) ||
@@ -92,21 +113,40 @@ export function parseWorkspaceDetailed(
     }
     if (!ids.has(saved.activeId)) return null;
     let discardedTable = false;
+    let discardedFile = false;
     const tabs = saved.tabs.map((tab) => {
-      if (saved.version !== 2 || !("table" in tab)) return { ...tab };
-      if (restoreTablePage(tab.table, tab.doc, tab.binding)) return { ...tab };
-      discardedTable = true;
-      const { table: _table, ...sqlTab } = tab;
-      return sqlTab;
+      const result: WorkspaceSnapshotBase["tabs"][number] = { ...tab };
+      if (
+        saved.version >= 2 &&
+        "table" in result &&
+        !restoreTablePage(result.table, result.doc, result.binding)
+      ) {
+        discardedTable = true;
+        delete result.table;
+      }
+      if (
+        "file" in result &&
+        (saved.version !== 3 ||
+          !validSqlFileBinding(result.file) ||
+          !!result.table ||
+          (result.fileTitleAuto !== undefined &&
+            typeof result.fileTitleAuto !== "boolean"))
+      ) {
+        discardedFile = true;
+        delete result.file;
+        delete result.fileTitleAuto;
+      }
+      return result;
     });
     return {
       snapshot: {
-        version: 2,
+        version: 3,
         nextId: saved.nextId,
         activeId: saved.activeId,
         tabs,
       },
       discardedTable,
+      discardedFile,
     };
   } catch {
     return null;
@@ -137,6 +177,9 @@ export class Workspace {
           state: this.createState(tab.doc),
           binding: tab.binding,
           table: tab.table,
+          file: tab.file,
+          fileBaseline: tab.file ? null : undefined,
+          fileTitleAuto: tab.fileTitleAuto,
           // Saved before titles followed anything: an untitled tab still
           // carries the name it was given, and that is the one to replace.
           auto: tab.auto ?? DEFAULT_TITLE.test(tab.title),
@@ -147,7 +190,7 @@ export class Workspace {
   }
   snapshot(): WorkspaceSnapshot {
     return {
-      version: 2,
+      version: 3,
       nextId: this.nextId,
       activeId: this.activeId,
       tabs: this.tabs.map((tab) => ({
@@ -159,6 +202,9 @@ export class Workspace {
         restoreTablePage(tab.table, tab.state.doc.toString(), tab.binding)
           ? { table: tab.table }
           : {}),
+        ...(tab.file
+          ? { file: tab.file, fileTitleAuto: !!tab.fileTitleAuto }
+          : {}),
         auto: !!tab.auto,
       })),
     };
@@ -168,6 +214,14 @@ export class Workspace {
   }
   get hasText(): boolean {
     return this.tabs.some((tab) => tab.state.doc.length > 0);
+  }
+  fileDirty(id: string): boolean {
+    const tab = this.tabs.find((item) => item.id === id);
+    return (
+      !!tab?.file &&
+      (tab.fileBaseline === null ||
+        tab.fileBaseline !== tab.state.doc.toString())
+    );
   }
 
   /** `doc` opens the tab on text the user did not type, such as a recalled
@@ -187,6 +241,35 @@ export class Workspace {
     this.activeId = tab.id;
     return tab;
   }
+  addFile(doc: string, file: SqlFileBinding): SqlTab {
+    const tab = this.add(doc, sqlFileName(file.path), false);
+    tab.file = file;
+    tab.fileBaseline = doc;
+    tab.fileTitleAuto = true;
+    return tab;
+  }
+  setFile(id: string, file: SqlFileBinding, savedText: string): boolean {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (!tab || tab.table) return false;
+    const followName = tab.fileTitleAuto ?? !!tab.auto;
+    tab.file = file;
+    tab.fileBaseline = savedText;
+    tab.fileTitleAuto = followName;
+    tab.auto = false;
+    if (followName) tab.title = sqlFileName(file.path);
+    return true;
+  }
+  verifyFileBaseline(id: string, text: string, hash: string): boolean {
+    const tab = this.tabs.find((item) => item.id === id);
+    if (
+      !tab?.file ||
+      tab.file.savedTextHash !== hash ||
+      tab.state.doc.toString() !== text
+    )
+      return false;
+    tab.fileBaseline = text;
+    return true;
+  }
   activate(id: string): boolean {
     if (!this.tabs.some((tab) => tab.id === id)) return false;
     this.activeId = id;
@@ -205,11 +288,11 @@ export class Workspace {
         changes: { from: 0, to: tab.state.doc.length, insert: text },
         selection: { anchor: text.length },
       }).state;
-    tab.table = table && table.sql === text ? table : undefined;
+    tab.table = !tab.file && table && table.sql === text ? table : undefined;
   }
   setTable(id: string, table: TableTabSnapshot | null): void {
     const tab = this.tabs.find((item) => item.id === id);
-    if (tab) tab.table = table ?? undefined;
+    if (tab) tab.table = tab.file ? undefined : (table ?? undefined);
   }
   /**
    * The user's own name for a tab, which nothing replaces afterwards. An
@@ -221,7 +304,11 @@ export class Workspace {
     if (!tab) return false;
     const name = title.trim().slice(0, 200);
     tab.auto = !name;
-    tab.title = name || fallback;
+    if (tab.file) {
+      tab.auto = false;
+      tab.fileTitleAuto = !name;
+    }
+    tab.title = name || (tab.file ? sqlFileName(tab.file.path) : fallback);
     return true;
   }
   /** The name a tab takes from where it runs, if it still takes one. */
@@ -250,6 +337,19 @@ export class Workspace {
   restoreClosed(): SqlTab | null {
     const saved = this.closed.pop();
     if (!saved) return null;
+    if (
+      saved.tab.file &&
+      this.tabs.some((tab) => tab.file?.path === saved.tab.file?.path)
+    ) {
+      const dirty =
+        saved.tab.fileBaseline === null ||
+        saved.tab.fileBaseline !== saved.tab.state.doc.toString();
+      saved.tab.title += dirty ? " (restored draft)" : " (restored copy)";
+      saved.tab.auto = false;
+      saved.tab.file = undefined;
+      saved.tab.fileBaseline = undefined;
+      saved.tab.fileTitleAuto = undefined;
+    }
     if (
       this.tabs.length === 1 &&
       this.tabs[0].id === this.replacementId &&

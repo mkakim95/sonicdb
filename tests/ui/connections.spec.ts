@@ -54,6 +54,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
       databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
       databasesFailure: "",
       databaseCalls: [] as { password: string; databases: string[] }[],
+      calls: [] as { command: string; draft: unknown; password: unknown }[],
     };
     Object.assign(window, { __connectionTest: state });
     Object.assign(window, { isTauri: true });
@@ -62,6 +63,11 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
           if (command === "list_connections") return state.profiles;
           if (command === "save_connection") {
+            state.calls.push({
+              command,
+              draft: args.draft,
+              password: args.password,
+            });
             if (state.pendingSave)
               await new Promise((resolve) => setTimeout(resolve, 500));
             const draft = args.draft as typeof profile;
@@ -117,6 +123,11 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             return state.databases;
           }
           if (command === "test_connection") {
+            state.calls.push({
+              command,
+              draft: args.draft,
+              password: args.password,
+            });
             if (state.pendingTest)
               await new Promise((resolve) => setTimeout(resolve, 500));
             if (state.testFailure) throw state.testFailure;
@@ -139,6 +150,148 @@ async function addDataSource(page: Page, engine = "PostgreSQL") {
   await page.getByRole("menuitem", { name: "Data Source" }).click();
   await page.getByRole("menuitem", { name: engine }).click();
 }
+
+test("PostgreSQL URL import fills an editable form and sends its secret only as a credential action", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await page.getByRole("button", { name: "Import URL" }).click();
+  await page
+    .getByRole("textbox", { name: "Connection URL" })
+    .fill("postgresql://alice:p%40ss@db.example.test:5433/app?sslmode=require");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Host", exact: true }),
+  ).toHaveValue("db.example.test");
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "5433",
+  );
+  await expect(
+    page.getByText(
+      "SonicDB will also verify the server certificate and hostname.",
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("edited");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  const state = await page.evaluate(() => (window as any).__connectionTest);
+  expect(state.calls.map((call: any) => call.password)).toEqual([
+    { action: "replace", value: "p@ss" },
+    { action: "replace", value: "p@ss" },
+  ]);
+  expect(state.calls.map((call: any) => call.draft.database)).toEqual([
+    "edited",
+    "edited",
+  ]);
+  expect(JSON.stringify(state.profiles)).not.toContain("p@ss");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    "p@ss",
+  );
+});
+
+test("ClickHouse HTTPS URL preserves explicit port and query credentials without auto-connect", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page, "ClickHouse");
+  await page.getByRole("button", { name: "Import URL" }).click();
+  await page
+    .getByRole("textbox", { name: "Connection URL" })
+    .fill(
+      "https://ch.example.test:8443/?database=analytics&user=analyst&password=p%2Bass",
+    );
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.calls),
+  ).toEqual([]);
+  await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
+    "8443",
+  );
+  await page
+    .getByRole("textbox", { name: "Database", exact: true })
+    .fill("reports");
+  await page.getByRole("button", { name: "Save connection" }).click();
+  const calls = await page.evaluate(
+    () => (window as any).__connectionTest.calls,
+  );
+  expect(calls[0].draft).toMatchObject({
+    engine: "clickhouse",
+    port: 8443,
+    database: "reports",
+    tlsMode: "verify-full",
+  });
+  expect(calls[0].password).toEqual({ action: "replace", value: "p+ass" });
+});
+
+test("invalid URL keeps the existing draft and never creates a profile", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await page
+    .getByRole("textbox", { name: "Host", exact: true })
+    .fill("before.test");
+  await page.getByRole("button", { name: "Import URL" }).click();
+  await page
+    .getByRole("textbox", { name: "Connection URL" })
+    .fill("https://host.test/?query=DROP%20secret");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Host", exact: true }),
+  ).toHaveValue("before.test");
+  await expect(page.locator(".connection-url-error")).toContainText(
+    "Unsupported parameter",
+  );
+  await expect(page.locator(".connection-url-error")).not.toContainText(
+    "secret",
+  );
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.profiles),
+  ).toEqual([]);
+});
+
+test("PostgreSQL URL import requires username and database and drops a replaced secret", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await page.getByRole("button", { name: "Import URL" }).click();
+  const input = page.getByRole("textbox", { name: "Connection URL" });
+  await input.fill("postgresql://db.example.test/app");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByText("Username is required", { exact: true }),
+  ).toBeVisible();
+  await input.fill("postgresql://alice@db.example.test/");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByText("Database is required", { exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.profiles),
+  ).toEqual([]);
+  await input.fill("postgresql://alice:p%40ss@db.example.test/app");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  await input.fill("postgresql://alice@db.example.test/app");
+  await page.getByRole("button", { name: "Apply URL" }).click();
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.calls),
+  ).toEqual([]);
+  await page.getByRole("button", { name: "Save connection" }).click();
+  const state = await page.evaluate(() => (window as any).__connectionTest);
+  expect(state.calls).toHaveLength(1);
+  expect(state.calls[0].password).toEqual({ action: "forget" });
+  expect(state.profiles).toHaveLength(1);
+  expect(JSON.stringify(state.profiles)).not.toContain("p@ss");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    "p@ss",
+  );
+});
 
 test("browser preview explains that connections require the desktop app", async ({
   page,

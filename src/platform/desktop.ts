@@ -51,6 +51,16 @@ export async function registerCloseGuard(
     throw error;
   }
 }
+
+export type SqlFileAction = "open" | "save" | "saveAs";
+export async function registerSqlFileActions(
+  action: (value: SqlFileAction) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<SqlFileAction>("sql-file-action", (event) =>
+    action(event.payload),
+  );
+}
 export async function confirmAppClose(): Promise<void> {
   if (isTauri()) await invoke("confirm_app_close");
 }

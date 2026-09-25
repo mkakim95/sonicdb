@@ -17,6 +17,7 @@ export function useDatabasePicker(options: {
   const loadingDatabases = ref(false);
   const databasesError = ref("");
   const databaseFilter = ref("");
+  let requestGeneration = 0;
   const allDatabases = computed(() => draft.value.databases.length === 0);
   /**
    * The rows the picker draws: what the server offered, plus anything already
@@ -54,8 +55,10 @@ export function useDatabasePicker(options: {
       draft.value.ssh?.username,
     ],
     () => {
+      requestGeneration++;
       offeredDatabases.value = [];
       databasesError.value = "";
+      loadingDatabases.value = false;
     },
   );
 
@@ -69,15 +72,18 @@ export function useDatabasePicker(options: {
       return;
     databasesError.value = "";
     loadingDatabases.value = true;
+    const generation = ++requestGeneration;
     try {
       const offered = await options.listDatabases();
-      if (offered) offeredDatabases.value = offered;
+      if (offered && generation === requestGeneration)
+        offeredDatabases.value = offered;
     } catch (error) {
       // Reported next to the list rather than in the form's own error line:
       // the profile still saves without ever loading it.
-      databasesError.value = errorText(error);
+      if (generation === requestGeneration)
+        databasesError.value = errorText(error);
     } finally {
-      loadingDatabases.value = false;
+      if (generation === requestGeneration) loadingDatabases.value = false;
     }
   }
 
@@ -103,6 +109,7 @@ export function useDatabasePicker(options: {
   }
 
   function resetDatabases({ resetLoading = false } = {}) {
+    requestGeneration++;
     offeredDatabases.value = [];
     databasesError.value = "";
     databaseFilter.value = "";

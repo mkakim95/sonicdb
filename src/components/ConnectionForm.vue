@@ -49,6 +49,12 @@ const {
   transportNote,
   formError,
   tested,
+  connectionUrl,
+  urlExpanded,
+  urlError,
+  urlNotices,
+  canImportUrl,
+  applyConnectionUrl,
   targetChanged,
   sshTargetChanged,
   sshEnabled,
@@ -120,6 +126,56 @@ defineExpose({ open });
         Connections are available in the desktop app.
       </p>
       <fieldset class="connection-fields" :disabled="busy">
+        <div v-if="!original" class="connection-wide connection-url-import">
+          <button
+            type="button"
+            class="secondary-button"
+            :aria-expanded="urlExpanded"
+            @click="urlExpanded = !urlExpanded"
+          >
+            Import URL
+          </button>
+          <template v-if="urlExpanded">
+            <p class="connection-help">
+              Applying a URL replaces connection settings.
+            </p>
+            <label class="connection-wide"
+              >Connection URL
+              <textarea
+                v-model="connectionUrl"
+                rows="2"
+                autocomplete="off"
+                spellcheck="false"
+                autocapitalize="off"
+                autocorrect="off"
+                placeholder="postgresql://user:password@host/database"
+              ></textarea>
+            </label>
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="!canImportUrl || !connectionUrl.trim()"
+              @click="applyConnectionUrl"
+            >
+              Apply URL
+            </button>
+            <p
+              v-if="urlError"
+              class="connection-url-error connection-form-error"
+              role="alert"
+            >
+              {{ urlError }}
+            </p>
+          </template>
+          <p
+            v-for="notice in urlNotices"
+            :key="notice"
+            class="connection-help"
+            role="status"
+          >
+            {{ notice }}
+          </p>
+        </div>
         <label class="connection-wide"
           >Name<input
             v-model="draft.name"

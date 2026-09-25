@@ -289,7 +289,7 @@ test("persists a renamed, reordered PostgreSQL table and restores its page after
       targetPosition: { x: 110, y: 20 },
     });
   const before = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v2")!),
+    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
   );
   expect(before.tabs.map((tab: any) => tab.title)).toEqual([
     "saved orders",
@@ -464,7 +464,7 @@ test("editing generated SQL removes pager ownership before and after reload", as
   await editor(page).fill("SELECT 1");
   await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
   const saved = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v2")!),
+    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
   );
   expect(saved.tabs[0].doc).toBe("SELECT 1");
   expect(saved.tabs[0].table).toBeUndefined();

@@ -68,19 +68,32 @@ macOS app output: `src-tauri/target/release/bundle/macos/SonicDB.app` (local dev
 ## Editor
 
 - New tab: Cmd+T on macOS, Ctrl+T on Windows.
-- Close tab: Cmd+W / Ctrl+W. Tabs containing SQL or a query session require confirmation.
+- Close tab: Cmd+W / Ctrl+W. Dirty file tabs ask whether to save; an active query session asks before closing.
 - Search/replace: Cmd+F / Ctrl+F.
+- Open a local SQL file: Shift+Cmd+O / Shift+Ctrl+O.
+- Save the active SQL document: Cmd+S / Ctrl+S. Save As: Shift+Cmd+S / Shift+Ctrl+S. The tab menu also offers these actions for a background tab.
 - Undo/redo: standard platform editor shortcuts.
 - Resize panels by dragging a divider, or focus the divider and use arrow keys.
-- Native window close and Quit require confirmation if any tab contains SQL or a query session; session cleanup completes before exit.
+- Native window close and Quit resolve dirty files, workspace save failures and active query sessions before exit; session cleanup follows those decisions.
 
 Closing the last tab opens a new empty one. Switching tabs preserves document, selections, undo and scroll. Select a saved profile in each tab, then **Run** the selection or the whole editor text. Opening a tab or selecting a profile does not connect. **Cancel query** requests cancellation; completion can race with cancellation, so it never proves that a write was undone. **Disconnect** cancels active work, closes the session and rolls back any still-open PostgreSQL transaction. When the last editor session for a profile disconnects, its metadata connection and SSH pool entry are released too. Object browsing stays paused until Refresh or a new editor connection. Disconnect before changing profiles or applying profile edits. Lost sessions are never silently reconnected.
 
 The local workspace restores SQL text, tab names and order, the active tab, and each tab's saved connection route. Open Data tabs also restore their relation, applied WHERE/ORDER BY, page size and offset. They start as **Data not loaded**: switching tabs or restarting does not execute SQL or reconnect. Use **Load data** to read the saved page and refresh its metadata; results, pending data edits, row versions and transactions are not restored. If the saved profile is missing or its target changed, the SQL and page settings remain visible, but loading needs an explicit connection choice. Editing a table tab's generated SQL by hand makes it an ordinary SQL tab and leaves its text intact.
 
+**Open SQL File…** uses the macOS file chooser and opens one UTF-8 `.sql` file (up to 1 MiB) in a separate tab. Opening does not run SQL or connect. Save writes the whole document to the same file; an unbound tab opens Save As. Open Data's Save As writes a copy of its page SQL and leaves the table page and pending data edits alone. File tabs show a dot when their text differs from the last file save. Workspace autosave preserves drafts between launches but does not write the SQL file or clear that dot. A changed or removed disk file blocks Save and leaves the draft available for Save As to a different path. On close, choose Save, Don't Save or Cancel; Quit can save files or keep drafts if workspace persistence succeeds. LF/CRLF and UTF-8 BOM are preserved for uniform files; mixed line endings are normalized to LF with a notice.
+
 ## Connections
 
-Use **+** in the connection sidebar to add PostgreSQL or ClickHouse. Choose the host, port, database, username and TLS mode; optionally paste a PEM CA certificate. TLS verifies the certificate and hostname by default. Plaintext is a separate explicit choice. ClickHouse uses its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000.
+Use **+** in the connection sidebar to add PostgreSQL or ClickHouse. Choose the host, port, database, username and TLS mode; optionally paste a PEM CA certificate. In a new profile, **Import URL** can fill the same editable form without testing, connecting or saving. It replaces connection settings while retaining the name, folder and history choice. Examples with disposable credentials:
+
+```text
+postgresql://demo:example@localhost:5432/app?sslmode=verify-full
+https://demo:example@localhost:8443/?database=default
+```
+
+PostgreSQL import supports `postgresql://` and `postgres://`, including one TCP host, percent encoding, IPv6 in brackets and query keys `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `ssl=true` and `connect_timeout`. ClickHouse import supports HTTP(S) endpoint URLs with an empty path or `/`, and only `database`, `user` and `password` query keys. HTTP(S) without a port uses 80/443; explicit ports remain unchanged. Other query keys, native ClickHouse URLs, JDBC and multi-host URLs are refused rather than silently ignored.
+
+Imported PostgreSQL URLs use verified TLS by default. `sslmode=disable` uses plaintext; `verify-full` is used as supplied. `require`, `verify-ca` and `ssl=true` are strengthened to certificate and hostname verification, with a visible notice. `allow`, `prefer` and `ssl=false` are not imported. ClickHouse HTTP uses plaintext and HTTPS verifies certificate and hostname. Manual profiles retain their existing TLS controls: selecting **Use SSL** enables verification. ClickHouse uses its HTTP(S) port, normally 8123 or 8443 in the manual form, not native TCP port 9000. Import is a limited convenience, not a full libpq, JDBC or ClickHouse native URL parser.
 
 **Show all databases in the explorer** is ticked by default, which shows every database the account can open. Untick it to choose: the profile's own database is chosen for you, **Load from server** fills the list in over a connection of its own, and the tree shows exactly what is ticked. Unticking everything is the same as showing all of them, so the explorer is never left empty; a chosen database the server no longer has stays in the list marked _not on this server_ so it can be removed. The choice is part of the connection profile and of the tree's identity — saving a narrower one reloads the tree — but not of the credential's, so narrowing never asks for the password again.
 

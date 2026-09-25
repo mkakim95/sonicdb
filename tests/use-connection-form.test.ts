@@ -48,6 +48,185 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+describe("URL import in a new connection", () => {
+  it("replaces connection settings and old secrets atomically across repeated imports", async () => {
+    const view = form();
+    await view.open(undefined, "postgresql", "Team");
+    view.draft.value.name = "Mine";
+    view.draft.value.historyEnabled = false;
+    view.enableSsh(true);
+    view.connectionUrl.value =
+      "postgresql://alice:old%23secret@db.example.test/app?sslmode=require";
+    expect(view.applyConnectionUrl()).toBe(true);
+    expect(view.draft.value).toMatchObject({
+      name: "Mine",
+      folder: "Team",
+      historyEnabled: false,
+      engine: "postgresql",
+      host: "db.example.test",
+      database: "app",
+      tlsMode: "verify-full",
+      ssh: null,
+      databases: [],
+    });
+    expect(view.passwordValue.value).toBe("old#secret");
+    expect(view.passwordMode.value).toBe("replace");
+    expect(view.urlNotices.value).toContain(
+      "SonicDB will also verify the server certificate and hostname.",
+    );
+    expect(view.summary.value).not.toContain("secret");
+    expect(view.connectionUrl.value).toBe("");
+
+    view.connectionUrl.value =
+      "https://ch.example.test:8443/?database=analytics";
+    expect(view.applyConnectionUrl()).toBe(true);
+    expect(view.draft.value).toMatchObject({
+      name: "Mine",
+      folder: "Team",
+      historyEnabled: false,
+      engine: "clickhouse",
+      host: "ch.example.test",
+      port: 8443,
+      database: "analytics",
+      username: "default",
+      tlsMode: "verify-full",
+    });
+    expect(view.passwordValue.value).toBe("");
+    expect(view.passwordMode.value).toBe("forget");
+    expect(view.urlNotices.value).toEqual([]);
+    const previous = JSON.parse(JSON.stringify(view.draft.value));
+    view.connectionUrl.value =
+      "https://ch.example.test/?query=DROP%20TABLE%20secret";
+    expect(view.applyConnectionUrl()).toBe(false);
+    expect(view.draft.value).toEqual(previous);
+    expect(view.passwordValue.value).toBe("");
+    expect(view.urlError.value).not.toContain("secret");
+  });
+
+  it("keeps the imported secret separate through Test and Save and clears it on Cancel", async () => {
+    const testProfile = vi
+      .fn()
+      .mockResolvedValue({ message: "Connected", elapsedMs: 1 });
+    const saveProfile = vi
+      .fn()
+      .mockResolvedValue({ profile: { ...tunnelled }, warning: null });
+    const view = useConnectionForm({
+      desktop: ref(true),
+      busy: ref(false),
+      saveProfile,
+      testProfile,
+      listDatabases: vi.fn(),
+    });
+    await view.open();
+    view.connectionUrl.value =
+      "postgresql://alice:p%40ss@db.example.test/app?sslmode=verify-full";
+    expect(view.applyConnectionUrl()).toBe(true);
+    view.draft.value.database = "edited";
+    await view.runTest();
+    expect(testProfile.mock.calls[0][0]).toMatchObject({
+      database: "edited",
+      host: "db.example.test",
+    });
+    expect(testProfile.mock.calls[0][0]).not.toHaveProperty("password");
+    expect(testProfile.mock.calls[0][1]).toEqual({
+      action: "replace",
+      value: "p@ss",
+    });
+    await view.save();
+    expect(saveProfile.mock.calls[0][1]).toEqual({
+      action: "replace",
+      value: "p@ss",
+    });
+    await view.open();
+    expect(view.connectionUrl.value).toBe("");
+    expect(view.passwordValue.value).toBe("");
+    expect(view.urlNotices.value).toEqual([]);
+    view.connectionUrl.value = "https://u:p@localhost/";
+    view.closeForm();
+    await view.open();
+    expect(view.connectionUrl.value).toBe("");
+  });
+
+  it("does not apply while Test or database loading is pending", async () => {
+    let finishTest!: (value: { message: string; elapsedMs: number }) => void;
+    let finishDatabases!: (value: string[]) => void;
+    const view = useConnectionForm({
+      desktop: ref(true),
+      busy: ref(false),
+      saveProfile: vi.fn(),
+      testProfile: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishTest = resolve;
+          }),
+      ),
+      listDatabases: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishDatabases = resolve;
+          }),
+      ),
+    });
+    await view.open();
+    view.connectionUrl.value = "http://localhost:8123/";
+    view.draft.value.host = "before";
+    view.draft.value.username = "u";
+    view.draft.value.database = "db";
+    const testing = view.runTest();
+    expect(view.canImportUrl.value).toBe(false);
+    expect(view.applyConnectionUrl()).toBe(false);
+    finishTest({ message: "Connected", elapsedMs: 1 });
+    await testing;
+    const loading = view.loadDatabases();
+    expect(view.canImportUrl.value).toBe(false);
+    finishDatabases(["db"]);
+    await loading;
+    expect(view.canImportUrl.value).toBe(true);
+  });
+
+  it("ignores database and Test responses from a form session replaced by URL import", async () => {
+    let finishDatabases!: (value: string[]) => void;
+    let finishTest!: (value: { message: string; elapsedMs: number }) => void;
+    const view = useConnectionForm({
+      desktop: ref(true),
+      busy: ref(false),
+      saveProfile: vi.fn(),
+      testProfile: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishTest = resolve;
+          }),
+      ),
+      listDatabases: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishDatabases = resolve;
+          }),
+      ),
+    });
+    await view.open();
+    const oldDatabases = view.loadDatabases();
+    view.closeForm();
+    await view.open();
+    view.connectionUrl.value = "https://new.example.test/?database=analytics";
+    expect(view.applyConnectionUrl()).toBe(true);
+    finishDatabases(["old_database"]);
+    await oldDatabases;
+    expect(view.databaseChoices.value).toEqual([]);
+    expect(view.draft.value.database).toBe("analytics");
+
+    const oldTest = view.runTest();
+    view.closeForm();
+    await view.open();
+    finishTest({ message: "Old server connected", elapsedMs: 1 });
+    await oldTest;
+    expect(view.tested.value).toBe("");
+    view.connectionUrl.value = "postgresql://alice@pg.example.test/app";
+    expect(view.applyConnectionUrl()).toBe(true);
+    expect(view.tested.value).toBe("");
+  });
+});
+
 describe("the SSH section of the connection form", () => {
   // Unticking the box is how a user looks at the form without the tunnel, and
   // it must not cost them the bastion they configured.

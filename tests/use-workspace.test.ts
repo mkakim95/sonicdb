@@ -3,6 +3,7 @@ import { isProxy } from "vue";
 import { EditorState } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
 import { useWorkspace } from "../src/editor/useWorkspace";
+import { createHash } from "node:crypto";
 
 const make = () =>
   useWorkspace((doc = "") =>
@@ -10,6 +11,74 @@ const make = () =>
   );
 
 describe("workspace presentation state", () => {
+  it("restores a saved file binding as dirty until its document hash is checked", async () => {
+    const text = "SELECT 1;";
+    const hash = createHash("sha256").update(text).digest("hex");
+    const raw = JSON.stringify({
+      version: 3,
+      nextId: 2,
+      activeId: "sql-1",
+      tabs: [
+        {
+          id: "sql-1",
+          title: "report.sql",
+          doc: text,
+          auto: false,
+          file: {
+            path: "/tmp/report.sql",
+            diskRevision: hash,
+            savedTextHash: hash,
+            lineEnding: "lf",
+            bom: false,
+          },
+        },
+      ],
+    });
+    const values = new Map([["sonicdb.sql-workspace.v3", raw]]);
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    } as Storage);
+    expect(ws.tabs.value[0].fileDirty).toBe(true);
+    await ws.checkFileBaselines();
+    expect(ws.tabs.value[0].fileDirty).toBe(false);
+    expect(ws.getState("sql-1")?.doc.toString()).toBe(text);
+  });
+  it("recognizes a restored dirty file when the user edits back to the saved text", async () => {
+    const savedText = "SELECT 1;";
+    const hash = createHash("sha256").update(savedText).digest("hex");
+    const raw = JSON.stringify({
+      version: 3,
+      nextId: 2,
+      activeId: "sql-1",
+      tabs: [
+        {
+          id: "sql-1",
+          title: "report.sql",
+          doc: "SELECT 2;",
+          auto: false,
+          file: {
+            path: "/tmp/report.sql",
+            diskRevision: hash,
+            savedTextHash: hash,
+            lineEnding: "lf",
+            bom: false,
+          },
+        },
+      ],
+    });
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), {
+      getItem: (key) => (key === "sonicdb.sql-workspace.v3" ? raw : null),
+      setItem: () => {},
+    } as unknown as Storage);
+    await ws.checkFileBaselines();
+    expect(ws.tabs.value[0].fileDirty).toBe(true);
+    ws.setText("sql-1", savedText);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(ws.tabs.value[0].fileDirty).toBe(false);
+  });
   it("migrates v1 SQL tabs to v2 without deleting the old payload", () => {
     const old = JSON.stringify({
       version: 1,
@@ -36,8 +105,8 @@ describe("workspace presentation state", () => {
     expect(ws.activeId.value).toBe("sql-2");
     expect(ws.getState("sql-1")?.doc.toString()).toBe("unfinished");
     expect(values.get("sonicdb.sql-workspace.v1")).toBe(old);
-    expect(JSON.parse(values.get("sonicdb.sql-workspace.v2")!)).toMatchObject({
-      version: 2,
+    expect(JSON.parse(values.get("sonicdb.sql-workspace.v3")!)).toMatchObject({
+      version: 3,
       nextId: 4,
       activeId: "sql-2",
     });

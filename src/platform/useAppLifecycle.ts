@@ -4,12 +4,18 @@ import {
   confirmAppClose,
   markEditorReady,
   registerCloseGuard,
+  registerSqlFileActions,
+  type SqlFileAction,
 } from "./desktop";
 
 interface LifecycleOptions {
   tabs: Readonly<Ref<TabSummary[]>>;
   activeId: Readonly<Ref<string>>;
   saveError?: Readonly<Ref<string>>;
+  fileError?: Readonly<Ref<string>>;
+  fileDirty?: (id: string) => boolean;
+  saveFile?: (id: string) => Promise<boolean>;
+  persistWorkspace?: () => boolean;
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   addTab: () => void;
@@ -39,6 +45,9 @@ interface LifecycleOptions {
    * grid to search, and the key keeps its usual meaning.
    */
   findInResults?: (target: HTMLElement | null) => boolean;
+  openSqlFile?: () => void;
+  saveSqlFile?: () => void;
+  saveSqlFileAs?: () => void;
 }
 
 /**
@@ -56,7 +65,10 @@ export type Shortcut =
   | "recentTabs"
   | "cancel"
   | "format"
-  | "find";
+  | "find"
+  | "openSqlFile"
+  | "saveSqlFile"
+  | "saveSqlFileAs";
 export function shortcutOf(
   event: Pick<
     KeyboardEvent,
@@ -72,10 +84,16 @@ export function shortcutOf(
   if (event.altKey) return is("l") && !event.shiftKey ? "format" : null;
   if (code === "Enter" || code === "NumpadEnter" || key === "enter")
     return event.shiftKey ? "runAll" : "run";
-  if (event.shiftKey) return is("t") ? "restoreTab" : null;
+  if (event.shiftKey) {
+    if (is("t")) return "restoreTab";
+    if (is("o")) return "openSqlFile";
+    if (is("s")) return "saveSqlFileAs";
+    return null;
+  }
   if (is("t")) return "newTab";
   if (is("w")) return "closeTab";
   if (is("o")) return "goToTable";
+  if (is("s")) return "saveSqlFile";
   if (is("e")) return "recentTabs";
   if (is("f")) return "find";
   if (code === "Period" || code === "F2" || key === "f2") return "cancel";
@@ -85,14 +103,20 @@ export function shortcutOf(
 export function useAppLifecycle(options: LifecycleOptions) {
   const { dialog, keepButton } = options;
   const pendingClose = ref<
-    { kind: "tab"; id: string; title: string } | { kind: "app" } | null
+    | { kind: "tab" | "file"; id: string; title: string }
+    | { kind: "app" | "app-files" }
+    | null
   >(null);
   const platformError = ref("");
   const closeError = ref("");
   let closeQueue: string[] = [];
+  const fileSkipped = new Set<string>();
+  let appFilesResolved = false;
+  const fileSaving = ref(false);
   let draining = false;
   const nativeCloseReady = ref(false);
   let stopClose: (() => void) | undefined;
+  let stopFileActions: (() => void) | undefined;
   let alive = true;
   let editorMounted = false;
   let readySent = false;
@@ -122,6 +146,10 @@ export function useAppLifecycle(options: LifecycleOptions) {
         const id = closeQueue.shift()!;
         const tab = options.tabs.value.find((item) => item.id === id);
         if (!tab) continue;
+        if (!fileSkipped.delete(id) && options.fileDirty?.(id)) {
+          await showCloseDialog({ kind: "file", id, title: tab.title });
+          return;
+        }
         if ((options.needsTabProtection ?? options.needsProtection)?.(id)) {
           await showCloseDialog({ kind: "tab", id, title: tab.title });
           return;
@@ -136,6 +164,13 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
   }
   async function requestAppClose() {
+    if (
+      !appFilesResolved &&
+      options.tabs.value.some((tab) => options.fileDirty?.(tab.id))
+    ) {
+      await showCloseDialog({ kind: "app-files" });
+      return;
+    }
     if (
       options.saveError?.value ||
       options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
@@ -163,6 +198,8 @@ export function useAppLifecycle(options: LifecycleOptions) {
   }
   function keepEditing() {
     closeQueue = [];
+    fileSkipped.clear();
+    appFilesResolved = false;
     dialog.value?.close();
     pendingClose.value = null;
     closeError.value = "";
@@ -172,12 +209,78 @@ export function useAppLifecycle(options: LifecycleOptions) {
     const pending = pendingClose.value;
     dialog.value?.close();
     pendingClose.value = null;
+    if (pending?.kind === "file") {
+      fileSkipped.add(pending.id);
+      closeQueue.unshift(pending.id);
+      void drainCloseQueue();
+      return;
+    }
     if (pending?.kind === "tab") {
       if (await finishTabClose(pending.id, true)) void drainCloseQueue();
       else closeQueue = [];
       await nextTick();
       options.focusEditor();
     } else if (pending?.kind === "app") await finishAppClose();
+  }
+  async function saveFileAndClose() {
+    const pending = pendingClose.value;
+    if (pending?.kind !== "file" || fileSaving.value) return;
+    fileSaving.value = true;
+    try {
+      if (!(await options.saveFile?.(pending.id))) {
+        closeError.value =
+          options.fileError?.value ||
+          "The SQL file was not saved. The tab remains open.";
+        return;
+      }
+      if (options.fileDirty?.(pending.id)) {
+        closeError.value =
+          "The SQL changed during Save. Save the latest text before closing.";
+        return;
+      }
+      dialog.value?.close();
+      pendingClose.value = null;
+      closeQueue.unshift(pending.id);
+      void drainCloseQueue();
+    } finally {
+      fileSaving.value = false;
+    }
+  }
+  async function saveFilesAndQuit() {
+    if (pendingClose.value?.kind !== "app-files" || fileSaving.value) return;
+    fileSaving.value = true;
+    try {
+      for (const tab of options.tabs.value) {
+        if (!options.fileDirty?.(tab.id)) continue;
+        if (
+          !(await options.saveFile?.(tab.id)) ||
+          options.fileDirty?.(tab.id)
+        ) {
+          closeError.value =
+            options.fileError?.value ||
+            "The SQL file was not saved. Quit was cancelled.";
+          return;
+        }
+      }
+      dialog.value?.close();
+      pendingClose.value = null;
+      await requestAppClose();
+    } finally {
+      fileSaving.value = false;
+    }
+  }
+  async function keepDraftsAndQuit() {
+    if (pendingClose.value?.kind !== "app-files") return;
+    if (!options.persistWorkspace?.()) {
+      closeError.value =
+        options.saveError?.value ||
+        "SQL drafts could not be saved to the workspace.";
+      return;
+    }
+    appFilesResolved = true;
+    dialog.value?.close();
+    pendingClose.value = null;
+    await requestAppClose();
   }
   async function submitAndClose() {
     const pending = pendingClose.value;
@@ -221,6 +324,14 @@ export function useAppLifecycle(options: LifecycleOptions) {
     const shortcut = shortcutOf(event, mac);
     if (!shortcut) return;
     const target = event.target as HTMLElement | null;
+    if (
+      (shortcut === "openSqlFile" ||
+        shortcut === "saveSqlFile" ||
+        shortcut === "saveSqlFileAs") &&
+      (target?.closest("input, textarea, select") ||
+        (target?.isContentEditable && !target.closest(".cm-editor")))
+    )
+      return;
     // A field that submits on Enter keeps its own: the clause boxes over the
     // grid run the relation they filter, not whatever the editor holds. The
     // editor itself is a `contenteditable` rather than a field, so the
@@ -241,6 +352,9 @@ export function useAppLifecycle(options: LifecycleOptions) {
     event.preventDefault();
     event.stopPropagation();
     if (pendingClose.value || shortcut === "find") return;
+    if (shortcut === "openSqlFile") return runFileAction("open");
+    if (shortcut === "saveSqlFile") return runFileAction("save");
+    if (shortcut === "saveSqlFileAs") return runFileAction("saveAs");
     if (shortcut === "newTab") options.addTab();
     else if (shortcut === "restoreTab") options.restoreTab?.();
     else if (shortcut === "run" || shortcut === "runAll")
@@ -251,9 +365,29 @@ export function useAppLifecycle(options: LifecycleOptions) {
     else if (shortcut === "cancel") options.cancelQuery?.();
     else if (shortcut === "format") options.formatSql?.();
   }
+  let lastFileAction = "";
+  let lastFileActionAt = 0;
+  function runFileAction(action: SqlFileAction) {
+    if (pendingClose.value || document.querySelector("dialog[open]")) return;
+    const focused = document.activeElement as HTMLElement | null;
+    if (
+      focused?.closest("input, textarea, select") ||
+      (focused?.isContentEditable && !focused.closest(".cm-editor"))
+    )
+      return;
+    const now = performance.now();
+    if (lastFileAction === action && now - lastFileActionAt < 250) return;
+    lastFileAction = action;
+    lastFileActionAt = now;
+    if (action === "open") options.openSqlFile?.();
+    else if (action === "save") options.saveSqlFile?.();
+    else options.saveSqlFileAs?.();
+  }
   function beforeUnload(event: BeforeUnloadEvent) {
     if (
       options.saveError?.value ||
+      (!appFilesResolved &&
+        options.tabs.value.some((tab) => options.fileDirty?.(tab.id))) ||
       options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
     ) {
       event.preventDefault();
@@ -289,6 +423,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
         return;
       }
       stopClose = stop;
+      stopFileActions = await registerSqlFileActions(runFileAction);
       nativeCloseReady.value = true;
       void sendReady();
     } catch (error) {
@@ -298,6 +433,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   onBeforeUnmount(() => {
     alive = false;
     stopClose?.();
+    stopFileActions?.();
     window.removeEventListener("keydown", shortcuts, true);
     window.removeEventListener("beforeunload", beforeUnload);
   });
@@ -311,6 +447,10 @@ export function useAppLifecycle(options: LifecycleOptions) {
     keepEditing,
     discard,
     submitAndClose,
+    saveFileAndClose,
+    saveFilesAndQuit,
+    keepDraftsAndQuit,
+    fileSaving,
     editorReady,
   };
 }

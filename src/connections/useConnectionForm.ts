@@ -1,6 +1,7 @@
 import { computed, nextTick, type Ref, ref, watch } from "vue";
 import { chooseSshPrivateKey } from "./api";
 import { useDatabasePicker } from "./useDatabasePicker";
+import { parseConnectionUrl } from "./connectionUrl";
 import { historyApi, profileHasHistory } from "../queries/history";
 import { errorText } from "../connections/errors";
 import {
@@ -55,6 +56,13 @@ export function useConnectionForm(options: {
   const forgetSshPassphrase = ref(false);
   const formError = ref("");
   const tested = ref("");
+  const connectionUrl = ref("");
+  const urlExpanded = ref(false);
+  const urlError = ref("");
+  const urlNotices = ref<string[]>([]);
+  const testing = ref(false);
+  const saving = ref(false);
+  let formGeneration = 0;
   const targetChanged = computed(() =>
     connectionTargetChanged(draft.value, original.value),
   );
@@ -136,7 +144,9 @@ export function useConnectionForm(options: {
           : "http";
     const username = current.username.trim();
     const database = current.database.trim();
-    const target = `${scheme}://${username ? `${username}@` : ""}${host}:${current.port}${database ? `/${database}` : ""}`;
+    const displayHost =
+      host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    const target = `${scheme}://${username ? `${username}@` : ""}${displayHost}:${current.port}${database ? `/${database}` : ""}`;
     const ssh = current.ssh;
     if (!ssh) return target;
     const bastion = ssh.host.trim();
@@ -188,6 +198,14 @@ export function useConnectionForm(options: {
       );
     },
   });
+  const canImportUrl = computed(
+    () =>
+      !original.value &&
+      !options.busy.value &&
+      !testing.value &&
+      !saving.value &&
+      !loadingDatabases.value,
+  );
 
   watch(
     [
@@ -206,9 +224,11 @@ export function useConnectionForm(options: {
 
   function changeEngine() {
     draft.value.port = defaultPort(draft.value.engine, draft.value.tlsMode);
+    urlNotices.value = [];
   }
 
   function enableSsl(enabled: boolean) {
+    urlNotices.value = [];
     const previous = draft.value.tlsMode;
     draft.value.tlsMode = enabled ? "verify-full" : "disable";
     if (!enabled) draft.value.caCertificatePem = null;
@@ -303,6 +323,7 @@ export function useConnectionForm(options: {
     folder?: string,
   ) {
     if (options.busy.value) return;
+    formGeneration++;
     original.value = profile ?? null;
     draft.value = draftFromProfile(profile, engine, folder);
     sshAside.value = null;
@@ -315,6 +336,10 @@ export function useConnectionForm(options: {
     clearHistoryOnSave.value = false;
     formError.value = "";
     tested.value = "";
+    connectionUrl.value = "";
+    urlExpanded.value = false;
+    urlError.value = "";
+    urlNotices.value = [];
     resetDatabases({ resetLoading: true });
     await nextTick();
     formDialog.value?.showModal();
@@ -325,6 +350,7 @@ export function useConnectionForm(options: {
   }
 
   function resetForm() {
+    formGeneration++;
     formDialog.value?.close();
     passwordValue.value = "";
     sshPassphraseValue.value = "";
@@ -335,7 +361,47 @@ export function useConnectionForm(options: {
     original.value = null;
     tested.value = "";
     formError.value = "";
+    connectionUrl.value = "";
+    urlExpanded.value = false;
+    urlError.value = "";
+    urlNotices.value = [];
     resetDatabases();
+  }
+  function applyConnectionUrl(): boolean {
+    if (!canImportUrl.value) return false;
+    const result = parseConnectionUrl(connectionUrl.value);
+    if (!result.ok) {
+      urlError.value = result.message;
+      return false;
+    }
+    const parsed = result.value;
+    const next = {
+      ...emptyDraft(parsed.engine),
+      name: draft.value.name,
+      folder: draft.value.folder,
+      historyEnabled: draft.value.historyEnabled,
+      host: parsed.host,
+      port: parsed.port,
+      database: parsed.database,
+      username: parsed.username,
+      tlsMode: parsed.tlsMode,
+      connectTimeoutSeconds: parsed.connectTimeoutSeconds,
+    };
+    formGeneration++;
+    draft.value = next;
+    passwordValue.value = parsed.password || "";
+    sshPassphraseValue.value = "";
+    forgetPassword.value = false;
+    forgetSshPassphrase.value = false;
+    sshAside.value = null;
+    sshKeyPathAside.value = "";
+    resetDatabases({ resetLoading: true });
+    tested.value = "";
+    formError.value = "";
+    urlNotices.value = [...parsed.notices];
+    urlError.value = "";
+    connectionUrl.value = "";
+    return true;
   }
 
   function validate() {
@@ -361,7 +427,14 @@ export function useConnectionForm(options: {
   }
 
   async function save() {
-    if (options.busy.value || !options.desktop.value || !validate()) return;
+    if (
+      options.busy.value ||
+      saving.value ||
+      !options.desktop.value ||
+      !validate()
+    )
+      return;
+    saving.value = true;
     try {
       const request = prepareConnectionPayload();
       const result = await options.saveProfile(
@@ -387,11 +460,21 @@ export function useConnectionForm(options: {
       resetForm();
     } catch (error) {
       formError.value = errorText(error);
+    } finally {
+      saving.value = false;
     }
   }
 
   async function runTest() {
-    if (options.busy.value || !options.desktop.value || !validate()) return;
+    if (
+      options.busy.value ||
+      testing.value ||
+      !options.desktop.value ||
+      !validate()
+    )
+      return;
+    testing.value = true;
+    const generation = formGeneration;
     const request = prepareConnectionPayload();
     tested.value = "";
     try {
@@ -400,9 +483,12 @@ export function useConnectionForm(options: {
         request.password,
         request.sshPassphrase,
       );
-      if (result) tested.value = `${result.message} (${result.elapsedMs} ms)`;
+      if (result && generation === formGeneration)
+        tested.value = `${result.message} (${result.elapsedMs} ms)`;
     } catch (error) {
-      formError.value = errorText(error);
+      if (generation === formGeneration) formError.value = errorText(error);
+    } finally {
+      testing.value = false;
     }
   }
 
@@ -425,6 +511,12 @@ export function useConnectionForm(options: {
     transportNote,
     formError,
     tested,
+    connectionUrl,
+    urlExpanded,
+    urlError,
+    urlNotices,
+    canImportUrl,
+    applyConnectionUrl,
     targetChanged,
     sshTargetChanged,
     sshEnabled,

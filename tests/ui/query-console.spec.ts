@@ -33,6 +33,7 @@ async function native(page: Page, schemaCount = 2) {
         executed: [] as string[],
         closed: [] as string[],
         children: [] as (string | null)[],
+        fileSaves: [] as string[],
       };
       /** A session left in a transaction by `BEGIN`, until it is closed. */
       const open = new Set<string>();
@@ -103,6 +104,30 @@ async function native(page: Page, schemaCount = 2) {
           if (command === "plugin:event|listen") return args.handler;
           if (command === "plugin:event|unlisten") return null;
           if (command === "list_connections") return [only];
+          if (command === "open_sql_file")
+            return {
+              status: "opened",
+              text: "BEGIN",
+              file: {
+                path: "/tmp/transaction.sql",
+                diskRevision: "a".repeat(64),
+                savedTextHash: "b".repeat(64),
+                lineEnding: "lf",
+                bom: false,
+              },
+              normalizationNotice: false,
+            };
+          if (command === "save_sql_file") {
+            state.fileSaves.push(String(args.text));
+            return {
+              status: "saved",
+              file: {
+                ...args.file,
+                diskRevision: "c".repeat(64),
+                savedTextHash: "d".repeat(64),
+              },
+            };
+          }
           if (command === "metadata_search_path")
             return args.database === "reporting" ? ["marts"] : ["public"];
           if (command === "metadata_children") {
@@ -399,6 +424,38 @@ test("switching database asks first when it would roll a transaction back", asyn
   await dialog.getByRole("button", { name: "Roll back and switch" }).click();
   await expect(database).toHaveText(/reporting/);
   await expect.poll(() => closed(page)).toHaveLength(1);
+});
+
+test("a dirty SQL file is saved before an open transaction can close", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByLabel("Query connection").selectOption(profile.id);
+  await run(page, "BEGIN");
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await editor(page).fill("BEGIN -- draft");
+  await page.getByRole("button", { name: "Close transaction.sql" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Save transaction.sql?" }),
+  ).toBeVisible();
+  expect(await closed(page)).toEqual([]);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Close transaction.sql?" }),
+  ).toBeVisible();
+  const state = await page.evaluate(() => (window as any).__consoleTest);
+  expect(state.fileSaves).toEqual(["BEGIN -- draft"]);
+  expect(state.executed).toEqual(["|BEGIN"]);
+  expect(state.closed).toEqual([]);
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await expect(
+    page.getByRole("tab", { name: "transaction.sql" }),
+  ).toBeVisible();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await expect(page.locator(".tab-item.active .file-dirty")).toHaveCount(0);
+  expect(await closed(page)).toEqual([]);
 });
 
 test("typing completes the tables and views of the console's database", async ({

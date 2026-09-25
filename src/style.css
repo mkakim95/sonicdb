@@ -304,6 +304,11 @@ p {
 .tab-context-menu button:focus {
   background: var(--selection);
 }
+.tab-context-menu hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 2px;
+}
 .tab-item > [role="tab"] {
   display: flex;
   align-items: center;
@@ -318,6 +323,11 @@ p {
   font-weight: 700;
   color: var(--accent);
   letter-spacing: 0.2px;
+}
+.file-dirty {
+  color: var(--accent);
+  font-size: 17px;
+  line-height: 1;
 }
 .tab-close {
   margin: 0 9px 0 0;
@@ -922,6 +932,20 @@ p {
   padding: 0;
   margin: 0;
   min-width: 0;
+}
+.connection-url-import {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.connection-url-import label,
+.connection-url-import textarea {
+  width: 100%;
+}
+.connection-url-import p {
+  margin: 0;
 }
 .connection-fields label {
   display: flex;

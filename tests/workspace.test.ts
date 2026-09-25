@@ -3,6 +3,17 @@ import { EditorState, EditorSelection } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { Workspace, parseWorkspace } from "../src/editor/workspace";
 import { restoreTablePage } from "../src/queries/tableTabSnapshot";
+import { createHash } from "node:crypto";
+
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex");
+const file = {
+  path: "/tmp/report.sql",
+  diskRevision: digest("on disk"),
+  savedTextHash: digest("SELECT 1;"),
+  lineEnding: "lf" as const,
+  bom: false,
+};
 
 const make = () =>
   new Workspace(() =>
@@ -12,6 +23,90 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("keeps a file tab's saved baseline through edits, undo and Save As", () => {
+    const ws = new Workspace((doc = "") =>
+      EditorState.create({ doc, extensions: [history()] }),
+    );
+    const original = ws.addFile("SELECT 1;", file);
+    expect(ws.fileDirty(original.id)).toBe(false);
+    ws.update(
+      original.state.update({ changes: { from: 9, insert: " -- edit" } }).state,
+    );
+    expect(ws.fileDirty(original.id)).toBe(true);
+    undo({ state: ws.active.state, dispatch: (tr) => ws.update(tr.state) });
+    expect(ws.fileDirty(original.id)).toBe(false);
+    ws.setFile(original.id, { ...file, path: "/tmp/renamed.sql" }, "SELECT 1;");
+    expect(original.title).toBe("renamed.sql");
+    ws.rename(original.id, "mine", "renamed.sql");
+    ws.setFile(original.id, { ...file, path: "/tmp/third.sql" }, "SELECT 1;");
+    expect(original.title).toBe("mine");
+    ws.rename(original.id, "", "fallback");
+    expect(original.title).toBe("third.sql");
+    expect(
+      ws.snapshot().tabs.find((tab) => tab.id === original.id)?.file?.path,
+    ).toBe("/tmp/third.sql");
+  });
+  it("never attaches table context to a file tab", () => {
+    const ws = new Workspace((doc = "") => EditorState.create({ doc }));
+    const tab = ws.addFile("SELECT 1;", file);
+    ws.setTable(tab.id, {
+      engine: "postgresql",
+      nodeId: "t\x1fdb\x1fpublic\x1ft",
+      sql: "SELECT 1;",
+      size: 100,
+      offset: 0,
+      filter: "",
+      order: "",
+    });
+    expect(tab.table).toBeUndefined();
+    expect(tab.file).toEqual(file);
+  });
+
+  it("restores a closed file draft without binding it over a newly opened copy", () => {
+    const ws = new Workspace((doc = "") =>
+      EditorState.create({ doc, extensions: [history()] }),
+    );
+    const original = ws.addFile("SELECT 1;", file);
+    ws.update(
+      original.state.update({ changes: { from: 9, insert: " -- draft" } })
+        .state,
+    );
+    expect(ws.close(original.id)).toBe(true);
+    const reopened = ws.addFile("SELECT 1;", file);
+    const restored = ws.restoreClosed();
+    expect(restored?.id).toBe(original.id);
+    expect(restored?.state.doc.toString()).toBe("SELECT 1; -- draft");
+    expect(restored?.file).toBeUndefined();
+    expect(restored?.title).toContain("restored draft");
+    expect(reopened.file?.path).toBe(file.path);
+    expect(ws.tabs.filter((tab) => tab.file?.path === file.path)).toHaveLength(
+      1,
+    );
+    expect(
+      ws.snapshot().tabs.find((tab) => tab.id === original.id)?.file,
+    ).toBeUndefined();
+  });
+
+  it("migrates v2 to v3 without losing table context and discards a damaged file binding", () => {
+    const old = {
+      version: 2,
+      nextId: 3,
+      activeId: "sql-2",
+      tabs: [
+        { id: "sql-1", title: "draft", doc: "SELECT 1;" },
+        {
+          id: "sql-2",
+          title: "bad",
+          doc: "SELECT 2;",
+          file: { ...file, diskRevision: "bad" },
+        },
+      ],
+    };
+    const parsed = parseWorkspace(JSON.stringify(old))!;
+    expect(parsed.version).toBe(3);
+    expect(parsed.tabs[1].doc).toBe("SELECT 2;");
+    expect(parsed.tabs[1].file).toBeUndefined();
+  });
   it("round-trips PostgreSQL and ClickHouse table settings without runtime results", () => {
     const pgSql =
       'SELECT * FROM "public"."orders" WHERE status = \'paid\' ORDER BY id DESC LIMIT 100 OFFSET 200';
@@ -63,7 +158,7 @@ describe("SQL workspace", () => {
       (doc = "") => EditorState.create({ doc }),
       parseWorkspace(JSON.stringify(raw)),
     );
-    expect(restored.snapshot()).toEqual(raw);
+    expect(restored.snapshot()).toEqual({ ...raw, version: 3 });
     for (const tab of restored.snapshot().tabs) {
       const page = restoreTablePage(tab.table, tab.doc, tab.binding);
       expect(page).toMatchObject({
@@ -98,7 +193,7 @@ describe("SQL workspace", () => {
     const parsed = parseWorkspace(raw)!;
     const ws = new Workspace((doc = "") => EditorState.create({ doc }), parsed);
     expect(ws.snapshot()).toEqual({
-      version: 2,
+      version: 3,
       nextId: 5,
       activeId: "sql-2",
       tabs: [

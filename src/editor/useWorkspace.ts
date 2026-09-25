@@ -8,9 +8,13 @@ import {
   type WorkspaceSnapshot,
 } from "./workspace";
 import type { TableTabSnapshot } from "../queries/tableTabSnapshot";
+import { hashSqlText, type SqlFileBinding } from "./sqlFiles";
 
-const STORAGE_KEY = "sonicdb.sql-workspace.v2";
-const OLD_STORAGE_KEY = "sonicdb.sql-workspace.v1";
+const STORAGE_KEY = "sonicdb.sql-workspace.v3";
+const OLD_STORAGE_KEYS = [
+  "sonicdb.sql-workspace.v2",
+  "sonicdb.sql-workspace.v1",
+];
 
 export interface TabSummary {
   id: string;
@@ -18,6 +22,8 @@ export interface TabSummary {
   hasText: boolean;
   /** The title still follows the tab's connection. */
   auto: boolean;
+  file?: SqlFileBinding;
+  fileDirty: boolean;
 }
 
 /** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
@@ -40,10 +46,11 @@ export function useWorkspace(
       saved = parsed?.snapshot ?? null;
       if (saved) {
         lastSaved = raw;
-        if (parsed?.discardedTable) {
+        if (parsed?.discardedTable || parsed?.discardedFile) {
           canOverwrite = false;
-          saveError.value =
-            "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
+          saveError.value = parsed.discardedFile
+            ? "Saved file binding was invalid. SQL was restored; the stored workspace has been left untouched."
+            : "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
         }
       } else {
         canOverwrite = false;
@@ -51,14 +58,23 @@ export function useWorkspace(
           "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
       }
     } else {
-      const old = storage?.getItem(OLD_STORAGE_KEY);
+      const old = OLD_STORAGE_KEYS.map((key) => storage?.getItem(key)).find(
+        (item) => item != null,
+      );
       if (old !== null && old !== undefined) {
-        saved = parseWorkspaceDetailed(old)?.snapshot ?? null;
-        if (saved) migrated = true;
-        else {
+        const parsed = parseWorkspaceDetailed(old);
+        saved = parsed?.snapshot ?? null;
+        if (saved && !parsed?.discardedTable && !parsed?.discardedFile)
+          migrated = true;
+        if (!saved) {
           canOverwrite = false;
           saveError.value =
             "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
+        } else if (parsed?.discardedTable || parsed?.discardedFile) {
+          canOverwrite = false;
+          saveError.value = parsed.discardedFile
+            ? "Saved file binding was invalid. SQL was restored; the stored workspace has been left untouched."
+            : "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
         }
       }
     }
@@ -73,6 +89,8 @@ export function useWorkspace(
       title: tab.title,
       hasText: tab.state.doc.length > 0,
       auto: !!tab.auto,
+      file: tab.file,
+      fileDirty: model.value.fileDirty(tab.id),
     })),
   );
   /**
@@ -128,6 +146,37 @@ export function useWorkspace(
     }
   }
   if (migrated) persist();
+  let baselineToken = 0;
+  let baselineTimer: ReturnType<typeof setTimeout> | undefined;
+  async function checkFileBaselines(): Promise<void> {
+    const token = ++baselineToken;
+    const pending = model.value.tabs
+      .filter((tab) => tab.file && tab.fileBaseline === null)
+      .map((tab) => ({
+        id: tab.id,
+        text: tab.state.doc.toString(),
+        revision: tab.file!.diskRevision,
+      }));
+    await Promise.all(
+      pending.map(async ({ id, text, revision }) => {
+        const hash = await hashSqlText(text);
+        if (token !== baselineToken) return;
+        const tab = model.value.tabs.find((item) => item.id === id);
+        if (tab?.file?.diskRevision === revision)
+          mutate(
+            (workspace) => workspace.verifyFileBaseline(id, text, hash),
+            false,
+          );
+      }),
+    );
+  }
+  if (model.value.tabs.some((tab) => tab.file)) void checkFileBaselines();
+  function scheduleFileBaselineCheck() {
+    if (!model.value.tabs.some((tab) => tab.file && tab.fileBaseline === null))
+      return;
+    clearTimeout(baselineTimer);
+    baselineTimer = setTimeout(() => void checkFileBaselines(), 120);
+  }
 
   return {
     tabs,
@@ -138,6 +187,18 @@ export function useWorkspace(
     persist,
     cursor,
     recent,
+    checkFileBaselines,
+    getFile: (id: string) =>
+      model.value.tabs.find((tab) => tab.id === id)?.file,
+    fileDirty: (id: string) => model.value.fileDirty(id),
+    addFile: (doc: string, file: SqlFileBinding) =>
+      mutate((workspace) => {
+        const tab = workspace.addFile(doc, file);
+        visit(tab.id);
+        return tab;
+      }),
+    setFile: (id: string, file: SqlFileBinding, savedText: string) =>
+      mutate((workspace) => workspace.setFile(id, file, savedText)),
     add: (doc?: string, title?: string, auto?: boolean) =>
       mutate((workspace) => {
         const tab = workspace.add(doc, title, auto);
@@ -194,17 +255,19 @@ export function useWorkspace(
         return;
       mutate((workspace) => workspace.setBinding(id, binding));
     },
-    setText: (id: string, text: string) =>
+    setText: (id: string, text: string) => {
       mutate((workspace) => {
         const tab = workspace.tabs.find((tab) => tab.id === id);
         if (!tab || tab.state.doc.toString() === text) return;
         workspace.setText(id, text, null);
-      }),
-    update: (state: EditorState) =>
-      mutate(
-        (workspace) => workspace.update(state),
-        state.doc !== model.value.active.state.doc,
-      ),
+      });
+      scheduleFileBaselineCheck();
+    },
+    update: (state: EditorState) => {
+      const changed = state.doc !== model.value.active.state.doc;
+      mutate((workspace) => workspace.update(state), changed);
+      if (changed) scheduleFileBaselineCheck();
+    },
     // Scroll is read only when switching editors, not rendered by Vue.
     saveScroll: (scroll: SqlTab["scroll"]) => {
       model.value.active.scroll = scroll;

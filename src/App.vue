@@ -39,6 +39,7 @@ import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
+import { useSqlFiles } from "./editor/useSqlFiles";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
 import { MAX_COMPLETION_NAMESPACES } from "./metadata/completion";
@@ -52,6 +53,7 @@ import "./style.css";
 const DiagnosticsPanel = import.meta.env.DEV
   ? defineAsyncComponent(() => import("./components/DiagnosticsPanel.vue"))
   : null;
+const workspace = useWorkspace(createSqlState);
 const {
   tabs,
   activeTab,
@@ -75,7 +77,17 @@ const {
   recent,
   rename,
   retitle,
-} = useWorkspace(createSqlState);
+  persist,
+  getFile,
+  fileDirty,
+} = workspace;
+const {
+  open: openSqlFile,
+  save: saveSqlFile,
+  saveAs: saveSqlFileAs,
+  error: fileError,
+  notice: fileNotice,
+} = useSqlFiles(workspace);
 const { colorOf } = useConnectionColors();
 const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
   useWorkbenchLayout();
@@ -356,8 +368,8 @@ const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
 const tabDetail = (id: string) => {
   const state = sessions.states[id];
   const profile = profiles.value.find(({ id }) => id === state?.profileId);
-  if (!profile) return "No connection";
-  return [profile.name, state?.database || profile.database]
+  if (!profile) return getFile(id)?.path ?? "No connection";
+  return [getFile(id)?.path, profile.name, state?.database || profile.database]
     .filter(Boolean)
     .join(" · ");
 };
@@ -746,7 +758,7 @@ function openTabMenu(event: MouseEvent, id: string) {
   tabMenuId.value = id;
   tabMenuPoint.value = {
     x: Math.min(event.clientX, window.innerWidth - 180),
-    y: Math.min(event.clientY, window.innerHeight - 170),
+    y: Math.min(event.clientY, window.innerHeight - 245),
   };
   void showTabMenu();
 }
@@ -799,11 +811,19 @@ const {
   keepEditing,
   discard,
   submitAndClose,
+  saveFileAndClose,
+  saveFilesAndQuit,
+  keepDraftsAndQuit,
+  fileSaving,
   editorReady,
 } = useAppLifecycle({
   tabs,
   activeId,
   saveError,
+  fileError,
+  fileDirty,
+  saveFile: saveSqlFile,
+  persistWorkspace: persist,
   dialog,
   keepButton,
   addTab,
@@ -829,7 +849,17 @@ const {
   cancelQuery: cancelActive,
   formatSql: () => void formatActive(),
   findInResults,
+  openSqlFile: () => void openSqlFile(),
+  saveSqlFile: () => void saveSqlFile(),
+  saveSqlFileAs: () => void saveSqlFileAs(),
 });
+function fileTabMenu(action: "open" | "save" | "saveAs") {
+  const id = tabMenuId.value;
+  hideTabMenu(false);
+  if (action === "open") void openSqlFile();
+  else if (action === "save") void saveSqlFile(id);
+  else void saveSqlFileAs(id);
+}
 function closeTabMenu(action: "one" | "others" | "all" | "right") {
   const id = tabMenuId.value;
   const index = tabs.value.findIndex((tab) => tab.id === id);
@@ -958,7 +988,14 @@ watch(
                 @dblclick="startRename(tab.id)"
               >
                 <span class="sql-glyph" aria-hidden="true">SQL</span
-                >{{ tab.title }}
+                >{{ tab.title
+                }}<span
+                  v-if="tab.fileDirty"
+                  class="file-dirty"
+                  aria-label="Unsaved file changes"
+                  title="Unsaved file changes"
+                  >•</span
+                >
               </button>
               <button
                 class="tab-close"
@@ -1073,6 +1110,16 @@ watch(
       @focusout="tabMenuFocusOut"
     >
       <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
+        <button role="menuitem" @click="fileTabMenu('open')">
+          Open SQL File…
+        </button>
+        <button role="menuitem" @click="fileTabMenu('save')">
+          Save SQL File
+        </button>
+        <button role="menuitem" @click="fileTabMenu('saveAs')">
+          Save SQL File As…
+        </button>
+        <hr />
         <button role="menuitem" @click="closeTabMenu('one')">Close</button>
         <button role="menuitem" @click="closeTabMenu('others')">
           Close Others
@@ -1111,8 +1158,12 @@ watch(
         ><span>{{ cursor }}</span>
       </div>
     </footer>
-    <div v-if="platformError || saveError" class="platform-error" role="alert">
-      {{ platformError || saveError }}
+    <div
+      v-if="platformError || saveError || fileError || fileNotice"
+      class="platform-error"
+      role="alert"
+    >
+      {{ platformError || saveError || fileError || fileNotice }}
     </div>
     <dialog
       ref="settingsDialog"
@@ -1165,7 +1216,57 @@ watch(
       class="discard-dialog"
       @cancel.prevent="keepEditing"
     >
-      <form method="dialog" @submit.prevent="discard">
+      <template v-if="pendingClose?.kind === 'file'">
+        <div class="dialog-symbol" aria-hidden="true">!</div>
+        <h2>Save {{ pendingClose.title }}?</h2>
+        <p>This SQL file has changes that are not saved to disk.</p>
+        <p v-if="closeError" role="alert" class="query-error">
+          {{ closeError }}
+        </p>
+        <div class="dialog-actions">
+          <button
+            ref="keepButton"
+            class="secondary-button"
+            :disabled="fileSaving"
+            @click="keepEditing"
+          >
+            Cancel
+          </button>
+          <button class="danger-button" :disabled="fileSaving" @click="discard">
+            Don't Save
+          </button>
+          <button :disabled="fileSaving" @click="saveFileAndClose">Save</button>
+        </div>
+      </template>
+      <template v-else-if="pendingClose?.kind === 'app-files'">
+        <div class="dialog-symbol" aria-hidden="true">!</div>
+        <h2>Save SQL files before quitting?</h2>
+        <p>File changes can be saved to disk or kept as workspace drafts.</p>
+        <p v-if="closeError" role="alert" class="query-error">
+          {{ closeError }}
+        </p>
+        <div class="dialog-actions">
+          <button
+            ref="keepButton"
+            class="secondary-button"
+            :disabled="fileSaving"
+            @click="keepEditing"
+          >
+            Cancel
+          </button>
+          <button
+            class="secondary-button"
+            :disabled="fileSaving || !!saveError"
+            @click="keepDraftsAndQuit"
+          >
+            Keep Drafts
+          </button>
+          <button :disabled="fileSaving" @click="saveFilesAndQuit">
+            Save to Files
+          </button>
+        </div>
+      </template>
+      <form v-else method="dialog" @submit.prevent="discard">
         <div class="dialog-symbol" aria-hidden="true">!</div>
         <h2>
           {{

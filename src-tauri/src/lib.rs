@@ -4,6 +4,7 @@ mod history;
 mod lifecycle;
 mod metadata;
 mod queries;
+mod sql_files;
 mod ssh;
 #[cfg(test)]
 mod test_app;
@@ -172,6 +173,7 @@ pub fn run_with_native_main_start(
         .manage(metadata::MetadataManager::default())
         .manage(history::HistoryState::default())
         .manage(ssh::SshManager::default())
+        .manage(sql_files::SqlFileState::default())
         .plugin(tauri_plugin_opener::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
@@ -214,7 +216,10 @@ pub fn run_with_native_main_start(
             metadata::metadata_disconnect,
             history::query_history_page,
             history::query_history_sql,
-            history::query_history_clear
+            history::query_history_clear,
+            sql_files::open_sql_file,
+            sql_files::save_sql_file,
+            sql_files::save_sql_file_as
         ])
         .setup(|app| {
             lifecycle::install(app.handle())?;

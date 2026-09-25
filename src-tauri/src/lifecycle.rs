@@ -115,6 +115,16 @@ const fn protected_quit_menu_spec() -> ProtectedQuitMenuSpec {
 }
 
 #[cfg(target_os = "macos")]
+fn sql_file_action_for_menu_id(id: &str) -> Option<&'static str> {
+    match id {
+        "sonicdb.file.open" => Some("open"),
+        "sonicdb.file.save" => Some("save"),
+        "sonicdb.file.save-as" => Some("saveAs"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn create_protected_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
@@ -148,6 +158,34 @@ pub fn create_protected_menu<R: tauri::Runtime>(
         Some(quit_spec.accelerator),
     )?;
     app_menu.append(&quit)?;
+    let file_menu = menu
+        .items()?
+        .into_iter()
+        .nth(1)
+        .and_then(|item| item.as_submenu().cloned())
+        .ok_or_else(|| std::io::Error::other("default macOS File menu is missing"))?;
+    let open = MenuItem::with_id(
+        app,
+        "sonicdb.file.open",
+        "Open SQL File…",
+        true,
+        Some("CmdOrCtrl+Shift+O"),
+    )?;
+    let save = MenuItem::with_id(
+        app,
+        "sonicdb.file.save",
+        "Save SQL File",
+        true,
+        Some("CmdOrCtrl+S"),
+    )?;
+    let save_as = MenuItem::with_id(
+        app,
+        "sonicdb.file.save-as",
+        "Save SQL File As…",
+        true,
+        Some("CmdOrCtrl+Shift+S"),
+    )?;
+    file_menu.insert_items(&[&open, &save, &save_as], 0)?;
     Ok(menu)
 }
 
@@ -179,6 +217,15 @@ pub fn handle_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
             if event.id().as_ref() == protected_quit_menu_spec().id =>
         {
             request_app_close(app_handle);
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::MenuEvent(event)
+            if sql_file_action_for_menu_id(event.id().as_ref()).is_some() =>
+        {
+            let _ = app_handle.emit(
+                "sql-file-action",
+                sql_file_action_for_menu_id(event.id().as_ref()).unwrap(),
+            );
         }
         tauri::RunEvent::WindowEvent {
             event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -229,5 +276,24 @@ mod tests {
         let spec = protected_quit_menu_spec();
         assert_eq!(spec.id, "sonicdb.quit");
         assert_eq!(spec.accelerator, "CmdOrCtrl+Q");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sql_file_menu_ids_have_distinct_actions() {
+        use super::sql_file_action_for_menu_id;
+        assert_eq!(
+            sql_file_action_for_menu_id("sonicdb.file.open"),
+            Some("open")
+        );
+        assert_eq!(
+            sql_file_action_for_menu_id("sonicdb.file.save"),
+            Some("save")
+        );
+        assert_eq!(
+            sql_file_action_for_menu_id("sonicdb.file.save-as"),
+            Some("saveAs")
+        );
+        assert_eq!(sql_file_action_for_menu_id("sonicdb.quit"), None);
     }
 }
