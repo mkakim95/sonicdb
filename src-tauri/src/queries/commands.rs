@@ -18,9 +18,11 @@ pub async fn execute_query<R: tauri::Runtime>(
     table_read: Option<super::table_read::TableReadRequest>,
 ) -> Result<QueryOutcome, String> {
     let wanted = database.unwrap_or_default();
-    let read = table_read
-        .map(|request| super::table_read::TableRead::validate(request, &sql))
-        .transpose()?;
+    // A context that cannot be matched to this statement only costs the row
+    // versions: the page is still read as the ordinary SQL it is, and the
+    // grid stays read-only because the result carries no versions.
+    let read =
+        table_read.and_then(|request| super::table_read::TableRead::validate(request, &sql).ok());
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
     *control.table_read.lock().unwrap() = read;
     let session = slot.clone();

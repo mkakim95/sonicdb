@@ -544,3 +544,48 @@ fn an_unusable_database_name_never_creates_a_session() {
     }
     assert!(manager.snapshot("sql-1").is_none());
 }
+
+#[tokio::test]
+async fn an_open_data_context_that_does_not_match_the_sql_still_runs_the_read() {
+    use crate::connections::model::{PasswordChange, TlsMode};
+    use tauri::Manager;
+    let mock = crate::test_app::mock_app();
+    let app = mock.handle();
+    let mut draft = crate::connections::model::example();
+    draft.host = "127.0.0.1".into();
+    // Discard: refused at once, so the submission ends while connecting.
+    draft.port = 9;
+    draft.tls_mode = TlsMode::Disable;
+    draft.connect_timeout_seconds = 2;
+    draft.id = None;
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    // The pager and Rust disagree on the statement: the page must still be
+    // read as ordinary SQL, only without row versions for editing.
+    let outcome = execute_query(
+        app.clone(),
+        app.state(),
+        "open-data-tab".into(),
+        saved.profile.draft.id.clone().unwrap(),
+        uuid::Uuid::new_v4().to_string(),
+        "SELECT * FROM \"public\".\"orders\" LIMIT 100".into(),
+        None,
+        Some(table_read::TableReadRequest {
+            node_id: "t\u{1f}analytics\u{1f}public\u{1f}other".into(),
+            filter: String::new(),
+            order: String::new(),
+            size: 100,
+            offset: 0,
+        }),
+    )
+    .await
+    .expect("a mismatched Open Data context must not refuse the read");
+    assert_eq!(outcome.status, QueryStatus::Failed);
+}
