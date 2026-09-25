@@ -40,6 +40,10 @@ import { createSqlState } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
+import { MAX_COMPLETION_NAMESPACES } from "./metadata/completion";
+import { formatCount, formatRows } from "./formatCount";
+import type { SelectionSummary } from "./queries/selectionSummary";
+import { useMenu } from "./components/useMenu";
 import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import "./style.css";
@@ -56,6 +60,8 @@ const {
   add,
   activate,
   close,
+  move,
+  restoreClosed,
   update,
   saveScroll,
   getState,
@@ -204,12 +210,17 @@ const activeProfile = computed(() =>
 const activeDatabase = computed(
   () => session.value.database || activeProfile.value?.database || "",
 );
-const { databases, databasesLoading, loadDatabases, completion } =
-  useConsoleMetadata({
-    profile: activeProfile,
-    database: activeDatabase,
-    searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
-  });
+const {
+  databases,
+  databasesLoading,
+  loadDatabases,
+  completion,
+  completionTruncated,
+} = useConsoleMetadata({
+  profile: activeProfile,
+  database: activeDatabase,
+  searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
+});
 function chooseDatabase(name: string) {
   const profile = activeProfile.value;
   if (profile)
@@ -397,17 +408,12 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
       tab.id,
       "The connection this statement ran on has been removed. Choose one before running it.",
     );
-  if (entry.database && profile.database !== entry.database)
-    return sessions.note(
-      tab.id,
-      `This statement ran on ${entry.database}, and ${profile.name} connects to ${profile.database}. Running it here would reach a different database, so choose a connection to ${entry.database} first.`,
-    );
   if (!entry.targetKey || entry.targetKey !== profile.targetKey)
     return sessions.note(
       tab.id,
       "The original server and connection route could not be matched. Choose a connection before running this statement.",
     );
-  sessions.select(tab.id, entry.profileId);
+  sessions.select(tab.id, entry.profileId, entry.database || "");
 }
 /**
  * Paging through a relation the tree opened. The pager owns the statement in
@@ -568,11 +574,93 @@ async function closeTab(id: string, discard = false) {
   edits.forget(id);
   close(id, discard);
 }
+function restoreTab() {
+  editor.value?.captureScroll();
+  const tab = restoreClosed();
+  if (!tab?.binding) return;
+  const profile = profiles.value.find(
+    (item) => item.id === tab.binding?.profileId,
+  );
+  if (profile?.targetKey && profile.targetKey === tab.binding.targetKey)
+    sessions.select(tab.id, profile.id, tab.binding.database);
+  else
+    sessions.note(
+      tab.id,
+      "The saved connection route changed or was removed. Choose a connection before running this SQL.",
+    );
+}
+const tabMenuId = ref("");
+const tabMenuPoint = ref({ x: 0, y: 0 });
+const {
+  root: tabMenuRoot,
+  menu: tabMenuItems,
+  open: tabMenuOpen,
+  openMenu: showTabMenu,
+  closeMenu: hideTabMenu,
+  move: moveTabMenu,
+  onEscape: escapeTabMenu,
+  onFocusOut: tabMenuFocusOut,
+} = useMenu(() =>
+  tabStrip.value?.querySelector<HTMLElement>(
+    `.tab-item[data-tab-id="${tabMenuId.value}"] [role="tab"]`,
+  ),
+);
+void tabMenuRoot;
+void tabMenuItems;
+function openTabMenu(event: MouseEvent, id: string) {
+  tabMenuId.value = id;
+  tabMenuPoint.value = {
+    x: Math.min(event.clientX, window.innerWidth - 180),
+    y: Math.min(event.clientY, window.innerHeight - 170),
+  };
+  void showTabMenu();
+}
+function closeOnAuxClick(event: MouseEvent, id: string) {
+  if (event.button === 1) requestTabClose(id);
+}
+let draggedTab = "";
+function startTabDrag(event: DragEvent, id: string) {
+  draggedTab = id;
+  event.dataTransfer?.setData("text/plain", id);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+}
+function dropTab(event: DragEvent, target: string) {
+  if (!draggedTab || draggedTab === target) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  move(draggedTab, target, event.clientX > (box.left + box.right) / 2);
+  draggedTab = "";
+}
+const selectionSummary = ref<SelectionSummary | null>(null);
+const executionStatus = computed(() => {
+  if (session.value.busy) return "Running query…";
+  const outcome = session.value.latestExecution;
+  if (!outcome) return "No query run";
+  const state = outcome.status === "completed" ? "" : `${outcome.status} · `;
+  return `${state}${formatRows(outcome.rowsSeen)} · ${formatCount(outcome.elapsedMs)} ms`;
+});
+const selectedStatus = computed(() => {
+  const summary = selectionSummary.value;
+  if (!summary) return "";
+  const number = (value: number) =>
+    new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 }).format(
+      value,
+    );
+  return (
+    `Count ${formatCount(summary.count)}` +
+    (summary.sum === null
+      ? ""
+      : ` · Sum ${number(summary.sum)} · Avg ${number(summary.average!)}`)
+  );
+});
+watch(activeId, () => {
+  selectionSummary.value = null;
+});
 const {
   pendingClose,
   platformError,
   closeError,
   requestTabClose,
+  requestTabsClose,
   keepEditing,
   discard,
   submitAndClose,
@@ -584,9 +672,11 @@ const {
   dialog,
   keepButton,
   addTab,
+  restoreTab,
   closeTab,
   runQuery: runFromKeyboard,
   needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
+  needsTabProtection: (id) => sessions.needsProtection(id),
   submitEdits: (target) =>
     !!target?.closest(".grid-scroll") &&
     edits.count(activeId.value) > 0 &&
@@ -605,6 +695,21 @@ const {
   formatSql: () => void formatActive(),
   findInResults,
 });
+function closeTabMenu(action: "one" | "others" | "all" | "right") {
+  const id = tabMenuId.value;
+  const index = tabs.value.findIndex((tab) => tab.id === id);
+  hideTabMenu(false);
+  if (index < 0) return;
+  const ids =
+    action === "one"
+      ? [id]
+      : action === "others"
+        ? tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id)
+        : action === "right"
+          ? tabs.value.slice(index + 1).map((tab) => tab.id)
+          : tabs.value.map((tab) => tab.id);
+  requestTabsClose(ids);
+}
 /**
  * Keep the active tab inside the visible strip. Tabs do not shrink, so once
  * they overflow a newly opened one sits past the right edge with nothing to
@@ -678,6 +783,8 @@ watch(
             <div
               v-for="tab in tabs"
               :key="tab.id"
+              :data-tab-id="tab.id"
+              draggable="true"
               :class="[
                 'tab-item',
                 { active: tab.id === activeId, colored: !!tabColor(tab.id) },
@@ -687,6 +794,12 @@ watch(
                   ? { '--connection-color': tabColor(tab.id) }
                   : undefined
               "
+              @contextmenu.prevent="openTabMenu($event, tab.id)"
+              @auxclick="closeOnAuxClick($event, tab.id)"
+              @dragstart="startTabDrag($event, tab.id)"
+              @dragend="draggedTab = ''"
+              @dragover.prevent
+              @drop.prevent="dropTab($event, tab.id)"
             >
               <input
                 v-if="renaming === tab.id"
@@ -791,6 +904,7 @@ watch(
               : null
           "
           :edits="activeEdits"
+          @selection-summary="selectionSummary = $event"
           @navigate="navigateError"
           @goto="guarded(() => goToPage($event))"
           @resize="guarded(() => resizePage($event))"
@@ -810,11 +924,40 @@ watch(
         />
       </section>
     </div>
+    <div
+      v-if="tabMenuOpen"
+      ref="tabMenuRoot"
+      class="tab-context-menu"
+      :style="{ left: `${tabMenuPoint.x}px`, top: `${tabMenuPoint.y}px` }"
+      @keydown.esc.stop.prevent="escapeTabMenu()"
+      @keydown.down.stop.prevent="moveTabMenu(1)"
+      @keydown.up.stop.prevent="moveTabMenu(-1)"
+      @focusout="tabMenuFocusOut"
+    >
+      <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
+        <button role="menuitem" @click="closeTabMenu('one')">Close</button>
+        <button role="menuitem" @click="closeTabMenu('others')">
+          Close Others
+        </button>
+        <button role="menuitem" @click="closeTabMenu('right')">
+          Close to the Right
+        </button>
+        <button role="menuitem" @click="closeTabMenu('all')">Close All</button>
+      </div>
+    </div>
     <footer class="status-bar">
       <div>
-        <span class="small-dot" />Local workspace<span class="status-divider"
-          >|</span
-        >SQL tabs saved locally
+        <span class="small-dot" />{{ tabDetail(activeId) }}
+        <span class="status-divider">|</span><span>{{ executionStatus }}</span>
+        <span v-if="selectedStatus" class="status-divider">|</span>
+        <span v-if="selectedStatus" role="status">{{ selectedStatus }}</span>
+        <span v-if="completionTruncated" class="status-divider">|</span>
+        <span
+          v-if="completionTruncated"
+          role="status"
+          title="More schemas are available in the explorer, but completion reads only the first 50."
+          >Completion limited to {{ MAX_COMPLETION_NAMESPACES }} schemas</span
+        >
       </div>
       <div>
         <button class="settings-toggle" @click="settingsDialog?.showModal()">
@@ -827,9 +970,7 @@ watch(
           @click="showDiagnostics = !showDiagnostics"
         >
           Diagnostics</button
-        ><span>{{ cursor }}</span
-        ><span class="status-divider">|</span><span>UTF-8</span
-        ><span class="status-divider">|</span><span>SQL</span>
+        ><span>{{ cursor }}</span>
       </div>
     </footer>
     <div v-if="platformError || saveError" class="platform-error" role="alert">
@@ -898,7 +1039,7 @@ watch(
         <p>
           {{
             pendingClose?.kind === "tab"
-              ? `Closing this tab removes its saved SQL text. Active work will be cancelled and open transactions rolled back.${edits.count(pendingClose.id) ? " Unsaved changes to its table will be lost." : ""}`
+              ? `Active work will be cancelled and open transactions rolled back.${edits.count(pendingClose.id) ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ⌘⇧T.`
               : saveError
                 ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
                 : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."

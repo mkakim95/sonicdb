@@ -20,6 +20,9 @@ const key = (
 describe("workbench shortcuts", () => {
   it("reads letters by their place on the keyboard, whatever the layout", () => {
     expect(shortcutOf(key("KeyT", "t"), true)).toBe("newTab");
+    expect(shortcutOf(key("KeyT", "t", { shiftKey: true }), true)).toBe(
+      "restoreTab",
+    );
     // A Russian layout types е on the T key and щ on the O key.
     expect(shortcutOf(key("KeyT", "е"), true)).toBe("newTab");
     expect(shortcutOf(key("KeyO", "щ"), true)).toBe("goToTable");
@@ -44,7 +47,9 @@ describe("workbench shortcuts", () => {
       shortcutOf(key("KeyT", "t", { metaKey: false, ctrlKey: true }), false),
     ).toBe("newTab");
     expect(shortcutOf(key("KeyT", "t"), false)).toBeNull();
-    expect(shortcutOf(key("KeyT", "t", { shiftKey: true }), true)).toBeNull();
+    expect(shortcutOf(key("KeyT", "t", { shiftKey: true }), true)).toBe(
+      "restoreTab",
+    );
     // ⌘/ is the editor's own: it comments the line.
     expect(shortcutOf(key("Slash", "/"), true)).toBeNull();
     expect(shortcutOf(key("KeyZ", "z"), true)).toBeNull();

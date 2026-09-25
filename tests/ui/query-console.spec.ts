@@ -24,184 +24,198 @@ const profile = {
   targetKey: "route-1",
 };
 
-async function native(page: Page) {
-  await page.addInitScript((only) => {
-    const unit = String.fromCharCode(0x1f);
-    const state = {
-      /** `database|sql` for every submission, empty for the profile's own. */
-      executed: [] as string[],
-      closed: [] as string[],
-      children: [] as (string | null)[],
-    };
-    /** A session left in a transaction by `BEGIN`, until it is closed. */
-    const open = new Set<string>();
-    const paths: Record<string, string[]> = {};
-    Object.assign(window, {
-      __consoleTest: state,
-      isTauri: true,
-      __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
-    });
-    const id = (...parts: string[]) => parts.join(unit);
-    const node = (nodeId: string, kind: string, name: string) => ({
-      id: nodeId,
-      kind,
-      name,
-      detail: "",
-      expandable: kind !== "column",
-    });
-    const listings: Record<string, unknown[]> = {
-      "": [
-        node(id("d", "analytics"), "database", "analytics"),
-        node(id("d", "reporting"), "database", "reporting"),
-      ],
-      [id("d", "analytics")]: [
-        node(id("n", "analytics", "public"), "namespace", "public"),
-        node(id("n", "analytics", "sales"), "namespace", "sales"),
-      ],
-      [id("n", "analytics", "public")]: [
-        node(id("t", "analytics", "public", "orders"), "table", "orders"),
-        node(
-          id("t", "analytics", "public", "order_totals"),
-          "view",
-          "order_totals",
-        ),
-      ],
-      [id("t", "analytics", "public", "orders")]: [
-        node(id("c", "analytics", "public", "orders", "id"), "column", "id"),
-        node(
-          id("c", "analytics", "public", "orders", "total"),
-          "column",
-          "total",
-        ),
-      ],
-      [id("n", "analytics", "sales")]: [
-        node(id("t", "analytics", "sales", "invoices"), "table", "invoices"),
-      ],
-      [id("d", "reporting")]: [
-        node(id("n", "reporting", "marts"), "namespace", "marts"),
-      ],
-      [id("n", "reporting", "marts")]: [
-        node(id("t", "reporting", "marts", "revenue"), "table", "revenue"),
-      ],
-    };
-    let handler = 0;
-    Object.assign(window.__TAURI_INTERNALS__ as object, {
-      transformCallback: () => ++handler,
-      invoke: async (command: string, args: Record<string, any> = {}) => {
-        if (command === "plugin:event|listen") return args.handler;
-        if (command === "plugin:event|unlisten") return null;
-        if (command === "list_connections") return [only];
-        if (command === "metadata_search_path")
-          return args.database === "reporting" ? ["marts"] : ["public"];
-        if (command === "metadata_children") {
-          const parent = (args.parentId as string | null) ?? null;
-          state.children.push(parent);
-          return {
-            nodes: listings[parent ?? ""] ?? [],
-            truncated: false,
-            source: "server",
-            loadedAtMs: Date.now(),
-            warning: null,
-          };
-        }
-        if (command === "metadata_search")
-          return { hits: [], truncated: false, scope: [] };
-        if (command === "result_viewport")
-          return {
-            rowStart: args.rowStart,
-            columnStart: args.columnStart,
-            rows: [
-              [
-                {
-                  text: String(args.resultId),
-                  isNull: false,
-                  truncated: false,
-                  encoding: "utf8",
-                },
-              ],
-            ],
-          };
-        if (
-          command === "close_session" ||
-          command === "close_session_keep_results"
-        ) {
-          state.closed.push(String(args.tabId));
-          open.delete(String(args.tabId));
-          delete paths[String(args.tabId)];
-          return null;
-        }
-        if (command === "execute_query") {
-          const sql = String(args.sql ?? "");
-          const failed = sql.includes("bad_name");
-          const tab = String(args.tabId);
-          state.executed.push(`${args.database ?? ""}|${sql}`);
-          if (/^\s*BEGIN/i.test(sql)) open.add(tab);
-          if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
-            paths[tab] = ["sales", "public"];
-          if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
-          return {
-            queryId: args.queryId,
-            status: failed ? "failed" : "completed",
-            elapsedMs: 1,
-            rowsSeen: "0",
-            message: failed ? "Query failed." : "Done",
-            session: {
-              profileId: only.id,
-              engine: "postgresql",
-              activity: "idle",
-              transaction: open.has(tab) ? "active" : "none",
-              affinity: "clean",
-              connected: true,
-              queryId: null,
-              transactionStartedAt: open.has(tab) ? Date.now() : null,
-              capabilities: ["sessionState", "manualTransactions"],
-              searchPath: paths[tab] ?? [
-                args.database === "reporting" ? "marts" : "public",
-              ],
-            },
-            result: {
-              resultId: String(args.queryId),
-              status: failed ? "failed" : "completed",
-              sets:
-                /^\s*SELECT/i.test(sql) && !failed
-                  ? [
-                      {
-                        rowCount: 1,
-                        columns: [
-                          {
-                            name: "n",
-                            nativeType: "int4",
-                            nativeTypeId: 23,
-                            typeModifier: -1,
-                            nullable: false,
-                            representation: "textOrBinary",
-                          },
-                        ],
-                      },
-                    ]
-                  : [],
-              rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
-              retainedBytes: 0,
-              limitReason: null,
-            },
-            messages: failed
-              ? [
+async function native(page: Page, schemaCount = 2) {
+  await page.addInitScript(
+    ([only, schemaCount]) => {
+      const unit = String.fromCharCode(0x1f);
+      const state = {
+        /** `database|sql` for every submission, empty for the profile's own. */
+        executed: [] as string[],
+        closed: [] as string[],
+        children: [] as (string | null)[],
+      };
+      /** A session left in a transaction by `BEGIN`, until it is closed. */
+      const open = new Set<string>();
+      const paths: Record<string, string[]> = {};
+      Object.assign(window, {
+        __consoleTest: state,
+        isTauri: true,
+        __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+      });
+      const id = (...parts: string[]) => parts.join(unit);
+      const node = (nodeId: string, kind: string, name: string) => ({
+        id: nodeId,
+        kind,
+        name,
+        detail: "",
+        expandable: kind !== "column",
+      });
+      const listings: Record<string, unknown[]> = {
+        "": [
+          node(id("d", "analytics"), "database", "analytics"),
+          node(id("d", "reporting"), "database", "reporting"),
+        ],
+        [id("d", "analytics")]: [
+          node(id("n", "analytics", "public"), "namespace", "public"),
+          node(id("n", "analytics", "sales"), "namespace", "sales"),
+        ],
+        [id("n", "analytics", "public")]: [
+          node(id("t", "analytics", "public", "orders"), "table", "orders"),
+          node(
+            id("t", "analytics", "public", "order_totals"),
+            "view",
+            "order_totals",
+          ),
+        ],
+        [id("t", "analytics", "public", "orders")]: [
+          node(id("c", "analytics", "public", "orders", "id"), "column", "id"),
+          node(
+            id("c", "analytics", "public", "orders", "total"),
+            "column",
+            "total",
+          ),
+        ],
+        [id("n", "analytics", "sales")]: [
+          node(id("t", "analytics", "sales", "invoices"), "table", "invoices"),
+        ],
+        [id("d", "reporting")]: [
+          node(id("n", "reporting", "marts"), "namespace", "marts"),
+        ],
+        [id("n", "reporting", "marts")]: [
+          node(id("t", "reporting", "marts", "revenue"), "table", "revenue"),
+        ],
+      };
+      if (schemaCount > 2) {
+        listings[id("d", "analytics")] = Array.from(
+          { length: schemaCount },
+          (_, index) =>
+            node(
+              id("n", "analytics", `schema_${index}`),
+              "namespace",
+              `schema_${index}`,
+            ),
+        );
+      }
+      let handler = 0;
+      Object.assign(window.__TAURI_INTERNALS__ as object, {
+        transformCallback: () => ++handler,
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === "plugin:event|listen") return args.handler;
+          if (command === "plugin:event|unlisten") return null;
+          if (command === "list_connections") return [only];
+          if (command === "metadata_search_path")
+            return args.database === "reporting" ? ["marts"] : ["public"];
+          if (command === "metadata_children") {
+            const parent = (args.parentId as string | null) ?? null;
+            state.children.push(parent);
+            return {
+              nodes: listings[parent ?? ""] ?? [],
+              truncated: false,
+              source: "server",
+              loadedAtMs: Date.now(),
+              warning: null,
+            };
+          }
+          if (command === "metadata_search")
+            return { hits: [], truncated: false, scope: [] };
+          if (command === "result_viewport")
+            return {
+              rowStart: args.rowStart,
+              columnStart: args.columnStart,
+              rows: [
+                [
                   {
-                    kind: "error",
-                    text: "column bad_name does not exist",
-                    sqlState: "42703",
-                    position: 8,
+                    text: String(args.resultId),
+                    isNull: false,
                     truncated: false,
+                    encoding: "utf8",
                   },
-                ]
-              : [],
-            messagesTruncated: false,
-          };
-        }
-        return null;
-      },
-    });
-  }, profile);
+                ],
+              ],
+            };
+          if (
+            command === "close_session" ||
+            command === "close_session_keep_results"
+          ) {
+            state.closed.push(String(args.tabId));
+            open.delete(String(args.tabId));
+            delete paths[String(args.tabId)];
+            return null;
+          }
+          if (command === "execute_query") {
+            const sql = String(args.sql ?? "");
+            const failed = sql.includes("bad_name");
+            const tab = String(args.tabId);
+            state.executed.push(`${args.database ?? ""}|${sql}`);
+            if (/^\s*BEGIN/i.test(sql)) open.add(tab);
+            if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
+              paths[tab] = ["sales", "public"];
+            if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
+            return {
+              queryId: args.queryId,
+              status: failed ? "failed" : "completed",
+              elapsedMs: 1,
+              rowsSeen: "0",
+              message: failed ? "Query failed." : "Done",
+              session: {
+                profileId: only.id,
+                engine: "postgresql",
+                activity: "idle",
+                transaction: open.has(tab) ? "active" : "none",
+                affinity: "clean",
+                connected: true,
+                queryId: null,
+                transactionStartedAt: open.has(tab) ? Date.now() : null,
+                capabilities: ["sessionState", "manualTransactions"],
+                searchPath: paths[tab] ?? [
+                  args.database === "reporting" ? "marts" : "public",
+                ],
+              },
+              result: {
+                resultId: String(args.queryId),
+                status: failed ? "failed" : "completed",
+                sets:
+                  /^\s*SELECT/i.test(sql) && !failed
+                    ? [
+                        {
+                          rowCount: 1,
+                          columns: [
+                            {
+                              name: "n",
+                              nativeType: "int4",
+                              nativeTypeId: 23,
+                              typeModifier: -1,
+                              nullable: false,
+                              representation: "textOrBinary",
+                            },
+                          ],
+                        },
+                      ]
+                    : [],
+                rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
+                retainedBytes: 0,
+                limitReason: null,
+              },
+              messages: failed
+                ? [
+                    {
+                      kind: "error",
+                      text: "column bad_name does not exist",
+                      sqlState: "42703",
+                      position: 8,
+                      truncated: false,
+                    },
+                  ]
+                : [],
+              messagesTruncated: false,
+            };
+          }
+          return null;
+        },
+      });
+    },
+    [profile, schemaCount] as const,
+  );
   await page.goto("/");
 }
 
@@ -427,6 +441,18 @@ test("typing completes the tables and views of the console's database", async ({
   await expect(
     page.getByRole("listbox").getByRole("option", { name: /^orders/ }),
   ).toHaveCount(0);
+});
+
+test("completion reports when schemas beyond the first 50 were skipped", async ({
+  page,
+}) => {
+  await native(page, 51);
+  await consoleOn(page, "analytics");
+  await editor(page).click();
+  await page.keyboard.type("SELECT * FROM schema_");
+  await expect(page.locator(".status-bar")).toContainText(
+    "Completion limited to 50 schemas",
+  );
 });
 
 test("completion offers a referenced table's columns through its alias", async ({

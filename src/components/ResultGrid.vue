@@ -30,6 +30,7 @@ import ValueInspector from "./ValueInspector.vue";
 import { useMenu } from "./useMenu";
 import type { GridEdits } from "../queries/useTableEdits";
 import type { CellValue } from "../queries/tableEdits";
+import type { GridBounds } from "../queries/gridCopy";
 import {
   referencedRow,
   referencingRows,
@@ -55,12 +56,14 @@ const props = withDefaults(
     engine: Engine;
     tableName?: string;
     edits?: GridEdits | null;
+    findTerm?: string;
   }>(),
   { rowOffset: 0, sortable: false, sort: null },
 );
 const emit = defineEmits<{
   sort: [column: string];
   openRow: [target: RowTarget];
+  selection: [bounds: GridBounds | null];
 }>();
 const sortOf = (name: string) =>
   props.sort?.column === name ? props.sort.direction : "";
@@ -135,6 +138,24 @@ const bounds = computed(() =>
     ? selectionBounds(selection.value, displayCount.value, columns.value.length)
     : null,
 );
+watch(bounds, (value) => emit("selection", value), { immediate: true });
+function matchParts(text: string): { text: string; match: boolean }[] {
+  const term = props.findTerm?.trim();
+  if (!term) return [{ text, match: false }];
+  const lower = text.toLocaleLowerCase();
+  const needle = term.toLocaleLowerCase();
+  const parts: { text: string; match: boolean }[] = [];
+  let from = 0;
+  while (from < text.length) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) break;
+    if (at > from) parts.push({ text: text.slice(from, at), match: false });
+    parts.push({ text: text.slice(at, at + term.length), match: true });
+    from = at + term.length;
+  }
+  if (from < text.length) parts.push({ text: text.slice(from), match: false });
+  return parts;
+}
 function selected(row: number, column: number) {
   const b = bounds.value;
   return (
@@ -807,7 +828,15 @@ defineExpose({
           >
             <template v-if="shown(row, column)"
               ><span v-if="shown(row, column)!.isNull">NULL</span
-              ><span v-else>{{ shown(row, column)!.text }}</span
+              ><span v-else
+                ><template
+                  v-for="(part, index) in matchParts(shown(row, column)!.text)"
+                  :key="index"
+                  ><mark v-if="part.match" class="result-match">{{
+                    part.text
+                  }}</mark
+                  ><template v-else>{{ part.text }}</template></template
+                ></span
               ><span
                 v-if="shown(row, column)!.truncated"
                 class="cell-ellipsis"

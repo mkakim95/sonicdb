@@ -13,6 +13,7 @@ interface LifecycleOptions {
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   addTab: () => void;
+  restoreTab?: () => void;
   closeTab: (id: string, discard?: boolean) => void | Promise<void>;
   /** Submit the tab in front, for ⌘/Ctrl+Enter. The caller decides whether
    *  the statement may run at all; the shortcut only asks. */
@@ -22,6 +23,7 @@ interface LifecycleOptions {
   pendingTransaction?: (id: string) => boolean;
   submitPending?: (id: string) => Promise<boolean>;
   needsProtection?: (id: string) => boolean;
+  needsTabProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
   /** ⌘O: find a table in every database open in the tree. */
@@ -47,6 +49,7 @@ interface LifecycleOptions {
 export type Shortcut =
   | "newTab"
   | "closeTab"
+  | "restoreTab"
   | "run"
   | "runAll"
   | "goToTable"
@@ -69,7 +72,7 @@ export function shortcutOf(
   if (event.altKey) return is("l") && !event.shiftKey ? "format" : null;
   if (code === "Enter" || code === "NumpadEnter" || key === "enter")
     return event.shiftKey ? "runAll" : "run";
-  if (event.shiftKey) return null;
+  if (event.shiftKey) return is("t") ? "restoreTab" : null;
   if (is("t")) return "newTab";
   if (is("w")) return "closeTab";
   if (is("o")) return "goToTable";
@@ -86,6 +89,8 @@ export function useAppLifecycle(options: LifecycleOptions) {
   >(null);
   const platformError = ref("");
   const closeError = ref("");
+  let closeQueue: string[] = [];
+  let draining = false;
   const nativeCloseReady = ref(false);
   let stopClose: (() => void) | undefined;
   let alive = true;
@@ -101,13 +106,33 @@ export function useAppLifecycle(options: LifecycleOptions) {
     dialog.value?.showModal();
     keepButton.value?.focus();
   }
+  function requestTabsClose(ids: string[]) {
+    if (pendingClose.value) return;
+    closeQueue = [...new Set(ids)];
+    void drainCloseQueue();
+  }
   function requestTabClose(id: string) {
-    const tab = options.tabs.value.find((item) => item.id === id);
-    if (!tab) return;
-    if (tab.hasText || options.needsProtection?.(id))
-      void showCloseDialog({ kind: "tab", id, title: tab.title });
-    else {
-      void finishTabClose(id);
+    requestTabsClose([id]);
+  }
+  async function drainCloseQueue() {
+    if (draining) return;
+    draining = true;
+    try {
+      while (closeQueue.length && !pendingClose.value) {
+        const id = closeQueue.shift()!;
+        const tab = options.tabs.value.find((item) => item.id === id);
+        if (!tab) continue;
+        if ((options.needsTabProtection ?? options.needsProtection)?.(id)) {
+          await showCloseDialog({ kind: "tab", id, title: tab.title });
+          return;
+        }
+        if (!(await finishTabClose(id))) {
+          closeQueue = [];
+          return;
+        }
+      }
+    } finally {
+      draining = false;
     }
   }
   async function requestAppClose() {
@@ -126,15 +151,18 @@ export function useAppLifecycle(options: LifecycleOptions) {
       platformError.value = `Could not close the app: ${error}`;
     }
   }
-  async function finishTabClose(id: string, discard = false) {
+  async function finishTabClose(id: string, discard = false): Promise<boolean> {
     try {
       await options.closeTab(id, discard);
+      return true;
     } catch {
       platformError.value =
         "Session cleanup failed. The tab remains open; retry closing.";
+      return false;
     }
   }
   function keepEditing() {
+    closeQueue = [];
     dialog.value?.close();
     pendingClose.value = null;
     closeError.value = "";
@@ -145,7 +173,8 @@ export function useAppLifecycle(options: LifecycleOptions) {
     dialog.value?.close();
     pendingClose.value = null;
     if (pending?.kind === "tab") {
-      await finishTabClose(pending.id, true);
+      if (await finishTabClose(pending.id, true)) void drainCloseQueue();
+      else closeQueue = [];
       await nextTick();
       options.focusEditor();
     } else if (pending?.kind === "app") await finishAppClose();
@@ -180,8 +209,10 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
     dialog.value?.close();
     pendingClose.value = null;
-    if (pending.kind === "tab") await finishTabClose(pending.id);
-    else await finishAppClose();
+    if (pending.kind === "tab") {
+      if (await finishTabClose(pending.id)) void drainCloseQueue();
+      else closeQueue = [];
+    } else await finishAppClose();
   }
   function shortcuts(event: KeyboardEvent) {
     if (event.isComposing) return;
@@ -211,6 +242,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     event.stopPropagation();
     if (pendingClose.value || shortcut === "find") return;
     if (shortcut === "newTab") options.addTab();
+    else if (shortcut === "restoreTab") options.restoreTab?.();
     else if (shortcut === "run" || shortcut === "runAll")
       options.runQuery?.(shortcut === "runAll");
     else if (shortcut === "closeTab") requestTabClose(options.activeId.value);
@@ -275,6 +307,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     platformError,
     closeError,
     requestTabClose,
+    requestTabsClose,
     keepEditing,
     discard,
     submitAndClose,

@@ -132,6 +132,15 @@ export function useConsoleMetadata(options: {
   });
 
   const configs = new WeakMap<object, Map<string, CompletionConfig>>();
+  const completionTruncated = computed(() => {
+    const profile = options.profile.value;
+    const database = options.database.value;
+    return (
+      !!profile &&
+      !!database &&
+      !!schemas.get(schemaKey(profile, database))?.value?.truncated
+    );
+  });
   const loaders = new Map<string, CompletionLoader>();
   /** One loader per database, built once so the editor can compare them. */
   const completion = computed<CompletionLoader | null>(() => {
@@ -220,5 +229,12 @@ export function useConsoleMetadata(options: {
     stop?.();
   });
 
-  return { databases, databasesLoading, loadDatabases, completion, forget };
+  return {
+    databases,
+    databasesLoading,
+    loadDatabases,
+    completion,
+    completionTruncated,
+    forget,
+  };
 }

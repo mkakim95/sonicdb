@@ -136,6 +136,14 @@ export function useWorkspace(
         }
         return closed;
       }),
+    move: (id: string, beforeId: string, after = false) =>
+      mutate((workspace) => workspace.move(id, beforeId, after)),
+    restoreClosed: () =>
+      mutate((workspace) => {
+        const restored = workspace.restoreClosed();
+        if (restored) visit(restored.id);
+        return restored;
+      }),
     rename: (id: string, title: string, fallback: string) =>
       mutate((workspace) => workspace.rename(id, title, fallback)),
     retitle: (id: string, title: string) => {

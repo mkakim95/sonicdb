@@ -134,15 +134,18 @@ async function fixture(page: Page) {
               rows: Array.from({ length: args.rowCount }, (_, r) =>
                 Array.from({ length: args.columnCount }, (_, c) => ({
                   text:
-                    args.columnStart + c === 0
-                      ? "18446744073709551615"
-                      : args.rowStart + r === 0 && args.columnStart + c === 2
-                        ? "long prefix"
-                        : // A value no default column width can show, in the
-                          // script the user's own titles are written in.
-                          args.columnStart + c === 1 && args.rowStart + r > 0
-                          ? "Запрос на недавно зарегистрированные устройства"
-                          : `r${args.rowStart + r}c${args.columnStart + c}`,
+                    args.rowStart + r === 5000 &&
+                    [3, 4].includes(args.columnStart + c)
+                      ? `needle ${args.columnStart + c}`
+                      : args.columnStart + c === 0
+                        ? "18446744073709551615"
+                        : args.rowStart + r === 0 && args.columnStart + c === 2
+                          ? "long prefix"
+                          : // A value no default column width can show, in the
+                            // script the user's own titles are written in.
+                            args.columnStart + c === 1 && args.rowStart + r > 0
+                            ? "Запрос на недавно зарегистрированные устройства"
+                            : `r${args.rowStart + r}c${args.columnStart + c}`,
                   isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
                   truncated:
                     args.rowStart + r === 0 && args.columnStart + c === 2,
@@ -616,6 +619,9 @@ test("⌘F in the results finds a cell, and ⌘F in the editor still searches th
   await editor.press("Meta+Enter");
   const grid = page.getByRole("grid", { name: "Query results" });
   await expect(grid).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText(
+    "100 000 rows · 7 ms",
+  );
   // From the editor, ⌘F is the editor's own search.
   await editor.press("Meta+f");
   await expect(page.locator(".cm-search")).toBeVisible();
@@ -625,12 +631,14 @@ test("⌘F in the results finds a cell, and ⌘F in the editor still searches th
   ).toHaveCount(0);
 
   await grid.getByRole("gridcell").first().click();
+  await expect(page.locator(".status-bar")).toContainText("Count 1");
   await page.keyboard.press("Meta+f");
   const input = page.getByRole("searchbox", { name: "Find in results" });
   await expect(input).toBeFocused();
   await input.fill("needle");
   const found = page.locator(".result-find-status");
   await expect(found).toHaveText("2 of 7");
+  await expect(grid.locator(".result-match")).toHaveCount(2);
   // It starts from the cell the grid has, so typing stays where it is.
   const finds = () =>
     page.evaluate(() =>

@@ -42,20 +42,58 @@ test("open SQL tabs survive a reload without a discard warning", async ({
     page.getByText("SQL text not saved between sessions"),
   ).toHaveCount(0);
 });
-test("close guard keeps text on cancel and discards only after confirmation", async ({
+test("a saved SQL tab closes without prompting and reopens with its text", async ({
   page,
 }) => {
   await editor(page).fill("delete from important;");
   await page.getByRole("button", { name: "Close Query 1" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await page.getByRole("button", { name: "Keep editing" }).click();
-  await expect(editor(page)).toHaveText("delete from important;");
-  await page.getByRole("button", { name: "Close Query 1" }).click();
-  await page.getByRole("button", { name: "Discard and close" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("tab", { name: "Query 2", exact: true }),
   ).toBeVisible();
-  await expect(editor(page).locator(".cm-placeholder")).toBeVisible();
+  await editor(page).press(`${modifier}+Shift+t`);
+  await expect(
+    page.getByRole("tab", { name: "Query 1", exact: true }),
+  ).toBeVisible();
+  await expect(editor(page)).toHaveText("delete from important;");
+});
+test("tab menu closes neighbors and drag changes their order", async ({
+  page,
+}) => {
+  await editor(page).press(`${modifier}+t`);
+  await editor(page).press(`${modifier}+t`);
+  await page
+    .locator(".tab-item")
+    .first()
+    .dragTo(page.locator(".tab-item").nth(2), {
+      targetPosition: { x: 110, y: 20 },
+    });
+  await expect(page.locator(".sql-tabs [role=tab]")).toHaveText([
+    "SQLQuery 2",
+    "SQLQuery 3",
+    "SQLQuery 1",
+  ]);
+  await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close to the Right" }).click();
+  await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "Query 2" })).toBeVisible();
+});
+test("middle click closes a tab, and the menu closes others or all", async ({
+  page,
+}) => {
+  await editor(page).press(`${modifier}+t`);
+  await editor(page).press(`${modifier}+t`);
+  await page.getByRole("tab", { name: "Query 2" }).click({ button: "middle" });
+  await expect(page.getByRole("tab", { name: "Query 2" })).toHaveCount(0);
+  await editor(page).press(`${modifier}+Shift+t`);
+  await expect(page.getByRole("tab", { name: "Query 2" })).toBeVisible();
+  await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close Others" }).click();
+  await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
+  await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close All" }).click();
+  await expect(page.getByRole("tab", { name: "Query 2" })).toHaveCount(0);
+  await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
 });
 test("shortcuts create and close tabs and search is available", async ({
   page,

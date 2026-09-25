@@ -20,6 +20,23 @@ describe("SQL workspace", () => {
     expect(ws.tabs).toHaveLength(1);
     expect(ws.active.id).not.toBe(first);
   });
+  it("closes saved SQL, restores the last closed tab, and reorders open tabs", () => {
+    const ws = make();
+    const first = ws.active.id;
+    ws.update(
+      ws.active.state.update({ changes: { from: 0, insert: "select 1" } })
+        .state,
+    );
+    const second = ws.add().id;
+    const third = ws.add().id;
+    expect(ws.move(third, first)).toBe(true);
+    expect(ws.tabs.map((tab) => tab.id)).toEqual([third, first, second]);
+    expect(ws.close(first)).toBe(true);
+    expect(ws.tabs.map((tab) => tab.id)).toEqual([third, second]);
+    expect(ws.restoreClosed()?.id).toBe(first);
+    expect(ws.tabs.map((tab) => tab.id)).toEqual([third, first, second]);
+    expect(ws.active.state.doc.toString()).toBe("select 1");
+  });
   it("isolates text, multiple selections and undo when switching", () => {
     const ws = make();
     const first = ws.active.id;
@@ -54,18 +71,18 @@ describe("SQL workspace", () => {
     ws.activate(second);
     expect(ws.active.state.doc.toString()).toBe("select 7;");
   });
-  it("does not discard nonempty text without explicit confirmation", () => {
+  it("closes saved text and can restore it", () => {
     const ws = make();
     const id = ws.active.id;
     ws.update(
       ws.active.state.update({ changes: { from: 0, insert: " " } }).state,
     );
     expect(ws.hasText).toBe(true);
-    expect(ws.close(id)).toBe(false);
-    expect(ws.active.id).toBe(id);
-    expect(ws.close(id, true)).toBe(true);
-    expect(ws.hasText).toBe(false);
-    expect(ws.tabs.some((tab) => tab.id === id)).toBe(false);
+    expect(ws.close(id)).toBe(true);
+    expect(ws.active.id).not.toBe(id);
+    expect(ws.restoreClosed()?.id).toBe(id);
+    expect(ws.hasText).toBe(true);
+    expect(ws.tabs.map((tab) => tab.id)).toEqual([id]);
   });
   it("closing a background tab preserves active editor and selects a neighbour on active close", () => {
     const ws = make();

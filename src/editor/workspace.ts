@@ -84,6 +84,8 @@ export class Workspace {
   readonly tabs: SqlTab[] = [];
   private nextId = 1;
   private activeId = "";
+  private closed: { tab: SqlTab; index: number }[] = [];
+  private replacementId = "";
 
   constructor(
     private readonly createState: (doc?: string) => EditorState,
@@ -175,12 +177,39 @@ export class Workspace {
     const tab = this.tabs.find((item) => item.id === id);
     if (tab) tab.binding = binding ?? undefined;
   }
-  close(id: string, discard = false): boolean {
+  move(id: string, beforeId: string, after = false): boolean {
+    const from = this.tabs.findIndex((tab) => tab.id === id);
+    const to = this.tabs.findIndex((tab) => tab.id === beforeId);
+    if (from < 0 || to < 0 || from === to) return false;
+    const [tab] = this.tabs.splice(from, 1);
+    this.tabs.splice(
+      this.tabs.findIndex((item) => item.id === beforeId) + Number(after),
+      0,
+      tab,
+    );
+    return true;
+  }
+  restoreClosed(): SqlTab | null {
+    const saved = this.closed.pop();
+    if (!saved) return null;
+    if (
+      this.tabs.length === 1 &&
+      this.tabs[0].id === this.replacementId &&
+      !this.tabs[0].state.doc.length
+    )
+      this.tabs.splice(0, 1);
+    this.replacementId = "";
+    this.tabs.splice(Math.min(saved.index, this.tabs.length), 0, saved.tab);
+    this.activeId = saved.tab.id;
+    return saved.tab;
+  }
+  close(id: string, _discard = false): boolean {
     const index = this.tabs.findIndex((tab) => tab.id === id);
-    if (index < 0 || (this.tabs[index].state.doc.length > 0 && !discard))
-      return false;
+    if (index < 0) return false;
+    this.closed.push({ tab: this.tabs[index], index });
+    if (this.closed.length > 20) this.closed.shift();
     this.tabs.splice(index, 1);
-    if (!this.tabs.length) this.add();
+    if (!this.tabs.length) this.replacementId = this.add().id;
     else if (this.activeId === id)
       this.activeId = this.tabs[Math.min(index, this.tabs.length - 1)].id;
     return true;

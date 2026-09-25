@@ -136,7 +136,8 @@ describe("workspace presentation state", () => {
     const second = ws.add().id;
     expect(ws.activeId.value).toBe(second);
     expect(ws.tabs.value).toHaveLength(2);
-    expect(ws.close(first)).toBe(false);
+    expect(ws.close(first)).toBe(true);
+    expect(ws.restoreClosed()?.id).toBe(first);
     ws.activate(first);
     expect(ws.activeTab.value.state).toBe(saved);
     undo({

@@ -21,6 +21,11 @@ import EditBar from "./EditBar.vue";
 import type { GridEdits } from "../queries/useTableEdits";
 import type { RowTarget } from "../queries/references";
 import ResultGrid from "./ResultGrid.vue";
+import type { GridBounds } from "../queries/gridCopy";
+import {
+  summarizeSelection,
+  type SelectionSummary,
+} from "../queries/selectionSummary";
 import { useMenu } from "./useMenu";
 const props = defineProps<{
   outcome: QueryOutcome | null;
@@ -51,6 +56,7 @@ const emit = defineEmits<{
   openRow: [target: RowTarget];
   selectTab: [resultId: string, setIndex: number];
   pinTab: [resultId: string, setIndex: number];
+  selectionSummary: [summary: SelectionSummary | null];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
@@ -87,6 +93,39 @@ const findStatus = ref("");
 const found = ref<{ row: number; column: number } | null>(null);
 let findToken = 0;
 let findDebounce: ReturnType<typeof setTimeout> | undefined;
+let selectionToken = 0;
+let selectionDebounce: ReturnType<typeof setTimeout> | undefined;
+function selectedRange(bounds: GridBounds | null) {
+  clearTimeout(selectionDebounce);
+  const token = ++selectionToken;
+  if (!bounds || !result.value) return emit("selectionSummary", null);
+  const count =
+    (bounds.rowEnd - bounds.rowStart) * (bounds.columnEnd - bounds.columnStart);
+  emit("selectionSummary", { count, sum: null, average: null });
+  if (count > 10_000) return;
+  const id = result.value.resultId;
+  const set = setIndex.value;
+  const types =
+    result.value.sets[set]?.columns
+      .slice(bounds.columnStart, bounds.columnEnd)
+      .map((column) => column.nativeType) ?? [];
+  selectionDebounce = setTimeout(async () => {
+    try {
+      const rows = await resultApi.copyRange(
+        id,
+        set,
+        bounds.rowStart,
+        bounds.rowEnd,
+        bounds.columnStart,
+        bounds.columnEnd,
+      );
+      if (token === selectionToken)
+        emit("selectionSummary", summarizeSelection(rows, types));
+    } catch {
+      /* A large exact value can exceed the copy limit; count remains useful. */
+    }
+  }, 120);
+}
 async function openFind(): Promise<boolean> {
   if (!hasData.value || panel.value !== "results") return false;
   findOpen.value = true;
@@ -160,6 +199,7 @@ watch(
     ] as const,
   () => {
     generation++;
+    selectedRange(null);
     found.value = null;
     findStatus.value = "";
     setIndex.value = props.selectedSetIndex;
@@ -515,6 +555,8 @@ async function copyResult() {
             :engine="outcome!.session.engine"
             :table-name="page && setIndex === 0 ? page.source.from : undefined"
             :edits="page && setIndex === 0 ? edits : null"
+            :find-term="findOpen ? findTerm : ''"
+            @selection="selectedRange"
             @sort="emit('sort', $event)"
             @open-row="emit('openRow', $event)"
           />

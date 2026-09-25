@@ -197,10 +197,9 @@ test("recalls a statement into a new tab without touching the open document", as
   await expect(page.locator(".cm-content")).toHaveText("half-written query");
 });
 
-// The entry names the database the statement ran on; the saved profile has
-// been pointed somewhere else since. Carrying the connection across anyway
-// would leave Run armed and aimed at another database.
-test("refuses to carry a connection that no longer reaches the recorded database", async ({
+// The tab can connect to another database of the same server. History must
+// restore the actual database along with the original connection route.
+test("restores the recorded database even when the profile names another", async ({
   page,
 }) => {
   await native(page, { profileDatabase: "other_database" });
@@ -213,21 +212,11 @@ test("refuses to carry a connection that no longer reaches the recorded database
   await expect(page.locator(".cm-content")).toHaveText(
     "SELECT * FROM the whole statement 30",
   );
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
   await expect(
-    page.getByText(
-      "This statement ran on analytics, and Warehouse connects to other_database. Running it here would reach a different database, so choose a connection to analytics first.",
-      { exact: false },
-    ),
-  ).toBeVisible();
-
-  // Choosing one is the user's decision to make, and it answers the notice.
-  await page.getByLabel("Query connection").selectOption("profile-1");
+    page.getByRole("button", { name: "Query database" }),
+  ).toContainText("analytics");
   await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
-  await expect(
-    page.getByText("connects to other_database", { exact: false }),
-  ).toHaveCount(0);
 });
 
 test("clears only after a confirmation, and for the scope on screen", async ({
