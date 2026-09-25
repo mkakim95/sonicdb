@@ -298,7 +298,8 @@ describe("column completion context", () => {
     const doc = "SELECT o. FROM orders o";
     const state = EditorState.create({
       doc,
-      extensions: sqlLanguageFor(async () => ({
+      extensions: sqlLanguageFor("postgresql", async () => ({
+        engine: "postgresql",
         schema: sqlNamespace(schema),
         defaultSchema: "sales",
         schemaInfo: schema,

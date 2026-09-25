@@ -18,6 +18,7 @@ import {
   indentWithTab,
 } from "@codemirror/commands";
 import {
+  LanguageSupport,
   bracketMatching,
   indentOnInput,
   syntaxHighlighting,
@@ -35,7 +36,13 @@ import {
   completionKeymap,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { sql, PostgreSQL, schemaCompletionSource } from "@codemirror/lang-sql";
+import { schemaCompletionSource } from "@codemirror/lang-sql";
+import {
+  dialectFor,
+  inCommentOrLiteral,
+  localCompletionSource,
+} from "./sqlDialects";
+import type { Engine } from "../connections/types";
 import { relationForQualifier } from "../metadata/completion";
 import type {
   CompletionConfig,
@@ -137,8 +144,8 @@ const highlight = HighlightStyle.define([
  * the document exists, and can change while it is open.
  */
 export const sqlLanguage = new Compartment();
-const hintless = sql({ dialect: PostgreSQL });
-const configured = new WeakMap<CompletionLoader, Extension>();
+const hintless = new Map<Engine, Extension>();
+const configured = new Map<Engine, WeakMap<CompletionLoader, Extension>>();
 const sources = new WeakMap<CompletionConfig, CompletionSource>();
 
 /**
@@ -146,10 +153,16 @@ const sources = new WeakMap<CompletionConfig, CompletionSource>();
  * for. Keywords are a source of their own and never wait on this one, so a
  * slow catalog delays only the names it is reading.
  */
-function hintSource(loader: CompletionLoader): CompletionSource {
+function hintSource(
+  engine: Engine,
+  loader: CompletionLoader,
+): CompletionSource {
+  const dialect = dialectFor(engine);
   return async (context) => {
+    if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
     const hints = await loader();
-    if (!hints || context.aborted) return null;
+    // Hints read for another engine are another server's names.
+    if (!hints || hints.engine !== engine || context.aborted) return null;
     const qualified = context.matchBefore(
       /(?:"(?:[^"]|"")*"|[A-Za-z_][\w$]*)\.[A-Za-z_0-9$]*$/,
     );
@@ -171,26 +184,51 @@ function hintSource(loader: CompletionLoader): CompletionSource {
     }
     let source = sources.get(hints);
     if (!source) {
-      source = schemaCompletionSource({ dialect: PostgreSQL, ...hints });
+      source = schemaCompletionSource({ dialect, ...hints });
       sources.set(hints, source);
     }
     return source(context);
   };
 }
 
+/** One engine's language with its local words, and no catalog behind it. */
+function languageOf(engine: Engine): Extension {
+  let extension = hintless.get(engine);
+  if (!extension) {
+    const { language } = dialectFor(engine);
+    extension = new LanguageSupport(language, [
+      language.data.of({ autocomplete: localCompletionSource(engine) }),
+    ]);
+    hintless.set(engine, extension);
+  }
+  return extension;
+}
+
 /**
- * The language for a database's hints, built once per loader so asking for
- * the same database again is recognisably the extension already installed.
+ * The language for an engine and a database's hints, built once per pair so
+ * asking for the same ones again is recognisably the extension already
+ * installed. The engine is always the connection's: a tab with no catalog
+ * to read still speaks its server's dialect.
  */
-export function sqlLanguageFor(loader: CompletionLoader | null): Extension {
-  if (!loader) return hintless;
-  let extension = configured.get(loader);
+export function sqlLanguageFor(
+  engine: Engine,
+  loader: CompletionLoader | null,
+): Extension {
+  if (!loader) return languageOf(engine);
+  let loaders = configured.get(engine);
+  if (!loaders) {
+    loaders = new WeakMap();
+    configured.set(engine, loaders);
+  }
+  let extension = loaders.get(loader);
   if (!extension) {
     extension = [
-      hintless,
-      PostgreSQL.language.data.of({ autocomplete: hintSource(loader) }),
+      languageOf(engine),
+      dialectFor(engine).language.data.of({
+        autocomplete: hintSource(engine, loader),
+      }),
     ];
-    configured.set(loader, extension);
+    loaders.set(loader, extension);
   }
   return extension;
 }
@@ -213,7 +251,7 @@ export function createSqlState(doc = ""): EditorState {
       highlightActiveLineGutter(),
       search({ top: true }),
       highlightSelectionMatches(),
-      sqlLanguage.of(hintless),
+      sqlLanguage.of(languageOf("postgresql")),
       autocompletion({ icons: true }),
       syntaxHighlighting(highlight),
       theme,

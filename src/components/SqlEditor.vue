@@ -7,10 +7,13 @@ import { queryError } from "../editor/queryError";
 import { executedStatement } from "../editor/executedStatement";
 import { sqlLanguage, sqlLanguageFor } from "../editor/config";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
+import type { Engine } from "../connections/types";
 import type { ErrorRange } from "../queries/errors";
 const props = defineProps<{
   tab: SqlTab;
   error?: ErrorRange | null;
+  /** The dialect the tab speaks: its connection's, or PostgreSQL's without one. */
+  engine?: Engine;
   /** Reads the tables and views of the database the tab runs in. */
   completion?: CompletionLoader | null;
 }>();
@@ -55,15 +58,18 @@ watch(
   },
 );
 watch(() => props.error, applyError);
-watch(() => props.completion, applyCompletion);
+watch(() => [props.engine, props.completion], applyCompletion);
 /**
- * Where hints come from is part of the tab's own state, so it is installed by
- * a transaction on it — one that changes no text and records no undo step.
- * Nothing is read until the editor first completes.
+ * The dialect and where hints come from are part of the tab's own state, so
+ * they are installed by a transaction on it — one that changes no text and
+ * records no undo step. Nothing is read until the editor first completes.
  */
 function applyCompletion() {
   if (!view) return;
-  const language = sqlLanguageFor(props.completion ?? null);
+  const language = sqlLanguageFor(
+    props.engine ?? "postgresql",
+    props.completion ?? null,
+  );
   if (sqlLanguage.get(view.state) === language) return;
   view.dispatch({ effects: sqlLanguage.reconfigure(language) });
 }

@@ -250,6 +250,13 @@ const activeProfile = computed(() =>
 const activeDatabase = computed(
   () => session.value.database || activeProfile.value?.database || "",
 );
+/** The dialect the editor speaks, known the moment a connection is chosen. */
+const activeEngine = computed(
+  () =>
+    activeProfile.value?.engine ??
+    session.value.snapshot?.engine ??
+    "postgresql",
+);
 const {
   databases,
   databasesLoading,
@@ -1046,6 +1053,7 @@ watch(
             ref="editor"
             :tab="activeTab"
             :error="errorPosition"
+            :engine="activeEngine"
             :completion="completion"
             @change="update"
             @scroll="saveScroll"

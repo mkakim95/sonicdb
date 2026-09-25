@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, reactive, type Ref } from "vue";
 import type { SQLConfig } from "@codemirror/lang-sql";
 import type { Completion } from "@codemirror/autocomplete";
-import type { ConnectionProfile } from "../connections/types";
+import type { ConnectionProfile, Engine } from "../connections/types";
 import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
 import {
   loadCompletionSchema,
@@ -25,6 +25,8 @@ interface Entry<T> {
 
 /** The editor's language settings for one database's hints. */
 export type CompletionConfig = Pick<SQLConfig, "schema" | "defaultSchema"> & {
+  /** The engine these names were read from; the editor refuses another's. */
+  engine: Engine;
   schemaInfo: CompletionSchema;
   columns: (relation: RelationHint) => Promise<Completion[]>;
 };
@@ -172,6 +174,7 @@ export function useConsoleMetadata(options: {
             ? completionForSearchPath(schema, sessionPath)
             : schema;
           config = {
+            engine: profile.engine,
             schema: sqlNamespace(effective),
             defaultSchema: effective.defaultSchema,
             schemaInfo: effective,
