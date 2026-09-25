@@ -1,29 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { consoleDatabase } from "../src/metadata/completion";
 import {
-  CompletionContext,
-  type CompletionResult,
-} from "@codemirror/autocomplete";
-import {
-  consoleDatabase,
-  completionForSearchPath,
-  loadCompletionSchema,
-  loadRelationColumns,
+  CompletionCatalog,
   MAX_COMPLETION_NAMESPACES,
-  namespacesOf,
-  relationsIn,
-  resolveRelation,
-  visibleRelations,
-} from "../src/metadata/completion";
+  MAX_PROFILE_READS,
+  MAX_REFERENCED_RELATIONS,
+  type RelationHint,
+} from "../src/metadata/completionCatalog";
 import { databaseId, namespaceId, relationId } from "../src/metadata/tree";
 import type { MetadataChildren, MetadataNode } from "../src/metadata/types";
-import { sqlLanguageFor } from "../src/editor/config";
 
-const node = (id: string, kind: MetadataNode["kind"], name: string) => ({
-  id,
+const node = (kind: MetadataNode["kind"], name: string, detail = "") => ({
+  id: name,
   kind,
   name,
-  detail: "",
+  detail,
   expandable: kind !== "column",
 });
 const reply = (nodes: MetadataNode[], truncated = false): MetadataChildren => ({
@@ -34,21 +25,34 @@ const reply = (nodes: MetadataNode[], truncated = false): MetadataChildren => ({
   warning: null,
 });
 
-function catalog(listings: Record<string, MetadataNode[]>, path = ["public"]) {
+/** A catalog server: listings by parent id, and a log of what was read. */
+function server(
+  listings: Record<string, MetadataNode[]>,
+  path = ["public"],
+  truncated: string[] = [],
+) {
   const asked: (string | null)[] = [];
+  const pathReads: string[] = [];
   return {
     asked,
+    pathReads,
     api: {
-      async searchPath() {
+      async searchPath(_profile: string, database: string) {
+        pathReads.push(database);
         return path;
       },
       async children(_profile: string, parent: string | null) {
         asked.push(parent);
-        return reply(listings[parent ?? ""] ?? []);
+        return reply(
+          listings[parent ?? ""] ?? [],
+          truncated.includes(parent ?? ""),
+        );
       },
     },
   };
 }
+const postgres = { id: "p", engine: "postgresql" as const, targetKey: "r" };
+const clickhouse = { id: "c", engine: "clickhouse" as const, targetKey: "r" };
 
 describe("consoleDatabase", () => {
   it("is empty for the profile's own database and names any other", () => {
@@ -59,206 +63,231 @@ describe("consoleDatabase", () => {
   });
 });
 
-describe("loadCompletionSchema", () => {
-  it("reads every schema of a PostgreSQL database, and tells tables from views", async () => {
-    const { api, asked } = catalog({
-      [databaseId("shop")]: [
-        node(namespaceId("shop", "public"), "namespace", "public"),
-        node(namespaceId("shop", "sales"), "namespace", "sales"),
-      ],
-      [namespaceId("shop", "public")]: [
-        node(relationId("shop", "public", "orders"), "table", "orders"),
-      ],
-      [namespaceId("shop", "sales")]: [
-        node(relationId("shop", "sales", "monthly"), "view", "monthly"),
-      ],
+describe("PostgreSQL catalog", () => {
+  const shop = {
+    [databaseId("shop")]: [
+      node("namespace", "public"),
+      node("namespace", "sales"),
+    ],
+    [namespaceId("shop", "public")]: [
+      node("table", "orders"),
+      node("view", "order_totals"),
+    ],
+    [namespaceId("shop", "sales")]: [
+      node("table", "orders"),
+      node("view", "monthly"),
+    ],
+  };
+
+  it("reads nothing until a completion attempt asks", () => {
+    const { api, asked, pathReads } = server(shop);
+    const config = new CompletionCatalog(api).config(postgres, "shop", null);
+    config.request({ explicit: false }).finish();
+    expect(asked).toEqual([]);
+    expect(pathReads).toEqual([]);
+  });
+
+  it("reads only the search_path's schemas for unqualified names", async () => {
+    const { api, asked } = server(shop, ["sales"]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    const visible = await request.visibleRelations();
+    expect(visible.map(({ name }) => name)).toEqual(["orders", "monthly"]);
+    expect(visible[0].namespace).toBe("sales");
+    expect(asked).toEqual([databaseId("shop"), namespaceId("shop", "sales")]);
+  });
+
+  it("offers nothing unqualified, and reads nothing, where the path schema does not exist", async () => {
+    const { api, asked } = server(shop, ["missing"]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    expect(await request.visibleRelations()).toEqual([]);
+    expect(asked).toEqual([databaseId("shop")]);
+  });
+
+  it("resolves by the session's confirmed path over the role's default", async () => {
+    const { api, pathReads } = server(shop, ["sales"]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", ["public", "sales"])
+      .request({ explicit: true });
+    expect(await request.resolve(["orders"])).toEqual({
+      namespace: "public",
+      name: "orders",
+      kind: "table",
     });
-    const schema = await loadCompletionSchema(
-      api,
-      { id: "p", engine: "postgresql" },
-      "shop",
-    );
-    expect(schema).toEqual({
-      relations: [
-        { namespace: "public", name: "orders", kind: "table" },
-        { namespace: "sales", name: "monthly", kind: "view" },
-      ],
-      defaultSchema: "public",
-      searchPath: ["public"],
-      truncated: false,
-    });
-    // The database the console is on, never the profile's.
-    expect(asked).toEqual([
+    expect(pathReads).toEqual([]);
+  });
+
+  it("stops at the first schema on the path that has the name", async () => {
+    const { api, asked } = server(shop, ["sales", "public"]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    expect((await request.resolve(["orders"]))?.namespace).toBe("sales");
+    expect(asked).not.toContain(namespaceId("shop", "public"));
+  });
+
+  it("reads a named schema on demand, and never one the database lacks", async () => {
+    const { api, asked } = server(shop, ["public"]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    expect(
+      (await request.relationsIn("sales")).map(({ name }) => name),
+    ).toEqual(["orders", "monthly"]);
+    expect(await request.relationsIn("absent")).toEqual([]);
+    expect(asked).toEqual([databaseId("shop"), namespaceId("shop", "sales")]);
+  });
+
+  it("reads the first 50 path schemas unasked, and any schema by name", async () => {
+    const names = Array.from({ length: 60 }, (_, i) => `schema_${i}`);
+    const listings: Record<string, MetadataNode[]> = {
+      [databaseId("shop")]: names.map((name) => node("namespace", name)),
+    };
+    for (const name of names)
+      listings[namespaceId("shop", name)] = [node("table", `${name}_t`)];
+    const { api, asked } = server(listings, names.slice(0, 51));
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    const visible = await request.visibleRelations();
+    expect(visible).toHaveLength(MAX_COMPLETION_NAMESPACES);
+    expect(request.reasons.has("namespaces")).toBe(true);
+    expect(asked).not.toContain(namespaceId("shop", "schema_50"));
+    expect(
+      (await request.relationsIn("schema_55")).map(({ name }) => name),
+    ).toEqual(["schema_55_t"]);
+  });
+
+  it("reports every listing cut at the server's limit", async () => {
+    for (const cut of [
       databaseId("shop"),
       namespaceId("shop", "public"),
-      namespaceId("shop", "sales"),
-    ]);
+      relationId("shop", "public", "orders"),
+    ]) {
+      const { api } = server(
+        {
+          ...shop,
+          [relationId("shop", "public", "orders")]: [node("column", "id")],
+        },
+        ["public"],
+        [cut],
+      );
+      const request = new CompletionCatalog(api)
+        .config(postgres, "shop", null)
+        .request({ explicit: true });
+      const orders = await request.resolve(["orders"]);
+      await request.columns(orders!);
+      expect(request.reasons.has("truncated"), cut).toBe(true);
+    }
   });
 
-  it("uses the server's effective search_path, not public by default", async () => {
-    const { api } = catalog(
-      {
-        [databaseId("shop")]: [
-          node(namespaceId("shop", "sales"), "namespace", "sales"),
-          node(namespaceId("shop", "public"), "namespace", "public"),
-        ],
-      },
-      ["sales", "public"],
-    );
-    const schema = await loadCompletionSchema(
-      api,
-      { id: "p", engine: "postgresql" },
-      "shop",
-    );
-    expect(schema.searchPath).toEqual(["sales", "public"]);
-    expect(schema.defaultSchema).toBe("sales");
+  it("keeps a truncated schema list from hiding a path schema it cut off", async () => {
+    const { api, asked } = server(shop, ["late"], [databaseId("shop")]);
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    await request.visibleRelations();
+    expect(asked).toContain(namespaceId("shop", "late"));
   });
+});
 
-  it("offers nothing unqualified where there is no public schema", async () => {
-    const { api } = catalog({
-      [databaseId("shop")]: [
-        node(namespaceId("shop", "core"), "namespace", "core"),
+describe("ClickHouse catalog", () => {
+  const events = () =>
+    server({
+      "": [node("database", "events"), node("database", "analytics")],
+      [databaseId("events")]: [node("table", "hits")],
+      [databaseId("analytics")]: [node("table", "Events")],
+      [relationId(null, "analytics", "Events")]: [
+        node("column", "UserID", "UInt64"),
       ],
     });
-    const schema = await loadCompletionSchema(
-      api,
-      { id: "p", engine: "postgresql" },
-      "shop",
-    );
-    expect(schema.defaultSchema).toBeUndefined();
-  });
 
-  it("stops reading schemas at the cap and says so", async () => {
-    const namespaces = Array.from(
-      { length: MAX_COMPLETION_NAMESPACES + 5 },
-      (_, index) =>
-        node(namespaceId("shop", `s${index}`), "namespace", `s${index}`),
-    );
-    const { api, asked } = catalog({ [databaseId("shop")]: namespaces });
-    const schema = await loadCompletionSchema(
-      api,
-      { id: "p", engine: "postgresql" },
-      "shop",
-    );
-    expect(asked).toHaveLength(1 + MAX_COMPLETION_NAMESPACES);
-    expect(schema.truncated).toBe(true);
-  });
-
-  it("reads a ClickHouse database's tables directly, and completes them unqualified", async () => {
-    const { api, asked } = catalog({
-      [databaseId("events")]: [
-        node(relationId(null, "events", "hits"), "table", "hits"),
-      ],
-    });
-    const schema = await loadCompletionSchema(
-      api,
-      { id: "p", engine: "clickhouse" },
-      "events",
-    );
-    expect(asked).toEqual([databaseId("events")]);
-    expect(schema.defaultSchema).toBe("events");
-    expect(schema.searchPath).toEqual(["events"]);
-    expect(schema.relations).toEqual([
+  it("resolves unqualified names in the current database only", async () => {
+    const { api, asked } = events();
+    const request = new CompletionCatalog(api)
+      .config(clickhouse, "events", null)
+      .request({ explicit: true });
+    expect(await request.visibleRelations()).toEqual([
       { namespace: "events", name: "hits", kind: "table" },
     ]);
+    expect(asked).toEqual([databaseId("events")]);
+  });
+
+  it("reads another database of the profile when a qualifier names it", async () => {
+    const { api, asked } = events();
+    const request = new CompletionCatalog(api)
+      .config(clickhouse, "events", null)
+      .request({ explicit: true });
+    const found = await request.resolve(["analytics", "Events"]);
+    expect(await request.columns(found!)).toEqual([
+      { name: "UserID", type: "UInt64" },
+    ]);
+    expect(await request.namespaces()).toEqual(["events", "analytics"]);
+    expect(asked).toEqual([
+      databaseId("analytics"),
+      relationId(null, "analytics", "Events"),
+      null,
+    ]);
   });
 });
 
-describe("relation lookup", () => {
-  const schema = {
-    relations: [
-      { namespace: "public", name: "orders", kind: "table" as const },
-      { namespace: "public", name: "order_totals", kind: "view" as const },
-      { namespace: "sales", name: "orders", kind: "table" as const },
-      { namespace: "sales", name: "monthly", kind: "view" as const },
-    ],
-    searchPath: ["sales", "public"],
-    defaultSchema: "sales",
-    truncated: false,
-  };
+describe("read bounds", () => {
+  const relations = (count: number): RelationHint[] =>
+    Array.from({ length: count }, (_, i) => ({
+      namespace: "public",
+      name: `t${i}`,
+      kind: "table",
+    }));
 
-  it("offers each unqualified name once, from the first schema on the path", () => {
-    expect(visibleRelations(schema)).toEqual([
-      schema.relations[2],
-      schema.relations[3],
-      schema.relations[1],
-    ]);
-  });
-
-  it("keeps a schema's own relations apart from the path's", () => {
-    expect(relationsIn(schema, "public")).toEqual([
-      schema.relations[0],
-      schema.relations[1],
-    ]);
-    expect(namespacesOf(schema)).toEqual(["public", "sales"]);
-  });
-
-  it("offers later search_path relations when the first schema is empty", () => {
-    expect(
-      visibleRelations({ ...schema, searchPath: ["empty", "public"] }).map(
-        ({ name }) => name,
+  it("reads columns of at most 16 relations per attempt, and says so", async () => {
+    const { api, asked } = server({});
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    const found = await Promise.all(
+      relations(MAX_REFERENCED_RELATIONS + 1).map((relation) =>
+        request.columns(relation),
       ),
-    ).toEqual(["orders", "order_totals"]);
-  });
-
-  it("resolves by search_path unqualified and exactly when qualified", () => {
-    expect(resolveRelation(schema, ["orders"])).toBe(schema.relations[2]);
-    expect(resolveRelation(schema, ["public", "orders"])).toBe(
-      schema.relations[0],
     );
-    expect(resolveRelation(schema, ["public", "monthly"])).toBeNull();
-    expect(resolveRelation(schema, ["shop", "public", "orders"])).toBeNull();
+    expect(found.filter((columns) => columns === null)).toHaveLength(1);
+    expect(asked).toHaveLength(MAX_REFERENCED_RELATIONS);
+    expect(request.reasons.has("relations")).toBe(true);
+    // The same relation again costs nothing more.
+    await request.columns(relations(1)[0]);
+    expect(asked).toHaveLength(MAX_REFERENCED_RELATIONS);
   });
 
-  it("applies the active SQL session's search_path after SET", () => {
-    const changed = completionForSearchPath(schema, ["public", "sales"]);
-    expect(changed.defaultSchema).toBe("public");
-    expect(changed.searchPath).toEqual(["public", "sales"]);
-    expect(resolveRelation(changed, ["orders"])).toBe(schema.relations[0]);
-  });
-});
-
-describe("column completion", () => {
-  const schema = {
-    relations: [
-      { namespace: "public", name: "orders", kind: "table" as const },
-      { namespace: "sales", name: "orders", kind: "table" as const },
-    ],
-    searchPath: ["sales", "public"],
-    defaultSchema: "sales",
-    truncated: false,
-  };
-
-  it("reads only the referenced table's columns and offers them after its alias", async () => {
-    const id = relationId("shop", "sales", "orders");
-    const { api, asked } = catalog({
-      [id]: [
-        node(`${id}\u001fid`, "column", "id"),
-        node(`${id}\u001ftotal`, "column", "total"),
-      ],
-    });
-    const doc = "SELECT o. FROM orders o";
-    const state = EditorState.create({
-      doc,
-      extensions: sqlLanguageFor("postgresql", async () => ({
-        engine: "postgresql",
-        schemaInfo: schema,
-        columns: (relation) => loadRelationColumns(api, "p", "shop", relation),
-      })),
-    });
-    const position = doc.indexOf("o.") + 2;
-    const context = new CompletionContext(state, position, true);
-    const sources = state.languageDataAt<
-      (
-        context: CompletionContext,
-      ) => CompletionResult | null | Promise<CompletionResult | null>
-    >("autocomplete", position);
-    const options = (
-      await Promise.all(sources.map((source) => source(context)))
-    ).flatMap((result) => result?.options ?? []);
-    expect(options.map((option) => option.label)).toEqual(
-      expect.arrayContaining(["id", "total"]),
+  it("keeps at most two reads in flight per profile", async () => {
+    let running = 0;
+    let most = 0;
+    const releases: (() => void)[] = [];
+    const api = {
+      async searchPath() {
+        return ["public"];
+      },
+      async children() {
+        running++;
+        most = Math.max(most, running);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        running--;
+        return reply([]);
+      },
+    };
+    const request = new CompletionCatalog(api)
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    const all = Promise.all(
+      relations(6).map((relation) => request.columns(relation)),
     );
-    expect(asked).toEqual([id]);
+    for (let i = 0; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      releases.shift()?.();
+    }
+    await all;
+    request.finish();
+    expect(most).toBe(MAX_PROFILE_READS);
   });
 });

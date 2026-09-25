@@ -216,13 +216,13 @@ export interface CompletionRequestContext {
 
 **Создать:** `tests/use-console-metadata.test.ts`. **Расширить:** `tests/console-completion.test.ts`.
 
-- [ ] Добавь тест zero reads до первого запроса completion; локальный source возвращает результат при никогда не завершающемся catalog promise.
-- [ ] Добавь targeted namespace/database loading и получение колонок только referenced relations. Alias completion к одной таблице должно приводить к одному column listing на холодном cache.
-- [ ] Передавай признак неполноты в typed result вместо потери его при преобразовании в Completion[]. Например `{ items, truncated }` для columns и агрегированный status для UI.
-- [ ] Реализуй keys, generation, dedup, TTL, LRU и consumer deadline по разделу 5.5. fake timers/deferred promises предпочтительнее реального ожидания в unit tests.
-- [ ] Проверь invalidation во время pending load, смену route с тем же profileId, переключение табов/движка, unmount и отсутствие повторного использования старых loader closures.
-- [ ] Проверь truncation дочерних schema/relations/columns, 51-ю явно набранную схему, 17 relations в JOIN, eviction после 101 context/501 column entry.
-- [ ] Обнови подпись статуса: она объясняет конкретный partial/stale/offline case и не мешает редактору. Не создавай toast на каждую неудачную подсказку.
+- [x] Добавь тест zero reads до первого запроса completion; локальный source возвращает результат при никогда не завершающемся catalog promise.
+- [x] Добавь targeted namespace/database loading и получение колонок только referenced relations. Alias completion к одной таблице должно приводить к одному column listing на холодном cache.
+- [x] Передавай признак неполноты в typed result вместо потери его при преобразовании в Completion[]. Например `{ items, truncated }` для columns и агрегированный status для UI.
+- [x] Реализуй keys, generation, dedup, TTL, LRU и consumer deadline по разделу 5.5. fake timers/deferred promises предпочтительнее реального ожидания в unit tests.
+- [x] Проверь invalidation во время pending load, смену route с тем же profileId, переключение табов/движка, unmount и отсутствие повторного использования старых loader closures.
+- [x] Проверь truncation дочерних schema/relations/columns, 51-ю явно набранную схему, 17 relations в JOIN, eviction после 101 context/501 column entry.
+- [x] Обнови подпись статуса: она объясняет конкретный partial/stale/offline case и не мешает редактору. Не создавай toast на каждую неудачную подсказку.
 
 ### E4. Простые CTE и derived tables
 

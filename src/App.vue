@@ -42,7 +42,6 @@ import { useWorkspace } from "./editor/useWorkspace";
 import { useSqlFiles } from "./editor/useSqlFiles";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
-import { MAX_COMPLETION_NAMESPACES } from "./metadata/completion";
 import { formatCount, formatRows } from "./formatCount";
 import type { SelectionSummary } from "./queries/selectionSummary";
 import { useMenu } from "./components/useMenu";
@@ -262,11 +261,22 @@ const {
   databasesLoading,
   loadDatabases,
   completion,
-  completionTruncated,
+  completionStatus,
 } = useConsoleMetadata({
   profile: activeProfile,
   database: activeDatabase,
   searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
+  // A connected session keeps the route it opened on until it reconnects.
+  routeCurrent: computed(() => {
+    const binding = getBinding(activeId.value);
+    const profile = activeProfile.value;
+    return (
+      !binding ||
+      !session.value.snapshot?.connected ||
+      !profile?.targetKey ||
+      binding.targetKey === profile.targetKey
+    );
+  }),
 });
 function chooseDatabase(name: string) {
   const profile = activeProfile.value;
@@ -1144,12 +1154,12 @@ watch(
         <span class="status-divider">|</span><span>{{ executionStatus }}</span>
         <span v-if="selectedStatus" class="status-divider">|</span>
         <span v-if="selectedStatus" role="status">{{ selectedStatus }}</span>
-        <span v-if="completionTruncated" class="status-divider">|</span>
+        <span v-if="completionStatus" class="status-divider">|</span>
         <span
-          v-if="completionTruncated"
+          v-if="completionStatus"
           role="status"
-          title="More schemas are available in the explorer, but completion reads only the first 50."
-          >Completion limited to {{ MAX_COMPLETION_NAMESPACES }} schemas</span
+          :title="completionStatus.title"
+          >{{ completionStatus.label }}</span
         >
       </div>
       <div>

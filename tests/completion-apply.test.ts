@@ -9,11 +9,9 @@ import {
 import { sqlLanguageFor } from "../src/editor/config";
 import { identifierSql } from "../src/editor/completionApply";
 import type { Engine } from "../src/connections/types";
-import type { CompletionConfig } from "../src/metadata/useConsoleMetadata";
-import type {
-  CompletionSchema,
-  RelationHint,
-} from "../src/metadata/completion";
+import { CompletionCatalog } from "../src/metadata/completionCatalog";
+import { databaseId, namespaceId, relationId } from "../src/metadata/tree";
+import type { MetadataNode } from "../src/metadata/types";
 
 describe("identifierSql", () => {
   it("quotes a PostgreSQL name only when folding or syntax would change it", () => {
@@ -39,7 +37,18 @@ describe("identifierSql", () => {
 
 type Columns = Record<string, [name: string, type: string][]>;
 
-/** A catalog of `namespace.relation` → columns, counting what is read. */
+const node = (kind: MetadataNode["kind"], name: string, detail = "") => ({
+  id: name,
+  kind,
+  name,
+  detail,
+  expandable: kind !== "column",
+});
+
+/**
+ * A server whose catalog holds `namespace/relation` → columns, read through
+ * the real completion catalog; `reads` lists the column listings asked for.
+ */
 function catalog(
   engine: Engine,
   columns: Columns,
@@ -47,33 +56,58 @@ function catalog(
   views: string[] = [],
 ) {
   const reads: string[] = [];
-  const relations: RelationHint[] = Object.keys(columns).map((key) => {
+  const clickhouse = engine === "clickhouse";
+  const database = clickhouse ? path[0] : "shop";
+  const listings = new Map<string | null, MetadataNode[]>();
+  const add = (parent: string | null, item: MetadataNode) =>
+    listings.set(parent, [...(listings.get(parent) ?? []), item]);
+  const namespaces = new Set<string>();
+  for (const [key, list] of Object.entries(columns)) {
     const [namespace, name] = key.split("/");
-    return {
-      namespace,
-      name,
-      kind: views.includes(key) ? "view" : "table",
-    };
-  });
-  const schemaInfo: CompletionSchema = {
-    relations,
-    defaultSchema: path[0],
-    searchPath: path,
-    truncated: false,
-  };
-  const config: CompletionConfig = {
-    engine,
-    schemaInfo,
-    columns: async (relation) => {
-      const key = `${relation.namespace}/${relation.name}`;
-      reads.push(key);
-      return (columns[key] ?? []).map(([label, detail]) => ({
-        label,
-        type: "property",
-        detail,
-      }));
+    if (!namespaces.has(namespace)) {
+      namespaces.add(namespace);
+      add(
+        clickhouse ? null : databaseId(database),
+        node(clickhouse ? "database" : "namespace", namespace),
+      );
+    }
+    add(
+      clickhouse ? databaseId(namespace) : namespaceId(database, namespace),
+      node(views.includes(key) ? "view" : "table", name),
+    );
+    const parent = relationId(clickhouse ? null : database, namespace, name);
+    listings.set(
+      parent,
+      list.map(([column, type]) => node("column", column, type)),
+    );
+  }
+  const columnParents = new Map(
+    Object.keys(columns).map((key) => {
+      const [namespace, name] = key.split("/");
+      return [relationId(clickhouse ? null : database, namespace, name), key];
+    }),
+  );
+  const api = {
+    async searchPath() {
+      return path;
+    },
+    async children(_profile: string, parent: string | null) {
+      const key = parent && columnParents.get(parent);
+      if (key) reads.push(key);
+      return {
+        nodes: listings.get(parent) ?? [],
+        truncated: false,
+        source: "server" as const,
+        loadedAtMs: 0,
+        warning: null,
+      };
     },
   };
+  const config = new CompletionCatalog(api).config(
+    { id: "p", engine, targetKey: "route" },
+    database,
+    null,
+  );
   return { reads, loader: async () => config };
 }
 

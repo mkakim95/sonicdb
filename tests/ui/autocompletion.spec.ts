@@ -147,3 +147,25 @@ test("switching the connection's engine keeps text, scroll and undo", async ({
     hints(page).getByRole("option", { name: "uniqExact", exact: true }),
   ).toBeVisible();
 });
+
+test("a silent catalog leaves keywords in place and says completion is partial", async ({
+  page,
+}) => {
+  await native(page);
+  await useConnection(page, postgres.id);
+  await editor(page).click();
+  await page.keyboard.type("SELECT * FROM orders WHERE tr");
+  await expect(
+    hints(page).getByRole("option", { name: "true", exact: true }),
+  ).toBeVisible();
+  // The catalog source gives up after two seconds and says why.
+  await expect(page.locator(".status-bar")).toContainText(
+    "Completion is partial",
+    { timeout: 5000 },
+  );
+  await expect(
+    page.locator(".status-bar [role=status]", {
+      hasText: "Completion is partial",
+    }),
+  ).toHaveAttribute("title", /2 seconds/);
+});

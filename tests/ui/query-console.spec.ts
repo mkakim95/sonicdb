@@ -475,13 +475,13 @@ test("typing completes the tables and views of the console's database", async ({
   await expect(hints).toContainText("view");
   await hints.getByRole("option", { name: /^orders/ }).click();
   await expect(editor(page)).toHaveText("SELECT * FROM orders");
-  // Typing read the console's database, once, and no other.
+  // Typing read the console's database, once, and of its schemas only the
+  // one on the search_path; `sales` waits until it is named.
   const unit = String.fromCharCode(0x1f);
   expect(await children(page)).toEqual([
     null,
     `d${unit}analytics`,
     `n${unit}analytics${unit}public`,
-    `n${unit}analytics${unit}sales`,
   ]);
 
   // Another database's relations are offered once the console is there.
@@ -500,16 +500,25 @@ test("typing completes the tables and views of the console's database", async ({
   ).toHaveCount(0);
 });
 
-test("completion reports when schemas beyond the first 50 were skipped", async ({
+test("completion names every schema and reads one only once it is named", async ({
   page,
 }) => {
   await native(page, 51);
   await consoleOn(page, "analytics");
   await editor(page).click();
-  await page.keyboard.type("SELECT * FROM schema_");
-  await expect(page.locator(".status-bar")).toContainText(
-    "Completion limited to 50 schemas",
+  await page.keyboard.type("SELECT * FROM schema_5");
+  await expect(
+    page.getByRole("listbox").getByRole("option", { name: /^schema_50/ }),
+  ).toBeVisible();
+  const unit = String.fromCharCode(0x1f);
+  expect(await children(page)).not.toContain(
+    `n${unit}analytics${unit}schema_50`,
   );
+  await page.keyboard.type("0.");
+  await expect
+    .poll(() => children(page))
+    .toContain(`n${unit}analytics${unit}schema_50`);
+  await expect(page.locator(".status-bar")).not.toContainText("Completion");
 });
 
 test("completion offers a referenced table's columns through its alias", async ({
