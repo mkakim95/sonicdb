@@ -240,11 +240,11 @@ export interface CompletionRequestContext {
 
 **Тесты:** `tests/query-sessions.test.ts`, `tests/use-console-metadata.test.ts`, существующие Rust query tests/live tests. Сначала найди все constructors SessionSnapshot, чтобы добавить новое поле согласованно, включая mocks.
 
-- [ ] Добавь тест PostgreSQL SET/RESET/SET LOCAL + rollback: completion использует подтверждённый путь конкретной вкладки; другая вкладка не меняется.
-- [ ] Добавь snapshot field текущей БД ClickHouse, заполняемый из уже подтверждённого adapter state после выполнения. Не подменяй history.ran_in и requested database одним полем.
-- [ ] Добавь тест успешного USE, failed USE, batch с USE, read-back failure, disconnect/reconnect. Не угадывай server state по последнему вхождению `USE` в тексте.
-- [ ] Frontend выбирает effective database для hints и отображения текущего SQL context; при unknown state не показывает старую БД как подтверждённую. Persisted binding и новое соединение сохраняют согласованную явную семантику; не меняй их молча от нажатия completion.
-- [ ] Убедись, что любые дополнительные служебные чтения в этом этапе привязаны к окончанию SQL execution, не запускаются по клавише и не создают result/history entries.
+- [x] Добавь тест PostgreSQL SET/RESET/SET LOCAL + rollback: completion использует подтверждённый путь конкретной вкладки; другая вкладка не меняется.
+- [x] Добавь snapshot field текущей БД ClickHouse, заполняемый из уже подтверждённого adapter state после выполнения. Не подменяй history.ran_in и requested database одним полем.
+- [x] Добавь тест успешного USE, failed USE, batch с USE, read-back failure, disconnect/reconnect. Не угадывай server state по последнему вхождению `USE` в тексте.
+- [x] Frontend выбирает effective database для hints и отображения текущего SQL context; при unknown state не показывает старую БД как подтверждённую. Persisted binding и новое соединение сохраняют согласованную явную семантику; не меняй их молча от нажатия completion.
+- [x] Убедись, что любые дополнительные служебные чтения в этом этапе привязаны к окончанию SQL execution, не запускаются по клавише и не создают result/history entries.
 
 ### E6. Приёмочные сценарии, производительность и документация
 

@@ -31,6 +31,16 @@ const props = defineProps<{
   /** The connection's colour, which the toolbar takes as a warning stripe. */
   color?: string;
 }>();
+/**
+ * ClickHouse: where the open session is now, as the server confirmed it —
+ * undefined when no ClickHouse session is open, null when it could not say.
+ */
+const confirmedDatabase = computed(() => {
+  const snapshot = props.session.snapshot;
+  if (!snapshot?.connected || snapshot.engine !== "clickhouse")
+    return undefined;
+  return snapshot.currentDatabase ?? null;
+});
 const emit = defineEmits<{
   select: [id: string];
   database: [name: string];
@@ -222,6 +232,7 @@ const manualTransactions = computed(() =>
     <DatabaseMenu
       v-if="session.profileId && database"
       :current="database"
+      :confirmed="confirmedDatabase"
       :databases="databases"
       :loading="databasesLoading"
       :disabled="!desktop || session.busy || session.closing"

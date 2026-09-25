@@ -177,6 +177,7 @@ fn left(transaction: Transaction, connected: bool) -> SessionSnapshot {
         transaction_started_at: None,
         capabilities: vec![],
         search_path: None,
+        current_database: None,
     }
 }
 

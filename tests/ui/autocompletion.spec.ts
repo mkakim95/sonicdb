@@ -169,3 +169,150 @@ test("a silent catalog leaves keywords in place and says completion is partial",
     }),
   ).toHaveAttribute("title", /2 seconds/);
 });
+
+/**
+ * A ClickHouse desktop whose catalog answers, and whose sessions move with
+ * `USE` exactly as far as the server confirms: `USE broken` moves it where
+ * the read-back cannot say.
+ */
+async function clickhouseDesktop(page: Page) {
+  await page.addInitScript((profile) => {
+    const unit = String.fromCharCode(0x1f);
+    const node = (kind: string, name: string) => ({
+      id: name,
+      kind,
+      name,
+      detail: "",
+      expandable: kind !== "column",
+    });
+    const listings: Record<string, unknown[]> = {
+      "": [node("database", "default"), node("database", "analytics")],
+      [`d${unit}default`]: [node("table", "hits")],
+      [`d${unit}analytics`]: [node("table", "Events")],
+    };
+    let current: string | null = null;
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+    });
+    let handler = 0;
+    Object.assign(window.__TAURI_INTERNALS__ as object, {
+      transformCallback: () => ++handler,
+      invoke: async (command: string, args: Record<string, any> = {}) => {
+        if (command === "plugin:event|listen") return args.handler;
+        if (command === "plugin:event|unlisten") return null;
+        if (command === "list_connections") return [profile];
+        if (command === "metadata_children")
+          return {
+            nodes: listings[(args.parentId as string | null) ?? ""] ?? [],
+            truncated: false,
+            source: "server",
+            loadedAtMs: Date.now(),
+            warning: null,
+          };
+        if (command === "execute_query") {
+          const sql = String(args.sql).trim();
+          current ??= "default";
+          const moved = /^USE\s+(\w+)/i.exec(sql)?.[1];
+          if (moved === "broken") current = null;
+          else if (moved) current = moved;
+          return {
+            queryId: args.queryId,
+            status: "completed",
+            elapsedMs: 1,
+            rowsSeen: "0",
+            message: "Done",
+            session: {
+              profileId: profile.id,
+              engine: "clickhouse",
+              activity: "idle",
+              transaction: "none",
+              affinity: "clean",
+              connected: true,
+              queryId: null,
+              transactionStartedAt: null,
+              capabilities: ["sessionState", "cancellation"],
+              searchPath: null,
+              currentDatabase: current,
+            },
+            result: {
+              resultId: String(args.queryId),
+              status: "completed",
+              sets: [],
+              rowsRetained: 0,
+              retainedBytes: 0,
+              limitReason: null,
+            },
+            messages: [],
+            messagesTruncated: false,
+          };
+        }
+        return null;
+      },
+    });
+  }, clickhouse);
+  await page.goto("/");
+}
+
+async function runStatement(page: Page, sql: string) {
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(sql);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.locator(".status-bar")).not.toContainText("Running");
+}
+
+async function tablesOffered(page: Page, sql: string) {
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type(sql);
+  await page.keyboard.press("Control+Space");
+  await expect(hints(page)).toBeVisible();
+  const labels = await hints(page)
+    .getByRole("option")
+    .evaluateAll((items) =>
+      items.map(
+        (item) => item.querySelector(".cm-completionLabel")?.textContent,
+      ),
+    );
+  await page.keyboard.press("Escape");
+  return labels;
+}
+
+test("ClickHouse completes where a confirmed USE left the session, and nowhere a guess would", async ({
+  page,
+}) => {
+  await clickhouseDesktop(page);
+  await useConnection(page, clickhouse.id);
+  const database = page.getByRole("button", { name: "Query database" });
+
+  // Written but not run, USE moves nothing.
+  expect(await tablesOffered(page, "USE analytics;\nSELECT * FROM ")).toContain(
+    "hits",
+  );
+
+  await runStatement(page, "USE analytics");
+  await expect(database).toHaveText(/analytics/);
+  await expect(database).toHaveAttribute("title", /moved to analytics/);
+  const moved = await tablesOffered(page, "SELECT * FROM ");
+  expect(moved).toContain("Events");
+  expect(moved).not.toContain("hits");
+
+  // Where the session went could not be read back: no unqualified guess.
+  await runStatement(page, "USE broken");
+  await expect(database).toHaveText(/default \?/);
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.type("SELECT * FROM analytics.");
+  await expect(
+    hints(page).getByRole("option", { name: /^Events/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  const unknown = await tablesOffered(page, "SELECT * FROM ");
+  expect(unknown).not.toContain("hits");
+  expect(unknown).not.toContain("Events");
+  await expect(page.locator(".status-bar")).toContainText(
+    "Completion is partial",
+  );
+});

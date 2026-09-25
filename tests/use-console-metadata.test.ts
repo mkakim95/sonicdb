@@ -109,6 +109,7 @@ function mount(
     database?: Ref<string>;
     searchPath?: Ref<string[] | null>;
     routeCurrent?: Ref<boolean>;
+    sessionDatabase?: Ref<string | null | undefined>;
   } = {},
 ) {
   const scope = effectScope();
@@ -117,6 +118,8 @@ function mount(
     database: refs.database ?? ref("shop"),
     searchPath: refs.searchPath ?? ref<string[] | null>(null),
     routeCurrent: refs.routeCurrent ?? ref(true),
+    sessionDatabase:
+      refs.sessionDatabase ?? ref<string | null | undefined>(undefined),
   };
   const metadata = scope.run(() =>
     useConsoleMetadata({
@@ -434,6 +437,80 @@ describe("invalidation and switching", () => {
     await vi.advanceTimersByTimeAsync(CONSUMER_DEADLINE_MS);
     await catalog;
     expect(metadata.completionStatus.value).toBeNull();
+  });
+});
+
+describe("the session's confirmed database", () => {
+  const events = {
+    "": [node("database", "default"), node("database", "analytics")],
+    [databaseId("default")]: [node("table", "hits")],
+    [databaseId("analytics")]: [node("table", "Events")],
+  };
+  function clickhouseServer() {
+    const asked: (string | null)[] = [];
+    return {
+      asked,
+      api: {
+        async searchPath() {
+          return [];
+        },
+        async children(_profile: string, parent: string | null) {
+          asked.push(parent);
+          return reply(events[(parent ?? "") as keyof typeof events] ?? []);
+        },
+      },
+    };
+  }
+  const clickhouse = () =>
+    ref<ConnectionProfile | undefined>(
+      profile({ engine: "clickhouse", database: "default" }),
+    );
+
+  it("resolves unqualified names where the session is, once the server says so", async () => {
+    const { api, asked } = clickhouseServer();
+    const sessionDatabase = ref<string | null | undefined>(undefined);
+    const mounted = mount(api as never, {
+      profile: clickhouse(),
+      database: ref("default"),
+      sessionDatabase,
+    });
+    const before = (await mounted.metadata.completion.value!())!.request({
+      explicit: true,
+    });
+    expect((await before.visibleRelations()).map(({ name }) => name)).toEqual([
+      "hits",
+    ]);
+    sessionDatabase.value = "analytics";
+    const after = (await mounted.metadata.completion.value!())!.request({
+      explicit: true,
+    });
+    expect((await after.visibleRelations()).map(({ name }) => name)).toEqual([
+      "Events",
+    ]);
+    expect(asked).toEqual([databaseId("default"), databaseId("analytics")]);
+    // The tab's own database, which a new session opens in, is unchanged.
+    expect(mounted.database.value).toBe("default");
+  });
+
+  it("completes only qualified names while the session's database is unknown", async () => {
+    const { api } = clickhouseServer();
+    const mounted = mount(api as never, {
+      profile: clickhouse(),
+      database: ref("default"),
+      sessionDatabase: ref<string | null | undefined>(null),
+    });
+    const request = (await mounted.metadata.completion.value!())!.request({
+      explicit: true,
+    });
+    expect(await request.visibleRelations()).toEqual([]);
+    expect(await request.resolve(["hits"])).toBeNull();
+    expect(
+      (await request.relationsIn("analytics")).map(({ name }) => name),
+    ).toEqual(["Events"]);
+    request.finish();
+    expect(mounted.metadata.completionStatus.value?.title).toContain(
+      "could not be confirmed",
+    );
   });
 });
 

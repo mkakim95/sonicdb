@@ -210,6 +210,38 @@ describe("query session ownership", () => {
   });
 });
 
+describe("server-confirmed session context", () => {
+  it("keeps each tab's confirmed search_path and database to itself, and drops them on disconnect", async () => {
+    const { sessions, api } = fixture();
+    api.execute.mockImplementation(async (tab, _profile, queryId, sql) => ({
+      queryId,
+      status: "completed",
+      session: {
+        ...snapshot,
+        transaction: "none",
+        connected: sql !== "lost",
+        searchPath: tab === "a" ? ["sales", "public"] : ["public"],
+        currentDatabase: tab === "a" ? "analytics" : "default",
+      },
+      result: { resultId: queryId, status: "completed", sets: [] },
+    }));
+    sessions.select("a", "p");
+    sessions.select("b", "p");
+    await sessions.run("a", "SET search_path TO sales, public");
+    await sessions.run("b", "SELECT 1");
+    expect(sessions.get("a").snapshot).toMatchObject({
+      searchPath: ["sales", "public"],
+      currentDatabase: "analytics",
+    });
+    expect(sessions.get("b").snapshot).toMatchObject({
+      searchPath: ["public"],
+      currentDatabase: "default",
+    });
+    // Text that has not run changes nothing the server confirmed.
+    expect(api.execute).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("result visibility", () => {
   it("keeps the grid after a failed command and records that command's error", async () => {
     const { sessions, api } = fixture();

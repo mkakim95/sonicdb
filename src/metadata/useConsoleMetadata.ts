@@ -53,6 +53,8 @@ const REASONS: Record<PartialReason, string> = {
   offline: "the catalog could not be read; Ctrl+Space tries again",
   stale: "names read over 15 minutes ago are shown while they are read again",
   statement: "the statement is too large or deeply nested to analyse",
+  database:
+    "the session's current database could not be confirmed after USE, so only qualified names are completed",
 };
 
 /** The status bar's words for what one completion attempt found missing. */
@@ -91,6 +93,12 @@ export function useConsoleMetadata(options: {
    * server.
    */
   routeCurrent?: Ref<boolean>;
+  /**
+   * ClickHouse: where the open session is, as the server confirmed it — a
+   * `USE` may have moved it off `database`. Undefined while no session has
+   * said; null when the session could not say.
+   */
+  sessionDatabase?: Ref<string | null | undefined>;
   api?: Pick<MetadataApi, "children" | "searchPath">;
   desktop?: boolean;
   onInvalidated?: typeof onMetadataInvalidated;
@@ -186,10 +194,12 @@ export function useConsoleMetadata(options: {
     if (!desktop || !profile || !database) return null;
     if (options.routeCurrent && !options.routeCurrent.value) return null;
     const path = options.searchPath?.value ?? null;
+    const confirmed = options.sessionDatabase?.value;
     return [
       profile.engine,
-      schemaKey(profile, database),
+      schemaKey(profile, confirmed ?? database),
       path ? path.join(SEPARATOR) : "\u0000",
+      confirmed === null ? "?" : "",
       generation.value,
     ].join(SEPARATOR);
   });
@@ -201,11 +211,13 @@ export function useConsoleMetadata(options: {
     let loader = loaders.get(key);
     if (loader) loaders.delete(key);
     else {
+      const confirmed = options.sessionDatabase?.value;
       const config = catalog.config(
         profile,
-        options.database.value,
+        confirmed ?? options.database.value,
         options.searchPath?.value ? [...options.searchPath.value] : null,
         key,
+        { databaseUnknown: confirmed === null },
       );
       loader = async () => config;
     }

@@ -249,6 +249,17 @@ const activeProfile = computed(() =>
 const activeDatabase = computed(
   () => session.value.database || activeProfile.value?.database || "",
 );
+/**
+ * ClickHouse: where the tab's open session is, as the server confirmed after
+ * its last statement — a `USE` may have moved it off the tab's database.
+ * Undefined while no ClickHouse session is open; null when it could not say.
+ */
+const sessionDatabase = computed(() => {
+  const snapshot = session.value.snapshot;
+  if (!snapshot?.connected || snapshot.engine !== "clickhouse")
+    return undefined;
+  return snapshot.currentDatabase ?? null;
+});
 /** The dialect the editor speaks, known the moment a connection is chosen. */
 const activeEngine = computed(
   () =>
@@ -266,6 +277,7 @@ const {
   profile: activeProfile,
   database: activeDatabase,
   searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
+  sessionDatabase,
   // A connected session keeps the route it opened on until it reconnects.
   routeCurrent: computed(() => {
     const binding = getBinding(activeId.value);

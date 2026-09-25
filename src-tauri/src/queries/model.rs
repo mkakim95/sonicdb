@@ -45,6 +45,12 @@ pub struct SessionSnapshot {
     pub capabilities: Vec<String>,
     /** Effective PostgreSQL lookup path on this exact SQL session. */
     pub search_path: Option<Vec<String>>,
+    /// The ClickHouse session's current database as the server last
+    /// confirmed it: where the session opened, or where a `USE` moved it,
+    /// read back after the statement. `None` before the session is open,
+    /// after it is lost or closed, when the read-back failed, and always on
+    /// PostgreSQL. Not where a statement ran — history keeps that apart.
+    pub current_database: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

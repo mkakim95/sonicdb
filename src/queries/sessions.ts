@@ -14,6 +14,12 @@ export interface SessionSnapshot {
   transactionStartedAt: number | null;
   capabilities: readonly string[];
   searchPath?: string[] | null;
+  /**
+   * ClickHouse: the session's current database as the server confirmed it
+   * after the last statement — moved by `USE`, or null when that could not be
+   * read back. Absent on PostgreSQL.
+   */
+  currentDatabase?: string | null;
 }
 export interface QueryMessage {
   kind: "notice" | "error" | "command";

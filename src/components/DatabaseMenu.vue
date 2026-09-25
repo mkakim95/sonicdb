@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useMenu } from "./useMenu";
 
 /**
@@ -11,6 +11,13 @@ import { useMenu } from "./useMenu";
  */
 const props = defineProps<{
   current: string;
+  /**
+   * Where the open session actually is, when a `USE` may have moved it:
+   * shown instead of `current`, which stays what a new session opens in.
+   * Null when the server could not confirm it; undefined when not known to
+   * differ.
+   */
+  confirmed?: string | null;
   databases: string[];
   loading: boolean;
   disabled: boolean;
@@ -22,6 +29,15 @@ const emit = defineEmits<{
   load: [];
   choose: [name: string];
 }>();
+
+const shown = computed(() => props.confirmed ?? props.current);
+const note = computed(() =>
+  props.confirmed === null
+    ? `This session's current database could not be confirmed after USE. A new session opens in ${props.current}.`
+    : props.confirmed !== undefined && props.confirmed !== props.current
+      ? `This session moved to ${props.confirmed} with USE. A new session opens in ${props.current}.`
+      : "",
+);
 
 const trigger = ref<HTMLButtonElement | null>(null);
 const { root, menu, open, move, openMenu, closeMenu, onFocusOut } = useMenu(
@@ -57,11 +73,12 @@ function choose(name: string) {
       aria-label="Query database"
       aria-haspopup="menu"
       :aria-expanded="open"
-      :title="lock || 'Database this tab runs in'"
+      :title="lock || note || 'Database this tab runs in'"
       :disabled="disabled || !!lock"
       @click="toggle"
     >
-      <span class="menu-label">{{ current }}</span
+      <span class="menu-label"
+        >{{ shown }}<template v-if="confirmed === null"> ?</template></span
       ><span class="menu-arrow" aria-hidden="true">▾</span>
     </button>
     <div v-if="open" ref="menu" class="menu" role="menu" aria-label="Databases">

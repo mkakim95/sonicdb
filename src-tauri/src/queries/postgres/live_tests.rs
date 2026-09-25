@@ -15,6 +15,7 @@ fn control() -> Arc<QueryControl> {
         transaction_started_at: None,
         capabilities: vec![],
         search_path: None,
+        current_database: None,
     }))))
 }
 fn conflict_schema() -> String {
@@ -1355,4 +1356,46 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
         "x".repeat(41)
     ), control.clone()).await;
     assert_eq!(long.status, QueryStatus::Failed, "{long:?}");
+}
+
+/// Completion resolves unqualified names by the path this exact session has
+/// after each statement: SET, RESET, and a SET LOCAL a ROLLBACK undoes.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_search_path_follows_set_reset_and_local_rollback() {
+    let mut first = session().await;
+    let schema = format!("sonicdb_path_{}", uuid::Uuid::new_v4().simple());
+    let ctl = control();
+    let path = |ctl: &Arc<QueryControl>| ctl.state.lock().unwrap().search_path.clone();
+    for (sql, expected) in [
+        (
+            format!("CREATE SCHEMA {schema}"),
+            vec!["public".to_string()],
+        ),
+        (
+            format!("SET search_path TO {schema}, public"),
+            vec![schema.clone(), "public".into()],
+        ),
+        ("RESET search_path".into(), vec!["public".into()]),
+        ("BEGIN".into(), vec!["public".into()]),
+        (
+            format!("SET LOCAL search_path TO {schema}"),
+            vec![schema.clone()],
+        ),
+        ("ROLLBACK".into(), vec!["public".into()]),
+    ] {
+        let result = first.execute(&sql, ctl.clone()).await;
+        assert_eq!(result.status, QueryStatus::Completed, "{sql}: {result:?}");
+        assert_eq!(path(&ctl), Some(expected), "{sql}");
+    }
+    // Another session is untouched by this one's SET.
+    let mut other = session().await;
+    let other_ctl = control();
+    let seen = other.execute("SELECT 1", other_ctl.clone()).await;
+    assert_eq!(seen.status, QueryStatus::Completed);
+    assert_eq!(path(&other_ctl), Some(vec!["public".to_string()]));
+    let dropped = first
+        .execute(&format!("DROP SCHEMA {schema}"), ctl.clone())
+        .await;
+    assert_eq!(dropped.status, QueryStatus::Completed);
 }

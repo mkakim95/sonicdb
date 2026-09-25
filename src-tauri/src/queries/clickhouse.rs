@@ -313,6 +313,12 @@ impl ClickHouseSession {
     pub fn ran_in(&self) -> Option<String> {
         self.ran_in.clone()
     }
+    /// Where the session is now, as the server last confirmed it: `None`
+    /// before it is opened and after a move that could not be read back —
+    /// never a guess from the statement's text.
+    pub fn current_database(&self) -> Option<String> {
+        self.database.clone()
+    }
     async fn confirm_existing_session(&self) -> bool {
         let id = uuid::Uuid::new_v4().to_string();
         matches!(

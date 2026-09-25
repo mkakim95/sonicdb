@@ -163,6 +163,7 @@ fn control() -> Arc<QueryControl> {
             transaction_started_at: None,
             capabilities: vec![],
             search_path: None,
+            current_database: None,
         },
     ))))
 }
@@ -276,6 +277,49 @@ async fn live_clickhouse_use_survives_the_next_submission() {
         .await;
     assert_eq!(after.status, QueryStatus::Completed, "{after:?}");
     assert_eq!(session.ran_in(), Some("system".into()));
+}
+
+/// What completion reads for unqualified names: the database the server says
+/// the session is in after each statement, through a move, a refused move and
+/// a fresh session.
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_current_database_follows_confirmed_use() {
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    assert_eq!(session.current_database(), None);
+    let id = || uuid::Uuid::new_v4().to_string();
+    let opened = session.execute("SELECT 1", &id(), control()).await;
+    assert_eq!(opened.status, QueryStatus::Completed, "{opened:?}");
+    assert_eq!(session.current_database(), Some("default".into()));
+
+    let moved = session.execute("USE system", &id(), control()).await;
+    assert_eq!(moved.status, QueryStatus::Completed, "{moved:?}");
+    assert_eq!(session.current_database(), Some("system".into()));
+
+    let refused = session
+        .execute("USE no_such_database_here", &id(), control())
+        .await;
+    assert_eq!(refused.status, QueryStatus::Failed, "{refused:?}");
+    assert!(refused.reusable);
+    assert_eq!(session.current_database(), Some("system".into()));
+
+    // A string that merely mentions USE moves nothing, and says so.
+    let mention = session
+        .execute("SELECT 'USE default' AS text", &id(), control())
+        .await;
+    assert_eq!(mention.status, QueryStatus::Completed, "{mention:?}");
+    assert_eq!(session.current_database(), Some("system".into()));
+
+    // A new session starts where the profile says, not where the last one was.
+    let mut fresh = ClickHouseSession::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    let reopened = fresh.execute("SELECT 1", &id(), control()).await;
+    assert_eq!(reopened.status, QueryStatus::Completed, "{reopened:?}");
+    assert_eq!(fresh.current_database(), Some("default".into()));
 }
 
 /// A profile pointing at a database that is not there fails when the session is
@@ -632,6 +676,66 @@ async fn a_rejected_statement_leaves_the_session_reusable() {
     assert!(result.reusable, "{result:?}");
     assert!(!result.message.contains("disconnect"), "{result:?}");
     server.await.unwrap();
+}
+
+/// The session's current database is what the server confirms after a
+/// statement that may move it, and nothing is guessed from the text: a `USE`
+/// that the server refused leaves it where it was, and a move that cannot be
+/// read back leaves it unknown rather than at the last known name.
+#[tokio::test]
+async fn the_current_database_is_read_back_after_use_and_never_guessed() {
+    let refused = |code: u32| {
+        format!("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\nX-ClickHouse-Exception-Code: {code}\r\n\r\n")
+    };
+    let hex = |name: &str| {
+        format!(
+            "{}\n",
+            name.bytes().map(|b| format!("{b:02X}")).collect::<String>()
+        )
+    };
+    for (statement, reply, readback, expected) in [
+        // Moved, and the server says where.
+        (
+            "USE analytics",
+            response("", ""),
+            Some(response(&hex("analytics"), "")),
+            Some("analytics"),
+        ),
+        // Refused: the server says the session stayed put.
+        (
+            "USE nowhere",
+            refused(81),
+            Some(response(&hex("default"), "")),
+            Some("default"),
+        ),
+        // Moved, but where to could not be read back.
+        ("USE analytics", response("", ""), Some(refused(159)), None),
+        // Nothing that can move it: nothing is asked.
+        ("SELECT 1", response("", ""), None, Some("default")),
+    ] {
+        let mut responses = vec![response("", ""), response("", ""), reply];
+        responses.extend(readback.clone());
+        let (mut draft, server) = fixture_many(responses).await;
+        draft.database = "default".into();
+        let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        assert_eq!(session.current_database(), None, "not open yet");
+        let result = session
+            .execute(statement, &uuid::Uuid::new_v4().to_string(), control())
+            .await;
+        assert!(result.reusable, "{statement}: {result:?}");
+        assert_eq!(
+            session.current_database().as_deref(),
+            expected,
+            "{statement}"
+        );
+        // History still names where the statement ran.
+        assert_eq!(session.ran_in(), Some("default".into()), "{statement}");
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 3 + usize::from(readback.is_some()));
+        if readback.is_some() {
+            assert!(requests[3].ends_with("SELECT hex(currentDatabase())"));
+        }
+    }
 }
 
 /// A server may cap how long an idle session lives. That is its answer, not a

@@ -119,6 +119,7 @@ impl SessionManager {
                         transaction_started_at: None,
                         capabilities: vec![],
                         search_path: None,
+                        current_database: None,
                     })),
                     adapter: AsyncMutex::new(None),
                     control: Mutex::new(None),
@@ -236,6 +237,7 @@ impl SessionManager {
                     let mut state = slot.state.lock().unwrap();
                     state.engine = draft.engine.clone();
                     state.search_path = None;
+                    state.current_database = None;
                     state.capabilities = vec!["sessionState".into(), "cancellation".into()];
                     if draft.engine == Engine::PostgreSql {
                         state.capabilities.push("manualTransactions".into());
@@ -304,6 +306,9 @@ impl SessionManager {
                     // moving is recorded where it ran, not where it landed.
                     let result = ch.execute(&sql, &query, control.clone()).await;
                     *slot.database.lock().unwrap() = ch.ran_in();
+                    // Where the session is now, which completion resolves
+                    // unqualified names in — apart from where this ran.
+                    slot.state.lock().unwrap().current_database = ch.current_database();
                     result
                 }
             }
@@ -333,6 +338,7 @@ impl SessionManager {
             state.connected = result.reusable && adapter.is_some();
             if !state.connected {
                 state.search_path = None;
+                state.current_database = None;
             }
             *slot.control.lock().unwrap() = None;
             state.activity = Activity::Idle;

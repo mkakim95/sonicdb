@@ -39,7 +39,8 @@ export type PartialReason =
   | "timeout"
   | "offline"
   | "stale"
-  | "statement";
+  | "statement"
+  | "database";
 
 /** One completion attempt's view of the catalog, bounded in time and reads. */
 export interface CatalogRequest {
@@ -257,11 +258,19 @@ export class CompletionCatalog {
     database: string,
     sessionPath: string[] | null,
     statusKey = "",
+    options: { databaseUnknown?: boolean } = {},
   ): CompletionConfig {
     return {
       engine: profile.engine,
       request: ({ explicit }) =>
-        this.request(profile, database, sessionPath, explicit, statusKey),
+        this.request(
+          profile,
+          database,
+          sessionPath,
+          explicit,
+          statusKey,
+          !!options.databaseUnknown,
+        ),
     };
   }
 
@@ -271,6 +280,7 @@ export class CompletionCatalog {
     sessionPath: string[] | null,
     explicit: boolean,
     statusKey: string,
+    databaseUnknown: boolean,
   ): CatalogRequest {
     const catalog = this;
     const clickhouse = profile.engine === "clickhouse";
@@ -377,6 +387,12 @@ export class CompletionCatalog {
      * which is unknowable when its schema list was cut short.
      */
     const lookupPath = async () => {
+      // Where a moved session now is could not be read back: an unqualified
+      // name would be resolved in a database it may no longer be in.
+      if (databaseUnknown) {
+        reasons.add("database");
+        return [];
+      }
       const [path, known] = await Promise.all([
         sessionPath ? Promise.resolve(sessionPath) : defaultPath(),
         clickhouse ? Promise.resolve(null) : namespaces(),
