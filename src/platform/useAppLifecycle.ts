@@ -17,6 +17,10 @@ interface LifecycleOptions {
   /** Submit the tab in front, for ⌘/Ctrl+Enter. The caller decides whether
    *  the statement may run at all; the shortcut only asks. */
   runQuery?: (fullDocument: boolean) => void;
+  submitEdits?: (target: HTMLElement | null) => boolean;
+  pendingEdits?: (id: string) => number;
+  pendingTransaction?: (id: string) => boolean;
+  submitPending?: (id: string) => Promise<boolean>;
   needsProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
@@ -81,6 +85,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     { kind: "tab"; id: string; title: string } | { kind: "app" } | null
   >(null);
   const platformError = ref("");
+  const closeError = ref("");
   const nativeCloseReady = ref(false);
   let stopClose: (() => void) | undefined;
   let alive = true;
@@ -90,6 +95,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     value: NonNullable<typeof pendingClose.value>,
   ) {
     if (pendingClose.value) return;
+    closeError.value = "";
     pendingClose.value = value;
     await nextTick();
     dialog.value?.showModal();
@@ -131,6 +137,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   function keepEditing() {
     dialog.value?.close();
     pendingClose.value = null;
+    closeError.value = "";
     options.focusEditor();
   }
   async function discard() {
@@ -142,6 +149,39 @@ export function useAppLifecycle(options: LifecycleOptions) {
       await nextTick();
       options.focusEditor();
     } else if (pending?.kind === "app") await finishAppClose();
+  }
+  async function submitAndClose() {
+    const pending = pendingClose.value;
+    if (!pending) return;
+    const ids =
+      pending.kind === "tab"
+        ? [pending.id]
+        : options.tabs.value.map((tab) => tab.id);
+    if (
+      ids.some(
+        (id) =>
+          (options.pendingEdits?.(id) ?? 0) > 0 &&
+          options.pendingTransaction?.(id),
+      )
+    ) {
+      closeError.value =
+        "Commit or roll back the open transaction before submitting changes and closing.";
+      return;
+    }
+    for (const id of ids) {
+      if (
+        (options.pendingEdits?.(id) ?? 0) > 0 &&
+        !(await options.submitPending?.(id))
+      ) {
+        closeError.value =
+          "The changes could not be submitted. Keep editing to see the server's reason.";
+        return;
+      }
+    }
+    dialog.value?.close();
+    pendingClose.value = null;
+    if (pending.kind === "tab") await finishTabClose(pending.id);
+    else await finishAppClose();
   }
   function shortcuts(event: KeyboardEvent) {
     if (event.isComposing) return;
@@ -159,6 +199,11 @@ export function useAppLifecycle(options: LifecycleOptions) {
       target?.closest("input, textarea, select")
     )
       return;
+    if (shortcut === "run" && options.submitEdits?.(target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // ⌘F belongs to the editor, which searches its text, everywhere but
     // the results.
     if (shortcut === "find" && !options.findInResults?.(target)) return;
@@ -228,9 +273,11 @@ export function useAppLifecycle(options: LifecycleOptions) {
   return {
     pendingClose,
     platformError,
+    closeError,
     requestTabClose,
     keepEditing,
     discard,
+    submitAndClose,
     editorReady,
   };
 }

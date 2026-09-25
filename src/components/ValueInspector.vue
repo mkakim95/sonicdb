@@ -3,6 +3,7 @@ import { ref, shallowRef, watch, onBeforeUnmount } from "vue";
 import { resultApi, type ExactCellChunk } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { formatCount } from "../formatCount";
+import type { CellValue } from "../queries/tableEdits";
 const props = defineProps<{
   resultId: string;
   setIndex: number;
@@ -11,9 +12,19 @@ const props = defineProps<{
   column: number;
   name: string;
   nativeType: string;
+  editable?: boolean;
+  pending?: CellValue | undefined;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; apply: [value: CellValue] }>();
 const page = shallowRef<ExactCellChunk | null>(null);
+const editText = ref("");
+const editReady = ref(false);
+let editReadGeneration = 0;
+let editDirty = false;
+function onEditInput() {
+  editDirty = true;
+  editReady.value = true;
+}
 const loading = ref(false),
   error = ref(""),
   copied = ref("");
@@ -51,7 +62,47 @@ watch(
   },
   { immediate: true },
 );
-onBeforeUnmount(() => generation++);
+watch(
+  () => [
+    props.resultId,
+    props.setIndex,
+    props.row,
+    props.column,
+    props.editable,
+    props.pending,
+  ],
+  async () => {
+    const token = ++editReadGeneration;
+    editDirty = false;
+    editReady.value = false;
+    if (!props.editable) return;
+    if (props.pending !== undefined) {
+      editText.value = props.pending?.text ?? "";
+      editReady.value = true;
+      return;
+    }
+    try {
+      const exact = await resultApi.copyCell(
+        props.resultId,
+        props.setIndex,
+        props.row,
+        props.column,
+      );
+      if (token === editReadGeneration && !editDirty) {
+        editText.value = exact.isNull ? "" : exact.data;
+        editReady.value = true;
+      }
+    } catch (e) {
+      if (token === editReadGeneration)
+        error.value = resultErrorText(e, "Could not read this value.");
+    }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  generation++;
+  editReadGeneration++;
+});
 function next() {
   if (!page.value || loading.value) return;
   previous.value.push(page.value.offset);
@@ -114,8 +165,17 @@ async function copy() {
       }}
     </p>
     <p v-if="error" class="query-error" role="alert">{{ error }}</p>
+    <textarea
+      v-if="editable"
+      v-model="editText"
+      @input="onEditInput"
+      aria-label="Edit value"
+      autocapitalize="off"
+      autocorrect="off"
+      spellcheck="false"
+    />
     <pre
-      v-if="page"
+      v-else-if="page"
       :class="{ 'null-value': page.isNull }"
       tabindex="0"
       aria-label="Exact cell value"
@@ -127,6 +187,14 @@ async function copy() {
       Bytes {{ page.offset }}–{{ page.nextOffset }} of {{ page.totalBytes }}
     </div>
     <div class="inspector-actions">
+      <button
+        v-if="editable"
+        :disabled="!editReady"
+        @click="emit('apply', { text: editText })"
+      >
+        Apply
+      </button>
+      <button v-if="editable" @click="emit('apply', null)">Set NULL</button>
       <button
         class="secondary-button"
         :disabled="loading || !previous.length"

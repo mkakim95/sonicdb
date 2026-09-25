@@ -1,0 +1,687 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const profile = {
+  id: "profile-1",
+  name: "Warehouse",
+  engine: "postgresql",
+  host: "db.example.test",
+  port: 5432,
+  database: "analytics",
+  username: "analyst",
+  tlsMode: "disable",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  ssh: null,
+  historyEnabled: false,
+  databases: [],
+  hasPassword: true,
+};
+
+async function native(page: Page) {
+  await page.addInitScript((only) => {
+    const unit = String.fromCharCode(0x1f);
+    const state = {
+      sql: [] as string[],
+      relationCalls: [] as string[],
+      groupReads: 0,
+      failNext: false,
+      rowKey: true,
+      cellDelayMs: 0,
+      cellReadsCompleted: 0,
+      transaction: "none" as "none" | "active" | "failed",
+      results: {} as Record<
+        string,
+        { columns: string[]; rows: (string | null)[][] }
+      >,
+      tables: {
+        accounts: {
+          columns: ["id", "name", "note"],
+          rows: [
+            ["1", "a", null],
+            ["2", "b", "x"],
+          ],
+        },
+        orders: {
+          columns: ["id", "user_id"],
+          rows: [
+            ["1", "42"],
+            ["2", null],
+          ],
+        },
+        users: { columns: ["id", "name"], rows: [["42", "Ada"]] },
+      } as Record<string, { columns: string[]; rows: (string | null)[][] }>,
+    };
+    Object.assign(window, {
+      __editTest: state,
+      isTauri: true,
+      __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+    });
+    const reply = (nodes: unknown[]) => ({
+      nodes,
+      truncated: false,
+      source: "server",
+      loadedAtMs: Date.now(),
+      warning: null,
+    });
+    const node = (
+      id: string,
+      kind: string,
+      name: string,
+      expandable = true,
+      detail = "",
+      primaryKey = false,
+    ) => ({ id, kind, name, detail, expandable, primaryKey });
+    const relation = (name: string) =>
+      `t${unit}analytics${unit}public${unit}${name}`;
+    const group = (name: string, slug: string) =>
+      `g${unit}analytics${unit}public${unit}${name}${unit}${slug}`;
+    const info = (name: string) => {
+      const columns = state.tables[name]!.columns.map((column) => ({
+        name: column,
+        dataType: column === "id" ? "bigint" : "text",
+        notNull: column === "id",
+        hasDefault: column === "id",
+        generated: false,
+        identityAlways: false,
+      }));
+      return {
+        view: false,
+        columns,
+        rowKey: state.rowKey
+          ? { kind: "primary", name: `${name}_pkey`, columns: ["id"] }
+          : null,
+        keys: [{ kind: "primary", name: `${name}_pkey`, columns: ["id"] }],
+        foreignKeys:
+          name === "orders"
+            ? [
+                {
+                  name: "orders_user_id_fkey",
+                  columns: ["user_id"],
+                  targetNamespace: "public",
+                  targetRelation: "users",
+                  targetColumns: ["id"],
+                },
+              ]
+            : [],
+        referencedBy:
+          name === "users"
+            ? [
+                {
+                  name: "orders_user_id_fkey",
+                  sourceNamespace: "public",
+                  sourceRelation: "orders",
+                  columns: ["user_id"],
+                  targetColumns: ["id"],
+                },
+              ]
+            : [],
+        indexes: [
+          {
+            name: `${name}_pkey`,
+            columns: ["id"],
+            definition: "CREATE UNIQUE INDEX",
+            unique: true,
+            primary: true,
+            method: "btree",
+          },
+        ],
+      };
+    };
+    let handler = 0;
+    Object.assign(window.__TAURI_INTERNALS__ as object, {
+      transformCallback: () => ++handler,
+      invoke: async (
+        command: string,
+        args: Record<string, any> = {},
+      ): Promise<unknown> => {
+        if (command === "plugin:event|listen") return args.handler;
+        if (command === "plugin:event|unlisten") return null;
+        if (command === "list_connections") return [only];
+        if (command === "metadata_children") {
+          const parent = (args.parentId as string | null) ?? null;
+          if (parent === null)
+            return reply([node(`d${unit}analytics`, "database", "analytics")]);
+          if (parent === `d${unit}analytics`)
+            return reply([
+              node(`n${unit}analytics${unit}public`, "namespace", "public"),
+            ]);
+          if (parent === `n${unit}analytics${unit}public`)
+            return reply(
+              Object.keys(state.tables).map((name) =>
+                node(relation(name), "table", name),
+              ),
+            );
+          if (parent?.startsWith(`g${unit}`)) {
+            state.groupReads++;
+            if (parent === group("orders", "foreign-keys"))
+              return reply([
+                node(
+                  `e${unit}analytics${unit}public${unit}orders${unit}foreign-keys${unit}orders_user_id_fkey`,
+                  "foreignKey",
+                  "orders_user_id_fkey",
+                  false,
+                  "(user_id) → public.users(id)",
+                ),
+              ]);
+            return reply([]);
+          }
+          if (parent?.startsWith(`t${unit}`)) {
+            const name = parent.split(unit).at(-1)!;
+            return reply([
+              node(group(name, "keys"), "group", "keys"),
+              node(group(name, "foreign-keys"), "group", "foreign keys"),
+              node(group(name, "indexes"), "group", "indexes"),
+              ...state.tables[name]!.columns.map((column) =>
+                node(
+                  `c${unit}analytics${unit}public${unit}${name}${unit}${column}`,
+                  "column",
+                  column,
+                  false,
+                  column === "id" ? "bigint" : "text",
+                  column === "id",
+                ),
+              ),
+            ]);
+          }
+          return reply([]);
+        }
+        if (command === "metadata_search")
+          return { hits: [], truncated: false, scope: [] };
+        if (command === "metadata_relation") {
+          state.relationCalls.push(String(args.nodeId));
+          return info(String(args.nodeId).split(unit).at(-1)!);
+        }
+        if (command === "execute_query") {
+          const sql = String(args.sql ?? "");
+          state.sql.push(sql);
+          const edited = sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
+          const failed = edited && state.failNext;
+          if (failed) state.failNext = false;
+          const name = /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ?? "accounts";
+          const table = state.tables[name]!;
+          const count = sql.startsWith("SELECT count(*)");
+          const filter = /WHERE "([^"]+)" = E'([^']+)'/.exec(sql);
+          const allRows = edited
+            ? []
+            : count
+              ? [[String(table.rows.length)]]
+              : table.rows.filter(
+                  (row) =>
+                    !filter ||
+                    row[table.columns.indexOf(filter[1]!)] === filter[2],
+                );
+          const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+          const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? allRows.length);
+          const rows = count ? allRows : allRows.slice(offset, offset + limit);
+          const columns = count ? ["count"] : table.columns;
+          const resultId = String(args.queryId);
+          state.results[resultId] = { columns, rows };
+          return {
+            queryId: args.queryId,
+            status: failed ? "failed" : "completed",
+            elapsedMs: 1,
+            rowsSeen: String(rows.length),
+            message: failed
+              ? "PostgreSQL rejected the operation (SQLSTATE P0001)."
+              : "Done",
+            session: {
+              profileId: only.id,
+              engine: "postgresql",
+              activity: "idle",
+              transaction: state.transaction,
+              affinity: "clean",
+              connected: true,
+              queryId: null,
+              transactionStartedAt: null,
+              capabilities: ["sessionState"],
+            },
+            result: {
+              resultId,
+              status: failed ? "failed" : "completed",
+              sets: edited
+                ? []
+                : [
+                    {
+                      columns: columns.map((column) => ({
+                        name: column,
+                        nativeType: column === "id" ? "int8" : "text",
+                        nativeTypeId: null,
+                        typeModifier: null,
+                        nullable: column !== "id",
+                        representation: "text",
+                      })),
+                      rowCount: rows.length,
+                    },
+                  ],
+              rowsRetained: rows.length,
+              retainedBytes: rows.length * 8,
+              limitReason: null,
+            },
+            messages: failed
+              ? [
+                  {
+                    kind: "error",
+                    text: "ERROR: The row with id = 2 matched 0 rows, so nothing was saved.",
+                    sqlState: "P0001",
+                    position: null,
+                    truncated: false,
+                  },
+                ]
+              : [],
+            messagesTruncated: false,
+          };
+        }
+        if (command === "result_viewport" || command === "result_copy_range") {
+          const result = state.results[String(args.resultId)];
+          const start = Number(args.rowStart ?? 0);
+          const end =
+            command === "result_viewport"
+              ? start + Number(args.rowCount)
+              : Number(args.rowEnd);
+          const columnStart = Number(args.columnStart ?? 0);
+          const columnEnd =
+            command === "result_viewport"
+              ? columnStart + Number(args.columnCount)
+              : Number(args.columnEnd);
+          const rows = (result?.rows ?? []).slice(start, end).map((row) =>
+            row.slice(columnStart, columnEnd).map((value) =>
+              command === "result_viewport"
+                ? {
+                    text: value ?? "",
+                    isNull: value === null,
+                    truncated: false,
+                    encoding: "utf8",
+                  }
+                : {
+                    data: value ?? "",
+                    isNull: value === null,
+                    encoding: "utf8",
+                  },
+            ),
+          );
+          return command === "result_viewport"
+            ? { rowStart: start, columnStart, rows }
+            : rows;
+        }
+        if (command === "result_copy_cell" || command === "result_cell") {
+          if (state.cellDelayMs)
+            await new Promise((resolve) =>
+              setTimeout(resolve, state.cellDelayMs),
+            );
+          state.cellReadsCompleted++;
+          const value =
+            state.results[String(args.resultId)]?.rows[
+              Number(args.row ?? args.rowIndex)
+            ]?.[Number(args.column ?? args.columnIndex)] ?? null;
+          return {
+            data: value ?? "",
+            isNull: value === null,
+            encoding: "utf8",
+            offset: 0,
+            nextOffset: value?.length ?? 0,
+            totalBytes: value?.length ?? 0,
+          };
+        }
+        return null;
+      },
+    });
+  }, profile);
+  await page.goto("/");
+  await page.getByLabel("Query connection").selectOption(profile.id);
+}
+
+async function openTable(page: Page, name: string) {
+  const tree = page.getByRole("tree", { name: "Connections and objects" });
+  await tree.getByRole("treeitem", { name: "analytics" }).click();
+  await tree.getByRole("treeitem", { name: "public" }).click();
+  await tree.getByRole("treeitem", { name }).dblclick();
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+}
+const sql = (page: Page) =>
+  page.evaluate(() => (window as any).__editTest.sql as string[]);
+const cell = (page: Page, row: number, column: string) =>
+  page.getByRole("gridcell", { name: `Row ${row}, ${column}` });
+
+test("editing and grid shortcut submit one checked block, then reload", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  await page.getByRole("grid", { name: "Query results" }).press("Meta+Enter");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+  const statements = await sql(page);
+  expect(statements).toHaveLength(3);
+  expect(statements[1]).toContain(`SET "name" = E'Ann' WHERE "id" = E'1'`);
+  expect(statements[2]).toBe(statements[0]);
+});
+
+test("typing into a selected cell starts an editor with the typed letter", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.getByRole("grid", { name: "Query results" }).press("Z");
+  await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveValue(
+    "Z",
+  );
+});
+
+test("a late exact-value read does not replace text typed in the inspector", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    (window as any).__editTest.tables.accounts.rows[0][1] = "x".repeat(1001);
+  });
+  await openTable(page, "accounts");
+  await page.evaluate(() => ((window as any).__editTest.cellDelayMs = 350));
+  await cell(page, 1, "name").dblclick();
+  const editor = page.getByRole("textbox", { name: "Edit value" });
+  await editor.fill("draft typed while reading");
+  await page.waitForFunction(
+    () => (window as any).__editTest.cellReadsCompleted >= 2,
+  );
+  await expect(editor).toHaveValue("draft typed while reading");
+});
+
+test("Set NULL, Revert and Preview SQL reflect pending changes", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Set NULL" }).click();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Preview SQL" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Pending changes as SQL" }),
+  ).toContainText(`"name" = NULL`);
+  await page
+    .getByRole("dialog", { name: "Pending changes as SQL" })
+    .getByRole("button", { name: "Close" })
+    .click();
+  await cell(page, 1, "name").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Revert Cell" }).click();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+});
+
+test("a failed save keeps the tint and shows the server's row error", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page.evaluate(() => ((window as any).__editTest.failNext = true));
+  await page
+    .getByRole("group", { name: "Pending changes" })
+    .getByRole("button", { name: "Submit" })
+    .click();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }).getByRole("alert"),
+  ).toContainText("id = 2 matched 0 rows");
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+});
+
+test("paging asks before discarding pending edits", async ({ page }) => {
+  await native(page);
+  await page.evaluate(() => {
+    const rows = (window as any).__editTest.tables.accounts.rows;
+    for (let id = 3; id <= 501; id++)
+      rows.push([String(id), `person ${id}`, null]);
+  });
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page
+    .getByRole("group", { name: "Result pages" })
+    .getByRole("button", { name: "Next page" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Unsaved changes" }),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Unsaved changes" })
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  await page.evaluate(() => ((window as any).__editTest.failNext = true));
+  await page
+    .getByRole("group", { name: "Result pages" })
+    .getByRole("button", { name: "Next page" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Unsaved changes" });
+  await dialog.getByRole("button", { name: "Submit" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "id = 2 matched 0 rows",
+  );
+});
+
+test("a relation without a row key explains why its cells are read-only", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => ((window as any).__editTest.rowKey = false));
+  await openTable(page, "accounts");
+  await expect(page.getByRole("note")).toContainText(
+    "No primary key or unique NOT NULL index",
+  );
+  await page.locator("main").evaluate((main) => {
+    main.style.setProperty("--results-height", "480px");
+  });
+  await cell(page, 1, "name").dblclick();
+  await expect(page.getByRole("textbox", { name: "Edit name" })).toBeHidden();
+});
+
+test("the editor shortcut runs its SQL after the pending-change guard", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page.getByLabel("SQL editor").click();
+  await page.getByLabel("SQL editor").press("Meta+Enter");
+  await expect(
+    page.getByRole("dialog", { name: "Unsaved changes" }),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Unsaved changes" })
+    .getByRole("button", { name: "Discard" })
+    .click();
+  expect((await sql(page)).at(-1)).toBe(
+    `SELECT * FROM "public"."accounts" LIMIT 500`,
+  );
+});
+
+test("Submit and close keeps a tab with an open user transaction", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(
+    () => ((window as any).__editTest.transaction = "active"),
+  );
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page.getByRole("button", { name: "Close public.accounts" }).click();
+  const dialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "Close public.accounts?" });
+  await dialog.getByRole("button", { name: "Submit and close" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("alert")).toContainText("Commit or roll back");
+  expect(await sql(page)).toHaveLength(1);
+});
+
+test("row shortcuts add, delete, and duplicate without reusing a default key", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.focus();
+  await grid.press("Meta+n");
+  await expect(
+    page.getByRole("gridcell", { name: "New row 1, id" }),
+  ).toBeVisible();
+  await page.getByRole("textbox", { name: "Edit id" }).press("Escape");
+  await page.getByRole("rowheader", { name: "Row 2" }).click();
+  await grid.press("Meta+Backspace");
+  await expect(
+    page.getByRole("rowheader", { name: "Row 2" }).locator(".."),
+  ).toHaveClass(/row-deleted/);
+  await page.getByRole("rowheader", { name: "Row 1", exact: true }).click();
+  await grid.press("Meta+d");
+  await expect(
+    page.getByRole("gridcell", { name: "New row 2, id" }),
+  ).toHaveText("<default>");
+  await page
+    .getByRole("group", { name: "Pending changes" })
+    .getByRole("button", { name: "Preview SQL" })
+    .click();
+  const preview = page.getByRole("dialog", { name: "Pending changes as SQL" });
+  await expect(preview).toContainText("DELETE FROM");
+  await expect(preview).toContainText("INSERT INTO");
+});
+
+test("new and deleted rows submit together with defaults", async ({ page }) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.focus();
+  await grid.press("Meta+n");
+  await page.getByRole("textbox", { name: "Edit id" }).fill("3");
+  await page.getByRole("textbox", { name: "Edit id" }).press("Enter");
+  await page.getByRole("rowheader", { name: "Row 2", exact: true }).click();
+  await grid.press("Meta+Backspace");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("1 insert · 1 delete");
+  await page
+    .getByRole("group", { name: "Pending changes" })
+    .getByRole("button", { name: "Submit" })
+    .click();
+  const statements = await sql(page);
+  expect(statements).toHaveLength(3);
+  expect(statements[1]).toContain(`DELETE FROM "public"."accounts"`);
+  expect(statements[1]).toContain(`INSERT INTO "public"."accounts"`);
+  expect(statements[1]!.indexOf("DELETE FROM")).toBeLessThan(
+    statements[1]!.indexOf("INSERT INTO"),
+  );
+  expect(statements[1]).toContain("DEFAULT");
+});
+
+test("Revert Cell on a new row restores DEFAULT after Set NULL", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page
+    .locator("main")
+    .evaluate((main) => main.style.setProperty("--results-height", "480px"));
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.focus();
+  await grid.press("Meta+n");
+  await page.getByRole("textbox", { name: "Edit id" }).press("Escape");
+  const inserted = page.getByRole("gridcell", { name: "New row 1, name" });
+  await inserted.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Set NULL" }).click();
+  await expect(inserted).toHaveText("NULL");
+  await inserted.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Revert Cell" }).click();
+  await expect(inserted).toHaveText("<default>");
+});
+
+test("deleting a selection of new rows removes every selected insert", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page
+    .locator("main")
+    .evaluate((main) => main.style.setProperty("--results-height", "480px"));
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.focus();
+  for (let index = 0; index < 3; index++) {
+    await grid.press("Meta+n");
+    await page
+      .getByRole("textbox", { name: "Edit id" })
+      .fill(String(index + 3));
+    await page.getByRole("textbox", { name: "Edit id" }).press("Enter");
+  }
+  await expect(page.getByRole("rowheader", { name: /New row/ })).toHaveCount(3);
+  await page.getByRole("rowheader", { name: "New row 1" }).click();
+  await page
+    .getByRole("rowheader", { name: "New row 2" })
+    .click({ modifiers: ["Shift"] });
+  await grid.press("Meta+Backspace");
+  await expect(page.getByRole("rowheader", { name: /New row/ })).toHaveCount(1);
+  await expect(
+    page.getByRole("gridcell", { name: "New row 1, id" }),
+  ).toHaveText("5");
+});
+
+test("a relation shows key groups before columns and marks its primary key", async ({
+  page,
+}) => {
+  await native(page);
+  const tree = page.getByRole("tree", { name: "Connections and objects" });
+  await tree.getByRole("treeitem", { name: "analytics" }).click();
+  await tree.getByRole("treeitem", { name: "public" }).click();
+  await tree.getByRole("treeitem", { name: "orders" }).click();
+  const labels = await tree.getByRole("treeitem").allInnerTexts();
+  const at = (text: string) =>
+    labels.findIndex((label) => label.includes(text));
+  expect(at("keys")).toBeLessThan(at("user_id"));
+  expect(at("foreign keys")).toBeLessThan(at("user_id"));
+  await expect(tree.getByLabel("Primary key")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__editTest.groupReads)).toBe(
+    0,
+  );
+  await tree.getByRole("treeitem", { name: "foreign keys" }).click();
+  await expect(
+    tree.getByRole("treeitem", { name: /orders_user_id_fkey/ }),
+  ).toContainText("(user_id) → public.users(id)");
+  expect(await page.evaluate(() => (window as any).__editTest.groupReads)).toBe(
+    1,
+  );
+});
+
+test("foreign key cells and referenced rows open filtered target tabs", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "orders");
+  await expect(page.getByLabel("Foreign key to public.users")).toBeVisible();
+  await cell(page, 1, "user_id").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Go to Referenced Row/ }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    `SELECT * FROM "public"."users" WHERE "id" = E'42' LIMIT 500`,
+  );
+  expect((await sql(page)).at(-1)).toBe(
+    `SELECT * FROM "public"."users" WHERE "id" = E'42' LIMIT 500`,
+  );
+  await page
+    .getByRole("rowheader", { name: "Row 1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "public.orders (user_id)" }).click();
+  expect((await sql(page)).at(-1)).toContain(`WHERE "user_id" = E'42'`);
+});

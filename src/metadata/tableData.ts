@@ -39,6 +39,7 @@ export function quoteIdentifier(engine: Engine, name: string): string {
 
 /** Everything a tab needs to read a relation, and to keep reading it. */
 export interface TableSource {
+  nodeId: string;
   /** The relation, quoted for its engine and ready to interpolate. */
   from: string;
   /** Kept so a column can be quoted later, for an `ORDER BY` the tree
@@ -67,6 +68,7 @@ export function tableSource(
   const ref = parseRelationId(node.id);
   if (!ref) return null;
   return {
+    nodeId: node.id,
     from: [ref.namespace, ref.relation]
       .map((part) => quoteIdentifier(profile.engine, part))
       .join("."),

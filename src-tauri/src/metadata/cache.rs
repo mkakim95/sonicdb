@@ -1,4 +1,4 @@
-use super::model::{Expansion, MetadataKind, MetadataNode};
+use super::model::{Expansion, KeyGroup, MetadataKind, MetadataNode};
 use crate::connections::model::ConnectionDraft;
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
@@ -25,8 +25,8 @@ pub struct CachedScope {
 
 /// Raised when a stored row can no longer be read as it was written. The cache
 /// is rebuilt from the server, so an older layout is dropped rather than
-/// migrated: version 2 added the database each object belongs to.
-const SCHEMA_VERSION: u32 = 2;
+/// migrated: version 4 separates group names from identically named columns.
+const SCHEMA_VERSION: u32 = 4;
 const DROP_SCHEMA: &str = "\
 DROP TABLE IF EXISTS metadata_targets;\
 DROP TABLE IF EXISTS metadata_objects;\
@@ -43,12 +43,13 @@ PRIMARY KEY (profile, database, namespace, name));\
 CREATE TABLE IF NOT EXISTS metadata_columns (\
 profile TEXT NOT NULL, database TEXT NOT NULL, namespace TEXT NOT NULL, \
 relation TEXT NOT NULL, name TEXT NOT NULL, detail TEXT NOT NULL, \
+kind TEXT NOT NULL, primary_key INTEGER NOT NULL, \
 position INTEGER NOT NULL, \
-PRIMARY KEY (profile, database, namespace, relation, name));\
+PRIMARY KEY (profile, database, namespace, relation, kind, name));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 2;";
+PRAGMA user_version = 4;";
 
 /// What a cached tree belongs to: the target a role reaches, and which
 /// databases the profile was told to show. The selection is part of it because
@@ -88,6 +89,10 @@ fn kind_name(kind: MetadataKind) -> &'static str {
         MetadataKind::Table => "table",
         MetadataKind::View => "view",
         MetadataKind::Column => "column",
+        MetadataKind::Group => "group",
+        MetadataKind::Key => "key",
+        MetadataKind::ForeignKey => "foreignKey",
+        MetadataKind::Index => "index",
     }
 }
 
@@ -97,6 +102,11 @@ fn kind_from(name: &str) -> Result<MetadataKind, String> {
         "namespace" => Ok(MetadataKind::Namespace),
         "table" => Ok(MetadataKind::Table),
         "view" => Ok(MetadataKind::View),
+        "column" => Ok(MetadataKind::Column),
+        "group" => Ok(MetadataKind::Group),
+        "key" => Ok(MetadataKind::Key),
+        "foreignKey" => Ok(MetadataKind::ForeignKey),
+        "index" => Ok(MetadataKind::Index),
         // A row that cannot be decoded must not become a silently wrong tree.
         _ => Err(STORAGE_ERROR.into()),
     }
@@ -200,6 +210,8 @@ impl MetadataCache {
         expansion: &Expansion,
         now_ms: u64,
     ) -> Result<Option<CachedScope>, String> {
+        // Group entries are small and must reflect an ALTER immediately.
+        if matches!(expansion, Expansion::Group { .. }) { return Ok(None); }
         let scope = scope(expansion);
         // The scope record is the authority: without it, whatever rows exist
         // are a fragment, not a listing.
@@ -233,6 +245,7 @@ impl MetadataCache {
                 relation,
                 ..
             } => self.columns(profile, database, namespace, relation)?,
+            Expansion::Group { .. } => unreachable!(),
         };
         Ok(Some(CachedScope {
             nodes,
@@ -288,6 +301,7 @@ impl MetadataCache {
                     name,
                     detail,
                     expandable: true,
+                    primary_key: false,
                 })
             })
             .collect()
@@ -303,35 +317,27 @@ impl MetadataCache {
         let owner = (!database.is_empty()).then(|| database.to_string());
         self.db
             .prepare(
-                "SELECT name, detail FROM metadata_columns \
+                "SELECT name, detail, kind, primary_key FROM metadata_columns \
                  WHERE profile = ?1 AND database = ?2 AND namespace = ?3 AND relation = ?4 \
                  ORDER BY position",
             )
             .and_then(|mut statement| {
                 statement
                     .query_map([profile, database, namespace, relation], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|_| STORAGE_ERROR.to_string())
-            .map(|rows| {
-                rows.into_iter()
-                    .map(|(name, detail)| MetadataNode {
-                        id: super::model::NodeId::Column {
-                            database: owner.clone(),
-                            namespace: namespace.to_string(),
-                            relation: relation.to_string(),
-                            column: name.clone(),
-                        }
-                        .encode(),
-                        kind: MetadataKind::Column,
-                        name,
-                        detail,
-                        expandable: false,
-                    })
-                    .collect()
-            })
+            .and_then(|rows| rows.into_iter().map(|(name, detail, kind, primary_key)| {
+                let kind = kind_from(&kind)?;
+                let id = match kind {
+                    MetadataKind::Group => super::model::NodeId::Group { database: owner.clone(), namespace: namespace.into(), relation: relation.into(), group: KeyGroup::from_label(&name).ok_or(STORAGE_ERROR)? },
+                    MetadataKind::Column => super::model::NodeId::Column { database: owner.clone(), namespace: namespace.into(), relation: relation.into(), column: name.clone() },
+                    _ => return Err(STORAGE_ERROR.into()),
+                };
+                Ok(MetadataNode { id: id.encode(), kind, name, detail, expandable: kind == MetadataKind::Group, primary_key: primary_key != 0 })
+            }).collect())
     }
 
     /// Replace a scope and its record together, so a reader never sees rows
@@ -349,6 +355,8 @@ impl MetadataCache {
         now_ms: u64,
         fingerprint: &str,
     ) -> Result<bool, String> {
+        // Group entries are uncached so an ALTER is visible on next expansion.
+        if matches!(expansion, Expansion::Group { .. }) { return Ok(false); }
         if self.target(profile).as_deref() != Some(fingerprint) {
             return Ok(false);
         }
@@ -403,8 +411,8 @@ impl MetadataCache {
                     transaction
                         .execute(
                             "INSERT OR REPLACE INTO metadata_columns \
-                             (profile, database, namespace, relation, name, detail, position) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                             (profile, database, namespace, relation, name, detail, kind, primary_key, position) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             rusqlite::params![
                                 profile,
                                 database,
@@ -412,12 +420,15 @@ impl MetadataCache {
                                 relation,
                                 node.name,
                                 node.detail,
+                                kind_name(node.kind),
+                                node.primary_key as i64,
                                 position as i64
                             ],
                         )
                         .map_err(|_| STORAGE_ERROR)?;
                 }
             }
+            Expansion::Group { .. } => unreachable!(),
         }
         transaction
             .execute(
@@ -471,6 +482,7 @@ mod tests {
             name: name.into(),
             detail: detail.into(),
             expandable: kind != MetadataKind::Column,
+            primary_key: false,
         }
     }
 
@@ -494,6 +506,24 @@ mod tests {
             namespace: "public".into(),
             relation: "or ders".into(),
         }
+    }
+
+    #[test]
+    fn group_names_do_not_replace_columns_with_the_same_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        let listing = [
+            node("keys", MetadataKind::Group, "1"),
+            node("indexes", MetadataKind::Group, "1"),
+            node("keys", MetadataKind::Column, "text"),
+            node("indexes", MetadataKind::Column, "text"),
+        ];
+        cache.store(PROFILE, &columns(), &listing, false, NOW, TARGET).unwrap();
+        let loaded = cache.children(PROFILE, &columns(), NOW).unwrap().unwrap();
+        assert_eq!(loaded.nodes.len(), 4);
+        assert_eq!(loaded.nodes.iter().map(|node| node.kind).collect::<Vec<_>>(),
+            vec![MetadataKind::Group, MetadataKind::Group, MetadataKind::Column, MetadataKind::Column]);
     }
 
     #[test]

@@ -42,13 +42,23 @@ WHERE n.nspname = $1 AND c.relkind IN ('r','p','v','m','f') \
 AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
 ORDER BY c.relname LIMIT $2";
 pub const COLUMNS_SQL: &str = "SELECT a.attname, \
-pg_catalog.format_type(a.atttypid, a.atttypmod) \
+pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, \
+EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid \
+AND k.contype = 'p' AND a.attnum = ANY(k.conkey)) \
 FROM pg_catalog.pg_attribute a \
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
 AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT') \
 ORDER BY a.attnum LIMIT $3";
+pub const GROUPS_SQL: &str = "SELECT \
+(SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('p','u')), \
+(SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'), \
+(SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid) \
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 \
+AND c.relkind IN ('r','p','v','m','f') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT $3";
 pub const SEARCH_SQL: &str = "SELECT namespace, object, field, kind FROM (\
 SELECT n.nspname AS namespace, c.relname AS object, NULL::text AS field, \
 c.relkind::text AS kind \
@@ -171,7 +181,7 @@ fn relation_kind(relkind: &str) -> MetadataKind {
     }
 }
 
-fn pg_error(error: tokio_postgres::Error) -> String {
+pub(super) fn catalog_error(error: tokio_postgres::Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") => {
             "Authentication failed. Check the username, password and server access rules."
@@ -193,7 +203,7 @@ async fn query(
     tokio::time::timeout(QUERY_TIMEOUT, client.query(sql, params))
         .await
         .map_err(|_| "Reading object metadata from PostgreSQL timed out.")?
-        .map_err(pg_error)
+        .map_err(catalog_error)
 }
 
 impl PostgresCatalog {
@@ -289,7 +299,7 @@ impl PostgresCatalog {
                 let (client, connection) = config
                     .connect(tokio_postgres::NoTls)
                     .await
-                    .map_err(pg_error)?;
+                    .map_err(catalog_error)?;
                 Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
             } else {
                 config.ssl_mode(SslMode::Require);
@@ -297,7 +307,7 @@ impl PostgresCatalog {
                 let (client, connection) = config
                     .connect(postgres_native_tls::MakeTlsConnector::new(tls))
                     .await
-                    .map_err(pg_error)?;
+                    .map_err(catalog_error)?;
                 Ok((client, ConnectionTask(tokio::spawn(connection))))
             }
         };
@@ -312,10 +322,24 @@ impl PostgresCatalog {
         })
     }
 
+    /// Read a relation's columns and keys uncached in its own database.
+    pub async fn relation(&mut self, id: &NodeId) -> Result<super::relation::RelationInfo, String> {
+        let NodeId::Relation { database, namespace, relation } = id else {
+            return Err("Only a table or a view has keys to read.".into());
+        };
+        let client = self.client(database.as_deref()).await?;
+        super::relation::read_relation(client, namespace, relation).await
+    }
+
     pub async fn children(
         &mut self,
         expansion: &Expansion,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
+        if let Expansion::Group { database, namespace, relation, group } = expansion {
+            let client = self.client(database.as_deref()).await?;
+            let info = super::relation::read_relation(client, namespace, relation).await?;
+            return Ok((super::relation::group_nodes(&info, database, namespace, relation, *group), false));
+        }
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
         let limit = MAX_CHILDREN as i64 + 1;
@@ -335,11 +359,12 @@ impl PostgresCatalog {
                 relation,
                 ..
             } => query(client, COLUMNS_SQL, &[namespace, relation, &limit]).await?,
+            Expansion::Group { .. } => unreachable!(),
         };
         let truncated = rows.len() > MAX_CHILDREN;
         let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
         for row in rows.iter().take(MAX_CHILDREN) {
-            let name: String = row.try_get(0).map_err(pg_error)?;
+            let name: String = row.try_get(0).map_err(catalog_error)?;
             identifier(&name)?;
             nodes.push(match expansion {
                 Expansion::Databases => MetadataNode {
@@ -357,6 +382,7 @@ impl PostgresCatalog {
                     },
                     name,
                     expandable: true,
+                    primary_key: false,
                 },
                 Expansion::Namespaces { database } => MetadataNode {
                     id: NodeId::Namespace {
@@ -368,12 +394,13 @@ impl PostgresCatalog {
                     name,
                     detail: String::new(),
                     expandable: true,
+                    primary_key: false,
                 },
                 Expansion::Relations {
                     database,
                     namespace,
                 } => {
-                    let relkind: String = row.try_get(1).map_err(pg_error)?;
+                    let relkind: String = row.try_get(1).map_err(catalog_error)?;
                     MetadataNode {
                         id: NodeId::Relation {
                             database: database.clone(),
@@ -385,14 +412,17 @@ impl PostgresCatalog {
                         name,
                         detail: String::new(),
                         expandable: true,
+                        primary_key: false,
                     }
                 }
                 Expansion::Columns {
                     database,
                     namespace,
                     relation,
-                } => MetadataNode {
-                    id: NodeId::Column {
+                } => {
+                    let data_type: String = row.try_get(1).map_err(catalog_error)?;
+                    let not_null: bool = row.try_get(2).map_err(catalog_error)?;
+                    MetadataNode { id: NodeId::Column {
                         database: database.clone(),
                         namespace: namespace.clone(),
                         relation: relation.clone(),
@@ -400,11 +430,29 @@ impl PostgresCatalog {
                     }
                     .encode(),
                     kind: MetadataKind::Column,
-                    detail: row.try_get(1).map_err(pg_error)?,
+                    detail: if not_null { format!("{data_type} NOT NULL") } else { data_type },
                     name,
                     expandable: false,
+                    primary_key: row.try_get(3).map_err(catalog_error)?,
+                }
                 },
+                Expansion::Group { .. } => unreachable!(),
             });
+        }
+        if let Expansion::Columns { database, namespace, relation } = expansion {
+            let client = self.client(expansion.database()).await?;
+            let counts = query(client, GROUPS_SQL, &[namespace, relation, &1i64]).await?;
+            if let Some(row) = counts.first() {
+                let mut groups = Vec::new();
+                for (index, group) in KeyGroup::ALL.into_iter().enumerate() {
+                    let count: i64 = row.try_get(index).map_err(catalog_error)?;
+                    if count > 0 {
+                        groups.push(MetadataNode { id: NodeId::Group { database: database.clone(), namespace: namespace.clone(), relation: relation.clone(), group }.encode(),
+                            kind: MetadataKind::Group, name: group.label().into(), detail: count.to_string(), expandable: true, primary_key: false });
+                    }
+                }
+                nodes.splice(0..0, groups);
+            }
         }
         Ok((nodes, truncated))
     }
@@ -465,10 +513,10 @@ impl PostgresCatalog {
                     truncated = true;
                     break;
                 }
-                let namespace: String = row.try_get(0).map_err(pg_error)?;
-                let object: String = row.try_get(1).map_err(pg_error)?;
-                let field: Option<String> = row.try_get(2).map_err(pg_error)?;
-                let relkind: String = row.try_get(3).map_err(pg_error)?;
+                let namespace: String = row.try_get(0).map_err(catalog_error)?;
+                let object: String = row.try_get(1).map_err(catalog_error)?;
+                let field: Option<String> = row.try_get(2).map_err(catalog_error)?;
+                let relkind: String = row.try_get(3).map_err(catalog_error)?;
                 identifier(&namespace)?;
                 identifier(&object)?;
                 if let Some(field) = &field {
@@ -514,7 +562,7 @@ impl PostgresCatalog {
         let row = rows
             .first()
             .ok_or("The object no longer exists or cannot be read.")?;
-        row.try_get(0).map_err(pg_error)
+        row.try_get(0).map_err(catalog_error)
     }
 }
 
@@ -1386,6 +1434,65 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .await
             .unwrap();
     }
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+    async fn live_relation_reads_keys_foreign_keys_indexes_and_references() {
+        use crate::metadata::relation;
+        let draft = live_draft();
+        let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only").await.unwrap();
+        catalog.client(None).await.unwrap().batch_execute(
+            "DROP SCHEMA IF EXISTS meta_keys CASCADE; CREATE SCHEMA meta_keys; \
+             CREATE TABLE meta_keys.users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+               email text NOT NULL UNIQUE, nick text); \
+             CREATE TABLE meta_keys.orders (id bigserial, user_id bigint NOT NULL REFERENCES meta_keys.users(id), \
+               total numeric(12,2) DEFAULT 0, doubled numeric GENERATED ALWAYS AS (total * 2) STORED, \
+               CONSTRAINT orders_pk PRIMARY KEY (id)); \
+             CREATE INDEX orders_user_idx ON meta_keys.orders (user_id) INCLUDE (total); \
+             CREATE TABLE meta_keys.no_key (code text NOT NULL, note text); \
+             CREATE UNIQUE INDEX no_key_code ON meta_keys.no_key (code); \
+             CREATE TABLE meta_keys.nothing (a int, b int); \
+             CREATE UNIQUE INDEX nothing_partial ON meta_keys.nothing (a) WHERE a > 0; \
+             CREATE VIEW meta_keys.big_orders AS SELECT * FROM meta_keys.orders WHERE total > 100;",
+        ).await.unwrap();
+        let id = |relation: &str| NodeId::Relation {
+            database: None, namespace: "meta_keys".into(), relation: relation.into(),
+        };
+
+        let users = catalog.relation(&id("users")).await.unwrap();
+        assert_eq!(users.row_key.as_ref().unwrap().columns, vec!["id"]);
+        assert_eq!(users.row_key.as_ref().unwrap().kind, relation::RowKeyKind::Primary);
+        assert!(users.columns[0].identity_always && users.columns[0].has_default);
+        assert_eq!(users.keys.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["users_pkey", "users_email_key"]);
+        assert_eq!(users.referenced_by.len(), 1);
+        assert_eq!(users.referenced_by[0].source_relation, "orders");
+        assert_eq!(users.referenced_by[0].columns, vec!["user_id"]);
+        assert_eq!(users.referenced_by[0].target_columns, vec!["id"]);
+
+        let orders = catalog.relation(&id("orders")).await.unwrap();
+        assert_eq!(orders.row_key.as_ref().unwrap().name, "orders_pk");
+        assert_eq!(orders.foreign_keys[0].target_relation, "users");
+        assert_eq!(orders.foreign_keys[0].target_columns, vec!["id"]);
+        let doubled = orders.columns.iter().find(|c| c.name == "doubled").unwrap();
+        assert!(doubled.generated);
+        let by_user = orders.indexes.iter().find(|i| i.name == "orders_user_idx").unwrap();
+        // INCLUDE columns are not key columns.
+        assert_eq!(by_user.columns, vec!["user_id"]);
+
+        let no_key = catalog.relation(&id("no_key")).await.unwrap();
+        assert_eq!(no_key.row_key.as_ref().unwrap().kind, relation::RowKeyKind::Unique);
+        assert_eq!(no_key.row_key.as_ref().unwrap().columns, vec!["code"]);
+        // A partial unique index does not identify rows.
+        assert!(catalog.relation(&id("nothing")).await.unwrap().row_key.is_none());
+        let view = catalog.relation(&id("big_orders")).await.unwrap();
+        assert!(view.view && view.row_key.is_none());
+        assert!(catalog.relation(&id("missing")).await.is_err());
+        let listing = catalog.children(&Expansion::Columns { database: None, namespace: "meta_keys".into(), relation: "orders".into() }).await.unwrap().0;
+        assert_eq!(listing.iter().take(3).map(|n| n.name.as_str()).collect::<Vec<_>>(), ["keys", "foreign keys", "indexes"]);
+        assert!(listing.iter().find(|n| n.name == "id").unwrap().primary_key);
+        let fks = catalog.children(&Expansion::Group { database: None, namespace: "meta_keys".into(), relation: "orders".into(), group: KeyGroup::ForeignKeys }).await.unwrap().0;
+        assert_eq!(fks[0].detail, "(user_id) → meta_keys.users(id)");
+    }
+
 }
 
 #[cfg(test)]

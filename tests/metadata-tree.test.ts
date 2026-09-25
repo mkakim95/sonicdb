@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   columnId,
+  groupId,
+  entryId,
   databaseId,
   hitPath,
   namespaceId,
@@ -39,6 +41,9 @@ function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
     children: vi.fn(async () => children([])),
     search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
     ddl: vi.fn(async () => ""),
+    relation: vi.fn(async () => {
+      throw new Error("unused");
+    }),
     refresh: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     ...overrides,
@@ -102,6 +107,18 @@ async function openDatabase(tree: SchemaTree) {
 }
 
 describe("schema tree model", () => {
+  it("encodes key groups and entries with the native node id layout", () => {
+    const u = String.fromCharCode(0x1f);
+    expect(groupId("shop", "public", "orders", "foreign-keys")).toBe(
+      `g${u}shop${u}public${u}orders${u}foreign-keys`,
+    );
+    expect(groupId(null, "public", "orders", "keys")).toBe(
+      `g${u}public${u}orders${u}keys`,
+    );
+    expect(
+      entryId("shop", "public", "orders", "indexes", "orders_user_idx"),
+    ).toBe(`e${u}shop${u}public${u}orders${u}indexes${u}orders_user_idx`);
+  });
   it("shows an actionable error when a metadata reply is malformed", async () => {
     const tree = new SchemaTree(
       stub({

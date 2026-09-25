@@ -202,6 +202,7 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   ];
 }
 function objectItems(node: MetadataNode): TreeMenuItem[] {
+  if (node.kind === "group") return [];
   const copy = { id: "copy", label: "Copy Name", glyph: "⎘" };
   if (!opensRows(node)) return [copy];
   return [
@@ -238,6 +239,7 @@ function openNodeMenu(
     ]);
     return;
   }
+  if (!objectItems(node).length) return;
   menuTarget = { kind: "object", profile, node };
   void treeMenu.value?.openAt(
     event,
@@ -527,7 +529,10 @@ const opensRows = (node: MetadataNode) =>
             v-if="row.row.kind === 'node'"
             role="treeitem"
             class="explorer-node"
-            :class="{ selected: selected(row) }"
+            :class="{
+              selected: selected(row),
+              'explorer-group': row.row.node.kind === 'group',
+            }"
             :style="indent(row.row.depth)"
             :aria-level="row.row.depth + 1"
             :aria-expanded="
@@ -559,6 +564,14 @@ const opensRows = (node: MetadataNode) =>
                   : "▶"
                 : ""
             }}</span>
+            <span
+              v-if="row.row.node.primaryKey"
+              class="explorer-key"
+              role="img"
+              aria-label="Primary key"
+              title="Primary key"
+              >⚿</span
+            >
             <span class="explorer-name">{{ row.row.node.name }}</span>
             <span v-if="row.row.node.detail" class="explorer-detail">{{
               row.row.node.detail

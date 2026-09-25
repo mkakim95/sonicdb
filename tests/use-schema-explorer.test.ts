@@ -64,6 +64,9 @@ function explorer(over: Partial<ExplorerInput> = {}) {
     })),
     search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
     ddl: vi.fn(async () => ""),
+    relation: vi.fn(async () => {
+      throw new Error("unused");
+    }),
     refresh: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
   };

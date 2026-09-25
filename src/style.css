@@ -1632,6 +1632,57 @@ button.grid-column-label {
   flex-shrink: 1;
   min-width: 0;
 }
+.explorer-key {
+  color: #e2b085;
+  font-size: 11px;
+  margin-right: 4px;
+}
+.explorer-group .explorer-name {
+  color: var(--secondary);
+  font-style: italic;
+}
+.cell-changed {
+  background: #2a4a7a55 !important;
+}
+.row-new {
+  background: #274c3955;
+}
+.row-deleted {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.cell-editor {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  padding: 0 8px;
+  background: var(--background, #18202b);
+  color: var(--text, #fff);
+  border: 1px solid var(--accent, #78a6e8);
+}
+.edit-readonly {
+  margin: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.edit-bar p {
+  margin: 0 0 0 8px;
+  color: var(--danger, #f6a8a8);
+}
+.value-inspector textarea {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  resize: vertical;
+}
 .explorer-spinner {
   width: 4px;
   height: 4px;

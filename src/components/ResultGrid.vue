@@ -27,6 +27,12 @@ import type { ColumnSort } from "../queries/paging";
 import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
 import { useMenu } from "./useMenu";
+import type { GridEdits } from "../queries/useTableEdits";
+import {
+  referencedRow,
+  referencingRows,
+  type RowTarget,
+} from "../queries/references";
 const props = withDefaults(
   defineProps<{
     result: ResultDescriptor;
@@ -46,10 +52,14 @@ const props = withDefaults(
     sort?: ColumnSort | null;
     engine: Engine;
     tableName?: string;
+    edits?: GridEdits | null;
   }>(),
   { rowOffset: 0, sortable: false, sort: null },
 );
-const emit = defineEmits<{ sort: [column: string] }>();
+const emit = defineEmits<{
+  sort: [column: string];
+  openRow: [target: RowTarget];
+}>();
 const sortOf = (name: string) =>
   props.sort?.column === name ? props.sort.direction : "";
 const host = useTemplateRef<HTMLDivElement>("scroller");
@@ -57,6 +67,11 @@ const selection = shallowRef<GridSelection | null>(null);
 const copying = ref(false);
 const copyError = ref("");
 const copied = ref("");
+const editing = ref<{ row: number; column: number; text: string } | null>(null);
+const editInput = useTemplateRef<HTMLInputElement>("editInput");
+const inspectorEdit = ref(false);
+const referencedTarget = ref<RowTarget | null>(null);
+const referencingTargets = ref<RowTarget[]>([]);
 const at = ref({ x: 0, y: 0 });
 const {
   root,
@@ -73,6 +88,8 @@ let dragging = false;
 const schema = computed(() => props.result.sets[props.setIndex]);
 const columns = computed(() => schema.value?.columns ?? []);
 const rowCount = computed(() => schema.value?.rowCount ?? 0);
+const newRows = computed(() => props.edits?.inserts ?? []);
+const displayCount = computed(() => rowCount.value + newRows.value.length);
 const {
   widths,
   offsets,
@@ -97,7 +114,7 @@ function fit(column: number) {
 }
 const bounds = computed(() =>
   selection.value
-    ? selectionBounds(selection.value, rowCount.value, columns.value.length)
+    ? selectionBounds(selection.value, displayCount.value, columns.value.length)
     : null,
 );
 function selected(row: number, column: number) {
@@ -161,6 +178,23 @@ async function contextMenu(
     (!selected(position.row, position.column) || selection.value?.mode !== mode)
   )
     select(position.row, position.column, false, mode);
+  referencedTarget.value = null;
+  referencingTargets.value = [];
+  if (position && position.row < rowCount.value && props.edits?.info) {
+    try {
+      const row = await exactRow(position.row);
+      if (mode === "rows")
+        referencingTargets.value = referencingRows(props.edits.info, row);
+      else
+        referencedTarget.value = referencedRow(
+          props.edits.info,
+          columnName(position.column),
+          row,
+        );
+    } catch {
+      /* Navigation stays unavailable if the exact row cannot be read. */
+    }
+  }
   at.value = { x: event.clientX, y: event.clientY };
   await openMenu();
   await nextTick();
@@ -170,6 +204,50 @@ async function contextMenu(
       x: Math.max(4, Math.min(at.value.x, window.innerWidth - box.width - 4)),
       y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
     };
+}
+async function exactRow(row: number): Promise<Record<string, string | null>> {
+  const copied =
+    (
+      await resultApi.copyRange(
+        props.result.resultId,
+        props.setIndex,
+        row,
+        row + 1,
+        0,
+        columns.value.length,
+      )
+    )[0] ?? [];
+  return Object.fromEntries(
+    columns.value.map((column, index) => [
+      column.name,
+      copied[index]?.isNull ? null : (copied[index]?.data ?? null),
+    ]),
+  );
+}
+function foreignKey(column: number) {
+  return props.edits?.info?.foreignKeys.find((item) =>
+    item.columns.includes(columnName(column)),
+  );
+}
+async function goToReference() {
+  const focus = selection.value?.focus;
+  if (
+    !focus ||
+    !props.edits?.info ||
+    !foreignKey(focus.column) ||
+    focus.row >= rowCount.value
+  )
+    return;
+  try {
+    const target = referencedRow(
+      props.edits.info,
+      columnName(focus.column),
+      await exactRow(focus.row),
+    );
+    if (target) emit("openRow", target);
+  } catch {
+    /* Exact value unavailable; leave the tab as it is. */
+  }
 }
 
 async function copy(format: CopyFormat) {
@@ -183,6 +261,7 @@ async function copy(format: CopyFormat) {
     .map((column) => column.name);
   let exact: ReturnType<typeof resultApi.copyRange> | undefined;
   try {
+    // Copy always reads the retained original result; pending edits are not submitted data.
     exact = resultApi.copyRange(
       props.result.resultId,
       props.setIndex,
@@ -225,7 +304,197 @@ function copyFromMenu(format: CopyFormat) {
   host.value?.focus({ preventScroll: true });
   void copy(format);
 }
+function columnName(column: number) {
+  return columns.value[column]?.name ?? "";
+}
+function changed(row: number, column: number) {
+  if (row >= rowCount.value) return true;
+  return props.edits?.value(row, columnName(column)) !== undefined;
+}
+function shown(row: number, column: number) {
+  if (row >= rowCount.value) {
+    const value =
+      newRows.value[row - rowCount.value]?.values[columnName(column)];
+    return value === undefined
+      ? {
+          text: "<default>",
+          isNull: false,
+          truncated: false,
+          encoding: "utf8" as const,
+        }
+      : {
+          text: value?.text ?? "",
+          isNull: value === null,
+          truncated: false,
+          encoding: "utf8" as const,
+        };
+  }
+  const pending = props.edits?.value(row, columnName(column));
+  if (pending !== undefined)
+    return {
+      text: pending?.text ?? "",
+      isNull: pending === null,
+      truncated: false,
+      encoding: "utf8" as const,
+    };
+  return cell(row, column);
+}
+async function startEdit(row: number, column: number, typed?: string) {
+  const edits = props.edits;
+  const name = columnName(column);
+  if (!edits || !edits.editable(name)) return;
+  select(row, column);
+  if (row >= rowCount.value) {
+    const prior = newRows.value[row - rowCount.value]?.values[name];
+    editing.value = { row, column, text: typed ?? prior?.text ?? "" };
+    await nextTick();
+    editInput.value?.focus();
+    if (typed === undefined) editInput.value?.select();
+    return;
+  }
+  const original = await edits.begin(row, name);
+  if (original === undefined) return;
+  const pending = edits.value(row, name);
+  const text =
+    typed ?? (pending === undefined ? (original ?? "") : (pending?.text ?? ""));
+  if (typed === undefined && (text.includes("\n") || text.length > 1000)) {
+    inspectorEdit.value = true;
+    return;
+  }
+  inspectorEdit.value = false;
+  editing.value = { row, column, text };
+  await nextTick();
+  editInput.value?.focus();
+  if (typed === undefined) editInput.value?.select();
+}
+function commitEdit() {
+  const current = editing.value;
+  if (!current) return;
+  if (current.row >= rowCount.value) {
+    const insert = newRows.value[current.row - rowCount.value];
+    if (insert)
+      props.edits?.setNew(insert.id, columnName(current.column), {
+        text: current.text,
+      });
+  } else
+    props.edits?.set(current.row, columnName(current.column), {
+      text: current.text,
+    });
+  editing.value = null;
+  host.value?.focus({ preventScroll: true });
+}
+function cancelEdit() {
+  editing.value = null;
+  host.value?.focus({ preventScroll: true });
+}
+function nextEdit(backward: boolean) {
+  const current = editing.value;
+  if (!current) return;
+  commitEdit();
+  const step = backward ? -1 : 1;
+  for (
+    let c = current.column + step;
+    c >= 0 && c < columns.value.length;
+    c += step
+  ) {
+    if (props.edits?.editable(columnName(c))) {
+      void startEdit(current.row, c);
+      break;
+    }
+  }
+}
+async function menuEdit(value: "null" | "revert") {
+  const focus = selection.value?.focus;
+  closeMenu(false);
+  if (!focus || !props.edits) return;
+  const name = columnName(focus.column);
+  if (focus.row >= rowCount.value) {
+    const insert = newRows.value[focus.row - rowCount.value];
+    if (insert)
+      props.edits.setNew(
+        insert.id,
+        name,
+        value === "revert" ? undefined : null,
+      );
+  } else if (value === "revert") props.edits.revertCell(focus.row, name);
+  else if ((await props.edits.begin(focus.row, name)) !== undefined)
+    props.edits.set(focus.row, name, null);
+  host.value?.focus({ preventScroll: true });
+}
+function addNewRow() {
+  closeMenu(false);
+  props.edits?.addRow();
+  const row = displayCount.value - 1;
+  const column = columns.value.findIndex((item) =>
+    props.edits?.editable(item.name),
+  );
+  if (column >= 0) {
+    select(row, column);
+    host.value?.scrollTo({ top: row * ROW_HEIGHT });
+    void startEdit(row, column);
+  }
+}
+async function duplicateSelected() {
+  closeMenu(false);
+  const row = selection.value?.focus.row;
+  if (row !== undefined && row < rowCount.value)
+    await props.edits?.duplicate(row);
+}
+async function deleteSelected() {
+  closeMenu(false);
+  const selectionNow = selection.value;
+  if (!selectionNow || !props.edits) return;
+  const boundsNow = bounds.value;
+  const targets =
+    selectionNow.mode === "rows" && boundsNow
+      ? Array.from(
+          { length: boundsNow.rowEnd - boundsNow.rowStart },
+          (_, i) => boundsNow.rowStart + i,
+        )
+      : [selectionNow.focus.row];
+  const insertIds = targets
+    .filter((row) => row >= rowCount.value)
+    .map((row) => newRows.value[row - rowCount.value]?.id)
+    .filter((id): id is number => id !== undefined);
+  for (const row of targets.filter((row) => row < rowCount.value)) {
+    if (props.edits.deleted(row)) props.edits.restoreRow(row);
+    else await props.edits.deleteRows([row]);
+  }
+  for (const id of insertIds) props.edits.removeInsert(id);
+}
 function move(event: KeyboardEvent) {
+  if (editing.value) return;
+  if (props.edits?.state === "editable" && (event.metaKey || event.ctrlKey)) {
+    const key = event.code || event.key;
+    if (key === "KeyN" || key.toLowerCase() === "n") {
+      event.preventDefault();
+      event.stopPropagation();
+      addNewRow();
+      return;
+    }
+    if (key === "KeyD" || key.toLowerCase() === "d") {
+      event.preventDefault();
+      event.stopPropagation();
+      void duplicateSelected();
+      return;
+    }
+    if (key === "Backspace" || key === "Delete") {
+      event.preventDefault();
+      event.stopPropagation();
+      void deleteSelected();
+      return;
+    }
+  }
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    (event.code === "KeyB" || event.key.toLowerCase() === "b") &&
+    props.edits?.info
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    void goToReference();
+    return;
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
     if (selection.value) {
       event.preventDefault();
@@ -233,12 +502,29 @@ function move(event: KeyboardEvent) {
     }
     return;
   }
-  if (!rowCount.value || !columns.value.length) return;
+  if (!displayCount.value || !columns.value.length) return;
   const current = selection.value?.focus ?? {
     row: visible.value.rowStart,
     column: visible.value.columnStart,
   };
   let { row, column } = current;
+  if (props.edits?.state === "editable") {
+    if (event.key === "Enter" || event.key === "F2") {
+      event.preventDefault();
+      void startEdit(row, column);
+      return;
+    }
+    if (
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.key.length === 1
+    ) {
+      event.preventDefault();
+      void startEdit(row, column, event.key);
+      return;
+    }
+  }
   if (event.key === "ArrowDown") row++;
   else if (event.key === "ArrowUp") row--;
   else if (event.key === "ArrowRight") column++;
@@ -249,7 +535,7 @@ function move(event: KeyboardEvent) {
   } else return;
   event.preventDefault();
   host.value?.focus({ preventScroll: true });
-  row = Math.max(0, Math.min(rowCount.value - 1, row));
+  row = Math.max(0, Math.min(displayCount.value - 1, row));
   column = Math.max(0, Math.min(columns.value.length - 1, column));
   select(row, column, event.shiftKey);
   if (host.value) {
@@ -310,7 +596,7 @@ defineExpose({
       class="grid-scroll"
       role="grid"
       aria-label="Query results"
-      :aria-rowcount="rowCount + 1"
+      :aria-rowcount="displayCount + 1"
       :aria-colcount="columns.length"
       tabindex="0"
       @scroll="scroll"
@@ -320,7 +606,8 @@ defineExpose({
       <div
         class="grid-canvas"
         :style="{
-          height: `${HEADER_HEIGHT + rowCount * ROW_HEIGHT}px`,
+          // Reserve room to scroll a short page's last row above the floating pager.
+          height: `${HEADER_HEIGHT + displayCount * ROW_HEIGHT + (sortable ? 48 : 0)}px`,
           width: `${totalWidth}px`,
         }"
       >
@@ -386,6 +673,11 @@ defineExpose({
               <strong>{{ columns[column]!.name }}</strong
               ><span>{{ columns[column]!.nativeType }}</span
               ><span
+                v-if="foreignKey(column)"
+                class="grid-fk"
+                :aria-label="`Foreign key to ${foreignKey(column)!.targetNamespace}.${foreignKey(column)!.targetRelation}`"
+                >↗</span
+              ><span
                 v-if="sortOf(columns[column]!.name)"
                 class="grid-sort-arrow"
                 aria-hidden="true"
@@ -420,6 +712,7 @@ defineExpose({
           role="row"
           :aria-rowindex="row + 2"
           class="grid-row"
+          :class="{ 'row-deleted': edits?.deleted(row) }"
           :style="{
             top: `${HEADER_HEIGHT + row * ROW_HEIGHT}px`,
             height: `${ROW_HEIGHT}px`,
@@ -449,9 +742,10 @@ defineExpose({
             "
             class="grid-cell"
             :class="{
-              'null-value': cell(row, column)?.isNull,
+              'null-value': shown(row, column)?.isNull,
               'cell-loading': !cell(row, column),
               'cell-selected': selected(row, column),
+              'cell-changed': changed(row, column),
             }"
             :style="{
               left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
@@ -460,18 +754,19 @@ defineExpose({
             @pointerdown="startDrag(row, column, $event)"
             @pointerenter="continueDrag(row, column, $event)"
             @click="selectCell(row, column, $event)"
+            @dblclick.stop="startEdit(row, column)"
             @contextmenu.stop="contextMenu($event, { row, column })"
           >
-            <template v-if="cell(row, column)"
-              ><span v-if="cell(row, column)!.isNull">NULL</span
-              ><span v-else>{{ cell(row, column)!.text }}</span
+            <template v-if="shown(row, column)"
+              ><span v-if="shown(row, column)!.isNull">NULL</span
+              ><span v-else>{{ shown(row, column)!.text }}</span
               ><span
-                v-if="cell(row, column)!.truncated"
+                v-if="shown(row, column)!.truncated"
                 class="cell-ellipsis"
                 aria-label="Value truncated for display"
                 >…</span
               ><span
-                v-if="cell(row, column)!.encoding === 'hex'"
+                v-if="shown(row, column)!.encoding === 'hex'"
                 class="cell-binary"
                 >hex</span
               ></template
@@ -479,6 +774,82 @@ defineExpose({
             <span v-else aria-label="Loading cell">·</span>
           </button>
         </div>
+        <div
+          v-for="(insert, index) in newRows"
+          :key="`new-${insert.id}`"
+          role="row"
+          class="grid-row row-new"
+          :aria-rowindex="rowCount + index + 2"
+          :style="{
+            top: `${HEADER_HEIGHT + (rowCount + index) * ROW_HEIGHT}px`,
+            height: `${ROW_HEIGHT}px`,
+          }"
+        >
+          <button
+            class="grid-row-number"
+            role="rowheader"
+            :aria-label="`New row ${index + 1}`"
+            :style="{ width: `${ROW_LABEL_WIDTH}px` }"
+            @click="select(rowCount + index, 0, $event.shiftKey, 'rows')"
+            @contextmenu.stop="
+              contextMenu($event, { row: rowCount + index, column: 0 }, 'rows')
+            "
+          >
+            +
+          </button>
+          <button
+            v-for="column in visibleColumns"
+            :key="column"
+            role="gridcell"
+            class="grid-cell cell-changed"
+            :aria-colindex="column + 1"
+            :aria-label="`New row ${index + 1}, ${columns[column]!.name}`"
+            :style="{
+              left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
+              width: `${widths[column]}px`,
+            }"
+            @click="select(rowCount + index, column)"
+            @dblclick.stop="startEdit(rowCount + index, column)"
+            @contextmenu.stop="
+              contextMenu($event, { row: rowCount + index, column })
+            "
+          >
+            <span
+              v-if="insert.values[columns[column]!.name] === undefined"
+              class="null-value"
+              >&lt;default&gt;</span
+            >
+            <span
+              v-else-if="insert.values[columns[column]!.name] === null"
+              class="null-value"
+              >NULL</span
+            >
+            <span v-else>{{ insert.values[columns[column]!.name]?.text }}</span>
+          </button>
+        </div>
+        <input
+          v-if="editing"
+          ref="editInput"
+          v-model="editing.text"
+          class="cell-editor"
+          :aria-label="`Edit ${columnName(editing.column)}`"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          :style="{
+            left: `${ROW_LABEL_WIDTH + offsets[editing.column]!}px`,
+            top: `${HEADER_HEIGHT + editing.row * ROW_HEIGHT}px`,
+            width: `${widths[editing.column]}px`,
+            height: `${ROW_HEIGHT}px`,
+          }"
+          @keydown.enter.prevent.stop="
+            commitEdit();
+            if ($event.metaKey || $event.ctrlKey) edits?.submit();
+          "
+          @keydown.tab.prevent.stop="nextEdit($event.shiftKey)"
+          @keydown.esc.prevent.stop="cancelEdit"
+          @blur="commitEdit"
+        />
       </div>
     </div>
     <ValueInspector
@@ -490,6 +861,18 @@ defineExpose({
       :column="selection.focus.column"
       :name="columns[selection.focus.column]!.name"
       :native-type="columns[selection.focus.column]!.nativeType"
+      :editable="inspectorEdit"
+      :pending="
+        edits?.value(selection.focus.row, columns[selection.focus.column]!.name)
+      "
+      @apply="
+        edits?.set(
+          selection!.focus.row,
+          columns[selection!.focus.column]!.name,
+          $event,
+        );
+        inspectorEdit = false;
+      "
       @close="selection = null"
     />
     <div
@@ -503,6 +886,87 @@ defineExpose({
       @keydown.down.stop.prevent="moveMenu(1)"
       @keydown.up.stop.prevent="moveMenu(-1)"
     >
+      <button
+        v-if="edits?.state === 'editable' && selection.mode === 'rows'"
+        role="menuitem"
+        class="menu-item"
+        @click="addNewRow"
+      >
+        Add Row
+      </button>
+      <button
+        v-if="
+          edits?.state === 'editable' &&
+          selection.mode === 'rows' &&
+          selection.focus.row < rowCount
+        "
+        role="menuitem"
+        class="menu-item"
+        @click="duplicateSelected"
+      >
+        Duplicate Row
+      </button>
+      <button
+        v-if="edits?.state === 'editable' && selection.mode === 'rows'"
+        role="menuitem"
+        class="menu-item"
+        @click="deleteSelected"
+      >
+        {{
+          edits.deleted(selection.focus.row) ? "Restore Row" : "Delete Row(s)"
+        }}
+      </button>
+      <button
+        v-if="selection.mode === 'cells' && foreignKey(selection.focus.column)"
+        role="menuitem"
+        class="menu-item"
+        :disabled="!referencedTarget"
+        @click="
+          referencedTarget &&
+          (emit('openRow', referencedTarget), closeMenu(false))
+        "
+      >
+        Go to Referenced Row <span>⌘B</span>
+      </button>
+      <template v-if="selection.mode === 'rows' && referencingTargets.length"
+        ><span class="menu-label">Referencing Rows</span
+        ><button
+          v-for="target in referencingTargets"
+          :key="target.label"
+          role="menuitem"
+          class="menu-item"
+          @click="
+            emit('openRow', target);
+            closeMenu(false);
+          "
+        >
+          {{ target.label }}
+        </button></template
+      >
+      <button
+        v-if="
+          edits?.state === 'editable' &&
+          selection.mode === 'cells' &&
+          edits.editable(columnName(selection.focus.column))
+        "
+        role="menuitem"
+        class="menu-item"
+        @click="menuEdit('null')"
+      >
+        Set NULL
+      </button>
+      <button
+        v-if="
+          edits?.state === 'editable' &&
+          selection.mode === 'cells' &&
+          changed(selection.focus.row, selection.focus.column)
+        "
+        role="menuitem"
+        class="menu-item"
+        @click="menuEdit('revert')"
+      >
+        Revert cell
+      </button>
       <button role="menuitem" class="menu-item" @click="copyFromMenu('tsv')">
         Copy
       </button>

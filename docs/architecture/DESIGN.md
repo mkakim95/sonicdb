@@ -138,7 +138,7 @@ v1 grid behavior:
 - bounded read-ahead;
 - type-derived initial widths;
 - no full-result content measurement;
-- read-only cells;
+- read-only cells, except an Open Data grid on PostgreSQL with a row key (ADR-008);
 - large values opened in a side inspector.
 
 ## 8. Metadata
@@ -153,6 +153,8 @@ L3 columns
 L4 indexes/constraints
 L5 detailed objects
 ```
+
+PostgreSQL tables now expose L4 keys, foreign keys and indexes through ADR-008. The columns remain directly under the table; non-empty L4 groups appear first.
 
 Expanding one tree node must not force loading sibling details.
 
@@ -382,7 +384,6 @@ This is development instrumentation, not product telemetry.
 
 ## 20. Explicitly Deferred
 
-- editable result grid;
 - AI assistant;
 - schema diagrams;
 - MySQL support;

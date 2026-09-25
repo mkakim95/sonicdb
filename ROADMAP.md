@@ -103,7 +103,9 @@ Exit criteria:
 - large schemas do not freeze the UI;
 - metadata loading is demonstrably lazy.
 
-M2.1 delivers DESIGN levels L1–L3: namespaces, tables and views, columns. Indexes, constraints and detailed objects (L4–L5) were **removed from M2's scope by decision on 2026-09-15**, not by evidence: they diverge sharply per engine, nothing in the stage's exit criteria needs them, and this project's own Scope Rule says a feature enters the roadmap because real usage asked for it. They are a Candidate M3 item, to be decided by the usage period after the STOP POINT. See [the decision in the M2 tracker](docs/tasks/M2.md#decision--design-l4l5-leave-m2s-scope-2026-09-15).
+M2.1 delivered DESIGN levels L1–L3: namespaces, tables and views, columns. L4–L5 were **removed from M2's scope by decision on 2026-09-15**, pending evidence from real use. See [the decision in the M2 tracker](docs/tasks/M2.md#decision--design-l4l5-leave-m2s-scope-2026-09-15). ClickHouse L4 and the remaining L5 work are still candidates for a later stage.
+
+On 2026-09-25, use of PostgreSQL Open Data brought part of L4 and data editing into M2 under [ADR-008](docs/architecture/ADR/ADR-008-data-editing.md). The tree now shows [keys, foreign keys and indexes](docs/tasks/M2.md#keys-foreign-keys-and-indexes-in-the-tree--and-the-decision-to-edit-data-2026-09-25). A keyed table supports [cell editing](docs/tasks/M2.md#editing-a-tables-cells-2026-09-25) and [adding, duplicating and deleting rows](docs/tasks/M2.md#adding-deleting-and-duplicating-rows-2026-09-25). Its foreign keys support [navigation to referenced and referencing rows](docs/tasks/M2.md#go-to-referenced-row-and-referencing-rows-2026-09-25). This PostgreSQL path does not make ClickHouse's L4 metadata or data editable.
 
 M2.2 is delivered as specified by [the SSH tunnel plan](docs/plans/M2-ssh-tunnel.md): a bastion session per profile, PostgreSQL carried on the forwarded channel itself, ClickHouse on an authenticated loopback forwarder, and cancellation on a second channel of the same session. Host keys are checked against `known_hosts` with no trust-on-first-use, TLS is still verified against the database's own name on both routes, and the passphrase has its own Keychain entry. The form configures it all, and the native acceptance run drove both engines through a real bastion. The one defect it found — WebKit correcting a typed `tunnel` into `Tunnel` — is fixed: every typed field in the form now turns off capitalization, correction and spell checking, asserted by a WebKit test, with the behaviour itself still to be confirmed in the built application.
 
@@ -553,7 +555,6 @@ Only if large-result workflows justify the complexity:
 
 Do not schedule unless product direction changes:
 
-- editable result grid;
 - AI assistant;
 - ER diagrams;
 - plugin system;

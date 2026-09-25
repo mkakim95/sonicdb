@@ -50,6 +50,11 @@ export interface TableBrowserOptions {
   ) => Promise<{ sql: string; outcome: QueryOutcome | null } | undefined>;
   /** The first cell of a result, which is how `count(*)` becomes a number. */
   readCell?: (resultId: string) => Promise<string | undefined>;
+  onOpened?: (
+    id: string,
+    source: ReturnType<typeof tableSource> & {},
+    profile: ConnectionProfile,
+  ) => void;
 }
 
 async function firstCell(resultId: string): Promise<string | undefined> {
@@ -118,16 +123,24 @@ export function useTableBrowser(options: TableBrowserOptions) {
    * server, so the tab binds to the database the object actually lives in
    * rather than to wherever the profile happens to connect.
    */
-  function openTableRows(request: {
-    profile: ConnectionProfile;
-    node: MetadataNode;
-  }): Promise<void> {
+  function openTableRows(
+    request: {
+      profile: ConnectionProfile;
+      node: MetadataNode;
+    },
+    filter?: string,
+  ): Promise<void> {
     const source = tableSource(request.profile, request.node);
     if (!source) return Promise.resolve();
     const page = newPage(source);
+    if (filter) {
+      page.filter = filter;
+      page.sql = pageSql(page);
+    }
     const id = openTab(page.sql, source.title);
     pages[id] = page;
     sessions.select(id, request.profile.id, source.database);
+    options.onOpened?.(id, source, request.profile);
     return runPage(id, page.size, 0);
   }
 
@@ -218,6 +231,10 @@ export function useTableBrowser(options: TableBrowserOptions) {
   return {
     activePage,
     openTableRows,
+    reloadPage: (id: string) => {
+      const page = pages[id];
+      return page ? runPage(id, page.size, page.offset) : Promise.resolve();
+    },
     runQuery: (fullDocument = false) => execute(activeId.value, fullDocument),
     goToPage: (offset: number) =>
       onActivePage((id, page) => runPage(id, page.size, Math.max(0, offset))),

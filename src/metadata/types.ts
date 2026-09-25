@@ -5,7 +5,15 @@
  * breaking reveal.
  */
 export type MetadataKind =
-  "database" | "namespace" | "table" | "view" | "column";
+  | "database"
+  | "namespace"
+  | "table"
+  | "view"
+  | "column"
+  | "group"
+  | "key"
+  | "foreignKey"
+  | "index";
 export type MetadataSource = "cache" | "server";
 
 export interface MetadataNode {
@@ -15,6 +23,7 @@ export interface MetadataNode {
   /** Native column type, or a ClickHouse table engine. Empty otherwise. */
   detail: string;
   expandable: boolean;
+  primaryKey?: boolean;
 }
 export interface MetadataChildren {
   nodes: MetadataNode[];
@@ -62,6 +71,57 @@ export interface SearchOptions {
   objectsOnly?: boolean;
 }
 
+export type RowKeyKind = "primary" | "unique";
+export interface RelationColumn {
+  name: string;
+  dataType: string;
+  notNull: boolean;
+  hasDefault: boolean;
+  generated: boolean;
+  identityAlways: boolean;
+}
+export interface RowKey {
+  kind: RowKeyKind;
+  name: string;
+  columns: string[];
+}
+export interface RelationKey {
+  name: string;
+  kind: RowKeyKind;
+  columns: string[];
+}
+export interface ForeignKey {
+  name: string;
+  columns: string[];
+  targetNamespace: string;
+  targetRelation: string;
+  targetColumns: string[];
+}
+export interface Reference {
+  name: string;
+  sourceNamespace: string;
+  sourceRelation: string;
+  columns: string[];
+  targetColumns: string[];
+}
+export interface RelationIndex {
+  name: string;
+  columns: string[];
+  definition: string;
+  unique: boolean;
+  primary: boolean;
+  method: string;
+}
+export interface RelationInfo {
+  view: boolean;
+  columns: RelationColumn[];
+  rowKey: RowKey | null;
+  keys: RelationKey[];
+  foreignKeys: ForeignKey[];
+  referencedBy: Reference[];
+  indexes: RelationIndex[];
+}
+
 export interface MetadataApi {
   children(
     profileId: string,
@@ -75,6 +135,7 @@ export interface MetadataApi {
   ): Promise<MetadataSearchResult>;
   /** The `CREATE` statement of a table or view, read from the server. */
   ddl(profileId: string, nodeId: string): Promise<string>;
+  relation(profileId: string, nodeId: string): Promise<RelationInfo>;
   refresh(profileId: string): Promise<void>;
   disconnect(profileId: string): Promise<void>;
 }

@@ -17,6 +17,9 @@ import {
   type PageState,
 } from "../queries/paging";
 import ClauseBar from "./ClauseBar.vue";
+import EditBar from "./EditBar.vue";
+import type { GridEdits } from "../queries/useTableEdits";
+import type { RowTarget } from "../queries/references";
 import ResultGrid from "./ResultGrid.vue";
 import { useMenu } from "./useMenu";
 const props = defineProps<{
@@ -28,6 +31,7 @@ const props = defineProps<{
    * wrote — nothing may rewrite SQL a user typed, so nothing pages it.
    */
   page: PageState | null;
+  edits?: GridEdits | null;
 }>();
 const emit = defineEmits<{
   navigate: [position: number];
@@ -41,6 +45,7 @@ const emit = defineEmits<{
   /** Run the relation again with this `WHERE`, or this `ORDER BY`. */
   filter: [clause: string];
   order: [clause: string];
+  openRow: [target: RowTarget];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
@@ -407,6 +412,7 @@ async function copyResult() {
           @filter="emit('filter', $event)"
           @order="emit('order', $event)"
         />
+        <EditBar v-if="page && edits" :edits="edits" />
         <div
           v-if="findOpen"
           class="result-find"
@@ -464,7 +470,9 @@ async function copyResult() {
             :sort="setIndex === 0 ? sort : null"
             :engine="outcome!.session.engine"
             :table-name="page && setIndex === 0 ? page.source.from : undefined"
+            :edits="page && setIndex === 0 ? edits : null"
             @sort="emit('sort', $event)"
+            @open-row="emit('openRow', $event)"
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid
                scrolls underneath it, so nothing is permanently covered. -->

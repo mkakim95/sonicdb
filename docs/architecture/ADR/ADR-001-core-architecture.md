@@ -94,7 +94,7 @@ High-level architecture:
 7. **Database, filesystem and network operations must never block the UI thread.**
 8. **Metadata is lazy, cached and explicitly refreshable.**
 9. **Performance is measured by repeatable benchmarks.**
-10. **The initial result grid is read-only.**
+10. **The result grid is read-only except where ADR-008 allows editing.**
 
 ## Adapter Boundary
 
@@ -124,7 +124,6 @@ The initial architecture excludes:
 - plugin ecosystem;
 - AI assistant;
 - database-wide indexing;
-- editable result grid;
 - visual table designer;
 - stored procedure IDE;
 - auto-update infrastructure;

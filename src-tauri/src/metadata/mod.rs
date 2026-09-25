@@ -3,6 +3,7 @@ mod clickhouse;
 mod ddl;
 mod model;
 mod postgres;
+pub mod relation;
 #[cfg(test)]
 mod wiring_tests;
 
@@ -436,6 +437,24 @@ impl MetadataManager {
         .await
     }
 
+    /// Read a relation's columns and keys uncached for editing and navigation.
+    pub async fn relation<R: tauri::Runtime>(
+        &self, app: tauri::AppHandle<R>, profile: String, node: String,
+    ) -> Result<relation::RelationInfo, String> {
+        self.until_disconnected(&profile, async {
+            let id = model::NodeId::parse(&node)?;
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.relation(&id).await,
+                Some(Catalog::ClickHouse(_)) => Err("Keys, foreign keys and indexes are read from PostgreSQL only.".into()),
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        }).await
+    }
+
     /// Keep the connection only when the read succeeded. Telling a dead
     /// connection from a refused one would mean classifying error text, so a
     /// failure costs at most one reconnection instead.
@@ -680,6 +699,14 @@ pub async fn metadata_ddl<R: tauri::Runtime>(
     node_id: String,
 ) -> Result<String, String> {
     state.inner().clone().ddl(app, profile_id, node_id).await
+}
+
+#[tauri::command]
+pub async fn metadata_relation<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>, state: tauri::State<'_, MetadataManager>,
+    profile_id: String, node_id: String,
+) -> Result<relation::RelationInfo, String> {
+    state.inner().clone().relation(app, profile_id, node_id).await
 }
 
 #[tauri::command]

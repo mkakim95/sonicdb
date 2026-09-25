@@ -4,6 +4,7 @@ import type {
   MetadataApi,
   MetadataChildren,
   MetadataSearchResult,
+  RelationInfo,
   SearchOptions,
 } from "./types";
 
@@ -54,6 +55,10 @@ export const metadataApi: MetadataApi = {
   ddl(profileId: string, nodeId: string): Promise<string> {
     if (!isTauri()) desktopOnly();
     return invoke("metadata_ddl", { profileId, nodeId });
+  },
+  relation(profileId: string, nodeId: string): Promise<RelationInfo> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_relation", { profileId, nodeId });
   },
   refresh(profileId: string): Promise<void> {
     if (!isTauri()) desktopOnly();

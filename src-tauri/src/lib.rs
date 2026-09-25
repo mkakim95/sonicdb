@@ -207,6 +207,7 @@ pub fn run_with_native_main_start(
             metadata::metadata_refresh,
             metadata::metadata_search,
             metadata::metadata_ddl,
+            metadata::metadata_relation,
             metadata::metadata_disconnect,
             history::query_history_page,
             history::query_history_sql,

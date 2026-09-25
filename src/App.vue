@@ -15,6 +15,12 @@ import { useQueryExecution } from "./queries/useQueryExecution";
 import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
 import { useTableBrowser } from "./queries/useTableBrowser";
+import { useTableEdits, type GridEdits } from "./queries/useTableEdits";
+import { metadataApi } from "./metadata/api";
+import { parseRelationId } from "./metadata/tableData";
+import { relationId } from "./metadata/tree";
+import type { RowTarget } from "./queries/references";
+import { resultApi } from "./queries/results";
 import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
@@ -66,6 +72,34 @@ const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
+const pendingDialog = useTemplateRef<HTMLDialogElement>("pendingDialog");
+let pendingAction: (() => void | Promise<void>) | null = null;
+const pendingTab = ref("");
+const pendingTitle = ref("");
+const pendingCount = ref(0);
+const pendingError = computed(() => edits.tabs[pendingTab.value]?.error ?? "");
+async function guarded(action: () => void | Promise<void>) {
+  const id = activeId.value;
+  const count = edits.count(id);
+  if (!count) {
+    await action();
+    return;
+  }
+  pendingAction = action;
+  pendingTab.value = id;
+  pendingTitle.value =
+    tabs.value.find((tab) => tab.id === id)?.title ?? "this table";
+  pendingCount.value = count;
+  pendingDialog.value?.showModal();
+}
+async function resolvePending(choice: "submit" | "discard" | "cancel") {
+  const action = pendingAction;
+  if (choice === "submit" && !(await edits.submit(pendingTab.value))) return;
+  if (choice === "discard") edits.revertAll(pendingTab.value);
+  pendingDialog.value?.close();
+  pendingAction = null;
+  if (choice !== "cancel") await action?.();
+}
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
@@ -136,7 +170,7 @@ watch(
     }
   },
 );
-async function selectConnection(profileId: string) {
+async function doSelectConnection(profileId: string) {
   const id = activeId.value;
   if (!(await switchConnection(profileId))) return;
   if (
@@ -144,6 +178,9 @@ async function selectConnection(profileId: string) {
     !profiles.value.find((profile) => profile.id === profileId)?.targetKey
   )
     setBinding(id, null);
+}
+function selectConnection(profileId: string) {
+  void guarded(() => doSelectConnection(profileId));
 }
 
 // Connection activity belongs beside each connection in the explorer.
@@ -174,7 +211,10 @@ const { databases, databasesLoading, loadDatabases, completion } =
   });
 function chooseDatabase(name: string) {
   const profile = activeProfile.value;
-  if (profile) void switchDatabase(consoleDatabase(profile, name));
+  if (profile)
+    void guarded(() =>
+      switchDatabase(consoleDatabase(profile, name)).then(() => {}),
+    );
 }
 /**
  * What a console is called: the database it runs in when that is not the
@@ -328,7 +368,7 @@ const activeSql = computed(() => activeTab.value.state.doc.toString());
  * runs the whole document explicitly; the highlight shows exactly what was
  * sent without replacing the editor selection the user was typing with.
  */
-function runFromKeyboard(fullDocument = false) {
+function doRunFromKeyboard(fullDocument = false) {
   const state = activeTab.value.state;
   const range = fullDocument
     ? { from: 0, sql: state.doc.toString() }
@@ -340,6 +380,11 @@ function runFromKeyboard(fullDocument = false) {
     editor.value?.highlightExecution(range.from, range.from + range.sql.length);
     void runQuery(fullDocument);
   }
+}
+function runFromKeyboard(fullDocument = false) {
+  if (activePage.value && edits.count(activeId.value))
+    void guarded(() => doRunFromKeyboard(fullDocument));
+  else doRunFromKeyboard(fullDocument);
 }
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
@@ -371,6 +416,7 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
 const {
   activePage,
   openTableRows,
+  reloadPage,
   goToPage,
   resizePage,
   sortPage,
@@ -389,7 +435,114 @@ const {
   },
   setText,
   runQuery: executeQuery,
+  onOpened: (id, source, profile) => {
+    if (profile.engine === "postgresql")
+      void edits.load(id, profile.id, source.nodeId, source.from);
+    else edits.readonly(id, "ClickHouse tables are read-only here.");
+  },
 });
+const edits = useTableEdits({
+  relation: metadataApi.relation,
+  copyRange: resultApi.copyRange,
+  run: (id, sql) => sessions.run(id, sql),
+  session: (id) => sessions.get(id),
+  reloadPage,
+});
+watch(
+  () => session.value.outcome?.result?.resultId,
+  (resultId) => {
+    const id = activeId.value;
+    const page = activePage.value;
+    const result = session.value.outcome?.result;
+    if (!resultId || !result || !page || edits.count(id) === 0) return;
+    void edits.relocate(
+      id,
+      resultId,
+      result.sets[0]?.rowCount ?? 0,
+      result.sets[0]?.columns.map((column) => column.name) ?? [],
+    );
+  },
+);
+const activeEdits = computed<GridEdits | null>(() => {
+  if (!activePage.value) return null;
+  const id = activeId.value;
+  const tab = edits.tabs[id];
+  if (!tab) return null;
+  return {
+    state: tab.relocating ? "loading" : tab.state,
+    reason: tab.reason,
+    error: tab.error,
+    submitting: tab.submitting,
+    count: edits.count(id),
+    summary: edits.summary(id),
+    info: tab.info,
+    inserts: edits.inserts(id),
+    deleted: (row) => edits.deleted(id, row),
+    addRow: () => edits.addRow(id),
+    duplicate: async (row) => {
+      const result = sessions.get(id).outcome?.result;
+      return result?.resultId
+        ? edits.duplicateRow(
+            id,
+            result.resultId,
+            row,
+            result.sets[0]?.columns.map((item) => item.name) ?? [],
+          )
+        : null;
+    },
+    deleteRows: async (rows) => {
+      const result = sessions.get(id).outcome?.result;
+      if (result?.resultId)
+        await edits.deleteRows(
+          id,
+          result.resultId,
+          rows,
+          result.sets[0]?.columns.map((item) => item.name) ?? [],
+        );
+    },
+    restoreRow: (row) => edits.restoreRow(id, row),
+    setNew: (insertId, column, value) =>
+      edits.setNew(id, insertId, column, value),
+    removeInsert: (insertId) => edits.removeInsert(id, insertId),
+    editable: (column) => !tab.relocating && edits.editable(id, column),
+    value: (row, column) => edits.value(id, row, column),
+    begin: async (row, column) => {
+      const result = sessions.get(id).outcome?.result;
+      if (!result?.resultId) return undefined;
+      const pending = await edits.begin(
+        id,
+        result.resultId,
+        row,
+        result.sets[0]?.columns.map((item) => item.name) ?? [],
+      );
+      return pending?.original[column];
+    },
+    set: (row, column, value) => edits.set(id, row, column, value),
+    revertCell: (row, column) => edits.revertCell(id, row, column),
+    revertAll: () => edits.revertAll(id),
+    submit: () => edits.submit(id),
+    script: () => edits.script(id),
+  };
+});
+function openRelatedRow(target: RowTarget) {
+  const page = activePage.value;
+  const profile = activeProfile.value;
+  if (!page || !profile) return;
+  const database = parseRelationId(page.source.nodeId)?.database ?? null;
+  void openTableRows(
+    {
+      profile,
+      node: {
+        id: relationId(database, target.namespace, target.relation),
+        kind: "table",
+        name: target.relation,
+        detail: "",
+        expandable: true,
+      },
+    },
+    target.filter,
+  );
+}
 function activateTab(id: string) {
   if (id === activeId.value) return;
   editor.value?.captureScroll();
@@ -399,14 +552,17 @@ async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
   closePage(id);
+  edits.forget(id);
   close(id, discard);
 }
 const {
   pendingClose,
   platformError,
+  closeError,
   requestTabClose,
   keepEditing,
   discard,
+  submitAndClose,
   editorReady,
 } = useAppLifecycle({
   tabs,
@@ -417,7 +573,17 @@ const {
   addTab,
   closeTab,
   runQuery: runFromKeyboard,
-  needsProtection: (id) => sessions.needsProtection(id),
+  needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
+  submitEdits: (target) =>
+    !!target?.closest(".grid-scroll") &&
+    edits.count(activeId.value) > 0 &&
+    (void edits.submit(activeId.value), true),
+  pendingEdits: (id) => edits.count(id),
+  pendingTransaction: (id) => {
+    const transaction = sessions.get(id).snapshot?.transaction;
+    return transaction === "active" || transaction === "failed";
+  },
+  submitPending: (id) => edits.submit(id),
   closeSessions: () => sessions.closeAll(),
   focusEditor: () => editor.value?.focus(),
   goToTable: () => connectionManager.value?.goToTable(),
@@ -602,13 +768,15 @@ watch(
           :busy="session.busy"
           :can-navigate="canNavigate"
           :page="activePage"
+          :edits="activeEdits"
           @navigate="navigateError"
-          @goto="goToPage"
-          @resize="resizePage"
-          @count="countPage"
-          @sort="sortPage"
-          @filter="filterPage"
-          @order="orderPage"
+          @goto="guarded(() => goToPage($event))"
+          @resize="guarded(() => resizePage($event))"
+          @count="guarded(() => countPage($event))"
+          @sort="guarded(() => sortPage($event))"
+          @filter="guarded(() => filterPage($event))"
+          @order="guarded(() => orderPage($event))"
+          @open-row="openRelatedRow"
         />
       </section>
     </div>
@@ -699,13 +867,27 @@ watch(
         <p>
           {{
             pendingClose?.kind === "tab"
-              ? "Closing this tab removes its saved SQL text. Active work will be cancelled and open transactions rolled back."
+              ? `Closing this tab removes its saved SQL text. Active work will be cancelled and open transactions rolled back.${edits.count(pendingClose.id) ? " Unsaved changes to its table will be lost." : ""}`
               : saveError
                 ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
                 : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."
           }}
         </p>
+        <p v-if="closeError" role="alert" class="query-error">
+          {{ closeError }}
+        </p>
         <div class="dialog-actions">
+          <button
+            v-if="
+              (pendingClose?.kind === 'tab' && edits.count(pendingClose.id)) ||
+              (pendingClose?.kind === 'app' &&
+                tabs.some((tab) => edits.count(tab.id)))
+            "
+            type="button"
+            @click="submitAndClose"
+          >
+            Submit and close
+          </button>
           <button
             ref="keepButton"
             type="button"
@@ -722,6 +904,30 @@ watch(
           </button>
         </div>
       </form>
+    </dialog>
+    <dialog
+      ref="pendingDialog"
+      class="discard-dialog"
+      aria-label="Unsaved changes"
+      @cancel.prevent="resolvePending('cancel')"
+    >
+      <h2>Unsaved changes</h2>
+      <p>
+        You have {{ pendingCount }} unsaved
+        {{ pendingCount === 1 ? "change" : "changes" }} in {{ pendingTitle }}.
+      </p>
+      <p v-if="pendingError" role="alert" class="query-error">
+        {{ pendingError }}
+      </p>
+      <div class="dialog-actions">
+        <button @click="resolvePending('submit')">Submit</button>
+        <button class="danger-button" @click="resolvePending('discard')">
+          Discard
+        </button>
+        <button class="secondary-button" @click="resolvePending('cancel')">
+          Cancel
+        </button>
+      </div>
     </dialog>
   </main>
 </template>

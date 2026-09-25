@@ -50,6 +50,20 @@ export const columnId = (
   relation: string,
   column: string,
 ) => id("c", database, namespace, relation, column);
+export type KeyGroupSlug = "keys" | "foreign-keys" | "indexes";
+export const groupId = (
+  database: string | null,
+  namespace: string,
+  relation: string,
+  group: KeyGroupSlug,
+) => id("g", database, namespace, relation, group);
+export const entryId = (
+  database: string | null,
+  namespace: string,
+  relation: string,
+  group: KeyGroupSlug,
+  name: string,
+) => id("e", database, namespace, relation, group, name);
 
 /**
  * The ancestors of a search hit, outermost first, ending at the hit itself.

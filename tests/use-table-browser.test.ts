@@ -130,6 +130,17 @@ function browser(
 }
 
 describe("opening a relation from the tree", () => {
+  it("opens a target with its filter in the first page statement", async () => {
+    const pager = browser();
+    await pager.openTableRows(
+      { profile: profile(), node: orders },
+      `"id" = E'42'`,
+    );
+    expect(pager.submitted[0]).toBe(
+      `SELECT * FROM "public"."orders" WHERE "id" = E'42' LIMIT 500`,
+    );
+    expect(pager.activePage.value?.filter).toBe(`"id" = E'42'`);
+  });
   it("opens a tab named after the object, bound to its database, and reads the first page", async () => {
     const pager = browser();
     await pager.openTableRows({ profile: profile(), node: orders });

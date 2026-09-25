@@ -771,3 +771,71 @@ async fn live_review_external_cancellation_is_not_a_statement_timeout() {
     assert!(outcome.reusable);
     succeeds(&mut running, "SELECT 1").await;
 }
+
+const UPDATE: &str = include_str!("../../../../tests/fixtures/edits/update.sql");
+const UPDATE_SAVEPOINT: &str = include_str!("../../../../tests/fixtures/edits/update-savepoint.sql");
+const RECOVER: &str = include_str!("../../../../tests/fixtures/edits/recover-savepoint.sql");
+const ROWS: &str = include_str!("../../../../tests/fixtures/edits/rows.sql");
+const EDIT_TABLE: &str = "DROP SCHEMA IF EXISTS edit_live CASCADE; CREATE SCHEMA edit_live; \
+CREATE TABLE edit_live.accounts (id bigint PRIMARY KEY, name varchar(40) NOT NULL, note text); \
+INSERT INTO edit_live.accounts VALUES (9007199254740993, 'x', 'y'), (2, 'b', NULL), (1, 'a', NULL)";
+const CHECK_EDITED: &str = "DO $$ BEGIN \
+IF (SELECT name FROM edit_live.accounts WHERE id = 9007199254740993) \
+  <> E'O''Brien \\\\ \u{1F600}\\nline two' THEN RAISE EXCEPTION 'name'; END IF; \
+IF (SELECT note FROM edit_live.accounts WHERE id = 9007199254740993) IS NOT NULL THEN RAISE EXCEPTION 'note'; END IF; \
+IF (SELECT name FROM edit_live.accounts WHERE id = 2) <> '' THEN RAISE EXCEPTION 'empty'; END IF; END $$";
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
+    let mut session = session().await;
+    // Outside a transaction: the block saves every row exactly.
+    succeeds(&mut session, EDIT_TABLE).await;
+    succeeds(&mut session, UPDATE).await;
+    succeeds(&mut session, CHECK_EDITED).await;
+
+    // A row deleted underneath: nothing is saved, and the message names it.
+    succeeds(&mut session, EDIT_TABLE).await;
+    succeeds(&mut session, "DELETE FROM edit_live.accounts WHERE id = 2").await;
+    let failed_control = control();
+    let failed = session.execute(UPDATE, failed_control.clone()).await;
+    assert_eq!(failed.status, QueryStatus::Failed, "{failed:?}");
+    assert!(failed_control.messages.lock().unwrap().items.iter().any(|message| {
+        message.kind == "error"
+            && message.text.contains("The row with id = 2 matched 0 rows, so nothing was saved.")
+    }), "{failed:?}");
+    succeeds(&mut session, "DO $$ BEGIN IF (SELECT name FROM edit_live.accounts WHERE id = 9007199254740993) <> 'x' THEN RAISE EXCEPTION 'partly saved'; END IF; END $$").await;
+
+    // Inside the user's transaction: saved by a savepoint, transaction still open.
+    let control = control();
+    succeeds(&mut session, EDIT_TABLE).await;
+    assert_eq!(session.execute("BEGIN", control.clone()).await.status, QueryStatus::Completed);
+    assert_eq!(session.execute(UPDATE_SAVEPOINT, control.clone()).await.status, QueryStatus::Completed);
+    assert_eq!(control.state.lock().unwrap().transaction, Transaction::Active);
+    succeeds(&mut session, CHECK_EDITED).await;
+    // A failure inside it leaves the transaction failed until the recovery runs, then usable.
+    assert_eq!(session.execute("DELETE FROM edit_live.accounts WHERE id = 2", control.clone()).await.status, QueryStatus::Completed);
+    assert_eq!(session.execute(UPDATE_SAVEPOINT, control.clone()).await.status, QueryStatus::Failed);
+    assert_eq!(control.state.lock().unwrap().transaction, Transaction::Failed);
+    assert_eq!(session.execute(RECOVER, control.clone()).await.status, QueryStatus::Completed);
+    assert_eq!(control.state.lock().unwrap().transaction, Transaction::Active);
+    assert_eq!(session.execute("ROLLBACK", control.clone()).await.status, QueryStatus::Completed);
+
+    succeeds(&mut session, EDIT_TABLE).await;
+    succeeds(&mut session, ROWS).await;
+    succeeds(&mut session, "DO $$ BEGIN IF (SELECT name FROM edit_live.accounts WHERE id = 1) <> 'A' OR EXISTS (SELECT 1 FROM edit_live.accounts WHERE id = 2) OR (SELECT name FROM edit_live.accounts WHERE id = 3) <> 'c' THEN RAISE EXCEPTION 'row batch'; END IF; END $$").await;
+    let repeated = session.execute(ROWS, control.clone()).await;
+    assert_eq!(repeated.status, QueryStatus::Failed, "{repeated:?}");
+    assert!(control.messages.lock().unwrap().items.iter().any(|message| {
+        message.kind == "error" && message.text.contains("The row with id = 2 matched 0 rows")
+    }));
+    succeeds(&mut session, "DO $$ BEGIN IF (SELECT count(*) FROM edit_live.accounts WHERE id = 3) <> 1 THEN RAISE EXCEPTION 'duplicate insert'; END IF; END $$").await;
+
+    // A value longer than varchar(40) is an error, not a silent truncation.
+    succeeds(&mut session, EDIT_TABLE).await;
+    let long = session.execute(&format!(
+        "DO $sonicdb$ BEGIN UPDATE edit_live.accounts SET name = E'{}' WHERE id = E'2'; END $sonicdb$;",
+        "x".repeat(41)
+    ), control.clone()).await;
+    assert_eq!(long.status, QueryStatus::Failed, "{long:?}");
+}

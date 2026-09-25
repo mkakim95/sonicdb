@@ -83,6 +83,7 @@ describe("opening a table's rows", () => {
         node(relationId("shop", "public", "orders"), "table", "orders"),
       ),
     ).toEqual({
+      nodeId: relationId("shop", "public", "orders"),
       from: `"public"."orders"`,
       engine: "postgresql",
       title: "public.orders",
@@ -104,6 +105,7 @@ describe("opening a table's rows", () => {
         node(relationId(null, "analytics", "events"), "table", "events"),
       ),
     ).toEqual({
+      nodeId: relationId(null, "analytics", "events"),
       from: "`analytics`.`events`",
       engine: "clickhouse",
       title: "analytics.events",

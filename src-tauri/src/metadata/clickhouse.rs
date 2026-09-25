@@ -282,6 +282,7 @@ impl ClickHouseCatalog {
                 )
                 .await?
             }
+            Expansion::Group { .. } => return Err("ClickHouse tables have no key groups.".into()),
         };
         let truncated = rows.len() > MAX_CHILDREN;
         let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
@@ -300,6 +301,7 @@ impl ClickHouseCatalog {
                     // connection, so none of them is the one queries run in.
                     detail: String::new(),
                     expandable: true,
+                    primary_key: false,
                 },
                 Expansion::Namespaces { .. } => unreachable!("refused above"),
                 Expansion::Relations { namespace, .. } => {
@@ -315,6 +317,7 @@ impl ClickHouseCatalog {
                         name,
                         detail: engine,
                         expandable: true,
+                        primary_key: false,
                     }
                 }
                 Expansion::Columns {
@@ -333,7 +336,9 @@ impl ClickHouseCatalog {
                     detail: text(&row, 1)?,
                     name,
                     expandable: false,
+                    primary_key: false,
                 },
+                Expansion::Group { .. } => unreachable!("refused above"),
             });
         }
         Ok((nodes, truncated))
