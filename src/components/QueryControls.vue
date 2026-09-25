@@ -176,6 +176,15 @@ const manualTransactions = computed(() =>
     :class="{ colored: !!color }"
     :style="color ? { '--connection-color': color } : undefined"
   >
+    <button
+      class="run-button"
+      aria-label="Run query"
+      title="Run statement (⌘/Ctrl+Enter); run all (⇧⌘/Ctrl+Enter)"
+      :disabled="!canRun"
+      @click="emit('run')"
+    >
+      ▶ Run
+    </button>
     <select
       v-if="mounted"
       aria-label="Query connection"
@@ -196,13 +205,6 @@ const manualTransactions = computed(() =>
         {{ profile.name }}
       </option>
     </select>
-    <span class="dialect-label">{{
-      engine === "postgresql"
-        ? "PostgreSQL"
-        : engine === "clickhouse"
-          ? "ClickHouse"
-          : "SQL"
-    }}</span>
     <!-- The database is chosen beside the connection, as DataGrip's console
          toolbar does: a tab can run in any database of its server, and this
          is also what says which one it is in. -->
@@ -216,6 +218,13 @@ const manualTransactions = computed(() =>
       @load="emit('loadDatabases')"
       @choose="chooseDatabase"
     />
+    <span class="dialect-label">{{
+      engine === "postgresql"
+        ? "PostgreSQL"
+        : engine === "clickhouse"
+          ? "ClickHouse"
+          : "SQL"
+    }}</span>
     <div
       v-if="session.profileId && manualTransactions"
       ref="transactionRoot"
@@ -307,15 +316,6 @@ const manualTransactions = computed(() =>
         @click="emit('cancel')"
       >
         Cancel query
-      </button>
-      <button
-        class="run-button"
-        aria-label="Run query"
-        title="Run statement (⌘/Ctrl+Enter); run all (⇧⌘/Ctrl+Enter)"
-        :disabled="!canRun"
-        @click="emit('run')"
-      >
-        ▶ Run
       </button>
     </div>
   </div>

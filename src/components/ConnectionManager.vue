@@ -144,7 +144,7 @@ onMounted(load);
 <template>
   <div class="connection-manager">
     <div class="sidebar-heading">
-      <span>CONNECTIONS</span>
+      <span>Connections</span>
       <SidebarAddMenu
         @data-source="openForm(undefined, $event)"
         @folder="openFolderDialog"

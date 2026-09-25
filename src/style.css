@@ -113,9 +113,9 @@ button:not(:disabled):hover {
   align-items: center;
   justify-content: space-between;
   padding: 16px 17px 8px;
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 1.2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
   color: var(--secondary);
 }
 .icon-button {
