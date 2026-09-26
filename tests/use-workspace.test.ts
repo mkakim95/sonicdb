@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { isProxy } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { effectScope, isProxy } from "vue";
 import { EditorState } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
 import { useWorkspace } from "../src/editor/useWorkspace";
@@ -223,6 +223,7 @@ describe("workspace presentation state", () => {
       database: "analytics",
       targetKey: "route-1",
     });
+    first.persist();
     const restored = useWorkspace(
       (doc = "") => EditorState.create({ doc }),
       storage,
@@ -263,6 +264,7 @@ describe("workspace presentation state", () => {
         changes: { from: 0, insert: "SELECT 1" },
       }).state,
     );
+    ws.persist();
     expect(ws.saveError.value).toMatch(/could not be saved/i);
   });
   it("edits a background tab with its own undo history and leaves the active tab intact", () => {
@@ -373,5 +375,167 @@ describe("workspace presentation state", () => {
     expect(workspace.recent.value[0]).toBe(workspace.activeId.value);
     expect(workspace.recent.value).toHaveLength(2);
     expect(workspace.recent.value).not.toContain(first);
+  });
+});
+
+describe("SQL draft autosave", () => {
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function storage() {
+    const values = new Map<string, string>();
+    const writes: string[] = [];
+    return {
+      values,
+      writes,
+      api: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          values.set(key, value);
+          writes.push(value);
+        },
+      } as Storage,
+    };
+  }
+
+  function append(ws: ReturnType<typeof useWorkspace>, text: string) {
+    const state = ws.activeTab.value.state;
+    ws.update(
+      state.update({ changes: { from: state.doc.length, insert: text } }).state,
+    );
+  }
+
+  it("coalesces edits and restores the latest draft after the idle interval", () => {
+    vi.useFakeTimers();
+    const saved = storage();
+    const ws = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    append(ws, "SEL");
+    vi.advanceTimersByTime(100);
+    append(ws, "ECT ");
+    vi.advanceTimersByTime(100);
+    append(ws, "1;");
+    expect(saved.writes).toHaveLength(0);
+    vi.advanceTimersByTime(300);
+    expect(saved.writes).toHaveLength(1);
+    const reloaded = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    expect(reloaded.activeTab.value.state.doc.toString()).toBe("SELECT 1;");
+  });
+
+  it("saves during a continuous typing burst without waiting for inactivity", () => {
+    vi.useFakeTimers();
+    const saved = storage();
+    const ws = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    for (let i = 0; i < 20; i++) {
+      append(ws, "x");
+      vi.advanceTimersByTime(100);
+    }
+    expect(saved.writes.length).toBeGreaterThan(0);
+    expect(saved.writes.length).toBeLessThan(3);
+    expect(saved.writes[0]).toContain('"doc":"x');
+  });
+
+  it("explicit persist flushes the pending draft and cancels the delayed write", () => {
+    vi.useFakeTimers();
+    const saved = storage();
+    const ws = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    append(ws, "SELECT pending;");
+    expect(saved.writes).toHaveLength(0);
+    expect(ws.persist()).toBe(true);
+    expect(saved.writes).toHaveLength(1);
+    vi.advanceTimersByTime(2000);
+    expect(saved.writes).toHaveLength(1);
+    const restored = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    expect(restored.activeTab.value.state.doc.toString()).toBe(
+      "SELECT pending;",
+    );
+  });
+
+  it("flushes a draft on window blur and when the document becomes hidden", () => {
+    vi.useFakeTimers();
+    const saved = storage();
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    });
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", doc);
+    const scope = effectScope();
+    const ws = scope.run(() =>
+      useWorkspace((text = "") => EditorState.create({ doc: text }), saved.api),
+    )!;
+    append(ws, "SELECT 1;");
+    expect(saved.writes).toHaveLength(0);
+    win.dispatchEvent(new Event("blur"));
+    expect(JSON.parse(saved.writes[0]).tabs[0].doc).toBe("SELECT 1;");
+    append(ws, " SELECT 2;");
+    expect(saved.writes).toHaveLength(1);
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(JSON.parse(saved.writes[1]).tabs[0].doc).toBe("SELECT 1; SELECT 2;");
+    append(ws, " SELECT 3;");
+    expect(saved.writes).toHaveLength(2);
+    win.dispatchEvent(new Event("pagehide"));
+    expect(JSON.parse(saved.writes[2]).tabs[0].doc).toBe(
+      "SELECT 1; SELECT 2; SELECT 3;",
+    );
+    scope.stop();
+    append(ws, " SELECT 4;");
+    win.dispatchEvent(new Event("pagehide"));
+    expect(saved.writes).toHaveLength(3);
+  });
+
+  it("does not retain browser event handlers when used outside a component scope", () => {
+    vi.useFakeTimers();
+    const saved = storage();
+    const win = new EventTarget();
+    vi.stubGlobal("window", win);
+    const ws = useWorkspace(
+      (doc = "") => EditorState.create({ doc }),
+      saved.api,
+    );
+    append(ws, "SELECT draft;");
+    win.dispatchEvent(new Event("pagehide"));
+    expect(saved.writes).toHaveLength(0);
+    vi.advanceTimersByTime(300);
+    expect(JSON.parse(saved.writes[0]).tabs[0].doc).toBe("SELECT draft;");
+  });
+
+  it("keeps a failed flush visible until a later save succeeds", () => {
+    vi.useFakeTimers();
+    let blocked = true;
+    const saved = storage();
+    const api = {
+      ...saved.api,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new Error("quota");
+        saved.api.setItem(key, value);
+      },
+    } as Storage;
+    const ws = useWorkspace((doc = "") => EditorState.create({ doc }), api);
+    append(ws, "SELECT 1;");
+    expect(ws.persist()).toBe(false);
+    expect(ws.saveError.value).toMatch(/could not be saved/i);
+    blocked = false;
+    expect(ws.persist()).toBe(true);
+    expect(ws.saveError.value).toBe("");
+    expect(JSON.parse(saved.writes[0]).tabs[0].doc).toBe("SELECT 1;");
   });
 });

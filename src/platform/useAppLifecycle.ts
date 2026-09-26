@@ -164,6 +164,9 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
   }
   async function requestAppClose() {
+    // A document edit may still be waiting for its short autosave timer.
+    // Flush before deciding whether quitting needs a warning.
+    options.persistWorkspace?.();
     if (
       !appFilesResolved &&
       options.tabs.value.some((tab) => options.fileDirty?.(tab.id))
@@ -384,6 +387,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     else options.saveSqlFileAs?.();
   }
   function beforeUnload(event: BeforeUnloadEvent) {
+    options.persistWorkspace?.();
     if (
       options.saveError?.value ||
       (!appFilesResolved &&

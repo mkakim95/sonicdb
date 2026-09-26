@@ -191,6 +191,7 @@ const importBusy = ref(false);
 const importMessage = ref("");
 const importable = computed(
   () =>
+    !props.busy &&
     !!props.page &&
     !!props.importTarget &&
     !!props.edits?.info &&
@@ -279,7 +280,8 @@ function selectedRange(bounds: GridBounds | null) {
   }, 120);
 }
 async function openFind(): Promise<boolean> {
-  if (!hasData.value || panel.value !== "results") return false;
+  if (!hasData.value || previewing.value || panel.value !== "results")
+    return false;
   findOpen.value = true;
   await nextTick();
   findInput.value?.focus();
@@ -302,7 +304,7 @@ async function findNext(step: -1 | 0 | 1) {
   clearTimeout(findDebounce);
   const set = result.value?.sets[setIndex.value];
   const term = findTerm.value;
-  if (!result.value || !set || !term) {
+  if (!result.value || previewing.value || !set || !term) {
     findStatus.value = "";
     return;
   }
@@ -343,13 +345,20 @@ function onFindInput(event: Event) {
 }
 defineExpose({ openFind });
 watch(
-  () =>
-    [
-      props.outcome?.queryId,
-      props.selectedSetIndex,
-      props.latestExecution?.queryId,
-    ] as const,
-  () => {
+  [
+    () => props.outcome?.queryId,
+    () => props.selectedSetIndex,
+    () => props.latestExecution?.queryId,
+  ],
+  ([queryId, selectedIndex, finishedId], previous) => {
+    if (
+      previous &&
+      queryId === previous[0] &&
+      selectedIndex === previous[1] &&
+      finishedId === queryId &&
+      previous[2] === undefined
+    )
+      return;
     generation++;
     selectedRange(null);
     found.value = null;
@@ -372,6 +381,7 @@ watch(
   { immediate: true },
 );
 const result = computed(() => props.outcome?.result);
+const previewing = computed(() => props.outcome?.status === "running");
 const messageOutcome = computed(() => props.latestExecution ?? props.outcome);
 const selectedTab = computed(() =>
   props.tabs.find(
@@ -387,7 +397,10 @@ const hasData = computed(
     result.value.sets.length > 0,
 );
 const incomplete = computed(
-  () => !!props.outcome && props.outcome.status !== "completed",
+  () =>
+    !!props.outcome &&
+    props.outcome.status !== "completed" &&
+    props.outcome.status !== "running",
 );
 const outputStatus = computed(() => {
   const outcome =
@@ -401,6 +414,7 @@ const outputStatus = computed(() => {
   const rows = formatRows(outcome.rowsSeen);
   const summary = `${rows} · ${formatCount(outcome.elapsedMs)} ms`;
   if (outcome.status === "completed") return summary;
+  if (outcome.status === "running") return `Running · ${rows}`;
   const state = {
     cancelled: "Cancelled",
     timedOut: "Timed out",
@@ -410,6 +424,7 @@ const outputStatus = computed(() => {
   return `${state} · ${summary}`;
 });
 function toggleExportMenu() {
+  if (previewing.value) return;
   if (exportMenuOpen.value) closeExportMenu();
   else void openExportMenu();
 }
@@ -419,7 +434,7 @@ function chooseExport(action: "csv" | "json" | "copy") {
   else void exportResult(action);
 }
 async function exportResult(format: "csv" | "json") {
-  if (!result.value || busyAction.value) return;
+  if (!result.value || previewing.value || busyAction.value) return;
   const token = generation;
   const id = result.value.resultId;
   const set = setIndex.value;
@@ -448,7 +463,14 @@ async function exportResult(format: "csv" | "json") {
 }
 async function copyResult() {
   const selected = result.value?.sets[setIndex.value];
-  if (!result.value || !selected || busyAction.value || !props.outcome) return;
+  if (
+    !result.value ||
+    previewing.value ||
+    !selected ||
+    busyAction.value ||
+    !props.outcome
+  )
+    return;
   const token = generation;
   const engine = props.outcome.session.engine;
   busyAction.value = "copy";
@@ -585,7 +607,7 @@ async function copyResult() {
         <p>Results were cleared. Run the query again.</p>
       </div>
       <div
-        v-else-if="page && page.rows < 0"
+        v-else-if="page && page.rows < 0 && !hasData"
         class="unloaded-table"
         role="tabpanel"
         aria-label="Results"
@@ -668,6 +690,7 @@ async function copyResult() {
             class="secondary-button result-find-toggle"
             title="Find in results (⌘F)"
             :aria-pressed="findOpen"
+            :disabled="previewing"
             @click="findOpen ? closeFind() : openFind()"
           >
             Find
@@ -708,7 +731,7 @@ async function copyResult() {
               class="secondary-button"
               aria-haspopup="menu"
               :aria-expanded="exportMenuOpen"
-              :disabled="!!busyAction"
+              :disabled="!!busyAction || previewing"
               @click="toggleExportMenu"
             >
               {{
@@ -761,7 +784,7 @@ async function copyResult() {
           @filter="emit('filter', $event)"
           @order="emit('order', $event)"
         />
-        <EditBar v-if="page && edits" :edits="edits" />
+        <EditBar v-if="page && edits && !previewing" :edits="edits" />
         <div
           v-if="findOpen"
           class="result-find"
@@ -828,7 +851,12 @@ async function copyResult() {
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid
                scrolls underneath it, so nothing is permanently covered. -->
-          <div v-if="page" class="pager" role="group" aria-label="Result pages">
+          <div
+            v-if="page && page.rows >= 0"
+            class="pager"
+            role="group"
+            aria-label="Result pages"
+          >
             <button
               aria-label="First page"
               title="First page"

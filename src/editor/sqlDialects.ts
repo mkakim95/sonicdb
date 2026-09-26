@@ -17,7 +17,7 @@ import {
 import { EditorState } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 import { builtinsFor } from "./sqlBuiltins";
-import { lexicalContextAt } from "./completionContext";
+import { lexicalContextAtState } from "./completionDocument";
 
 /** The words a lang-sql dialect already knows, as it would complete them. */
 function dictionary(dialect: SQLDialect): readonly Completion[] {
@@ -122,7 +122,7 @@ export function inCommentOrLiteral(
 ): boolean {
   const tree = ensureSyntaxTree(state, pos, 5);
   if (!tree) {
-    const kind = lexicalContextAt(state.doc.toString(), pos, engine);
+    const kind = lexicalContextAtState(state, pos, engine);
     return kind === "comment" || kind === "string";
   }
   const node = tree.resolveInner(pos, -1);
@@ -155,8 +155,7 @@ export function localCompletionSource(engine: Engine): CompletionSource {
       if (node.name === "QuotedIdentifier" || node.name === ".") return null;
       if (
         !syntaxTreeAvailable(context.state, context.pos) &&
-        lexicalContextAt(context.state.doc.toString(), context.pos, engine) ===
-          "quoted"
+        lexicalContextAtState(context.state, context.pos, engine) === "quoted"
       )
         return null;
       const token = context.matchBefore(word);

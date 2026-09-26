@@ -243,6 +243,439 @@ describe("server-confirmed session context", () => {
 });
 
 describe("result visibility", () => {
+  it("shows growing rows before execute resolves and keeps the same result tab at completion", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-1",
+      activity: "running",
+    } as any);
+    Object.assign(api, {
+      resultProgress: vi
+        .fn()
+        .mockResolvedValueOnce({
+          resultId: "query-1",
+          status: "running",
+          rowCounts: [1],
+          rowsRetained: 1,
+          retainedBytes: 128,
+          limitReason: null,
+        })
+        .mockResolvedValueOnce({
+          resultId: "query-1",
+          status: "running",
+          rowCounts: [3],
+          rowsRetained: 3,
+          retainedBytes: 192,
+          limitReason: null,
+        })
+        .mockResolvedValueOnce({
+          resultId: "query-1",
+          status: "running",
+          rowCounts: [3],
+          rowsRetained: 3,
+          retainedBytes: 192,
+          limitReason: null,
+        }),
+    });
+    api.resultDescriptor.mockResolvedValueOnce({
+      resultId: "query-1",
+      status: "running",
+      sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      rowsRetained: 1,
+      retainedBytes: 128,
+      limitReason: null,
+    } as any);
+    const run = sessions.run("a", "select value from slow_table");
+    await sessions.pollResult("a");
+    expect(sessions.get("a").busy).toBe(true);
+    expect(sessions.get("a").outcome?.status).toBe("running");
+    expect(sessions.get("a").outcome?.result.sets[0]?.rowCount).toBe(1);
+    expect(sessions.get("a").latestExecution).toBeNull();
+    expect(sessions.get("a").results.map((result) => result.ordinal)).toEqual([
+      1,
+    ]);
+    await sessions.pollResult("a");
+    expect(sessions.get("a").outcome?.result.sets[0]?.rowCount).toBe(3);
+    expect(api.resultDescriptor).toHaveBeenCalledTimes(1);
+    const unchanged = sessions.get("a").outcome;
+    const unchangedTabs = sessions.get("a").results;
+    await sessions.pollResult("a");
+    expect(sessions.get("a").outcome).toBe(unchanged);
+    expect(sessions.get("a").results).toBe(unchangedTabs);
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      elapsedMs: 250,
+      rowsSeen: "3",
+      message: "Query complete",
+      session: snapshot,
+      result: {
+        resultId: "query-1",
+        status: "completed",
+        sets: [{ columns: [{ name: "value" }], rowCount: 3 }],
+        rowsRetained: 3,
+        retainedBytes: 192,
+        limitReason: null,
+      },
+      messages: [],
+      messagesTruncated: false,
+    });
+    await run;
+    expect(sessions.get("a").outcome?.status).toBe("completed");
+    expect(sessions.get("a").results.map((result) => result.ordinal)).toEqual([
+      1,
+    ]);
+    expect(sessions.get("a").nextResultOrdinal).toBe(2);
+  });
+
+  it("does not resurrect a running preview after a terminal failure", async () => {
+    const { sessions, api, execution } = fixture();
+    const descriptor = deferred<any>();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-1",
+      activity: "running",
+    } as any);
+    api.resultDescriptor.mockReturnValue(descriptor.promise);
+    const run = sessions.run("a", "select value from slow_table");
+    const poll = sessions.pollResult("a");
+    await Promise.resolve();
+    execution.resolve({
+      queryId: "query-1",
+      status: "failed",
+      elapsedMs: 40,
+      rowsSeen: "1",
+      message: "Read failed",
+      session: snapshot,
+      result: {
+        resultId: "query-1",
+        status: "failed",
+        sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+        rowsRetained: 1,
+        retainedBytes: 128,
+        limitReason: null,
+      },
+      messages: [],
+      messagesTruncated: false,
+    });
+    await vi.waitFor(() =>
+      expect(sessions.get("a").latestExecution?.status).toBe("failed"),
+    );
+    descriptor.resolve({
+      resultId: "query-1",
+      status: "running",
+      sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      rowsRetained: 1,
+      retainedBytes: 128,
+      limitReason: null,
+    });
+    await Promise.all([run, poll]);
+    expect(sessions.get("a").outcome?.status).toBe("failed");
+    expect(sessions.get("a").outcome?.result.status).toBe("failed");
+    expect(sessions.get("a").results).toHaveLength(1);
+  });
+  it("drops a preview if the execution promise rejects or finishes without sets", async () => {
+    for (const finish of ["reject", "empty"] as const) {
+      const { sessions, api, execution } = fixture();
+      sessions.select("a", "p");
+      await sessions.activate("a");
+      api.snapshot.mockResolvedValue({
+        ...snapshot,
+        queryId: "query-1",
+        activity: "running",
+      } as any);
+      api.resultDescriptor.mockResolvedValue({
+        resultId: "query-1",
+        status: "running",
+        sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+        rowsRetained: 1,
+        retainedBytes: 128,
+        limitReason: null,
+      } as any);
+      const run = sessions.run("a", "select value from slow_table");
+      await sessions.pollResult("a");
+      expect(sessions.get("a").outcome?.status).toBe("running");
+      if (finish === "reject") execution.reject(new Error("IPC lost"));
+      else
+        execution.resolve({
+          queryId: "query-1",
+          status: "failed",
+          elapsedMs: 40,
+          rowsSeen: "0",
+          message: "Read failed",
+          session: snapshot,
+          result: {
+            resultId: "query-1",
+            status: "failed",
+            sets: [],
+            rowsRetained: 0,
+            retainedBytes: 0,
+            limitReason: null,
+          },
+          messages: [],
+          messagesTruncated: false,
+        });
+      await run;
+      expect(sessions.get("a").busy).toBe(false);
+      expect(sessions.get("a").outcome?.status).not.toBe("running");
+      expect(sessions.get("a").results).toHaveLength(0);
+      expect(sessions.get("a").error).toBeTruthy();
+    }
+  });
+
+  it("keeps a pinned selection while another result grows and completes", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      elapsedMs: 5,
+      rowsSeen: "1",
+      message: "Done",
+      session: snapshot,
+      result: {
+        resultId: "query-1",
+        status: "completed",
+        sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      },
+      messages: [],
+      messagesTruncated: false,
+    });
+    await sessions.run("a", "select 1");
+    sessions.toggleResultPin("a", "query-1", 0);
+    const next = deferred<any>();
+    api.execute.mockReturnValueOnce(next.promise);
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-2",
+      activity: "running",
+    } as any);
+    api.resultDescriptor.mockResolvedValue({
+      resultId: "query-2",
+      status: "running",
+      sets: [{ columns: [{ name: "value" }], rowCount: 2 }],
+      rowsRetained: 2,
+      retainedBytes: 128,
+      limitReason: null,
+    } as any);
+    const run = sessions.run("a", "select value from slow_table");
+    await sessions.pollResult("a");
+    sessions.selectResult("a", "query-1", 0);
+    await sessions.pollResult("a");
+    next.resolve({
+      queryId: "query-2",
+      status: "completed",
+      elapsedMs: 100,
+      rowsSeen: "2",
+      message: "Done",
+      session: snapshot,
+      result: {
+        resultId: "query-2",
+        status: "completed",
+        sets: [{ columns: [{ name: "value" }], rowCount: 2 }],
+      },
+      messages: [],
+      messagesTruncated: false,
+    });
+    await run;
+    expect(sessions.get("a").outcome?.queryId).toBe("query-1");
+    expect(sessions.get("a").results.map((tab) => tab.ordinal)).toEqual([1, 2]);
+    expect(sessions.get("a").results[1]?.outcome.status).toBe("completed");
+  });
+
+  it("loads column metadata again only when another result set appears", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-1",
+      activity: "running",
+    } as any);
+    Object.assign(api, {
+      resultProgress: vi
+        .fn()
+        .mockResolvedValueOnce({
+          resultId: "query-1",
+          status: "running",
+          rowCounts: [2],
+          rowsRetained: 2,
+          retainedBytes: 128,
+          limitReason: null,
+        })
+        .mockResolvedValueOnce({
+          resultId: "query-1",
+          status: "running",
+          rowCounts: [2, 1],
+          rowsRetained: 3,
+          retainedBytes: 200,
+          limitReason: null,
+        }),
+    });
+    api.resultDescriptor
+      .mockResolvedValueOnce({
+        resultId: "query-1",
+        status: "running",
+        sets: [{ columns: [{ name: "first" }], rowCount: 2 }],
+        rowsRetained: 2,
+        retainedBytes: 128,
+        limitReason: null,
+      } as any)
+      .mockResolvedValueOnce({
+        resultId: "query-1",
+        status: "running",
+        sets: [
+          { columns: [{ name: "first" }], rowCount: 2 },
+          { columns: [{ name: "second" }], rowCount: 1 },
+        ],
+        rowsRetained: 3,
+        retainedBytes: 200,
+        limitReason: null,
+      } as any);
+    const run = sessions.run("a", "select 1; select 2");
+    await sessions.pollResult("a");
+    await sessions.pollResult("a");
+    expect(api.resultDescriptor).toHaveBeenCalledTimes(2);
+    expect(sessions.get("a").results.map((tab) => tab.setIndex)).toEqual([
+      0, 1,
+    ]);
+    expect(sessions.get("a").outcome?.result.sets[1]?.columns[0]?.name).toBe(
+      "second",
+    );
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      session: snapshot,
+      result: {
+        resultId: "query-1",
+        status: "completed",
+        sets: [
+          { columns: [{ name: "first" }], rowCount: 2 },
+          { columns: [{ name: "second" }], rowCount: 1 },
+        ],
+      },
+    });
+    await run;
+    expect(sessions.get("a").results.map((tab) => tab.ordinal)).toEqual([1, 2]);
+  });
+  it("shows a finished result while execute still waits for history", async () => {
+    const { sessions, api, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: null,
+      activity: "idle",
+    });
+    Object.assign(api, {
+      resultProgress: vi.fn(async () => ({
+        resultId: "query-1",
+        status: "completed",
+        rowCounts: [1],
+        rowsRetained: 1,
+        retainedBytes: 128,
+        limitReason: null,
+      })),
+    });
+    api.resultDescriptor.mockResolvedValue({
+      resultId: "query-1",
+      status: "completed",
+      sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      rowsRetained: 1,
+      retainedBytes: 128,
+      limitReason: null,
+    } as any);
+    const run = sessions.run("a", "select value from quick_table");
+    await sessions.pollResult("a");
+    expect(sessions.get("a").busy).toBe(true);
+    expect(sessions.get("a").outcome?.result.sets[0]?.rowCount).toBe(1);
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      session: snapshot,
+      result: {
+        resultId: "query-1",
+        status: "completed",
+        sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      },
+    });
+    await run;
+  });
+
+  it("ignores a descriptor that arrives after switching editor tabs", async () => {
+    const { sessions, api, execution } = fixture();
+    const descriptor = deferred<any>();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-1",
+      activity: "running",
+    } as any);
+    api.resultDescriptor.mockReturnValue(descriptor.promise);
+    const run = sessions.run("a", "select value from slow_table");
+    const poll = sessions.pollResult("a");
+    await vi.waitFor(() => expect(api.resultDescriptor).toHaveBeenCalled());
+    await sessions.activate("b");
+    descriptor.resolve({
+      resultId: "query-1",
+      status: "running",
+      sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      rowsRetained: 1,
+      retainedBytes: 128,
+      limitReason: null,
+    });
+    await poll;
+    expect(sessions.get("a").outcome).toBeNull();
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      session: snapshot,
+      result: { resultId: "query-1", status: "completed", sets: [] },
+    });
+    await run;
+  });
+  it("ignores a descriptor that arrives while the SQL tab is closing", async () => {
+    const { sessions, api, execution } = fixture();
+    const descriptor = deferred<any>();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    api.snapshot.mockResolvedValue({
+      ...snapshot,
+      queryId: "query-1",
+      activity: "running",
+    } as any);
+    api.resultDescriptor.mockReturnValue(descriptor.promise);
+    const run = sessions.run("a", "select value from slow_table");
+    const poll = sessions.pollResult("a");
+    await vi.waitFor(() => expect(api.resultDescriptor).toHaveBeenCalled());
+    const close = sessions.close("a");
+    descriptor.resolve({
+      resultId: "query-1",
+      status: "running",
+      sets: [{ columns: [{ name: "value" }], rowCount: 1 }],
+      rowsRetained: 1,
+      retainedBytes: 128,
+      limitReason: null,
+    });
+    await poll;
+    expect(sessions.get("a").outcome).toBeNull();
+    execution.resolve({
+      queryId: "query-1",
+      status: "cancelled",
+      session: snapshot,
+      result: { resultId: "query-1", status: "cancelled", sets: [] },
+    });
+    await run;
+    await close;
+    expect(sessions.states.a).toBeUndefined();
+  });
   it("keeps the grid after a failed command and records that command's error", async () => {
     const { sessions, api } = fixture();
     api.execute.mockImplementation(async (_tab, _profile, queryId, sql) => ({

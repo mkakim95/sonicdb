@@ -1,4 +1,11 @@
-import { computed, ref, shallowRef, triggerRef } from "vue";
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  triggerRef,
+} from "vue";
 import type { EditorState } from "@codemirror/state";
 import {
   Workspace,
@@ -15,6 +22,9 @@ const OLD_STORAGE_KEYS = [
   "sonicdb.sql-workspace.v2",
   "sonicdb.sql-workspace.v1",
 ];
+// A normal pause saves a draft; a long continuous edit is saved as well.
+const AUTOSAVE_IDLE_MS = 250;
+const AUTOSAVE_MAX_MS = 1_500;
 
 export interface TabSummary {
   id: string;
@@ -122,19 +132,47 @@ export function useWorkspace(
     return `Ln ${line.number}, Col ${pos - line.from + 1}`;
   });
 
-  function mutate<T>(action: (workspace: Workspace) => T, save = true): T {
+  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingSince: number | null = null;
+  function clearAutosave() {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = undefined;
+    pendingSince = null;
+  }
+  function scheduleAutosave() {
+    if (!storage || !canOverwrite) return;
+    const now = Date.now();
+    pendingSince ??= now;
+    const remaining = AUTOSAVE_MAX_MS - (now - pendingSince);
+    if (remaining <= 0) {
+      persist();
+      return;
+    }
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(persist, Math.min(AUTOSAVE_IDLE_MS, remaining));
+  }
+
+  function mutate<T>(
+    action: (workspace: Workspace) => T,
+    save: boolean | "defer" = true,
+  ): T {
     const result = action(model.value);
     triggerRef(model);
-    if (save) persist();
+    if (save === "defer") scheduleAutosave();
+    else if (save) persist();
     return result;
   }
 
   function persist(): boolean {
+    clearAutosave();
     if (!canOverwrite) return false;
     if (!storage) return true;
-    const next = JSON.stringify(model.value.snapshot());
-    if (next === lastSaved) return true;
     try {
+      const next = JSON.stringify(model.value.snapshot());
+      if (next === lastSaved) {
+        saveError.value = "";
+        return true;
+      }
       storage.setItem(STORAGE_KEY, next);
       lastSaved = next;
       saveError.value = "";
@@ -146,6 +184,28 @@ export function useWorkspace(
     }
   }
   if (migrated) persist();
+
+  // The native close guard calls persist explicitly. These events also cover
+  // ordinary browser navigation, minimization, and switching applications.
+  function flushPending() {
+    if (pendingSince !== null || (canOverwrite && saveError.value)) persist();
+  }
+  function flushWhenHidden() {
+    if (document.visibilityState === "hidden") flushPending();
+  }
+  if (typeof window !== "undefined" && getCurrentScope()) {
+    window.addEventListener("blur", flushPending);
+    window.addEventListener("pagehide", flushPending);
+    if (typeof document !== "undefined")
+      document.addEventListener("visibilitychange", flushWhenHidden);
+    onScopeDispose(() => {
+      flushPending();
+      window.removeEventListener("blur", flushPending);
+      window.removeEventListener("pagehide", flushPending);
+      if (typeof document !== "undefined")
+        document.removeEventListener("visibilitychange", flushWhenHidden);
+    });
+  }
   let baselineToken = 0;
   let baselineTimer: ReturnType<typeof setTimeout> | undefined;
   async function checkFileBaselines(): Promise<void> {
@@ -265,7 +325,7 @@ export function useWorkspace(
     },
     update: (state: EditorState) => {
       const changed = state.doc !== model.value.active.state.doc;
-      mutate((workspace) => workspace.update(state), changed);
+      mutate((workspace) => workspace.update(state), changed ? "defer" : false);
       if (changed) scheduleFileBaselineCheck();
     },
     // Scroll is read only when switching editors, not rendered by Vue.

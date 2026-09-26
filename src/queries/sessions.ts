@@ -1,6 +1,6 @@
 import type { ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
-import type { ResultDescriptor } from "./results";
+import type { ResultDescriptor, ResultProgress } from "./results";
 import type { EditorState } from "@codemirror/state";
 import { statementAt } from "./statement";
 export interface SessionSnapshot {
@@ -30,7 +30,8 @@ export interface QueryMessage {
 }
 export interface QueryOutcome {
   queryId: string;
-  status: "completed" | "cancelled" | "timedOut" | "truncated" | "failed";
+  status:
+    "running" | "completed" | "cancelled" | "timedOut" | "truncated" | "failed";
   elapsedMs: number;
   rowsSeen: string;
   message: string;
@@ -70,6 +71,7 @@ export interface QueryApi {
   closeKeepingResults?(tabId: string): Promise<void>;
   closeAll(): Promise<void>;
   resultDescriptor(resultId: string): Promise<ResultDescriptor>;
+  resultProgress?(resultId: string): Promise<ResultProgress>;
   setResultActive(resultId: string, active: boolean): Promise<void>;
   releaseResult?(resultId: string): Promise<void>;
 }
@@ -116,6 +118,29 @@ export class QuerySessions {
   }
   private visibility = Promise.resolve();
   private activeResults = new Set<string>();
+  private previews = new Map<
+    string,
+    {
+      queryId: string;
+      startedAt: number;
+      published: boolean;
+      selectedElsewhere: boolean;
+    }
+  >();
+  private previewPolls = new Set<string>();
+  private retirePreview(s: QueryTab, queryId: string) {
+    if (!s.results.some((tab) => tab.outcome.queryId === queryId)) return;
+    s.results = s.results.filter((tab) => tab.outcome.queryId !== queryId);
+    if (s.outcome?.queryId === queryId) {
+      const selected = s.results[s.results.length - 1];
+      s.outcome = selected?.outcome ?? null;
+      s.selectedSetIndex = selected?.setIndex ?? 0;
+    }
+    if (s.latestResultId === queryId) s.latestResultId = null;
+    void this.syncVisibility()
+      .then(() => this.api.releaseResult?.(queryId))
+      .catch(() => {});
+  }
   constructor(
     private api: QueryApi,
     private uuid = () => crypto.randomUUID(),
@@ -151,12 +176,13 @@ export class QuerySessions {
           // An inactive result may already have been evicted or replaced.
         }
       }
-      if (selected) {
+      if (selected && tab?.outcome?.status !== "running") {
         try {
           const descriptor = await this.api.resultDescriptor(selected);
           if (
             descriptor?.resultId === selected &&
-            tab?.outcome?.result?.resultId === selected
+            tab?.outcome?.result?.resultId === selected &&
+            descriptor.status !== "running"
           )
             tab.outcome.result = descriptor;
         } catch {
@@ -226,6 +252,9 @@ export class QuerySessions {
         entry.setIndex === setIndex,
     );
     if (!tab) return;
+    const preview = this.previews.get(id);
+    if (preview)
+      preview.selectedElsewhere = tab.outcome.queryId !== preview.queryId;
     s.outcome = tab.outcome;
     s.selectedSetIndex = setIndex;
     void this.syncVisibility();
@@ -356,6 +385,13 @@ export class QuerySessions {
     s.error = "";
     const queryId = this.uuid();
     s.queryId = queryId;
+    if (display)
+      this.previews.set(id, {
+        queryId,
+        startedAt: Date.now(),
+        published: false,
+        selectedElsewhere: false,
+      });
     let accepted = false;
     const execution = dangerousConfirmed
       ? this.api.execute(
@@ -396,17 +432,34 @@ export class QuerySessions {
               const previous = new Set(
                 s.results.map((tab) => tab.outcome.result.resultId),
               );
+              const selectedPreview = s.outcome?.queryId === queryId;
+              const selectedIndex = s.selectedSetIndex;
+              const preview = this.previews.get(id);
+              const existing = new Map(
+                s.results
+                  .filter((tab) => tab.outcome.queryId === queryId)
+                  .map((tab) => [tab.setIndex, tab]),
+              );
               s.results = [
-                ...s.results.filter((tab) => tab.pinned),
-                ...Array.from({ length: count }, (_, setIndex) => ({
-                  outcome,
-                  setIndex,
-                  ordinal: s.nextResultOrdinal++,
-                  pinned: false,
-                })),
+                ...s.results.filter(
+                  (tab) => tab.pinned && tab.outcome.queryId !== queryId,
+                ),
+                ...Array.from({ length: count }, (_, setIndex) => {
+                  const prior = existing.get(setIndex);
+                  return {
+                    outcome,
+                    setIndex,
+                    ordinal: prior?.ordinal ?? s.nextResultOrdinal++,
+                    pinned: prior?.pinned ?? false,
+                  };
+                }),
               ];
-              s.outcome = outcome;
-              s.selectedSetIndex = 0;
+              if (!preview?.selectedElsewhere || !preview.published) {
+                s.outcome = outcome;
+                s.selectedSetIndex = selectedPreview
+                  ? Math.min(selectedIndex, count - 1)
+                  : 0;
+              }
               s.latestResultId = outcome.result.resultId;
               await this.syncVisibility();
               const retained = new Set(
@@ -415,13 +468,19 @@ export class QuerySessions {
               for (const id of previous)
                 if (!retained.has(id))
                   await this.api.releaseResult?.(id).catch(() => {});
-            } else if (!s.results.length) {
-              s.outcome = outcome;
-              void this.syncVisibility();
-            } else if (!accepted) {
-              s.error = outcome.message || "Query failed.";
+            } else {
+              this.retirePreview(s, queryId);
+              if (!s.results.length) {
+                s.outcome = outcome;
+                void this.syncVisibility();
+              }
+              if (!accepted) s.error = outcome.message || "Query failed.";
             }
-            if (!count && outcome.result?.resultId)
+            if (
+              !count &&
+              outcome.result?.resultId &&
+              !this.previews.get(id)?.published
+            )
               await this.api
                 .releaseResult?.(outcome.result.resultId)
                 .catch(() => {});
@@ -435,6 +494,7 @@ export class QuerySessions {
       })
       .catch((error) => {
         if (!s.closing) {
+          if (display) this.retirePreview(s, queryId);
           const message =
             error instanceof Error ? error.message : String(error);
           s.error =
@@ -446,6 +506,8 @@ export class QuerySessions {
         }
       })
       .finally(() => {
+        if (this.previews.get(id)?.queryId === queryId)
+          this.previews.delete(id);
         if (this.states[id] === s && s.queryId === queryId) {
           s.busy = false;
           s.queryId = null;
@@ -456,6 +518,162 @@ export class QuerySessions {
       .then(() => accepted);
     this.pending.set(id, work);
     return work;
+  }
+  /** Publish only the active tab's metadata; cell values remain viewport-only. */
+  async pollResult(id: string): Promise<void> {
+    const s = this.states[id];
+    const preview = this.previews.get(id);
+    if (
+      id !== this.activeId ||
+      !s?.busy ||
+      s.closing ||
+      this.shuttingDown ||
+      !preview ||
+      s.queryId !== preview.queryId ||
+      s.latestExecution ||
+      this.previewPolls.has(id)
+    )
+      return;
+    this.previewPolls.add(id);
+    const queryId = preview.queryId;
+    const current = () =>
+      this.states[id] === s &&
+      id === this.activeId &&
+      s.busy &&
+      !s.closing &&
+      !this.shuttingDown &&
+      s.queryId === queryId &&
+      this.previews.get(id) === preview &&
+      !s.latestExecution;
+    try {
+      const progress = await this.api.resultProgress?.(queryId);
+      if (
+        !current() ||
+        (progress &&
+          (progress.resultId !== queryId || progress.status === "evicted"))
+      )
+        return;
+      if (progress && !progress.rowCounts.length) return;
+      const prior = s.results.find((tab) => tab.outcome.queryId === queryId);
+      if (
+        progress &&
+        prior &&
+        prior.outcome.result.status === progress.status &&
+        prior.outcome.result.rowsRetained === progress.rowsRetained &&
+        prior.outcome.result.retainedBytes === progress.retainedBytes &&
+        prior.outcome.result.limitReason === progress.limitReason &&
+        prior.outcome.result.sets.length === progress.rowCounts.length &&
+        prior.outcome.result.sets.every(
+          (set, index) => set.rowCount === progress.rowCounts[index],
+        )
+      )
+        return;
+      const snapshot =
+        prior?.outcome.session ??
+        (s.snapshot?.queryId === queryId
+          ? s.snapshot
+          : await this.api.snapshot(id));
+      if (
+        !current() ||
+        !snapshot ||
+        snapshot.profileId !== s.profileId ||
+        (snapshot.queryId !== queryId && snapshot.queryId !== null)
+      )
+        return;
+      const descriptor =
+        progress &&
+        prior &&
+        prior.outcome.result.sets.length === progress.rowCounts.length
+          ? {
+              ...prior.outcome.result,
+              status: progress.status,
+              sets: prior.outcome.result.sets.map((set, index) => ({
+                ...set,
+                rowCount: progress.rowCounts[index]!,
+              })),
+              rowsRetained: progress.rowsRetained,
+              retainedBytes: progress.retainedBytes,
+              limitReason: progress.limitReason,
+            }
+          : await this.api.resultDescriptor(queryId);
+      if (
+        !current() ||
+        descriptor.resultId !== queryId ||
+        !descriptor.sets.length ||
+        descriptor.status === "evicted"
+      )
+        return;
+      const outcome: QueryOutcome = {
+        queryId,
+        status: "running",
+        elapsedMs: Date.now() - preview.startedAt,
+        rowsSeen: String(descriptor.rowsRetained),
+        message: "Query is still running.",
+        session: snapshot,
+        result: descriptor,
+        analysisAvailable: false,
+        messages: [],
+        messagesTruncated: false,
+      };
+      if (!prior) {
+        const previous = new Set(
+          s.results.map((tab) => tab.outcome.result.resultId),
+        );
+        s.results = [
+          ...s.results.filter((tab) => tab.pinned),
+          ...descriptor.sets.map((_, setIndex) => ({
+            outcome,
+            setIndex,
+            ordinal: s.nextResultOrdinal++,
+            pinned: false,
+          })),
+        ];
+        preview.published = true;
+        s.latestResultId = queryId;
+        if (!preview.selectedElsewhere) {
+          s.outcome = outcome;
+          s.selectedSetIndex = 0;
+        }
+        void this.syncVisibility()
+          .then(async () => {
+            const retained = new Set(
+              s.results.map((tab) => tab.outcome.result.resultId),
+            );
+            for (const resultId of previous)
+              if (!retained.has(resultId))
+                await this.api.releaseResult?.(resultId).catch(() => {});
+          })
+          .catch(() => {});
+      } else {
+        const knownSets = new Set(
+          s.results
+            .filter((tab) => tab.outcome.queryId === queryId)
+            .map((tab) => tab.setIndex),
+        );
+        s.results = [
+          ...s.results.map((tab) =>
+            tab.outcome.queryId === queryId ? { ...tab, outcome } : tab,
+          ),
+          ...descriptor.sets.flatMap((_, setIndex) =>
+            knownSets.has(setIndex)
+              ? []
+              : [
+                  {
+                    outcome,
+                    setIndex,
+                    ordinal: s.nextResultOrdinal++,
+                    pinned: false,
+                  },
+                ],
+          ),
+        ];
+        if (s.outcome?.queryId === queryId) s.outcome = outcome;
+      }
+    } catch {
+      // Before reservation or after close, a descriptor can be unavailable.
+    } finally {
+      this.previewPolls.delete(id);
+    }
   }
   async cancel(id: string) {
     const s = this.states[id];

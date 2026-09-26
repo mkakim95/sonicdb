@@ -129,7 +129,7 @@ export function useResultViewport(
   }
   watch(visible, refresh);
   watch(
-    () => [props.result.resultId, props.setIndex, props.result.status],
+    [() => props.result.resultId, () => props.setIndex],
     () => {
       cache.reset();
       onReset();
@@ -138,6 +138,13 @@ export function useResultViewport(
       refresh();
     },
     { immediate: true },
+  );
+  watch(
+    () => props.result.status,
+    (status) => {
+      if (status === "evicted") cache.reset();
+      else refresh();
+    },
   );
   let observer: ResizeObserver | undefined;
   onMounted(() => {

@@ -194,6 +194,7 @@ pub fn run_with_native_main_start(
             queries::analyze_clickhouse_query,
             queries::analyze_postgres_query,
             queries::result_descriptor,
+            queries::result_progress,
             queries::result_row_version,
             queries::result_viewport,
             queries::result_cell,

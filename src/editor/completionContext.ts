@@ -104,7 +104,7 @@ const pairedTooFar =
  * need cursor context; tokenization ignores them. `cursor` ends an unclosed
  * quoted name there, so the rest of its line is still read as SQL.
  */
-function scan(
+export function scanCompletionTokens(
   doc: string,
   from: number,
   to: number,
@@ -207,7 +207,7 @@ function scan(
       const tag = doc.slice(i, dollarTag.lastIndex);
       const end = doc.indexOf(tag, dollarTag.lastIndex);
       i = end < 0 || end + tag.length > to ? to : end + tag.length;
-      emit("string", start, i, end >= 0);
+      emit("string", start, i, end >= 0 && end + tag.length <= to);
     } else if (wordStart.test(char)) {
       i++;
       while (i < to && wordPart.test(doc[i])) i++;
@@ -233,7 +233,7 @@ export function lexicalContextAt(
   engine: Engine,
 ): "comment" | "string" | "quoted" | null {
   let context: "comment" | "string" | "quoted" | null = null;
-  scan(doc, 0, pos, engine, pos, (kind, start, end, closed) => {
+  scanCompletionTokens(doc, 0, pos, engine, pos, (kind, start, end, closed) => {
     if (
       (kind === "comment" || kind === "string" || kind === "quoted") &&
       start < pos &&
@@ -269,26 +269,33 @@ function tokenize(
   cursor: number,
 ): Token[] {
   const tokens: Token[] = [];
-  scan(doc, from, to, engine, cursor, (kind, start, end, closed) => {
-    if (kind === "comment") return;
-    const text = doc.slice(start, end);
-    const quoted = kind === "quoted";
-    analysisCounters.tokens++;
-    tokens.push({
-      kind,
-      from: start,
-      to: end,
-      text,
-      value: quoted
-        ? decode(text, engine)
-        : kind === "word" && engine !== "clickhouse"
-          ? text.toLowerCase()
-          : text,
-      keyword: kind === "word" ? text.toLowerCase() : "",
-      quote: quoted ? (text[0] as '"' | "`") : null,
-      closed,
-    });
-  });
+  scanCompletionTokens(
+    doc,
+    from,
+    to,
+    engine,
+    cursor,
+    (kind, start, end, closed) => {
+      if (kind === "comment") return;
+      const text = doc.slice(start, end);
+      const quoted = kind === "quoted";
+      analysisCounters.tokens++;
+      tokens.push({
+        kind,
+        from: start,
+        to: end,
+        text,
+        value: quoted
+          ? decode(text, engine)
+          : kind === "word" && engine !== "clickhouse"
+            ? text.toLowerCase()
+            : text,
+        keyword: kind === "word" ? text.toLowerCase() : "",
+        quote: quoted ? (text[0] as '"' | "`") : null,
+        closed,
+      });
+    },
+  );
   return tokens;
 }
 
@@ -296,7 +303,7 @@ function tokenize(
 function statementBounds(doc: string, pos: number, engine: Engine) {
   let from = 0;
   let to = doc.length;
-  scan(doc, 0, doc.length, engine, pos, (kind, start, end) => {
+  scanCompletionTokens(doc, 0, doc.length, engine, pos, (kind, start, end) => {
     if (kind !== "punct" || doc[start] !== ";") return;
     if (end <= pos) from = end;
     else if (start >= pos && to === doc.length) to = start;
@@ -749,7 +756,7 @@ function projectionOf(
   return projection;
 }
 
-function emptyAnalysis(
+export function emptyCompletionAnalysis(
   engine: Engine,
   pos: number,
   bounds: { from: number; to: number },
@@ -793,10 +800,10 @@ export function analyzeCompletion(
 ): CompletionAnalysis {
   const bounds = statementBounds(doc, pos, engine);
   if (bounds.to - bounds.from > MAX_STATEMENT_LENGTH)
-    return emptyAnalysis(engine, pos, bounds, true);
+    return emptyCompletionAnalysis(engine, pos, bounds, true);
   const tokens = tokenize(doc, bounds.from, bounds.to, engine, pos);
   const statement = new Statement(tokens);
-  const result = emptyAnalysis(engine, pos, bounds, false);
+  const result = emptyCompletionAnalysis(engine, pos, bounds, false);
   const { context, scope } = result;
 
   // The name being typed, and the qualifier chain before it.

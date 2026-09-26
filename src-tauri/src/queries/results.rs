@@ -183,6 +183,17 @@ pub struct ResultDescriptor {
     pub limit_reason: Option<String>,
     pub table_node_id: Option<String>,
 }
+/// Small, value-free snapshot for frequent updates while rows are arriving.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultProgress {
+    pub result_id: String,
+    pub status: String,
+    pub row_counts: Vec<usize>,
+    pub rows_retained: usize,
+    pub retained_bytes: usize,
+    pub limit_reason: Option<String>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RowVersion {
@@ -684,6 +695,17 @@ impl ResultStore {
             table_node_id: e.table_node_id.clone(),
         })
     }
+    pub fn progress(&self, id: &str) -> Result<ResultProgress, String> {
+        let e = self.entries.get(id).ok_or("Result no longer exists.")?;
+        Ok(ResultProgress {
+            result_id: e.id.clone(),
+            status: e.status.clone(),
+            row_counts: e.sets.iter().map(|set| set.rows.len()).collect(),
+            rows_retained: e.rows,
+            retained_bytes: e.bytes,
+            limit_reason: e.limit_reason.clone(),
+        })
+    }
     fn get(&mut self, id: &str) -> Result<&StoredResult, String> {
         self.clock += 1;
         let e = self
@@ -1004,6 +1026,29 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_during_streaming_has_counts_without_column_metadata_or_cells() {
+        let mut store = ResultStore::default();
+        store.begin("tab", "query").unwrap();
+        assert_eq!(
+            store.progress("query").unwrap().row_counts,
+            Vec::<usize>::new()
+        );
+        let mut named = column();
+        named.name = "very_private_column_name".into();
+        assert!(store.columns("query", vec![named]));
+        assert!(store.row("query", vec![Cell::Text("secret cell value".into())]));
+        let progress = store.progress("query").unwrap();
+        assert_eq!(progress.status, "running");
+        assert_eq!(progress.row_counts, vec![1]);
+        assert_eq!(progress.rows_retained, 1);
+        let payload = serde_json::to_string(&progress).unwrap();
+        assert!(payload.len() < 256);
+        assert!(!payload.contains("very_private_column_name"));
+        assert!(!payload.contains("secret cell value"));
+        store.finish("query", "failed");
+        assert_eq!(store.progress("query").unwrap().status, "failed");
+    }
     #[test]
     fn table_versions_are_bound_to_result_owner_source_and_lifetime() {
         let mut store = ResultStore::default();

@@ -52,6 +52,9 @@ export function useQueryExecution(options: {
     for (const [id, state] of Object.entries(sessions.states))
       if (state.busy) void sessions.poll(id);
   }, 250);
+  const resultPoller = setInterval(() => {
+    if (session.value.busy) void sessions.pollResult(activeId.value);
+  }, 100);
 
   const canNavigate = computed(
     () =>
@@ -160,7 +163,10 @@ export function useQueryExecution(options: {
     return sessions.get(id).profileId === profileId;
   }
 
-  onBeforeUnmount(() => clearInterval(poller));
+  onBeforeUnmount(() => {
+    clearInterval(poller);
+    clearInterval(resultPoller);
+  });
 
   return {
     sessions,

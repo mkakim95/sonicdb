@@ -35,6 +35,15 @@ export interface ResultDescriptor {
   limitReason: string | null;
   tableNodeId?: string | null;
 }
+/** Frequent result updates contain no column metadata or cell values. */
+export interface ResultProgress {
+  resultId: string;
+  status: ResultStatus;
+  rowCounts: number[];
+  rowsRetained: number;
+  retainedBytes: number;
+  limitReason: string | null;
+}
 export interface RowVersion {
   tableOid: string;
   xmin: string;
@@ -134,6 +143,8 @@ export const resultApi = {
     invoke<void>("set_result_limits", { limits }),
   descriptor: (resultId: string) =>
     invoke<ResultDescriptor>("result_descriptor", { resultId }),
+  progress: (resultId: string) =>
+    invoke<ResultProgress>("result_progress", { resultId }),
   viewport: (
     resultId: string,
     setIndex: number,

@@ -449,3 +449,43 @@ test("Quit does not offer Keep Drafts after workspace persistence fails", async 
     0,
   );
 });
+
+test("Quit flushes a pending SQL draft before confirming close", async ({
+  page,
+}) => {
+  await native(page);
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT newest draft;");
+  await page.evaluate(() => (window as any).__fileMock.emitClose());
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__fileMock.confirmed))
+    .toBe(1);
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
+  );
+  expect(saved.tabs[0].doc).toBe("SELECT newest draft;");
+});
+
+test("beforeunload flushes a draft and warns if storage refuses it", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw Error("quota");
+    };
+  });
+  await page
+    .getByRole("textbox", { name: "SQL editor" })
+    .fill("SELECT unsaved draft;");
+  const blocked = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(blocked).toBe(true);
+  await expect(page.locator(".platform-error")).toContainText(
+    "SQL text could not be saved",
+  );
+});

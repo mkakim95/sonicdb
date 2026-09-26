@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import {
   CompletionContext,
@@ -27,6 +27,33 @@ const script = (statements: number, active: string) =>
   filler.repeat(statements / 2);
 
 describe("a long script", () => {
+  it("reuses the document boundaries and active analysis on repeated completion requests", async () => {
+    const doc = script(10_000, "SELECT co FROM orders o");
+    const pos = doc.indexOf("SELECT co FROM") + "SELECT co".length;
+    const state = EditorState.create({
+      doc,
+      extensions: sqlLanguageFor("postgresql", async () => null),
+    });
+    const sources = state.languageDataAt<
+      (
+        context: CompletionContext,
+      ) => CompletionResult | null | Promise<CompletionResult | null>
+    >("autocomplete", pos);
+    for (const source of sources)
+      await source(new CompletionContext(state, pos, true));
+    const serialize = vi.spyOn(state.doc, "toString");
+    analysisCounters.tokens = 0;
+    try {
+      for (let i = 0; i < 5; i++)
+        for (const source of sources)
+          await source(new CompletionContext(state, pos, true));
+      expect(serialize).not.toHaveBeenCalled();
+      expect(analysisCounters.tokens).toBe(0);
+    } finally {
+      serialize.mockRestore();
+    }
+  });
+
   it("tokenizes only the statement at the cursor", () => {
     const doc = script(20_000, "SELECT o. FROM orders o");
     expect(doc.length).toBeGreaterThan(1_500_000);

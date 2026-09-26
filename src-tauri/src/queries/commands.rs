@@ -228,6 +228,13 @@ pub fn result_descriptor(
     state.results.lock().unwrap().descriptor(&result_id)
 }
 #[tauri::command]
+pub fn result_progress(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<results::ResultProgress, String> {
+    state.results.lock().unwrap().progress(&result_id)
+}
+#[tauri::command]
 pub fn result_row_version(
     state: tauri::State<'_, SessionManager>,
     tab_id: String,

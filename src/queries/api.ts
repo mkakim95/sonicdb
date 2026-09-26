@@ -22,6 +22,7 @@ export const queryApi: QueryApi = {
       dangerousConfirmed,
     }),
   resultDescriptor: resultApi.descriptor,
+  resultProgress: resultApi.progress,
   setResultActive: (resultId, active) =>
     invoke("set_result_active", { resultId, active }),
   releaseResult: resultApi.release,

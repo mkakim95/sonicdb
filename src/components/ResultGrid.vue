@@ -756,7 +756,11 @@ defineExpose({
       {{ pasteMessage }}
     </div>
     <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
-    <div v-if="!rowCount" class="result-empty">No rows returned</div>
+    <div v-if="!rowCount" class="result-empty">
+      {{
+        result.status === "running" ? "Waiting for rows…" : "No rows returned"
+      }}
+    </div>
     <div
       ref="scroller"
       class="grid-scroll"

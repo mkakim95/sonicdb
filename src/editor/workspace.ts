@@ -163,6 +163,7 @@ export class Workspace {
   private activeId = "";
   private closed: { tab: SqlTab; index: number }[] = [];
   private replacementId = "";
+  private readonly documentText = new WeakMap<EditorState["doc"], string>();
 
   constructor(
     private readonly createState: (doc?: string) => EditorState,
@@ -193,21 +194,32 @@ export class Workspace {
       version: 3,
       nextId: this.nextId,
       activeId: this.activeId,
-      tabs: this.tabs.map((tab) => ({
-        id: tab.id,
-        title: tab.title,
-        doc: tab.state.doc.toString(),
-        ...(tab.binding ? { binding: tab.binding } : {}),
-        ...(tab.table &&
-        restoreTablePage(tab.table, tab.state.doc.toString(), tab.binding)
-          ? { table: tab.table }
-          : {}),
-        ...(tab.file
-          ? { file: tab.file, fileTitleAuto: !!tab.fileTitleAuto }
-          : {}),
-        auto: !!tab.auto,
-      })),
+      tabs: this.tabs.map((tab) => {
+        const doc = this.textOf(tab);
+        return {
+          id: tab.id,
+          title: tab.title,
+          doc,
+          ...(tab.binding ? { binding: tab.binding } : {}),
+          ...(tab.table && restoreTablePage(tab.table, doc, tab.binding)
+            ? { table: tab.table }
+            : {}),
+          ...(tab.file
+            ? { file: tab.file, fileTitleAuto: !!tab.fileTitleAuto }
+            : {}),
+          auto: !!tab.auto,
+        };
+      }),
     };
+  }
+  private textOf(tab: SqlTab): string {
+    const doc = tab.state.doc;
+    let text = this.documentText.get(doc);
+    if (text === undefined) {
+      text = doc.toString();
+      this.documentText.set(doc, text);
+    }
+    return text;
   }
   get active(): SqlTab {
     return this.tabs.find((tab) => tab.id === this.activeId)!;
@@ -219,8 +231,7 @@ export class Workspace {
     const tab = this.tabs.find((item) => item.id === id);
     return (
       !!tab?.file &&
-      (tab.fileBaseline === null ||
-        tab.fileBaseline !== tab.state.doc.toString())
+      (tab.fileBaseline === null || tab.fileBaseline !== this.textOf(tab))
     );
   }
 
@@ -264,7 +275,7 @@ export class Workspace {
     if (
       !tab?.file ||
       tab.file.savedTextHash !== hash ||
-      tab.state.doc.toString() !== text
+      this.textOf(tab) !== text
     )
       return false;
     tab.fileBaseline = text;
@@ -277,13 +288,13 @@ export class Workspace {
   }
   update(state: EditorState): void {
     this.active.state = state;
-    if (this.active.table?.sql !== state.doc.toString())
+    if (this.active.table && this.active.table.sql !== this.textOf(this.active))
       this.active.table = undefined;
   }
   setText(id: string, text: string, table?: TableTabSnapshot | null): void {
     const tab = this.tabs.find((item) => item.id === id);
     if (!tab) return;
-    if (tab.state.doc.toString() !== text)
+    if (this.textOf(tab) !== text)
       tab.state = tab.state.update({
         changes: { from: 0, to: tab.state.doc.length, insert: text },
         selection: { anchor: text.length },
@@ -343,7 +354,7 @@ export class Workspace {
     ) {
       const dirty =
         saved.tab.fileBaseline === null ||
-        saved.tab.fileBaseline !== saved.tab.state.doc.toString();
+        saved.tab.fileBaseline !== this.textOf(saved.tab);
       saved.tab.title += dirty ? " (restored draft)" : " (restored copy)";
       saved.tab.auto = false;
       saved.tab.file = undefined;

@@ -464,6 +464,15 @@ test("editing generated SQL removes pager ownership before and after reload", as
   await page.getByRole("tab", { name: "saved orders" }).click();
   await editor(page).fill("SELECT 1");
   await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!)
+            ?.tabs?.[0]?.doc,
+      ),
+    )
+    .toBe("SELECT 1");
   const saved = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
   );

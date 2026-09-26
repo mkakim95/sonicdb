@@ -776,8 +776,12 @@ const edits = useTableEdits({
   reloadPage,
 });
 watch(
-  () => session.value.outcome?.result?.resultId,
-  (resultId) => {
+  [
+    () => session.value.outcome?.result?.resultId,
+    () => session.value.outcome?.status,
+    () => session.value.outcome?.result?.status,
+  ],
+  ([resultId, outcomeStatus, resultStatus]) => {
     const id = activeId.value;
     const page = activePage.value;
     const result = session.value.outcome?.result;
@@ -785,7 +789,9 @@ watch(
       !resultId ||
       resultId !== session.value.latestResultId ||
       !result ||
-      !page
+      !page ||
+      outcomeStatus !== "completed" ||
+      resultStatus !== "completed"
     )
       return;
     if (edits.count(id) > 0) {
@@ -799,12 +805,7 @@ watch(
     }
     // A restored tab also supports the ordinary Run action. It must first
     // finish reading the page before fetching keys and enabling edits.
-    if (
-      edits.tabs[id] ||
-      session.value.outcome?.status !== "completed" ||
-      result.status !== "completed"
-    )
-      return;
+    if (edits.tabs[id]) return;
     const profile = profiles.value.find(
       (item) => item.id === sessions.get(id).profileId,
     );
@@ -1392,7 +1393,7 @@ watch(
               : null
           "
           :can-load="!!session.profileId && !session.busy && !session.closing"
-          :edits="activeEdits"
+          :edits="session.outcome?.status === 'running' ? null : activeEdits"
           :import-target="activeCsvTarget"
           :import-disabled-reason="csvImportDisabledReason"
           @imported="guarded(() => reloadPage(activeId))"

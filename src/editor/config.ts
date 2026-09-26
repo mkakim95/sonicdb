@@ -55,12 +55,15 @@ import type {
   RelationHint,
 } from "../metadata/completionCatalog";
 import {
-  analyzeCompletion,
   bindingFor,
   type Binding,
   type CompletionRequestContext,
   type CompletionScope,
 } from "./completionContext";
+import {
+  analyzeCompletionAt,
+  completionDocumentField,
+} from "./completionDocument";
 import { applyIdentifier } from "./completionApply";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import { tags } from "@lezer/highlight";
@@ -405,8 +408,8 @@ function hintSource(
 ): CompletionSource {
   return async (context) => {
     if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
-    const { context: request, scope } = analyzeCompletion(
-      context.state.doc.toString(),
+    const { context: request, scope } = analyzeCompletionAt(
+      context.state,
       context.pos,
       engine,
     );
@@ -472,9 +475,12 @@ function languageOf(engine: Engine): Extension {
   let extension = hintless.get(engine);
   if (!extension) {
     const { language } = dialectFor(engine);
-    extension = new LanguageSupport(language, [
-      language.data.of({ autocomplete: localCompletionSource(engine) }),
-    ]);
+    extension = [
+      completionDocumentField,
+      new LanguageSupport(language, [
+        language.data.of({ autocomplete: localCompletionSource(engine) }),
+      ]),
+    ];
     hintless.set(engine, extension);
   }
   return extension;

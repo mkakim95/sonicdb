@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorState, EditorSelection } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { Workspace, parseWorkspace } from "../src/editor/workspace";
@@ -23,6 +23,32 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("reuses unchanged tab text across snapshots and converts an edited document once", () => {
+    const ws = new Workspace((doc = "") => EditorState.create({ doc }));
+    const background = ws.active;
+    ws.setText(background.id, "SELECT background;");
+    ws.add("SELECT active;");
+    const backgroundString = vi.spyOn(background.state.doc, "toString");
+    const activeString = vi.spyOn(ws.active.state.doc, "toString");
+    const first = ws.snapshot();
+    ws.snapshot();
+    expect(first.tabs.map((tab) => tab.doc)).toEqual([
+      "SELECT background;",
+      "SELECT active;",
+    ]);
+    expect(backgroundString).toHaveBeenCalledTimes(1);
+    expect(activeString).toHaveBeenCalledTimes(1);
+    const changed = ws.active.state.update({
+      changes: { from: 7, to: 13, insert: "new" },
+    }).state;
+    const changedString = vi.spyOn(changed.doc, "toString");
+    ws.update(changed);
+    expect(ws.snapshot().tabs[1].doc).toBe("SELECT new;");
+    expect(changedString).toHaveBeenCalledTimes(1);
+    backgroundString.mockRestore();
+    activeString.mockRestore();
+    changedString.mockRestore();
+  });
   it("keeps a file tab's saved baseline through edits, undo and Save As", () => {
     const ws = new Workspace((doc = "") =>
       EditorState.create({ doc, extensions: [history()] }),
