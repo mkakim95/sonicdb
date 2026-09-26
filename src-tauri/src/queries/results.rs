@@ -393,6 +393,9 @@ impl ResultStore {
     pub fn total_bytes(&self) -> usize {
         self.entries.values().map(|v| v.bytes).sum()
     }
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
     fn allow(&mut self, id: &str, bytes: usize) -> bool {
         let Some(entry) = self.entries.get(id) else {
             return false;

@@ -41,6 +41,15 @@ async fn listening() -> (ConnectionDraft, TcpListener) {
 /// Answer one request with `response`, carrying over the query id it arrived
 /// with so the session accepts it. Returns the request as it was received.
 async fn serve_once(listener: &TcpListener, response: &str) -> String {
+    serve_once_after(listener, response, std::time::Duration::ZERO, None).await
+}
+
+async fn serve_once_after(
+    listener: &TcpListener,
+    response: &str,
+    delay: std::time::Duration,
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+) -> String {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     let mut buf = [0; 4096];
@@ -82,6 +91,12 @@ async fn serve_once(listener: &TcpListener, response: &str) -> String {
         "X-ClickHouse-Query-Id: fixture",
         &format!("X-ClickHouse-Query-Id: {query_id}"),
     );
+    if let Some(started) = started {
+        let _ = started.send(());
+    }
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     socket.write_all(response.as_bytes()).await.unwrap();
     String::from_utf8(request).unwrap()
 }
@@ -205,6 +220,182 @@ async fn full_csv_export_buffers_on_a_server_without_exception_tags() {
 }
 fn response(body: &str, extra: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nX-ClickHouse-Query-Id: fixture\r\n{extra}\r\n{body}",body.len())
+}
+
+#[tokio::test]
+async fn diagnostics_use_exact_query_id_and_original_database_without_session() {
+    let (draft, server) = fixture_many(vec![
+        response("12\t12345\t67890\t987654\n", ""),
+        response("ReadFromMergeTree\n  Indexes: PrimaryKey\n", ""),
+    ])
+    .await;
+    let session = ClickHouseSession::connect(&draft, "secret").await.unwrap();
+    let query_id = uuid::Uuid::new_v4().to_string();
+    let analysis = session
+        .diagnostics(&query_id, "SELECT count() FROM events", "analytics", 1_000)
+        .await;
+    let metrics = analysis.metrics.unwrap();
+    assert!(!analysis.metrics_pending);
+    assert_eq!(metrics.read_rows, "12345");
+    assert_eq!(metrics.read_bytes, "67890");
+    assert_eq!(metrics.memory_bytes, "987654");
+    assert_eq!(metrics.duration_ms, "12");
+    assert!(analysis.plan.unwrap().contains("ReadFromMergeTree"));
+
+    let requests = server.await.unwrap();
+    assert!(requests[0].contains(&format!("query_id = '{query_id}'")));
+    assert!(requests[0].contains("event_date >= toDate(toDateTime(0))"));
+    assert!(requests[1].ends_with("EXPLAIN indexes = 1 SELECT count() FROM events"));
+    for request in requests {
+        let target = request
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+        let pairs = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(pairs["database"], "analytics");
+        assert_eq!(pairs["readonly"], "1");
+        assert!(!pairs.contains_key("session_id"));
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_keep_explain_when_query_log_has_not_flushed() {
+    let (draft, server) =
+        fixture_many(vec![response("", ""), response("ReadFromMergeTree\n", "")]).await;
+    let session = ClickHouseSession::connect(&draft, "secret").await.unwrap();
+    let analysis = session
+        .diagnostics(
+            &uuid::Uuid::new_v4().to_string(),
+            "SELECT 1",
+            "default",
+            1_000,
+        )
+        .await;
+    assert!(analysis.metrics.is_none());
+    assert!(analysis.metrics_pending);
+    assert!(analysis
+        .metrics_note
+        .unwrap()
+        .contains("not in system.query_log yet"));
+    assert_eq!(analysis.plan.as_deref(), Some("ReadFromMergeTree"));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn diagnostics_never_explain_a_write_statement() {
+    let (draft, server) = fixture(response("1\t0\t0\t0\n", "")).await;
+    let session = ClickHouseSession::connect(&draft, "secret").await.unwrap();
+    let analysis = session
+        .diagnostics(
+            &uuid::Uuid::new_v4().to_string(),
+            "INSERT INTO events VALUES (1)",
+            "default",
+            1_000,
+        )
+        .await;
+    assert!(analysis.metrics.is_some());
+    assert!(analysis.plan.is_none());
+    assert!(analysis.plan_note.unwrap().contains("SELECT queries"));
+    let request = server.await.unwrap();
+    assert!(request.contains("FROM system.query_log"));
+}
+
+#[tokio::test]
+async fn diagnostics_do_not_hold_the_user_session_lock_during_network_waits() {
+    use crate::queries::{Adapter, AnalysisTarget, SessionManager};
+    let (draft, listener) = listening().await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        serve_once_after(
+            &listener,
+            &response("1\t0\t0\t0\n", ""),
+            std::time::Duration::from_millis(400),
+            Some(started_tx),
+        )
+        .await;
+        serve_once(&listener, &response("ReadFromMergeTree\n", "")).await;
+    });
+    let session = ClickHouseSession::connect(&draft, "secret").await.unwrap();
+    let manager = SessionManager::default();
+    let query_id = uuid::Uuid::new_v4().to_string();
+    let profile_id = uuid::Uuid::new_v4().to_string();
+    let (slot, _, _) = manager
+        .reserve("analysis-tab", &profile_id, "", &query_id, "SELECT 1")
+        .unwrap();
+    *slot.adapter.lock().await = Some(Adapter::ClickHouse(Box::new(session)));
+    {
+        let mut state = slot.state.lock().unwrap();
+        state.activity = Activity::Idle;
+        state.engine = crate::connections::model::Engine::ClickHouse;
+    }
+    slot.analysis_targets
+        .lock()
+        .unwrap()
+        .push_back(AnalysisTarget {
+            query_id: query_id.clone(),
+            sql: "SELECT 1".into(),
+            database: "default".into(),
+            started_at_s: 1_000,
+            search_path: None,
+        });
+    let worker = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.analyze_clickhouse("analysis-tab", &query_id).await }
+    });
+    started_rx.await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), slot.adapter.lock())
+            .await
+            .is_ok()
+    );
+    assert!(worker.await.unwrap().unwrap().metrics.is_some());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+async fn live_diagnostics_read_the_original_query_log_and_explain_plan() {
+    let port = std::env::var("SONICDB_TEST_CH_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut draft = crate::connections::model::example();
+    draft.engine = crate::connections::model::Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = port;
+    draft.database = "analytics".into();
+    draft.username = "sonicdb".into();
+    draft.tls_mode = TlsMode::Disable;
+    let session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    let query_id = uuid::Uuid::new_v4().to_string();
+    let started_at_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let sql = "SELECT sum(number) FROM numbers(1000)";
+    session.request(sql, &query_id, false, false).await.unwrap();
+    session
+        .request(
+            "SYSTEM FLUSH LOGS",
+            &uuid::Uuid::new_v4().to_string(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let analysis = session
+        .diagnostics(&query_id, sql, "analytics", started_at_s)
+        .await;
+    assert_eq!(analysis.metrics.unwrap().read_rows, "1000");
+    assert!(analysis.plan.unwrap().contains("Expression"));
 }
 #[tokio::test]
 async fn query_transport_is_bounded_authenticated_and_session_checked() {

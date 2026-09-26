@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn postgres_analysis_context_is_bound_to_the_selected_result_and_live_profile() {
+    let manager = SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let query = uuid::Uuid::new_v4().to_string();
+    let (slot, _, _) = manager
+        .reserve("tab", &profile, "", &query, "SELECT 1")
+        .unwrap();
+    let mut draft = crate::connections::model::example();
+    draft.engine = Engine::PostgreSql;
+    *slot.target.lock().unwrap() = Some(draft.clone());
+    {
+        let mut state = slot.state.lock().unwrap();
+        state.engine = Engine::PostgreSql;
+        state.connected = true;
+        state.activity = Activity::Idle;
+    }
+    slot.analysis_targets
+        .lock()
+        .unwrap()
+        .push_back(AnalysisTarget {
+            query_id: query.clone(),
+            sql: "SELECT 1".into(),
+            database: draft.database.clone(),
+            started_at_s: 0,
+            search_path: Some(vec!["selected_schema".into()]),
+        });
+    let (actual_profile, actual_draft, actual_sql, actual_path) =
+        manager.postgres_analysis_target("tab", &query).unwrap();
+    assert_eq!(actual_profile, profile);
+    assert_eq!(actual_draft.target_key(), draft.target_key());
+    assert_eq!(actual_sql, "SELECT 1");
+    assert_eq!(actual_path, Some(vec!["selected_schema".into()]));
+    assert!(manager
+        .postgres_analysis_target("tab", &uuid::Uuid::new_v4().to_string())
+        .is_err());
+}
+
+#[test]
+fn analysis_targets_follow_retained_results_beyond_sixteen_runs() {
+    let mut results = results::ResultStore::default();
+    let mut targets = std::collections::VecDeque::new();
+    let mut ids = Vec::new();
+    for _ in 0..20 {
+        let id = uuid::Uuid::new_v4().to_string();
+        results.begin("tab", &id).unwrap();
+        results.finish(&id, "completed");
+        targets.push_back(AnalysisTarget {
+            query_id: id.clone(),
+            sql: "SELECT 1".into(),
+            database: "default".into(),
+            started_at_s: 1_000,
+            search_path: None,
+        });
+        ids.push(id);
+    }
+    results.release(&ids[1]).unwrap();
+    prune_analysis_targets(&mut targets, &results);
+    assert!(targets.iter().any(|target| target.query_id == ids[0]));
+    assert!(!targets.iter().any(|target| target.query_id == ids[1]));
+    assert!(targets.iter().any(|target| target.query_id == ids[19]));
+}
+
+#[test]
 fn read_only_sql_accepts_reads_and_refuses_session_changes_and_writes() {
     let allows = super::read_only::allows_sql;
     for sql in [

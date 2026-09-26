@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import type { QueryOutcome, ResultTab } from "../queries/sessions";
 import { resultApi } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
@@ -34,7 +41,18 @@ import {
   type SelectionSummary,
 } from "../queries/selectionSummary";
 import { useMenu } from "./useMenu";
+import {
+  analysisApi,
+  formatByteCount,
+  type ClickHouseAnalysis,
+} from "../queries/analysis";
+import {
+  buildPostgresPlan,
+  postgresAnalysisApi,
+  type PostgresPlan,
+} from "../queries/postgresAnalysis";
 const props = defineProps<{
+  tabId: string;
   outcome: QueryOutcome | null;
   latestExecution: QueryOutcome | null;
   tabs: ResultTab[];
@@ -74,7 +92,100 @@ const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
  *  that clause is one plain column. */
 const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
-const panel = ref<"results" | "messages">("results");
+const panel = ref<"results" | "messages" | "analysis">("results");
+const analysis = ref<ClickHouseAnalysis | null>(null);
+const analysisBusy = ref(false);
+const analysisError = ref("");
+const postgresPlan = ref<PostgresPlan | null>(null);
+const postgresBusy = ref(false);
+const postgresError = ref("");
+let analysisRetry: ReturnType<typeof setTimeout> | undefined;
+let analysisRetryCount = 0;
+function stopAnalysisRetry() {
+  clearTimeout(analysisRetry);
+  analysisRetry = undefined;
+}
+const analysisOutcome = computed(() => {
+  const selected = props.outcome ?? props.latestExecution;
+  return selected &&
+    (selected.session.engine === "clickhouse" ||
+      (selected.session.engine === "postgresql" &&
+        selected.analysisAvailable)) &&
+    selected.session.connected &&
+    (selected.status === "completed" || selected.status === "truncated")
+    ? selected
+    : null;
+});
+async function openAnalysis() {
+  panel.value = "analysis";
+  if (analysisOutcome.value?.session.engine !== "clickhouse") return;
+  analysisRetryCount = 0;
+  await loadAnalysis();
+}
+async function runPostgresAnalysis() {
+  const selected = analysisOutcome.value;
+  if (
+    selected?.session.engine !== "postgresql" ||
+    postgresBusy.value ||
+    props.busy
+  )
+    return;
+  const token = generation;
+  postgresBusy.value = true;
+  postgresError.value = "";
+  postgresPlan.value = null;
+  try {
+    const raw = await postgresAnalysisApi.run(props.tabId, selected.queryId);
+    if (token === generation) postgresPlan.value = buildPostgresPlan(raw);
+  } catch (error) {
+    if (token === generation) postgresError.value = errorText(error);
+  } finally {
+    if (token === generation) postgresBusy.value = false;
+  }
+}
+function formatMillis(value: number): string {
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
+}
+function refreshAnalysis() {
+  analysisRetryCount = 0;
+  void loadAnalysis();
+}
+async function loadAnalysis() {
+  stopAnalysisRetry();
+  const selected = analysisOutcome.value;
+  if (
+    !selected ||
+    analysisBusy.value ||
+    props.busy ||
+    panel.value !== "analysis"
+  )
+    return;
+  const token = generation;
+  analysisBusy.value = true;
+  analysisError.value = "";
+  try {
+    const received = await analysisApi.load(props.tabId, selected.queryId);
+    if (token === generation) {
+      analysis.value = received;
+      if (
+        received.metricsPending &&
+        panel.value === "analysis" &&
+        analysisRetryCount < 4
+      ) {
+        analysisRetryCount++;
+        analysisRetry = setTimeout(() => void loadAnalysis(), 2_000);
+      }
+    }
+  } catch (error) {
+    if (token === generation) analysisError.value = errorText(error);
+  } finally {
+    if (token === generation) analysisBusy.value = false;
+  }
+}
+watch(panel, (value) => {
+  if (value !== "analysis") stopAnalysisRetry();
+});
+onBeforeUnmount(stopAnalysisRetry);
 const importPreview = ref<CsvPreview | null>(null);
 const importBusy = ref(false);
 const importMessage = ref("");
@@ -246,6 +357,14 @@ watch(
     setIndex.value = props.selectedSetIndex;
     exportMessage.value = "";
     busyAction.value = null;
+    analysis.value = null;
+    analysisBusy.value = false;
+    analysisError.value = "";
+    postgresPlan.value = null;
+    postgresBusy.value = false;
+    postgresError.value = "";
+    analysisRetryCount = 0;
+    stopAnalysisRetry();
     closeExportMenu(false);
     panel.value =
       props.latestExecution?.status === "failed" ? "messages" : "results";
@@ -396,6 +515,15 @@ async function copyResult() {
           Messages<span v-if="messageOutcome?.messages?.length">
             ({{ messageOutcome.messages.length }})</span
           >
+        </button>
+        <button
+          v-if="analysisOutcome"
+          role="tab"
+          :aria-selected="panel === 'analysis'"
+          :disabled="busy"
+          @click="openAnalysis"
+        >
+          Analysis
         </button>
       </div>
       <div v-if="tabs.length" class="result-tabs-row">
@@ -800,6 +928,165 @@ async function copyResult() {
         </p>
       </div>
     </template>
+    <div
+      v-else-if="panel === 'analysis'"
+      class="analysis-panel"
+      role="tabpanel"
+      :aria-label="
+        analysisOutcome?.session.engine === 'postgresql'
+          ? 'PostgreSQL analysis'
+          : 'ClickHouse analysis'
+      "
+    >
+      <template v-if="analysisOutcome?.session.engine === 'postgresql'">
+        <div class="analysis-heading">
+          <strong>PostgreSQL execution plan</strong>
+          <button
+            class="secondary-button"
+            :disabled="busy || postgresBusy"
+            @click="runPostgresAnalysis"
+          >
+            {{ postgresBusy ? "Analyzing…" : "Run EXPLAIN ANALYZE" }}
+          </button>
+        </div>
+        <p class="analysis-source">
+          This runs the query again in a separate read-only connection. Temp
+          tables, uncommitted changes and session settings may differ. Analysis
+          is limited to 30 seconds. SELECT functions can still have external
+          effects.
+        </p>
+        <p v-if="analysisOutcome.status === 'truncated'" class="analysis-note">
+          The original result was truncated; EXPLAIN ANALYZE may read more data
+          before the 30-second limit.
+        </p>
+        <p v-if="postgresError" class="analysis-note" role="alert">
+          {{ postgresError }}
+        </p>
+        <p v-if="postgresBusy" role="status">Building execution plan…</p>
+        <template v-if="postgresPlan">
+          <div class="analysis-metrics">
+            <div>
+              <span>Execution time</span
+              ><strong>{{
+                formatMillis(postgresPlan.executionMs ?? 0)
+              }}</strong>
+            </div>
+            <div>
+              <span>Planning time</span
+              ><strong>{{ formatMillis(postgresPlan.planningMs ?? 0) }}</strong>
+            </div>
+          </div>
+          <p class="analysis-source">
+            Highlighting uses estimated own time: node time × loops, less child
+            time. Parallel work can make this estimate approximate.
+          </p>
+          <div class="postgres-plan" role="tree" aria-label="Execution plan">
+            <div
+              v-for="node in postgresPlan.nodes"
+              :key="node.path"
+              class="postgres-plan-node"
+              :class="{ 'is-slowest': node.path === postgresPlan.slowestPath }"
+              role="treeitem"
+              :aria-level="node.depth + 1"
+              :style="{ paddingInlineStart: `${node.depth * 18 + 10}px` }"
+            >
+              <div class="postgres-plan-node-main">
+                <strong>{{ node.depth ? "↳ " : "" }}{{ node.label }}</strong>
+                <span
+                  v-if="node.path === postgresPlan.slowestPath"
+                  class="postgres-slowest"
+                >
+                  Slowest node
+                </span>
+              </div>
+              <div class="postgres-plan-node-stats">
+                <span>Own {{ formatMillis(node.ownMs) }}</span>
+                <span>Total {{ formatMillis(node.totalMs) }}</span>
+                <span v-if="node.rows !== null"
+                  >{{ formatCount(node.rows) }} rows/loop</span
+                >
+                <span v-if="node.loops !== null"
+                  >{{ formatCount(node.loops) }} loops</span
+                >
+                <span v-if="node.sharedHitBlocks !== null"
+                  >{{ formatCount(node.sharedHitBlocks) }} hit blocks</span
+                >
+                <span v-if="node.sharedReadBlocks !== null"
+                  >{{ formatCount(node.sharedReadBlocks) }} read blocks</span
+                >
+              </div>
+            </div>
+          </div>
+        </template>
+      </template>
+      <template v-else>
+        <div v-if="analysisBusy && !analysis" role="status">
+          Loading ClickHouse analysis…
+        </div>
+        <div v-else-if="analysisError && !analysis" role="alert">
+          {{ analysisError }}
+          <button class="secondary-button" @click="refreshAnalysis">
+            Retry
+          </button>
+        </div>
+        <template v-else-if="analysis">
+          <div v-if="analysisError" role="alert" class="analysis-note">
+            {{ analysisError }}
+          </div>
+          <div class="analysis-heading">
+            <strong>Query statistics</strong>
+            <span v-if="analysisBusy" role="status">Checking…</span>
+            <button
+              class="secondary-button"
+              :disabled="busy || analysisBusy"
+              @click="refreshAnalysis"
+            >
+              Refresh
+            </button>
+          </div>
+          <div v-if="analysis.metrics" class="analysis-metrics">
+            <div>
+              <span>Read rows</span
+              ><strong>{{ formatCount(analysis.metrics.readRows) }}</strong>
+            </div>
+            <div>
+              <span>Read bytes</span
+              ><strong
+                :title="`${formatCount(analysis.metrics.readBytes)} bytes`"
+                >{{ formatByteCount(analysis.metrics.readBytes) }}</strong
+              >
+            </div>
+            <div>
+              <span>Peak memory</span
+              ><strong
+                :title="`${formatCount(analysis.metrics.memoryBytes)} bytes`"
+                >{{ formatByteCount(analysis.metrics.memoryBytes) }}</strong
+              >
+            </div>
+            <div>
+              <span>Server time</span
+              ><strong
+                >{{ formatCount(analysis.metrics.durationMs) }} ms</strong
+              >
+            </div>
+          </div>
+          <p v-else class="analysis-note">{{ analysis.metricsNote }}</p>
+          <p class="analysis-source">
+            Statistics from this server's system.query_log for the selected
+            query.
+          </p>
+          <details v-if="analysis.plan" class="analysis-plan">
+            <summary>EXPLAIN plan</summary>
+            <pre>{{ analysis.plan }}</pre>
+          </details>
+          <p v-else class="analysis-note">{{ analysis.planNote }}</p>
+          <p v-if="analysis.plan" class="analysis-source">
+            EXPLAIN uses a separate read-only request in the original database;
+            temporary tables and session settings may differ.
+          </p>
+        </template>
+      </template>
+    </div>
     <div v-else class="messages-panel" role="tabpanel" aria-label="Messages">
       <template v-if="messageOutcome">
         <p v-if="!messageOutcome.messages?.length">

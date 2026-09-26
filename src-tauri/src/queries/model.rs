@@ -95,10 +95,30 @@ pub struct QueryOutcome {
     pub message: String,
     pub session: SessionSnapshot,
     pub result: super::results::ResultDescriptor,
+    pub analysis_available: bool,
     // Read by the command to decide what the submission did to the metadata
     // cache. The editor has no use for it.
     #[serde(skip)]
     pub committed: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickHouseMetrics {
+    pub duration_ms: String,
+    pub read_rows: String,
+    pub read_bytes: String,
+    pub memory_bytes: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickHouseAnalysis {
+    pub metrics: Option<ClickHouseMetrics>,
+    pub metrics_pending: bool,
+    pub metrics_note: Option<String>,
+    pub plan: Option<String>,
+    pub plan_note: Option<String>,
 }
 // One control per operation. State is shared with the session's read-only IPC snapshot.
 pub struct QueryControl {

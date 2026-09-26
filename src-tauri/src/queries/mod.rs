@@ -20,7 +20,7 @@ mod tests;
 use crate::connections::model::{validate_id, validate_identity, ConnectionDraft, Engine};
 use model::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -59,6 +59,30 @@ struct SessionSlot {
     // current execution never established a connection.
     database: Mutex<Option<String>>,
     target: Mutex<Option<ConnectionDraft>>,
+    analysis_targets: Mutex<VecDeque<AnalysisTarget>>,
+}
+
+struct AnalysisTarget {
+    query_id: String,
+    sql: String,
+    database: String,
+    started_at_s: u64,
+    search_path: Option<Vec<String>>,
+}
+
+const ANALYSIS_TARGET_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+
+fn prune_analysis_targets(targets: &mut VecDeque<AnalysisTarget>, results: &results::ResultStore) {
+    let latest = targets.back().map(|target| target.query_id.clone());
+    targets.retain(|target| {
+        latest.as_deref() == Some(target.query_id.as_str()) || results.contains(&target.query_id)
+    });
+    let mut bytes: usize = targets.iter().map(|target| target.sql.len()).sum();
+    while bytes > ANALYSIS_TARGET_LIMIT_BYTES {
+        if let Some(removed) = targets.pop_front() {
+            bytes -= removed.sql.len();
+        }
+    }
 }
 #[derive(Default, Clone)]
 pub struct SessionManager {
@@ -133,6 +157,7 @@ impl SessionManager {
                     requested_database: Mutex::new(database.into()),
                     database: Mutex::new(None),
                     target: Mutex::new(None),
+                    analysis_targets: Mutex::new(VecDeque::new()),
                 })
             })
             .clone();
@@ -183,6 +208,94 @@ impl SessionManager {
             .get(tab)
             .map(|slot| slot.state.lock().unwrap().clone())
     }
+
+    pub async fn analyze_clickhouse(
+        &self,
+        tab: &str,
+        query: &str,
+    ) -> Result<ClickHouseAnalysis, String> {
+        validate_id(query)?;
+        let slot = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(tab)
+            .cloned()
+            .ok_or("Analysis is no longer available. Run the query again.")?;
+        if slot.closing.load(Ordering::SeqCst)
+            || slot.state.lock().unwrap().activity != Activity::Idle
+        {
+            return Err("Wait for the current query to finish before opening analysis.".into());
+        }
+        let target = slot
+            .analysis_targets
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|target| target.query_id == query)
+            .map(|target| {
+                (
+                    target.sql.clone(),
+                    target.database.clone(),
+                    target.started_at_s,
+                )
+            })
+            .ok_or("Analysis is no longer available. Run the query again.")?;
+        let transport = {
+            let adapter = slot.adapter.lock().await;
+            match adapter.as_ref() {
+                Some(Adapter::ClickHouse(ch)) => ch.diagnostic_transport(),
+                _ => {
+                    return Err(
+                        "ClickHouse connection is no longer available. Run the query again.".into(),
+                    )
+                }
+            }
+        };
+        Ok(transport
+            .diagnostics(query, &target.0, &target.1, target.2)
+            .await)
+    }
+    fn postgres_analysis_target(
+        &self,
+        tab: &str,
+        query: &str,
+    ) -> Result<(String, ConnectionDraft, String, Option<Vec<String>>), String> {
+        validate_id(query)?;
+        let slot = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(tab)
+            .cloned()
+            .ok_or("Analysis is no longer available. Run the query again.")?;
+        let state = slot.state.lock().unwrap();
+        if slot.closing.load(Ordering::SeqCst)
+            || !state.connected
+            || state.engine != Engine::PostgreSql
+            || state.activity != Activity::Idle
+        {
+            return Err("Connect PostgreSQL and finish the current query before analysis.".into());
+        }
+        let profile = state.profile_id.clone();
+        drop(state);
+        let draft = slot
+            .target
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or("PostgreSQL connection is no longer available.")?;
+        let (sql, search_path) = slot
+            .analysis_targets
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|target| target.query_id == query)
+            .map(|target| (target.sql.clone(), target.search_path.clone()))
+            .ok_or("Analysis is no longer available. Run the query again.")?;
+        postgres::prepare_explain_sql(&sql)?;
+        Ok((profile, draft, sql, search_path))
+    }
     pub fn session_read_only(&self, tab: &str) -> Option<bool> {
         self.sessions.lock().unwrap().get(tab).and_then(|slot| {
             slot.target
@@ -223,6 +336,10 @@ impl SessionManager {
         F: std::future::Future<Output = Result<Credentials, String>>,
     {
         let started = Instant::now();
+        let started_at_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         let mut adapter = slot.adapter.lock().await;
         let execution = async {
             if control.is_cancelled() {
@@ -341,6 +458,31 @@ impl SessionManager {
         if !result.reusable {
             adapter.take();
         }
+        let (engine, search_path) = {
+            let state = slot.state.lock().unwrap();
+            (state.engine.clone(), state.search_path.clone())
+        };
+        let analysis_available = result.reusable
+            && matches!(
+                result.status,
+                QueryStatus::Completed | QueryStatus::Truncated
+            )
+            && (engine == Engine::ClickHouse
+                || (engine == Engine::PostgreSql && postgres::prepare_explain_sql(&sql).is_ok()));
+        if analysis_available {
+            if let Some(database) = slot.database.lock().unwrap().clone() {
+                let results = self.results.lock().unwrap();
+                let mut targets = slot.analysis_targets.lock().unwrap();
+                targets.push_back(AnalysisTarget {
+                    query_id: query.clone(),
+                    sql: sql.clone(),
+                    database,
+                    started_at_s,
+                    search_path,
+                });
+                prune_analysis_targets(&mut targets, &results);
+            }
+        }
         let descriptor = {
             let mut results = self.results.lock().unwrap();
             results.finish(&query, result.status.name());
@@ -365,6 +507,7 @@ impl SessionManager {
             messages: messages.items,
             messages_truncated: messages.truncated,
             result: descriptor,
+            analysis_available,
             query_id: query,
             status: result.status,
             elapsed_ms: started.elapsed().as_millis() as u64,

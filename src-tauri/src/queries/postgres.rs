@@ -21,7 +21,126 @@ use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer, Stream
 #[cfg(test)]
 const MAX_ROWS: u64 = 100_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
+
+pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
+    let statement = sql.trim().trim_end_matches(';').trim_end();
+    if !super::read_only::allows_sql(statement) || !single_explainable_statement(statement) {
+        return Err(
+            "EXPLAIN ANALYZE needs one read statement (SELECT, WITH, VALUES or TABLE).".into(),
+        );
+    }
+    Ok(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}"
+    ))
+}
+
+fn single_explainable_statement(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut first_word: Option<&str> = None;
+    let mut ended = false;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i..].starts_with(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            let mut depth = 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return false;
+            }
+        } else if ended {
+            return false;
+        } else if bytes[i] == b';' {
+            ended = true;
+            i += 1;
+        } else if matches!(bytes[i], b'\'' | b'"') {
+            if first_word.is_none() {
+                return false;
+            }
+            let quote = bytes[i];
+            let escaped = quote == b'\'' && i > 0 && matches!(bytes[i - 1], b'e' | b'E');
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if escaped && bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i] == quote {
+                    i += 1;
+                    if bytes.get(i) == Some(&quote) {
+                        i += 1;
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return false;
+            }
+        } else if bytes[i] == b'$' {
+            let tag_end = bytes[i + 1..]
+                .iter()
+                .position(|byte| *byte == b'$')
+                .map(|offset| i + 1 + offset)
+                .filter(|end| {
+                    bytes[i + 1..*end]
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                });
+            if let Some(tag_end) = tag_end {
+                let marker = &bytes[i..=tag_end];
+                i = tag_end + 1;
+                let Some(close) = bytes[i..]
+                    .windows(marker.len())
+                    .position(|window| window == marker)
+                else {
+                    return false;
+                };
+                i += close + marker.len();
+            } else {
+                i += 1;
+            }
+        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if first_word.is_none() {
+                first_word = Some(&sql[start..i]);
+            }
+        } else if first_word.is_none() {
+            return false;
+        } else {
+            i += 1;
+        }
+    }
+    first_word.is_some_and(|word| {
+        ["SELECT", "WITH", "VALUES", "TABLE"]
+            .iter()
+            .any(|allowed| word.eq_ignore_ascii_case(allowed))
+    })
+}
 
 /// How a second connection to the same server is reached. Cancellation needs
 /// one, and it must not depend on anything the query's own connection holds.
@@ -70,6 +189,90 @@ impl Drop for PostgresSession {
     }
 }
 impl PostgresSession {
+    /// Run on a dedicated connection so the user's result and transaction are
+    /// untouched. PostgreSQL enforces read-only execution even inside a CTE.
+    #[cfg(test)]
+    pub(crate) async fn explain_json(&self, sql: &str) -> Result<serde_json::Value, String> {
+        self.explain_json_with_limit(sql, Duration::from_secs(35))
+            .await
+    }
+
+    pub(crate) async fn explain_json_in_path(
+        &self,
+        sql: &str,
+        search_path: &[String],
+    ) -> Result<serde_json::Value, String> {
+        self.explain_json_with_context(sql, search_path, Duration::from_secs(35))
+            .await
+    }
+
+    #[cfg(test)]
+    async fn explain_json_with_limit(
+        &self,
+        sql: &str,
+        limit: Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.explain_json_with_context(sql, &[], limit).await
+    }
+
+    async fn explain_json_with_context(
+        &self,
+        sql: &str,
+        search_path: &[String],
+        limit: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let explain = prepare_explain_sql(sql)?;
+        tokio::time::timeout(limit, async {
+            self.client
+                .batch_execute("BEGIN READ ONLY")
+                .await
+                .map_err(safe_error)?;
+            let result = async {
+                if !search_path.is_empty() {
+                    let path = search_path
+                        .iter()
+                        .map(|schema| quote(schema))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.client
+                        .query_one(
+                            "SELECT pg_catalog.set_config('search_path', $1, true)",
+                            &[&path],
+                        )
+                        .await
+                        .map_err(safe_error)?;
+                }
+                let row = self
+                    .client
+                    .query_one(&explain, &[])
+                    .await
+                    .map_err(safe_error)?;
+                let value: serde_json::Value = row.try_get(0).map_err(safe_error)?;
+                if serde_json::to_vec(&value)
+                    .map_err(|_| "PostgreSQL plan could not be read.")?
+                    .len()
+                    > MAX_PLAN_BYTES
+                {
+                    return Err("PostgreSQL plan is too large to display.".into());
+                }
+                Ok(value)
+            }
+            .await;
+            let rollback = self
+                .client
+                .batch_execute("ROLLBACK")
+                .await
+                .map_err(safe_error);
+            match (result, rollback) {
+                (Ok(value), Ok(())) => Ok(value),
+                (Err(error), _) => Err(error),
+                (_, Err(error)) => Err(error),
+            }
+        })
+        .await
+        .map_err(|_| "PostgreSQL analysis timed out.".to_string())?
+    }
+
     /// Import mapped CSV columns through COPY, with one server transaction.
     /// No intermediate rows become visible if a file or server error occurs.
     pub(crate) async fn import_csv(
@@ -637,6 +840,21 @@ mod tests {
         ] {
             assert!(Observer::default().feed(bytes).is_err());
         }
+    }
+    #[test]
+    fn explain_prepares_one_read_statement_and_rejects_writes() {
+        assert_eq!(
+            prepare_explain_sql("SELECT 1;").unwrap(),
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1"
+        );
+        assert!(prepare_explain_sql("SELECT ';' AS value").is_ok());
+        assert!(prepare_explain_sql("SELECT $$;$$ AS value; -- done").is_ok());
+        assert!(prepare_explain_sql("/* plan */ -- read\nSELECT 1").is_ok());
+        assert!(prepare_explain_sql("UPDATE accounts SET balance = 0").is_err());
+        assert!(prepare_explain_sql("SELECT 1; DELETE FROM accounts").is_err());
+        assert!(prepare_explain_sql("SELECT 1; SELECT 2").is_err());
+        assert!(prepare_explain_sql("SHOW search_path").is_err());
+        assert!(prepare_explain_sql("EXPLAIN SELECT 1").is_err());
     }
 }
 

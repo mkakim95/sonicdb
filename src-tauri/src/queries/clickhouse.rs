@@ -1,4 +1,5 @@
 mod binary;
+mod diagnostics;
 mod full_export;
 mod response;
 use super::{model::*, summary};
@@ -83,7 +84,7 @@ enum Streaming {
 
 pub struct ClickHouseSession {
     client: reqwest::Client,
-    forwarder: Option<crate::ssh::forward::Forwarder>,
+    forwarder: Option<Arc<crate::ssh::forward::Forwarder>>,
     draft: ConnectionDraft,
     password: String,
     session_id: String,
@@ -137,7 +138,7 @@ impl ClickHouseSession {
             1,
         )?;
         Ok(Self {
-            forwarder,
+            forwarder: forwarder.map(Arc::new),
             client: builder
                 .build()
                 .map_err(|_| "Could not initialize verified HTTP transport.")?,

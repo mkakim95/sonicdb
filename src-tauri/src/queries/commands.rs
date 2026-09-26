@@ -100,6 +100,46 @@ pub async fn cancel_query(
 ) -> Result<(), String> {
     state.cancel(&tab_id, &query_id)
 }
+
+#[tauri::command]
+pub async fn analyze_clickhouse_query(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<ClickHouseAnalysis, String> {
+    state.analyze_clickhouse(&tab_id, &query_id).await
+}
+#[tauri::command]
+pub async fn analyze_postgres_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<serde_json::Value, String> {
+    let (profile_id, bound, sql, search_path) =
+        state.postgres_analysis_target(&tab_id, &query_id)?;
+    let connection_state = app.state::<connections::ConnectionsState>();
+    let (mut draft, password, tunnel) =
+        connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
+    draft.database = bound.database.clone();
+    if !draft.same_target(&bound) {
+        return Err("The connection changed. Run the query again before analysis.".into());
+    }
+    draft.connect_timeout_seconds = bound.connect_timeout_seconds.min(15);
+    draft.query_timeout_seconds = bound.query_timeout_seconds.min(30);
+    let tunnel = match tunnel {
+        Some(request) => Some(
+            tokio::time::timeout(std::time::Duration::from_secs(15), request.open())
+                .await
+                .map_err(|_| "PostgreSQL analysis tunnel timed out.")??,
+        ),
+        None => None,
+    };
+    let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
+    session
+        .explain_json_in_path(&sql, search_path.as_deref().unwrap_or(&[]))
+        .await
+}
 #[tauri::command]
 pub fn session_snapshot(
     state: tauri::State<'_, SessionManager>,

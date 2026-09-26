@@ -36,6 +36,7 @@ export interface QueryOutcome {
   message: string;
   session: SessionSnapshot;
   result: ResultDescriptor;
+  analysisAvailable?: boolean;
   messages: QueryMessage[];
   messagesTruncated: boolean;
 }

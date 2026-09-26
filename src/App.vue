@@ -1316,6 +1316,7 @@ watch(
         <ResultOutput
           ref="resultOutput"
           :key="activeId"
+          :tab-id="activeId"
           :outcome="session.outcome"
           :latest-execution="session.latestExecution"
           :tabs="session.results"

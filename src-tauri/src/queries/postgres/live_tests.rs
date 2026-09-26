@@ -477,6 +477,60 @@ async fn succeeds(session: &mut PostgresSession, sql: &str) {
 }
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_explain_returns_json_and_cannot_write() {
+    let mut session = session().await;
+    let plan = session
+        .explain_json("SELECT sum(n) FROM generate_series(1, 100) AS n")
+        .await
+        .unwrap();
+    assert_eq!(plan[0]["Plan"]["Node Type"], "Aggregate");
+    assert!(plan[0]["Execution Time"].as_f64().unwrap() >= 0.0);
+
+    let schema = conflict_schema();
+    succeeds(
+        &mut session,
+        &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".probe (id integer)"),
+    )
+    .await;
+    let other = PostgresSession::connect(&draft(), "sonicdb-test-only", None)
+        .await
+        .unwrap();
+    let plan_in_path = other
+        .explain_json_in_path("SELECT count(*) FROM probe", &[schema.clone()])
+        .await
+        .unwrap();
+    assert_eq!(plan_in_path[0]["Plan"]["Node Type"], "Aggregate");
+    let unchanged_path: String = other
+        .client
+        .query_one("SHOW search_path", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!unchanged_path.contains(&schema));
+    let rejected = session
+        .explain_json(&format!(
+            "WITH added AS (INSERT INTO \"{schema}\".probe VALUES (1) RETURNING id) SELECT id FROM added"
+        ))
+        .await
+        .unwrap_err();
+    assert!(rejected.contains("25006"), "{rejected}");
+    let count: i64 = session
+        .client
+        .query_one(&format!("SELECT count(*) FROM \"{schema}\".probe"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 0);
+    succeeds(&mut session, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+
+    let timed_out = session
+        .explain_json_with_limit("SELECT pg_sleep(2)", Duration::from_millis(50))
+        .await
+        .unwrap_err();
+    assert!(timed_out.contains("timed out"), "{timed_out}");
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_csv_import_maps_columns_and_rolls_back_bad_row() {
     let schema = conflict_schema();
     let mut session = session().await;
