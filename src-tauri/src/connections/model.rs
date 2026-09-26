@@ -35,6 +35,9 @@ pub struct ConnectionDraft {
     /// recording history before the switch existed, so they keep doing it.
     #[serde(default = "recording")]
     pub history_enabled: bool,
+    /// Existing profiles were writable before this switch existed.
+    #[serde(default)]
+    pub read_only: bool,
     /// The databases the explorer shows, or empty for every database the
     /// account can open. Empty is also what every profile stored before the
     /// picker existed has, which is the tree they already had.
@@ -256,6 +259,7 @@ pub(crate) fn example() -> ConnectionDraft {
         query_timeout_seconds: 30,
         ssh: None,
         history_enabled: true,
+        read_only: false,
         // Empty: every database the account can open, which is what a profile
         // that has never been told otherwise shows.
         databases: Vec::new(),
@@ -267,6 +271,26 @@ pub(crate) fn example() -> ConnectionDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_profile_round_trips_and_old_profile_remains_writable() {
+        let mut saved = example();
+        saved.read_only = true;
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["readOnly"], true);
+        assert!(
+            serde_json::from_value::<ConnectionDraft>(json.clone())
+                .unwrap()
+                .read_only
+        );
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("readOnly");
+        assert!(
+            !serde_json::from_value::<ConnectionDraft>(old)
+                .unwrap()
+                .read_only
+        );
+    }
 
     #[test]
     fn a_chosen_database_is_an_identifier_and_the_choice_is_bounded() {

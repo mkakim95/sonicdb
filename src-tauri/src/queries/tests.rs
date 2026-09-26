@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn read_only_sql_accepts_reads_and_refuses_session_changes_and_writes() {
+    let allows = super::read_only::allows_sql;
+    for sql in [
+        "SELECT 1",
+        "/* comment */ SELECT ';'; SHOW search_path",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "EXPLAIN SELECT * FROM public.users",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK",
+    ] {
+        assert!(allows(sql), "refused read: {sql}");
+    }
+    for sql in [
+        "UPDATE public.users SET name = 'x'",
+        "SELECT 1; COMMIT; UPDATE users SET name = 'x'",
+        "SET default_transaction_read_only = off",
+        "SELECT pg_catalog.set_config('default_transaction_read_only', 'off', false)",
+        "SELECT pg_catalog.\"set_config\"('default_transaction_read_only', 'off', false)",
+        "BEGIN READ WRITE",
+        "SELECT 1; /* gap */ SET ROLE admin",
+        "DO $$ BEGIN INSERT INTO users VALUES (1); END $$",
+        "EXPLAIN ANALYZE DELETE FROM users",
+    ] {
+        assert!(!allows(sql), "accepted write or mode change: {sql}");
+    }
+}
+
 #[tokio::test]
 async fn closing_an_unbound_tab_releases_results_kept_during_rebind() {
     let manager = SessionManager::default();

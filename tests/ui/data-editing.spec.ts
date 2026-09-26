@@ -19,7 +19,10 @@ const profile = {
   targetKey: "route-1",
 };
 
-async function native(page: Page) {
+async function native(
+  page: Page,
+  connection: typeof profile & { readOnly?: boolean } = profile,
+) {
   await page.addInitScript((only) => {
     const unit = String.fromCharCode(0x1f);
     const state = {
@@ -377,7 +380,7 @@ async function native(page: Page) {
         return null;
       },
     });
-  }, profile);
+  }, connection);
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption(profile.id);
 }
@@ -411,6 +414,22 @@ test("editing and grid shortcut submit one checked block, then reload", async ({
   expect(statements).toHaveLength(3);
   expect(statements[1]).toContain(`SET "name" = E'Ann' WHERE "id" = E'1'`);
   expect(statements[2]).toBe(statements[0]);
+});
+
+test("a read-only connection shows table data without edit or import controls", async ({
+  page,
+}) => {
+  await native(page, { ...profile, readOnly: true });
+  await openTable(page, "accounts");
+  await expect(
+    page.getByRole("note").filter({ hasText: "This connection is read-only." }),
+  ).toHaveCount(0);
+  await expect(page.getByText("Read only", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Import CSV" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add row" })).toHaveCount(0);
+  await cell(page, 1, "name").dblclick();
+  await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveCount(0);
+  expect(await sql(page)).toHaveLength(1);
 });
 
 test("typing into a selected cell starts an editor with the typed letter", async ({

@@ -26,6 +26,13 @@ const original: ConnectionProfile = {
 };
 
 describe("connection form rules", () => {
+  it("keeps read-only when editing a production profile and sends it on save", () => {
+    const profile = { ...original, readOnly: true };
+    const draft = draftFromProfile(profile);
+    expect(draft.readOnly).toBe(true);
+    expect(connectionPayload(draft, "keep", "").draft.readOnly).toBe(true);
+    expect(emptyDraft("postgresql").readOnly).toBe(false);
+  });
   it("copies editable fields without leaking profile metadata into the IPC draft", () => {
     const draft = draftFromProfile(original);
     draft.name = "Renamed";

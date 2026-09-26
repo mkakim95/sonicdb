@@ -2,6 +2,25 @@ use super::*;
 // The production path no longer names TlsMode, so the fixtures that point at a
 // plaintext listener import it here rather than through `super::*`.
 use crate::connections::model::TlsMode;
+
+#[tokio::test]
+async fn read_only_profile_marks_clickhouse_requests_readonly() {
+    let mut draft = crate::connections::model::example();
+    draft.engine = crate::connections::model::Engine::ClickHouse;
+    draft.tls_mode = TlsMode::Disable;
+    draft.read_only = true;
+    let session = ClickHouseSession::connect(&draft, "secret").await.unwrap();
+    let url = session.url("test-query", true, false).unwrap();
+    assert_eq!(
+        url.query_pairs()
+            .find(|(key, _)| key == "readonly")
+            .unwrap()
+            .1,
+        "1"
+    );
+    let cancellation = session.url("cancel-query", false, false).unwrap();
+    assert!(cancellation.query_pairs().all(|(key, _)| key != "readonly"));
+}
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,

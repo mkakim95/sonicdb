@@ -380,6 +380,7 @@ export function useConnectionForm(options: {
       name: draft.value.name,
       folder: draft.value.folder,
       historyEnabled: draft.value.historyEnabled,
+      readOnly: draft.value.readOnly,
       host: parsed.host,
       port: parsed.port,
       database: parsed.database,

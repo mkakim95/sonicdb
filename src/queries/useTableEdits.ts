@@ -17,6 +17,7 @@ import {
 } from "./tableEdits";
 
 export interface TableEditsDeps {
+  canEdit?(id: string): boolean;
   relation(profileId: string, nodeId: string): Promise<RelationInfo>;
   copyRange(
     resultId: string,
@@ -440,6 +441,10 @@ export function useTableEdits(deps: TableEditsDeps) {
   async function submit(id: string): Promise<boolean> {
     const tab = tabs[id];
     if (!tab || !count(id)) return true;
+    if (deps.canEdit && !deps.canEdit(id)) {
+      tab.error = "This connection is read-only. Revert the pending changes.";
+      return false;
+    }
     if (tab.submitting) return false;
     if (deps.session(id).snapshot?.transaction === "failed") {
       tab.error =

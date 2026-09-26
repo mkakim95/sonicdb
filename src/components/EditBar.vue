@@ -14,9 +14,22 @@ async function copy() {
 </script>
 <template>
   <template v-if="edits.state !== 'loading'">
-    <p v-if="edits.state === 'readonly'" class="edit-readonly" role="note">
-      {{ edits.reason }}
-    </p>
+    <template v-if="edits.state === 'readonly'">
+      <div
+        v-if="edits.count"
+        class="edit-bar"
+        role="group"
+        aria-label="Pending changes"
+      >
+        <span
+          >Pending changes cannot be saved on this read-only connection.</span
+        >
+        <button @click="edits.revertAll()">Revert</button>
+      </div>
+      <p v-else-if="edits.reason" class="edit-readonly" role="note">
+        {{ edits.reason }}
+      </p>
+    </template>
     <div
       v-else-if="edits.count || edits.error"
       class="edit-bar"

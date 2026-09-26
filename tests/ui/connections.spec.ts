@@ -352,6 +352,21 @@ test("validates fields and saves a profile that can be reopened and deleted", as
   await expect(page.getByText("No connections yet")).toBeVisible();
 });
 
+test("a connection can be saved and reopened in read-only mode", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await connectionAction(page, "Warehouse", "Edit…");
+  await page.getByLabel("Read-only connection").check();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  const saved = await page.evaluate(
+    () => (window as any).__connectionTest.calls.at(-1)?.draft.readOnly,
+  );
+  expect(saved).toBe(true);
+  await connectionAction(page, "Warehouse", "Edit…");
+  await expect(page.getByLabel("Read-only connection")).toBeChecked();
+});
+
 test("enabling SSH shows tunnel fields and requires them before save", async ({
   page,
 }) => {

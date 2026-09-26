@@ -54,6 +54,7 @@ describe("URL import in a new connection", () => {
     await view.open(undefined, "postgresql", "Team");
     view.draft.value.name = "Mine";
     view.draft.value.historyEnabled = false;
+    view.draft.value.readOnly = true;
     view.enableSsh(true);
     view.connectionUrl.value =
       "postgresql://alice:old%23secret@db.example.test/app?sslmode=require";
@@ -62,6 +63,7 @@ describe("URL import in a new connection", () => {
       name: "Mine",
       folder: "Team",
       historyEnabled: false,
+      readOnly: true,
       engine: "postgresql",
       host: "db.example.test",
       database: "app",
@@ -84,6 +86,7 @@ describe("URL import in a new connection", () => {
       name: "Mine",
       folder: "Team",
       historyEnabled: false,
+      readOnly: true,
       engine: "clickhouse",
       host: "ch.example.test",
       port: 8443,

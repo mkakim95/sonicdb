@@ -109,6 +109,17 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
 }
 
 describe("useTableEdits", () => {
+  it("refuses a staged table save after its connection becomes read-only", async () => {
+    const h = harness([["2", "b", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "B" });
+    h.deps.canEdit = () => false;
+    expect(await h.edits.submit("t")).toBe(false);
+    expect(h.ran).toEqual([]);
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.edits.tabs.t!.error).toContain("read-only");
+  });
   it("keeps the old token and draft after a conflict, including a failed refresh", async () => {
     const h = harness([["2", "b", null]]);
     await h.edits.load("t", "p", "node", `"public"."accounts"`);

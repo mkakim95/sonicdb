@@ -192,6 +192,42 @@ watch(profiles, (available) => {
       );
   }
 });
+watch(profiles, (available, previous) => {
+  for (const profile of available) {
+    const before = previous.find((item) => item.id === profile.id);
+    if (!before || !!before.readOnly === !!profile.readOnly) continue;
+    for (const [id, state] of Object.entries(sessions.states)) {
+      if (state.profileId !== profile.id) continue;
+      void sessions
+        .rebind(id, profile.id, state.database)
+        .then(() => {
+          if (profile.readOnly) return;
+          // A draft staged before read-only was enabled belongs to its old
+          // result. Keep it until the user submits or reverts it explicitly.
+          if (edits.tabs[id]?.state === "editable" && edits.count(id)) return;
+          const table = getTable(id);
+          const page = table
+            ? restoreTablePage(
+                table,
+                getState(id)?.doc.toString() ?? "",
+                getBinding(id),
+              )
+            : null;
+          if (page)
+            void edits.load(
+              id,
+              profile.id,
+              page.source.nodeId,
+              page.source.from,
+            );
+          else edits.forget(id);
+        })
+        .catch(() => {
+          // Session cleanup reports its own error beside the toolbar.
+        });
+    }
+  }
+});
 watch(
   () =>
     Object.entries(sessions.states).map(
@@ -623,7 +659,8 @@ const {
         database: source.database,
         targetKey: profile.targetKey,
       });
-    if (profile.engine === "postgresql")
+    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
+    else if (profile.engine === "postgresql")
       void edits.load(id, profile.id, source.nodeId, source.from);
     else edits.readonly(id, "ClickHouse tables are read-only here.");
   },
@@ -665,12 +702,16 @@ async function loadRestoredPage() {
   )
     return;
   if (!edits.tabs[id]) {
-    if (profile.engine === "postgresql")
+    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
+    else if (profile.engine === "postgresql")
       await edits.load(id, profile.id, page.source.nodeId, page.source.from);
     else edits.readonly(id, "ClickHouse tables are read-only here.");
   }
 }
 const edits = useTableEdits({
+  canEdit: (id) =>
+    !profiles.value.find((profile) => profile.id === sessions.get(id).profileId)
+      ?.readOnly,
   relation: metadataApi.relation,
   copyRange: resultApi.copyRange,
   readVersion: resultApi.rowVersion,
@@ -731,7 +772,8 @@ watch(
           (binding.database || profile.database))
     )
       return;
-    if (profile.engine === "postgresql")
+    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
+    else if (profile.engine === "postgresql")
       void edits.load(id, profile.id, page.source.nodeId, page.source.from);
     else edits.readonly(id, "ClickHouse tables are read-only here.");
   },
@@ -748,9 +790,11 @@ const activeEdits = computed<GridEdits | null>(() => {
     result.resultId === session.value.latestResultId &&
     result.tableNodeId === activePage.value.source.nodeId &&
     result.sets[0]?.rowVersions === true;
-  const guardedState = versioned ? tab.state : "readonly";
-  const guardedReason =
-    versioned || tab.state === "readonly"
+  const readOnly = !!activeProfile.value?.readOnly;
+  const guardedState = versioned && !readOnly ? tab.state : "readonly";
+  const guardedReason = readOnly
+    ? ""
+    : versioned || tab.state === "readonly"
       ? tab.reason
       : "This result has no reliable row versions. Load the table again to edit.";
   return {
@@ -790,10 +834,10 @@ const activeEdits = computed<GridEdits | null>(() => {
       edits.setNew(id, insertId, column, value),
     removeInsert: (insertId) => edits.removeInsert(id, insertId),
     editable: (column) =>
-      versioned && !tab.relocating && edits.editable(id, column),
+      versioned && !readOnly && !tab.relocating && edits.editable(id, column),
     value: (row, column) => edits.value(id, row, column),
     begin: async (row, column) => {
-      if (!versioned) return undefined;
+      if (!versioned || readOnly) return undefined;
       const result = sessions.get(id).outcome?.result;
       if (!result?.resultId) return undefined;
       const pending = await edits.begin(
@@ -806,7 +850,7 @@ const activeEdits = computed<GridEdits | null>(() => {
       return pending?.original[column];
     },
     prepareRow: async (row, wanted) => {
-      if (!versioned)
+      if (!versioned || readOnly)
         return "This result is no longer editable. Reload the table.";
       const result = sessions.get(id).outcome?.result;
       if (!result?.resultId) return "The table result is no longer available.";
@@ -839,6 +883,7 @@ const activeCsvTarget = computed<CsvImportTarget | null>(() => {
     !profile ||
     !binding ||
     profile.engine !== "postgresql" ||
+    profile.readOnly ||
     !profile.targetKey ||
     binding.targetKey !== profile.targetKey ||
     binding.profileId !== profile.id ||

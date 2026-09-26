@@ -401,6 +401,9 @@ pub async fn import_csv(
     let connection_state = app.state::<connections::ConnectionsState>();
     let (mut draft, password, tunnel) =
         connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
+    if draft.read_only {
+        return Err(super::read_only::REFUSAL.into());
+    }
     if draft.engine != Engine::PostgreSql || draft.target_key() != expected_target_key {
         return Err("The table's connection changed. Reopen the table before importing.".into());
     }

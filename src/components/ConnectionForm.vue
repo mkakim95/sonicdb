@@ -276,6 +276,15 @@ defineExpose({ open });
         </p>
 
         <label class="connection-wide connection-checkbox">
+          <input type="checkbox" v-model="draft.readOnly" />
+          Read-only connection
+        </label>
+        <p v-if="draft.readOnly" class="connection-wide connection-help">
+          SQL writes, table editing and CSV import are disabled for this
+          connection.
+        </p>
+
+        <label class="connection-wide connection-checkbox">
           <input
             type="checkbox"
             :checked="allDatabases"

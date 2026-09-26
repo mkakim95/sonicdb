@@ -189,6 +189,10 @@ impl ProfileStore {
         StoredProfile::decode(id, &json, credential_ref, ssh_credential_ref)
     }
 
+    pub fn read_only(&self, id: &str) -> Result<bool, String> {
+        Ok(self.get(id)?.draft.read_only)
+    }
+
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db

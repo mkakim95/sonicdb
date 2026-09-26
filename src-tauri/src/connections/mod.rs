@@ -48,6 +48,14 @@ pub async fn list_connections<R: tauri::Runtime>(
     with_store(app, state.0.clone(), |store| store.list()).await
 }
 
+pub(crate) async fn connection_read_only<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<bool, String> {
+    with_store(app, state.0.clone(), move |store| store.read_only(&id)).await
+}
+
 #[tauri::command]
 pub async fn save_connection<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -57,17 +65,37 @@ pub async fn save_connection<R: tauri::Runtime>(
     ssh_passphrase: Option<PasswordChange>,
 ) -> Result<SaveConnectionResult, String> {
     let edited = draft.id.clone();
-    let saved = with_store(app.clone(), state.0.clone(), move |store| {
-        store.save_with_ssh(
+    let (mut saved, previous_read_only) = with_store(app.clone(), state.0.clone(), move |store| {
+        let previous = draft
+            .id
+            .as_deref()
+            .map(|id| store.read_only(id))
+            .transpose()?;
+        let saved = store.save_with_ssh(
             draft,
             password,
             ssh_passphrase.unwrap_or(PasswordChange::Keep),
-        )
+        )?;
+        Ok((saved, previous))
     })
     .await?;
     // The saved target may authenticate as a different role, so the metadata
     // connection opened for the old configuration must not be reused.
     if let Some(id) = edited {
+        if previous_read_only.is_some_and(|previous| previous != saved.profile.draft.read_only) {
+            if app
+                .state::<crate::queries::SessionManager>()
+                .close_profile(&id)
+                .await
+                .is_err()
+            {
+                let message = "The mode was saved, but an open session could not be closed. Disconnect it before running more SQL.";
+                saved.warning = Some(match saved.warning.take() {
+                    Some(existing) => format!("{existing} {message}"),
+                    None => message.into(),
+                });
+            }
+        }
         app.state::<crate::metadata::MetadataManager>().forget(&id);
         // The saved profile may reach a different bastion, or reach the same
         // one as a different user, so its tunnel must not be reused either.

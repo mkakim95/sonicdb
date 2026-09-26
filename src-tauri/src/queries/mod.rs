@@ -11,6 +11,7 @@ pub mod export;
 mod full_export;
 pub mod model;
 mod postgres;
+mod read_only;
 pub mod results;
 mod table_read;
 #[cfg(test)]
@@ -181,6 +182,15 @@ impl SessionManager {
             .unwrap()
             .get(tab)
             .map(|slot| slot.state.lock().unwrap().clone())
+    }
+    pub fn session_read_only(&self, tab: &str) -> Option<bool> {
+        self.sessions.lock().unwrap().get(tab).and_then(|slot| {
+            slot.target
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|draft| draft.read_only)
+        })
     }
     fn has_live_profile(&self, profile: &str) -> bool {
         self.sessions.lock().unwrap().values().any(|slot| {
@@ -416,6 +426,22 @@ impl SessionManager {
         let tabs: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
         for tab in tabs {
             self.close(&tab).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn close_profile(&self, profile: &str) -> Result<(), String> {
+        let tabs: Vec<String> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(tab, slot)| {
+                (slot.state.lock().unwrap().profile_id == profile).then(|| tab.clone())
+            })
+            .collect();
+        for tab in tabs {
+            self.close_with_results(&tab, true).await?;
         }
         Ok(())
     }

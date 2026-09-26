@@ -40,6 +40,39 @@ async fn execute(manager: &SessionManager, draft: &ConnectionDraft, sql: &str) -
         })
         .await
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and ClickHouse SONICDB_TEST_*_PORT"]
+async fn acceptance_read_only_connection_reads_but_cannot_write() {
+    for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+        let mut source = draft(engine.clone());
+        source.read_only = true;
+        let manager = SessionManager::default();
+        let read = execute(&manager, &source, "SELECT 1").await;
+        assert_eq!(
+            read.status,
+            QueryStatus::Completed,
+            "{engine:?}: {}",
+            read.message
+        );
+        let write = if engine == Engine::PostgreSql {
+            "CREATE TABLE sonicdb_read_only_probe (id integer)"
+        } else {
+            "CREATE TABLE sonicdb_read_only_probe (id Int32) ENGINE = Memory"
+        };
+        let denied = execute(&manager, &source, write).await;
+        assert_eq!(denied.status, QueryStatus::Failed, "{engine:?}");
+        if engine == Engine::PostgreSql {
+            let hidden_write = execute(
+                &manager,
+                &source,
+                "SELECT 1 INTO TEMP TABLE sonicdb_read_only_probe",
+            )
+            .await;
+            assert_eq!(hidden_write.status, QueryStatus::Failed);
+        }
+    }
+}
 fn release(manager: &SessionManager, result: &results::ResultDescriptor, baseline: usize) -> f64 {
     let started = Instant::now();
     let mut store = manager.results.lock().unwrap();

@@ -176,6 +176,11 @@ impl ClickHouseSession {
                 .append_pair("max_result_bytes", "67108864")
                 .append_pair("result_overflow_mode", "throw")
                 .append_pair("cancel_http_readonly_queries_on_client_close", "1");
+            // Cancellation is a separate KILL QUERY request without a user
+            // session. It needs to stop a read without being read-only itself.
+            if self.draft.read_only && session {
+                pairs.append_pair("readonly", "1");
+            }
             if session {
                 pairs
                     .append_pair("session_id", &self.session_id)

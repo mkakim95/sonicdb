@@ -22,6 +22,21 @@ pub async fn execute_query<R: tauri::Runtime>(
     database: Option<String>,
     table_read: Option<super::table_read::TableReadRequest>,
 ) -> Result<QueryOutcome, String> {
+    let read_only = connections::connection_read_only(
+        app.clone(),
+        app.state::<connections::ConnectionsState>().inner(),
+        profile_id.clone(),
+    )
+    .await?;
+    if read_only && !super::read_only::allows_sql(&sql) {
+        return Err(super::read_only::REFUSAL.into());
+    }
+    if state
+        .session_read_only(&tab_id)
+        .is_some_and(|previous| previous != read_only)
+    {
+        return Err("The connection mode changed. Disconnect this tab and run it again.".into());
+    }
     let wanted = database.unwrap_or_default();
     // A context that cannot be matched to this statement only costs the row
     // versions: the page is still read as the ordinary SQL it is, and the

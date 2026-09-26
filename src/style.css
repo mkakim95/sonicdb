@@ -401,6 +401,12 @@ p {
   border-bottom: 1px solid var(--border);
   gap: 14px;
 }
+.read-only-label {
+  flex-shrink: 0;
+  color: var(--syntax-number);
+  font-size: 11px;
+  font-weight: 600;
+}
 .query-export-banner {
   display: flex;
   align-items: center;

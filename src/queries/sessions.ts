@@ -382,10 +382,16 @@ export class QuerySessions {
               .catch(() => {});
         }
       })
-      .catch(() => {
-        if (!s.closing)
+      .catch((error) => {
+        if (!s.closing) {
+          const message =
+            error instanceof Error ? error.message : String(error);
           s.error =
-            "Query execution failed. Disconnect before retrying if session state was lost.";
+            message.startsWith("This connection is read-only.") ||
+            message.startsWith("The connection mode changed.")
+              ? message
+              : "Query execution failed. Disconnect before retrying if session state was lost.";
+        }
       })
       .finally(() => {
         if (this.states[id] === s && s.queryId === queryId) {

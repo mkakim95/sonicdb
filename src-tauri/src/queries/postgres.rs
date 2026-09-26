@@ -221,10 +221,17 @@ impl PostgresSession {
             .password(password)
             .dbname(&draft.database)
             .application_name("SonicDB")
-            .options(format!(
-                "-c statement_timeout={}",
-                draft.query_timeout_seconds * 1000
-            ));
+            .options(if draft.read_only {
+                format!(
+                    "-c statement_timeout={} -c default_transaction_read_only=on",
+                    draft.query_timeout_seconds * 1000
+                )
+            } else {
+                format!(
+                    "-c statement_timeout={}",
+                    draft.query_timeout_seconds * 1000
+                )
+            });
         let observer = Arc::new(Mutex::new(Observer::default()));
         let tls = if draft.tls_mode == TlsMode::VerifyFull {
             config.ssl_mode(tokio_postgres::config::SslMode::Require);

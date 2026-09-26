@@ -48,6 +48,7 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     queryTimeoutSeconds: 30,
     ssh: null,
     historyEnabled: true,
+    readOnly: false,
     // Empty is every database the account can open: a new profile shows the
     // whole server until its owner narrows it.
     databases: [],
@@ -87,6 +88,7 @@ export function draftFromProfile(
         // A profile saved before the switch existed was recording, and the
         // form must not quietly turn that off by sending a missing field.
         historyEnabled: profile.historyEnabled ?? true,
+        readOnly: profile.readOnly ?? false,
         // A copy for the same reason the SSH settings are copied: the form
         // edits the draft in place, and a shared array would edit the saved
         // profile with it.

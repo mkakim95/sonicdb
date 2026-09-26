@@ -82,6 +82,11 @@ const pendingSwitch = ref<{
 const canRun = computed(() =>
   canRunQuery(props.session, props.desktop, props.hasSql),
 );
+const readOnly = computed(() =>
+  props.profiles.some(
+    (profile) => profile.id === props.session.profileId && profile.readOnly,
+  ),
+);
 const now = ref(Date.now());
 // WebKit can cache missing inherited theme variables when a native select
 // is created in a detached subtree. Insert it once the workbench is mounted.
@@ -238,6 +243,12 @@ const manualTransactions = computed(() =>
         {{ profile.name }}
       </option>
     </select>
+    <span
+      v-if="readOnly"
+      class="read-only-label"
+      title="SQL writes and table editing are disabled for this connection"
+      >Read only</span
+    >
     <!-- The database is chosen beside the connection, as DataGrip's console
          toolbar does: a tab can run in any database of its server, and this
          is also what says which one it is in. -->
