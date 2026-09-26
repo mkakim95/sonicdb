@@ -63,8 +63,9 @@ async function openAt(
   event: MouseEvent | KeyboardEvent,
   name: string,
   entries: TreeMenuItem[],
+  focusTarget?: HTMLElement,
 ) {
-  opener.value = event.currentTarget as HTMLElement;
+  opener.value = focusTarget ?? (event.currentTarget as HTMLElement);
   label.value = name;
   items.value = entries;
   if (event instanceof MouseEvent && (event.clientX || event.clientY))
@@ -93,7 +94,7 @@ function choose(item: TreeMenuItem) {
   emit("choose", item.id);
 }
 
-defineExpose({ openAt });
+defineExpose({ openAt, close: () => closeMenu(false) });
 </script>
 
 <template>

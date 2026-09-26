@@ -1078,3 +1078,68 @@ export function bindingFor(
     ) ?? null
   );
 }
+
+export interface RelationReference {
+  parts: string[];
+  from: number;
+  to: number;
+}
+
+/** A complete physical relation at the caret, never a prefix or a column. */
+export function relationReferenceAt(
+  doc: string,
+  pos: number,
+  engine: Engine,
+): RelationReference | null {
+  const bounds = statementBounds(doc, pos, engine);
+  if (bounds.to - bounds.from > MAX_STATEMENT_LENGTH) return null;
+  const tokens = tokenize(doc, bounds.from, bounds.to, engine, -1);
+  // Prefer a name starting here, then a name ending here (caret at its end).
+  let index = tokens.findIndex((t) => t.from <= pos && pos < t.to);
+  if (index < 0 || !isName(tokens[index]))
+    index = tokens.findIndex((t) => isName(t) && t.to === pos);
+  if (index < 0 || !isName(tokens[index]) || !tokens[index].closed) return null;
+  let first = index,
+    last = index;
+  while (tokens[first - 1]?.text === "." && isName(tokens[first - 2]))
+    first -= 2;
+  while (tokens[last + 1]?.text === "." && isName(tokens[last + 2])) last += 2;
+  const chain = tokens.slice(first, last + 1).filter(isName);
+  if (chain.some((t) => !t.closed)) return null;
+  const probe = tokens[first].from + 1;
+  const { context, scope } = analyzeCompletion(doc, probe, engine);
+  if (context.partial) return null;
+  const parts = chain.map((t) => t.value);
+  if (context.mode === "relation") {
+    const matches = scope.bindings.filter(
+      (b) =>
+        b.parts.length === parts.length &&
+        b.parts.every((p, i) => p === parts[i]),
+    );
+    if (!matches.length || matches.some((b) => b.kind !== "relation"))
+      return null;
+    return { parts, from: tokens[first].from, to: tokens[last].to };
+  }
+  // Only the qualifier of alias.column / schema.table.column navigates.
+  const wildcard =
+    tokens[last + 1]?.text === "." && tokens[last + 2]?.text === "*";
+  if (
+    context.mode !== "expression" ||
+    (!wildcard && (index === last || chain.length < 2))
+  )
+    return null;
+  const qualifier = wildcard ? parts : parts.slice(0, -1);
+  const matches = scope.bindings.filter((b) =>
+    qualifier.length === 1
+      ? b.name === qualifier[0]
+      : !b.aliased &&
+        b.parts.length === qualifier.length &&
+        b.parts.every((p, i) => p === qualifier[i]),
+  );
+  if (matches.length !== 1 || matches[0].kind !== "relation") return null;
+  return {
+    parts: matches[0].parts,
+    from: tokens[first].from,
+    to: tokens[wildcard ? last : last - 2].to,
+  };
+}

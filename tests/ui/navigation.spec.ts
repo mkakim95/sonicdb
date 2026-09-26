@@ -37,7 +37,7 @@ const staging = {
   targetKey: "route-2",
 };
 
-async function native(page: Page) {
+async function native(page: Page, engine = "postgresql") {
   await page.addInitScript(
     (profiles) => {
       const unit = String.fromCharCode(0x1f);
@@ -62,6 +62,22 @@ async function native(page: Page) {
       };
       const listing = (profile: string, parent: string | null) => {
         const server = servers[profile] ?? {};
+        if (profiles.find((p) => p.id === profile)?.engine === "clickhouse") {
+          if (parent === null)
+            return [node(id("d", "analytics"), "database", "analytics")];
+          const [tag, database] = parent.split(unit);
+          if (tag === "d")
+            return [node(id("t", database!, "orders"), "table", "orders")];
+          if (tag === "t")
+            return [
+              {
+                ...node(id("c", database!, "orders", "id"), "column", "id"),
+                detail: "UInt64",
+                expandable: false,
+              },
+            ];
+          return [];
+        }
         if (parent === null)
           return Object.keys(server).map((name) =>
             node(id("d", name), "database", name),
@@ -90,6 +106,8 @@ async function native(page: Page) {
         calls: [] as { command: string; [key: string]: unknown }[],
         profiles: [...profiles] as Record<string, unknown>[],
         pending: {} as Record<string, () => void>,
+        holdMetadata: false,
+        releaseMetadata: null as (() => void) | null,
         clipboard: () => clipboard,
       };
       Object.assign(window, {
@@ -126,7 +144,48 @@ async function native(page: Page) {
             );
             return { warning: null };
           }
-          if (command === "metadata_children")
+          if (command === "metadata_search_path") return ["public"];
+          if (command === "metadata_relation")
+            return {
+              view: false,
+              rowKey: { kind: "primary", name: "orders_pkey", columns: ["id"] },
+              columns: [
+                {
+                  name: "id",
+                  dataType: "bigint",
+                  notNull: true,
+                  hasDefault: false,
+                  generated: false,
+                  identityAlways: false,
+                },
+                {
+                  name: "user_id",
+                  dataType: "integer",
+                  notNull: false,
+                  hasDefault: false,
+                  generated: false,
+                  identityAlways: false,
+                },
+              ],
+              keys: [{ name: "orders_pkey", kind: "primary", columns: ["id"] }],
+              foreignKeys: [
+                {
+                  name: "orders_user_fk",
+                  columns: ["user_id"],
+                  targetNamespace: "public",
+                  targetRelation: "users",
+                  targetColumns: ["id"],
+                },
+              ],
+              referencedBy: [],
+              indexes: [],
+            };
+          if (command === "metadata_children") {
+            if (state.holdMetadata && args.parentId?.startsWith("n" + unit)) {
+              await new Promise<void>((resolve) => {
+                state.releaseMetadata = resolve;
+              });
+            }
             return {
               nodes: listing(args.profileId, args.parentId ?? null),
               truncated: false,
@@ -134,6 +193,7 @@ async function native(page: Page) {
               loadedAtMs: Date.now(),
               warning: null,
             };
+          }
           if (command === "metadata_search") {
             const server = servers[args.profileId] ?? {};
             const own = state.profiles.find(
@@ -206,7 +266,7 @@ async function native(page: Page) {
         },
       });
     },
-    [warehouse, staging],
+    [{ ...warehouse, engine }, staging],
   );
   await page.goto("/");
 }
@@ -532,4 +592,182 @@ test("⌘. cancels the statement the tab is running", async ({ page }) => {
   await editor(page).press("Meta+.");
   await expect(page.locator(".output-status")).toContainText("Cancelled");
   expect(await calls(page, "cancel_query")).toHaveLength(1);
+});
+
+test("SQL quick documentation shows keys without executing SQL and reveals the table", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM public.orders");
+  await editor(page).press("Alt+Space");
+  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  await expect(docs).toBeVisible();
+  await expect(docs).toContainText("public.orders");
+  await expect(docs).toContainText("bigint");
+  await expect(docs).toContainText("PK");
+  await expect(docs).toContainText("public.users");
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await docs.getByRole("button", { name: "Show in tree" }).click();
+  await expect(
+    tree(page).getByRole("treeitem", { name: "orders", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(docs).toBeHidden();
+});
+
+test("Cmd+B opens table data from SQL using its connection and database", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  await editor(page).press("Meta+b");
+  await expect(activeTab(page)).toHaveAccessibleName("public.orders");
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).at(-1))
+    .toMatchObject({
+      profileId: "profile-1",
+      sql: expect.stringContaining('"public"."orders"'),
+    });
+});
+
+test("SQL documentation closes on editing and the context menu opens it", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  await editor(page).press("Alt+Space");
+  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  await expect(docs).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(docs).toBeHidden();
+  await editor(page).press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Quick Documentation" }).click();
+  await expect(docs).toBeVisible();
+  await editor(page).press("ArrowLeft");
+  await expect(docs).toBeHidden();
+});
+
+test("navigation ignores a catalog response after switching consoles", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  await page.evaluate(() => {
+    (window as any).__nav.holdMetadata = true;
+  });
+  await editor(page).press("Meta+b");
+  await expect
+    .poll(() => page.evaluate(() => !!(window as any).__nav.releaseMetadata))
+    .toBe(true);
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page.evaluate(() => {
+    (window as any).__nav.releaseMetadata();
+  });
+  await expect(
+    page.getByRole("dialog", { name: "Quick Documentation" }),
+  ).toBeHidden();
+  await expect(activeTab(page)).toHaveAccessibleName("Query 2");
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("SQL navigation uses the console database and offers a retry after an unresolved name", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await page.getByRole("button", { name: "Query database" }).click();
+  await page
+    .getByRole("menu", { name: "Databases" })
+    .getByRole("menuitem", { name: "reporting" })
+    .click();
+  await editor(page).fill("SELECT * FROM marts.missing");
+  await editor(page).press("Meta+b");
+  await expect(
+    page.getByRole("dialog", { name: "Quick Documentation" }),
+  ).toContainText("could not be resolved");
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await editor(page).fill("SELECT * FROM marts.revenue");
+  await editor(page).press("Meta+b");
+  await expect(activeTab(page)).toHaveAccessibleName("marts.revenue");
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).at(-1))
+    .toMatchObject({ database: "reporting", profileId: "profile-1" });
+});
+
+test("ClickHouse SQL documentation reads columns and opens the qualified table", async ({
+  page,
+}) => {
+  await native(page, "clickhouse");
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM analytics.orders");
+  await editor(page).press("Alt+Space");
+  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  await expect(docs).toContainText("UInt64");
+  expect(await calls(page, "metadata_relation")).toEqual([]);
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await docs.getByRole("button", { name: "Open Data" }).click();
+  await expect(activeTab(page)).toHaveAccessibleName("analytics.orders");
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).at(-1))
+    .toMatchObject({ sql: expect.stringContaining("`analytics`.`orders`") });
+});
+
+test("right-clicking a SQL table exposes navigation actions", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  const point = await editor(page)
+    .locator(".cm-line")
+    .evaluate((line) => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const index = node.textContent!.indexOf("orders");
+        if (index < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, index + 1);
+        range.setEnd(node, index + 3);
+        const rect = range.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      }
+      throw new Error("Table name not rendered");
+    });
+  await page.mouse.click(point.x, point.y, { button: "right" });
+  await page.getByRole("menuitem", { name: "Quick Documentation" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Quick Documentation" }),
+  ).toContainText("bigint");
+});
+
+test("right-click preserves selected SQL for the native copy menu", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  await editor(page).press("Meta+a");
+  const selected = await page.evaluate(() => window.getSelection()?.toString());
+  expect(selected).toBe("SELECT * FROM orders");
+  await editor(page).click({ button: "right", position: { x: 20, y: 8 } });
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+    selected,
+  );
+  await expect(page.getByRole("menu", { name: "SQL table" })).toBeHidden();
+});
+
+test("Escape from the SQL table menu returns keyboard focus to the editor", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption("profile-1");
+  await editor(page).fill("SELECT * FROM orders");
+  await editor(page).press("Shift+F10");
+  await expect(page.getByRole("menu", { name: "SQL table" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editor(page)).toBeFocused();
 });

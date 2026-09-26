@@ -12,10 +12,15 @@ import {
   type EditorAppearance,
 } from "../editor/config";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
+import SqlRelationActions from "./SqlRelationActions.vue";
+import type { MetadataNode, MetadataSearchHit } from "../metadata/types";
+import type { ConnectionProfile } from "../connections/types";
 import type { Engine } from "../connections/types";
 import type { ErrorRange } from "../queries/errors";
 const props = defineProps<{
   tab: SqlTab;
+  profile?: ConnectionProfile;
+  database?: string;
   error?: ErrorRange | null;
   /** The dialect the tab speaks: its connection's, or PostgreSQL's without one. */
   engine?: Engine;
@@ -28,15 +33,22 @@ const emit = defineEmits<{
   change: [state: EditorState];
   scroll: [snapshot: SqlTab["scroll"]];
   ready: [];
+  open: [request: { profile: ConnectionProfile; node: MetadataNode }];
+  reveal: [request: { profileId: string; hit: MetadataSearchHit }];
 }>();
 const host = useTemplateRef<HTMLDivElement>("host");
 let view: EditorView | undefined;
+const actions =
+  useTemplateRef<InstanceType<typeof SqlRelationActions>>("actions");
+const getView = () => view;
 
 onMounted(() => {
   view = new EditorView({
     state: props.tab.state,
     parent: host.value!,
     dispatchTransactions(transactions, editor) {
+      if (transactions.some((t) => t.docChanged || t.selection))
+        actions.value?.close();
       editor.update(transactions);
       emit("change", editor.state);
     },
@@ -131,7 +143,25 @@ onBeforeUnmount(() => {
   view = undefined;
 });
 </script>
-<template><div ref="host" class="sql-editor-host" /></template>
+<template>
+  <div
+    ref="host"
+    class="sql-editor-host"
+    @keydown.capture="actions?.keydown($event)"
+    @contextmenu="actions?.contextmenu($event)"
+    @scroll.capture="actions?.close()"
+  />
+  <SqlRelationActions
+    ref="actions"
+    :get-view="getView"
+    :tab-id="tab.id"
+    :profile="profile"
+    :database="database ?? ''"
+    :completion="completion"
+    @open="emit('open', $event)"
+    @reveal="emit('reveal', $event)"
+  />
+</template>
 <style scoped>
 .sql-editor-host {
   height: 100%;

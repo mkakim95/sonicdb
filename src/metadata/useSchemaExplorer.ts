@@ -298,8 +298,16 @@ export function useSchemaExplorer(
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  async function reveal(hit: MetadataSearchHit) {
-    const profileId = target.value;
+  async function reveal(hit: MetadataSearchHit, requestedProfileId?: string) {
+    const profileId = requestedProfileId ?? target.value;
+    if (!profileId || paused(profileId)) return;
+    if (requestedProfileId) {
+      focused.value = profileId;
+      term.value = "";
+      clearTimeout(debounce);
+      const profile = input.profiles.find((p) => p.id === profileId);
+      if (profile?.folder) closedFolders.value.delete(profile.folder);
+    }
     open.value.add(profileId);
     const id = await tree.reveal(profileId, hit);
     await nextTick();

@@ -346,7 +346,11 @@ function goToSources(): GoToSource[] {
 function searchSource(source: GoToSource, text: string) {
   return tree.searchObjects(source.profile.id, text, source.databases);
 }
-defineExpose({ goToTable: () => goTo.value?.open() });
+defineExpose({
+  goToTable: () => goTo.value?.open(),
+  revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
+    reveal(request.hit, request.profileId),
+});
 
 function onSearch(event: Event) {
   searchFor((event.target as HTMLInputElement).value);

@@ -72,6 +72,8 @@ macOS app output: `src-tauri/target/release/bundle/macos/SonicDB.app` (local dev
 - Search/replace: Cmd+F / Ctrl+F.
 - Open a local SQL file: Shift+Cmd+O / Shift+Ctrl+O.
 - Save the active SQL document: Cmd+S / Ctrl+S. Save As: Shift+Cmd+S / Shift+Ctrl+S. The tab menu also offers these actions for a background tab.
+- Open table data from SQL: Cmd+B / Ctrl+B on a table name or alias qualifier. Uses the console's connection, database and schema search path.
+- Quick Documentation: Option+Space / Alt+Space on the same name, or right-click → Quick Documentation. Shows columns and types, PostgreSQL primary/unique/foreign keys, and actions to open data or reveal the table in the explorer. Escape closes it; editing or switching context dismisses pending lookups.
 - Undo/redo: standard platform editor shortcuts.
 - Resize panels by dragging a divider, or focus the divider and use arrow keys.
 - Native window close and Quit resolve dirty files, workspace save failures and active query sessions before exit; session cleanup follows those decisions.

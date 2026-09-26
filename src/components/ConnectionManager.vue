@@ -13,7 +13,7 @@ import {
   writeMadeFolders,
 } from "../connections/folders";
 import type { ConnectionProfile, Engine } from "../connections/types";
-import type { MetadataNode } from "../metadata/types";
+import type { MetadataNode, MetadataSearchHit } from "../metadata/types";
 import type { ConnectionState } from "../queries/status";
 
 // The sessions belong to the workbench, not to this list; the state of each
@@ -50,6 +50,8 @@ const explorer =
 defineExpose({
   /** ⌘O: find a table in every database open in the tree. */
   goToTable: () => explorer.value?.goToTable(),
+  revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
+    explorer.value?.revealTable(request),
 });
 watch(profiles, (value) => emit("profiles", value), { immediate: true });
 const form = useTemplateRef<InstanceType<typeof ConnectionForm>>("form");
