@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch, onBeforeUnmount } from "vue";
+import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
 import { resultApi, type ExactCellChunk } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { formatCount } from "../formatCount";
 import type { CellValue } from "../queries/tableEdits";
+import { parseJsonDocument } from "../queries/jsonDocument";
+import JsonValueTree from "./JsonValueTree.vue";
 const props = defineProps<{
   resultId: string;
   setIndex: number;
@@ -30,10 +32,97 @@ const loading = ref(false),
   copied = ref("");
 const copying = ref(false);
 const previous = ref<number[]>([]);
+const fullJsonText = ref<string | null>(null);
+const loadingJson = ref(false);
+const jsonError = ref("");
+const mode = ref<"auto" | "json" | "text" | "edit">("auto");
+const maxJsonBytes = 1024 * 1024;
+const isJsonType = computed(() => /\bjsonb?\b/i.test(props.nativeType));
+const jsonCandidate = computed(() => {
+  const chunk = page.value;
+  return Boolean(
+    chunk &&
+    !chunk.isNull &&
+    chunk.encoding === "utf8" &&
+    chunk.offset === 0 &&
+    (isJsonType.value || /^[\s]*[\[{]/.test(chunk.data)),
+  );
+});
+const canLoadJson = computed(
+  () =>
+    !props.editable &&
+    jsonCandidate.value &&
+    page.value !== null &&
+    page.value.nextOffset < page.value.totalBytes &&
+    page.value.totalBytes <= maxJsonBytes &&
+    fullJsonText.value === null,
+);
+const jsonSource = computed(() => {
+  if (props.editable) return editReady.value ? editText.value : null;
+  if (fullJsonText.value !== null) return fullJsonText.value;
+  const chunk = page.value;
+  return chunk &&
+    !chunk.isNull &&
+    chunk.encoding === "utf8" &&
+    chunk.offset === 0 &&
+    chunk.nextOffset === chunk.totalBytes
+    ? chunk.data
+    : null;
+});
+const jsonDocument = computed(() => {
+  const source = jsonSource.value;
+  if (source === null || (!isJsonType.value && !/^[\s]*[\[{]/.test(source)))
+    return null;
+  const document = parseJsonDocument(source);
+  return document &&
+    (isJsonType.value ||
+      document.kind === "object" ||
+      document.kind === "array")
+    ? document
+    : null;
+});
+const activeMode = computed(() => {
+  if (mode.value === "json" && jsonDocument.value) return "json";
+  if (mode.value === "edit" && props.editable) return "edit";
+  if (mode.value === "text" && !props.editable) return "text";
+  if (mode.value === "auto" && jsonDocument.value) return "json";
+  return props.editable ? "edit" : "text";
+});
 let generation = 0;
+async function loadFullJson() {
+  if (!canLoadJson.value || loadingJson.value) return;
+  const token = generation;
+  loadingJson.value = true;
+  jsonError.value = "";
+  try {
+    const exact = await resultApi.copyCell(
+      props.resultId,
+      props.setIndex,
+      props.row,
+      props.column,
+    );
+    if (token === generation) {
+      if (exact.isNull || exact.encoding !== "utf8")
+        jsonError.value = "This value cannot be displayed as JSON.";
+      else {
+        fullJsonText.value = exact.data;
+        mode.value = "json";
+      }
+    }
+  } catch (e) {
+    if (token === generation)
+      jsonError.value = resultErrorText(
+        e,
+        "Could not load the full JSON value.",
+      );
+  } finally {
+    if (token === generation) loadingJson.value = false;
+  }
+}
 async function read(offset: number) {
   const token = ++generation;
   loading.value = true;
+  loadingJson.value = false;
   error.value = "";
   copied.value = "";
   try {
@@ -45,7 +134,10 @@ async function read(offset: number) {
       offset,
       65536,
     );
-    if (token === generation) page.value = value;
+    if (token === generation) {
+      page.value = value;
+      if (isJsonType.value && canLoadJson.value) void loadFullJson();
+    }
   } catch (e) {
     if (token === generation)
       error.value = resultErrorText(e, "Could not read this value.");
@@ -58,6 +150,10 @@ watch(
   () => {
     previous.value = [];
     page.value = null;
+    fullJsonText.value = null;
+    loadingJson.value = false;
+    jsonError.value = "";
+    mode.value = "auto";
     void read(0);
   },
   { immediate: true },
@@ -165,8 +261,42 @@ async function copy() {
       }}
     </p>
     <p v-if="error" class="query-error" role="alert">{{ error }}</p>
+    <div
+      v-if="jsonDocument || canLoadJson"
+      class="inspector-view-switch"
+      role="group"
+      aria-label="Value view"
+    >
+      <button
+        :aria-pressed="activeMode === 'json'"
+        :disabled="loadingJson"
+        @click="jsonDocument ? (mode = 'json') : loadFullJson()"
+      >
+        {{
+          loadingJson ? "Loading JSON…" : jsonDocument ? "JSON" : "Load JSON"
+        }}
+      </button>
+      <button
+        :aria-pressed="activeMode !== 'json'"
+        @click="mode = editable ? 'edit' : 'text'"
+      >
+        {{ editable ? "Edit" : "Text" }}
+      </button>
+    </div>
+    <p v-if="jsonError" class="query-error" role="alert">{{ jsonError }}</p>
+    <p
+      v-if="jsonCandidate && page && page.totalBytes > maxJsonBytes"
+      class="inspector-meta"
+    >
+      JSON view supports values up to 1 MiB. Use text parts for this value.
+    </p>
+    <JsonValueTree
+      v-if="activeMode === 'json' && jsonDocument"
+      :key="`${resultId}:${setIndex}:${row}:${column}`"
+      :document="jsonDocument"
+    />
     <textarea
-      v-if="editable"
+      v-else-if="editable"
       v-model="editText"
       @input="onEditInput"
       aria-label="Edit value"
@@ -184,7 +314,12 @@ async function copy() {
       }}</pre>
     <p v-if="loading" role="status">Loading value…</p>
     <div v-if="page" class="inspector-meta">
-      Bytes {{ page.offset }}–{{ page.nextOffset }} of {{ page.totalBytes }}
+      <template v-if="fullJsonText !== null && activeMode === 'json'">
+        Full JSON · {{ formatCount(page.totalBytes) }} bytes
+      </template>
+      <template v-else>
+        Bytes {{ page.offset }}–{{ page.nextOffset }} of {{ page.totalBytes }}
+      </template>
     </div>
     <div class="inspector-actions">
       <button
@@ -197,6 +332,7 @@ async function copy() {
       <button v-if="editable" @click="emit('apply', null)">Set NULL</button>
       <button
         class="secondary-button"
+        v-if="activeMode !== 'json'"
         :disabled="loading || !previous.length"
         @click="back"
       >
@@ -204,6 +340,7 @@ async function copy() {
       </button>
       <button
         class="secondary-button"
+        v-if="activeMode !== 'json'"
         :disabled="loading || !page || page.nextOffset >= page.totalBytes"
         @click="next"
       >

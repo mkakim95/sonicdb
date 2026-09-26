@@ -159,7 +159,7 @@ SQL is sent once as authored. PostgreSQL accepts simple-query batches with its o
 
 ## Results, messages and CSV (M1.4)
 
-Choose a result set, scroll in either direction, and click a cell to inspect its exact value. Arrow keys move the selection; Escape closes the inspector. NULL is distinct from empty text. Preview truncation is marked with an ellipsis. The inspector replaces each 64 KiB source page instead of accumulating a large value; native binary values are shown as hexadecimal. Exact copy supports up to 1 MiB of encoded text.
+Choose a result set, scroll in either direction, and click a cell to inspect its exact value. Arrow keys move the selection; Escape closes the inspector. NULL is distinct from empty text. Preview truncation is marked with an ellipsis. JSON objects and arrays open as a formatted, collapsible view with search across keys and values, including closed branches. Valid `json`/`jsonb` values larger than one source page load the full value for this view up to 1 MiB; other JSON-like text can be loaded on demand. In text mode, the inspector replaces each 64 KiB source page instead of accumulating a large value; native binary values are shown as hexadecimal. Exact copy supports up to 1 MiB of encoded text.
 
 Messages show bounded PostgreSQL notices, command completions, errors and SQLSTATE. **Go to error** accounts for Unicode and a selected SQL fragment; editing the document clears obsolete highlighting. Query/server messages remain in memory and are not logged or persisted.
 

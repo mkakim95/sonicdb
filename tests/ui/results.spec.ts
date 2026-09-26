@@ -519,6 +519,156 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     0,
   );
 });
+
+test("formats JSON, folds nested values, and finds text inside collapsed branches", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json = JSON.stringify({
+    profile: { flags: { enabled: true }, email: "ada@example.com" },
+    items: [{ code: "needle" }, { code: "other" }],
+  });
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      return original(command, args);
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await expect(inspector).not.toContainText("ada@example.com");
+  await inspector.getByRole("button", { name: "Expand profile" }).click();
+  await expect(inspector).toContainText("ada@example.com");
+  await inspector.getByRole("button", { name: "Collapse profile" }).click();
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("needle");
+  await expect(inspector.getByText("1 match", { exact: true })).toBeVisible();
+  await expect(inspector.locator("mark")).toHaveText("needle");
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("code");
+  await expect(inspector.getByText("2 matches", { exact: true })).toBeVisible();
+  await inspector.getByRole("button", { name: "Next match" }).click();
+  await expect(
+    inspector.locator('.json-row[data-active="true"]'),
+  ).toContainText("code");
+  await inspector.getByRole("button", { name: "Text" }).click();
+  await expect(inspector.getByLabel("Exact cell value")).toHaveText(json);
+  await inspector.getByRole("button", { name: "JSON" }).click();
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await page.getByRole("gridcell").first().click();
+  await expect(inspector.getByLabel("Formatted JSON")).toHaveCount(0);
+  await expect(
+    inspector.getByRole("searchbox", { name: "Search in value" }),
+  ).toHaveCount(0);
+});
+
+test("loads a JSON cell beyond the first 64 KiB before searching it", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json = JSON.stringify({
+    padding: "x".repeat(66_000),
+    tail: { found: "far away" },
+  });
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value.slice(0, 65_536),
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: 65_536,
+          totalBytes: value.length,
+        };
+      if (command === "result_copy_cell" && args.column === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      const response = await original(command, args);
+      if (command === "execute_query")
+        response.result.sets[0].columns[2].nativeType = "jsonb";
+      return response;
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("far away");
+  const hit = inspector.locator("mark");
+  await expect(hit).toHaveText("far away");
+  await expect
+    .poll(() =>
+      hit.evaluate((element) => {
+        const viewport = element.closest(".json-tree")!.getBoundingClientRect();
+        const found = element.getBoundingClientRect();
+        return found.left >= viewport.left && found.right <= viewport.right;
+      }),
+    )
+    .toBe(true);
+});
+
+test("JSON view keeps large numeric tokens, duplicate keys, and source order", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json =
+    '{"z":1,"big":9007199254740993,"huge":1e400,"dup":"one","dup":"two","2":2,"1":1}';
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      return original(command, args);
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const lines = page.getByLabel("Formatted JSON").locator(".json-row");
+  await expect(lines).toContainText([
+    "{",
+    '"z": 1,',
+    '"big": 9007199254740993,',
+    '"huge": 1e400,',
+    '"dup": "one",',
+    '"dup": "two",',
+    '"2": 2,',
+    '"1": 1',
+    "}",
+  ]);
+});
 test("maps a selected Unicode SQL error into CodeMirror and clears it after edits", async ({
   page,
 }) => {

@@ -794,6 +794,36 @@ test("the inspector edits only the cell it was opened for", async ({
   ).toContainText("1 update");
 });
 
+test("editable JSON opens a searchable view and keeps exact text for Apply", async ({
+  page,
+}) => {
+  await native(page);
+  const json = '{\n  "profile": {"name":"Ada","active":true}\n}';
+  await page.evaluate((value) => {
+    (window as any).__editTest.tables.accounts.rows[0][1] = value;
+  }, json);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await expect(
+    inspector.getByRole("textbox", { name: "Edit value" }),
+  ).toBeHidden();
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("Ada");
+  await expect(inspector.locator("mark")).toHaveText("Ada");
+  await inspector.getByRole("button", { name: "Edit" }).click();
+  const editor = inspector.getByRole("textbox", { name: "Edit value" });
+  await expect(editor).toHaveValue(json);
+  await editor.fill('{"profile":{"name":"Grace"}}');
+  await inspector.getByRole("button", { name: "Apply" }).click();
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("1 update");
+});
+
 test("a huge value blocks only its own cell, and says so", async ({ page }) => {
   await native(page);
   await page.evaluate(() => {
