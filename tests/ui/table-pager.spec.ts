@@ -686,3 +686,47 @@ for (const trigger of ["Run", "keyboard"] as const) {
     });
   }
 }
+
+test("a new table tab starts on the default page size, and an open one keeps its own", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ defaultPageSize: 1000 }),
+    );
+  });
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(pager(page)).toContainText("1-1 000 of 1 000+");
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  );
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Default page size").selectOption("100");
+  await page.getByRole("button", { name: "Done" }).click();
+  // The open tab is untouched, and the setting sent nothing.
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  );
+  await expect(pager(page)).toContainText("1-1 000 of 1 000+");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  ]);
+
+  await page
+    .getByRole("tree", { name: "Connections and objects" })
+    .getByRole("treeitem", { name: "orders" })
+    .dblclick();
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 100`,
+  );
+  await expect(pager(page)).toContainText("1-100 of 100+");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+    `SELECT * FROM "public"."orders" LIMIT 100`,
+  ]);
+});

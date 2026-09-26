@@ -52,7 +52,12 @@ function rowsFor(sql: string, total: number): number {
  * order, and that list is what the pager's decisions are read from.
  */
 function browser(
-  options: { rows?: number; filtered?: number; failing?: RegExp } = {},
+  options: {
+    rows?: number;
+    filtered?: number;
+    failing?: RegExp;
+    defaultPageSize?: () => number;
+  } = {},
 ) {
   const total = options.rows ?? 1203;
   /** How many rows a filtered statement selects, whatever the filter says. */
@@ -116,6 +121,7 @@ function browser(
     },
     readCell: async (resultId) =>
       resultId in counts ? String(counts[resultId]) : undefined,
+    defaultPageSize: options.defaultPageSize,
   });
 
   return {
@@ -545,5 +551,95 @@ describe("engines", () => {
     expect(pager.text()).toBe("SELECT * FROM `logs`.`events` LIMIT 500");
     // ClickHouse reaches its whole server on one connection.
     expect(pager.bound[pager.activeId.value].database).toBe("");
+  });
+});
+
+describe("the default page size of new Open Data tabs", () => {
+  it("reads the current setting each time a tab opens, and leaves open tabs alone", async () => {
+    const setting = ref(500);
+    const pager = browser({ defaultPageSize: () => setting.value });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const first = pager.activeId.value;
+    expect(pager.activePage.value?.size).toBe(500);
+
+    setting.value = 1000;
+    // A setting on its own sends nothing and moves nothing.
+    expect(pager.submitted).toEqual([
+      'SELECT * FROM "public"."orders" LIMIT 500',
+    ]);
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.activePage.value?.size).toBe(1000);
+    expect(pager.text()).toBe('SELECT * FROM "public"."orders" LIMIT 1000');
+
+    setting.value = 100;
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.activePage.value?.size).toBe(100);
+
+    pager.activeId.value = first;
+    expect(pager.activePage.value?.size).toBe(500);
+    expect(pager.text()).toBe('SELECT * FROM "public"."orders" LIMIT 500');
+  });
+
+  it("applies to a related row opened in a tab of its own", async () => {
+    const pager = browser({ defaultPageSize: () => 5000 });
+    await pager.openTableRows(
+      { profile: profile(), node: orders },
+      `"id" = 42`,
+    );
+    expect(pager.activePage.value).toMatchObject({
+      size: 5000,
+      filter: `"id" = 42`,
+    });
+    expect(pager.submitted).toEqual([
+      'SELECT * FROM "public"."orders" WHERE "id" = 42 LIMIT 5000',
+    ]);
+  });
+
+  it("does not stop the pager of a tab from choosing its own size", async () => {
+    const pager = browser({ defaultPageSize: () => 1000 });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.resizePage(100);
+    expect(pager.activePage.value?.size).toBe(100);
+    await pager.goToPage(100);
+    expect(pager.submitted.at(-1)).toBe(
+      'SELECT * FROM "public"."orders" LIMIT 100 OFFSET 100',
+    );
+  });
+
+  it("never rewrites a restored page", async () => {
+    const pager = browser({ defaultPageSize: () => 1000 });
+    const sql =
+      'SELECT * FROM "public"."orders" WHERE status = \'paid\' LIMIT 100 OFFSET 200';
+    const page = restoreTablePage(
+      {
+        engine: "postgresql",
+        nodeId: orders.id,
+        sql,
+        size: 100,
+        offset: 200,
+        filter: "status = 'paid'",
+        order: "",
+      },
+      sql,
+      { profileId: "p1", database: "analytics", targetKey: "route" },
+    )!;
+    pager.tabs["sql-9"] = { title: "orders", text: sql };
+    pager.activeId.value = "sql-9";
+    pager.restorePage("sql-9", page);
+    expect(pager.activePage.value).toMatchObject({
+      size: 100,
+      offset: 200,
+      filter: "status = 'paid'",
+      sql,
+    });
+    await pager.loadPage();
+    expect(pager.submitted).toEqual([sql]);
+    expect(pager.text()).toBe(sql);
+  });
+
+  it("falls back to the pager's own default when no setting is given", async () => {
+    const pager = browser();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.activePage.value?.size).toBe(500);
   });
 });

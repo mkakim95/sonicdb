@@ -1,6 +1,11 @@
 import { queryErrorField } from "./queryError";
 import { executedStatementField } from "./executedStatement";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  type Extension,
+  type TransactionSpec,
+} from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -60,83 +65,87 @@ import { applyIdentifier } from "./completionApply";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import { tags } from "@lezer/highlight";
 
-const theme = EditorView.theme(
-  {
-    "&": {
-      height: "100%",
-      fontSize: "13px",
-      backgroundColor: "var(--editor)",
-      color: "var(--text)",
-    },
-    ".cm-scroller": {
-      fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
-      lineHeight: "1.75",
-      overflow: "auto",
-    },
-    ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
-    ".cm-line": { padding: "0 20px 0 12px" },
-    ".cm-gutters": {
-      backgroundColor: "var(--editor)",
-      color: "var(--muted)",
-      border: "none",
-      padding: "0 6px 0 14px",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "var(--editor-active-line)",
-    },
-    ".cm-activeLineGutter": { backgroundColor: "var(--active-line)" },
-    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
-    "&.cm-dark .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "var(--editor-selection)",
-    },
-    "&.cm-dark.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-      { backgroundColor: "var(--editor-selection)" },
-    ".cm-searchMatch": { backgroundColor: "var(--selection)" },
-    ".cm-panels": {
-      backgroundColor: "var(--surface)",
-      color: "var(--text)",
-      borderColor: "var(--border)",
-    },
-    ".cm-textfield, .cm-button": {
-      background: "var(--editor)",
-      color: "var(--text)",
-      border: "1px solid var(--border)",
-      borderRadius: "4px",
-    },
-    "&.cm-focused": { outline: "none" },
-    ".cm-placeholder": { color: "var(--muted)" },
-    ".cm-tooltip": {
-      backgroundColor: "var(--surface)",
-      color: "var(--text)",
-      border: "1px solid var(--border)",
-      borderRadius: "4px",
-    },
-    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
-      fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
-      fontSize: "12px",
-      maxHeight: "16em",
-    },
-    ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px" },
-    ".cm-tooltip-autocomplete ul li[aria-selected]": {
-      backgroundColor: "var(--selection)",
-      color: "var(--text)",
-    },
-    ".cm-completionDetail": {
-      color: "var(--muted)",
-      fontStyle: "normal",
-      marginLeft: "1.5em",
-    },
-    ".cm-completionMatchedText": {
-      textDecoration: "none",
-      color: "var(--accent)",
-    },
-    ".cm-completionIcon-table:after": { content: "'▦'" },
-    ".cm-completionIcon-view:after": { content: "'◫'" },
-    ".cm-completionIcon-namespace:after": { content: "'▢'" },
-    ".cm-completionIcon-keyword:after": { content: "'k'" },
+// Colours come from the page's tokens, so this one theme serves both palettes;
+// what differs between them — the dark flag, the size, wrapping — is held in
+// `editorAppearance` below.
+const theme = EditorView.theme({
+  "&": {
+    height: "100%",
+    backgroundColor: "var(--editor)",
+    color: "var(--text)",
   },
-  { dark: true },
-);
+  ".cm-scroller": {
+    fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+    lineHeight: "1.75",
+    overflow: "auto",
+  },
+  ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
+  ".cm-line": { padding: "0 20px 0 12px" },
+  ".cm-gutters": {
+    backgroundColor: "var(--editor)",
+    color: "var(--muted)",
+    border: "none",
+    padding: "0 6px 0 14px",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "var(--editor-active-line)",
+  },
+  ".cm-activeLineGutter": { backgroundColor: "var(--active-line)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  // The base theme colours the selection per light/dark at exactly these
+  // specificities, and this theme is mounted after it, so these win in
+  // both. CodeMirror marks light and dark with generated classes, never
+  // `cm-dark`, which is why a rule written against that never applied.
+  "& .cm-selectionBackground, .cm-content ::selection": {
+    backgroundColor: "var(--editor-selection)",
+  },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+    backgroundColor: "var(--editor-selection)",
+  },
+  ".cm-searchMatch": { backgroundColor: "var(--selection)" },
+  ".cm-panels": {
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+    borderColor: "var(--border)",
+  },
+  ".cm-textfield, .cm-button": {
+    background: "var(--editor)",
+    color: "var(--text)",
+    border: "1px solid var(--control-border)",
+    borderRadius: "4px",
+  },
+  "&.cm-focused": { outline: "none" },
+  ".cm-placeholder": { color: "var(--muted)" },
+  ".cm-tooltip": {
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+    border: "1px solid var(--border)",
+    borderRadius: "4px",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+    fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+    fontSize: "12px",
+    maxHeight: "16em",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px" },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": {
+    backgroundColor: "var(--selection)",
+    color: "var(--text)",
+  },
+  ".cm-completionDetail": {
+    color: "var(--muted)",
+    fontStyle: "normal",
+    marginLeft: "1.5em",
+  },
+  ".cm-completionMatchedText": {
+    textDecoration: "none",
+    color: "var(--accent)",
+  },
+  ".cm-completionIcon-table:after": { content: "'▦'" },
+  ".cm-completionIcon-view:after": { content: "'◫'" },
+  ".cm-completionIcon-namespace:after": { content: "'▢'" },
+  ".cm-completionIcon-keyword:after": { content: "'k'" },
+});
 const highlight = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--syntax-keyword)" },
   {
@@ -505,7 +514,63 @@ export function sqlLanguageFor(
   return extension;
 }
 
-export function createSqlState(doc = ""): EditorState {
+export interface EditorAppearance {
+  resolvedTheme: "dark" | "light";
+  /** Whole pixels, already validated by the preferences. */
+  fontSize: number;
+  lineWrapping: boolean;
+}
+
+const DEFAULT_APPEARANCE: EditorAppearance = {
+  resolvedTheme: "dark",
+  fontSize: 13,
+  lineWrapping: false,
+};
+
+/**
+ * How the editor looks, apart from what it edits: held in a compartment of
+ * its own, independent of `sqlLanguage`, so a setting reconfigures the open
+ * view without a new state, a new language or a read of the catalog.
+ */
+export const editorAppearance = new Compartment();
+const appearances = new Map<string, Extension>();
+
+/** Built once per appearance, so asking again is the extension installed. */
+export function editorAppearanceFor(appearance: EditorAppearance): Extension {
+  const { resolvedTheme, fontSize, lineWrapping } = appearance;
+  const key = `${resolvedTheme}:${fontSize}:${lineWrapping}`;
+  let extension = appearances.get(key);
+  if (!extension) {
+    extension = [
+      EditorView.theme(
+        { "&": { fontSize: `${fontSize}px` } },
+        { dark: resolvedTheme === "dark" },
+      ),
+      lineWrapping ? EditorView.lineWrapping : [],
+    ];
+    appearances.set(key, extension);
+  }
+  return extension;
+}
+
+/**
+ * The transaction that brings a tab's state to an appearance, or null when
+ * it already has it. It changes no text and records no undo step.
+ */
+export function appearanceChange(
+  state: EditorState,
+  appearance: EditorAppearance,
+): TransactionSpec | null {
+  const wanted = editorAppearanceFor(appearance);
+  return editorAppearance.get(state) === wanted
+    ? null
+    : { effects: editorAppearance.reconfigure(wanted) };
+}
+
+export function createSqlState(
+  doc = "",
+  appearance: EditorAppearance = DEFAULT_APPEARANCE,
+): EditorState {
   return EditorState.create({
     doc,
     extensions: [
@@ -527,6 +592,7 @@ export function createSqlState(doc = ""): EditorState {
       autocompletion({ icons: true }),
       syntaxHighlighting(highlight),
       theme,
+      editorAppearance.of(editorAppearanceFor(appearance)),
       placeholder("Write a SQL query…"),
       EditorView.contentAttributes.of({
         "aria-label": "SQL editor",

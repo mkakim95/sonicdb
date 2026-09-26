@@ -5,7 +5,12 @@ import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
 import { queryError } from "../editor/queryError";
 import { executedStatement } from "../editor/executedStatement";
-import { sqlLanguage, sqlLanguageFor } from "../editor/config";
+import {
+  appearanceChange,
+  sqlLanguage,
+  sqlLanguageFor,
+  type EditorAppearance,
+} from "../editor/config";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import type { Engine } from "../connections/types";
 import type { ErrorRange } from "../queries/errors";
@@ -16,6 +21,8 @@ const props = defineProps<{
   engine?: Engine;
   /** Reads the tables and views of the database the tab runs in. */
   completion?: CompletionLoader | null;
+  /** Theme, font size and wrapping, the same for every tab. */
+  appearance: EditorAppearance;
 }>();
 const emit = defineEmits<{
   change: [state: EditorState];
@@ -36,6 +43,7 @@ onMounted(() => {
   });
   applyError();
   applyCompletion();
+  applyAppearance();
   view.focus();
   emit("ready");
 });
@@ -48,8 +56,11 @@ watch(
     if (view.state === tab.state) return;
     view.setState(tab.state);
     // A tab keeps the hints it was last shown with; the database behind it
-    // may have changed, or been read, while another tab was in front.
+    // may have changed, or been read, while another tab was in front. Its
+    // look is the same: a state saved before a setting changed still carries
+    // the old one until it is shown again.
     applyCompletion();
+    applyAppearance();
     if (id === previousId) return;
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
@@ -59,6 +70,16 @@ watch(
 );
 watch(() => props.error, applyError);
 watch(() => [props.engine, props.completion], applyCompletion);
+watch(() => ({ ...props.appearance }), applyAppearance);
+/** A setting reconfigures the open view; it never makes a new state. */
+function applyAppearance() {
+  if (!view) return;
+  const change = appearanceChange(view.state, props.appearance);
+  if (!change) return;
+  view.dispatch(change);
+  // Size and wrapping move every line; measure before the next paint.
+  view.requestMeasure();
+}
 /**
  * The dialect and where hints come from are part of the tab's own state, so
  * they are installed by a transaction on it — one that changes no text and

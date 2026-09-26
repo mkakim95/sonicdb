@@ -24,6 +24,57 @@
   --syntax-number: #e2b085;
   --shadow: 0 18px 64px #0007;
   --danger: #e08a8a;
+  /* Borders of the fields a user types into or chooses from. */
+  --control-border: #2a3335;
+  --menu-shadow: 0 8px 24px #0005;
+  --backdrop: #07171491;
+  --backdrop-soft: #0d191977;
+  --danger-strong: #a13f3f;
+  --danger-strong-hover: #883535;
+  --on-danger: #fff;
+  --danger-border: #b45151;
+  --error-text: #b45151;
+  --error-mark: #d16b6b;
+  --match: #d6a34580;
+  --cell-changed: #2a4a7a55;
+  --row-new: #274c3955;
+}
+/* The light palette. Every token above has a value here, so a rule written
+   against the tokens reads in both themes; text keeps 4.5:1 against the
+   surfaces it sits on and control borders 3:1. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface: #f6f8f7;
+  --editor: #ffffff;
+  --panel: #eceff0;
+  --border: #d3dad7;
+  --text: #1d2a26;
+  --secondary: #4c5d56;
+  --muted: #5f6f68;
+  --accent: #17775a;
+  --accent-soft: #d7ece3;
+  --active-line: #e6ecea;
+  --selection: #c5e3d6;
+  --editor-active-line: #e9f0ed80;
+  --editor-selection: #cfe0f6;
+  --syntax-keyword: #6f35a3;
+  --syntax-string: #1a6a3c;
+  --syntax-number: #8a4f0e;
+  --shadow: 0 18px 64px #1d2a2633;
+  --danger: #b3261e;
+  --control-border: #7c8a84;
+  --menu-shadow: 0 8px 24px #1d2a2626;
+  --backdrop: #1d2a2659;
+  --backdrop-soft: #1d2a2633;
+  --danger-strong: #b3261e;
+  --danger-strong-hover: #8f1f19;
+  --on-danger: #fff;
+  --danger-border: #c4453d;
+  --error-text: #b3261e;
+  --error-mark: #c0392b;
+  --match: #f2c14e99;
+  --cell-changed: #3e7bd633;
+  --row-new: #2f9e6a2b;
 }
 * {
   box-sizing: border-box;
@@ -78,7 +129,7 @@ button:not(:disabled):hover {
   vertical-align: 1px;
 }
 /* Colour repeats what the label beside it already says; it never states
-   anything on its own. The workbench is dark-only, so this is the palette. */
+   anything on its own. */
 .status-dot[data-state="connected"] {
   background: var(--accent);
   opacity: 1;
@@ -290,7 +341,7 @@ p {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
-  box-shadow: 0 8px 24px #0005;
+  box-shadow: var(--menu-shadow);
 }
 .tab-context-menu button {
   display: block;
@@ -728,7 +779,7 @@ p {
   box-shadow: var(--shadow);
 }
 .discard-dialog::backdrop {
-  background: #0d191977;
+  background: var(--backdrop-soft);
   backdrop-filter: blur(2px);
 }
 .dialog-symbol {
@@ -749,26 +800,90 @@ p {
 .discard-dialog p {
   margin: 12px 0 24px;
 }
-.settings-field {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 20px 0 24px;
-  font-size: 12px;
+/* One column of small groups; the dialog scrolls inside a short window
+   rather than pushing Done off the screen. */
+.settings-dialog {
+  width: 440px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+.settings-group {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.settings-group legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--secondary);
 }
-.settings-field span {
+.settings-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  font-size: 12px;
+  color: var(--text);
+}
+.settings-check {
+  justify-content: flex-start;
   gap: 8px;
 }
-.settings-field input {
-  width: 70px;
-  padding: 6px;
-  border: 1px solid var(--border);
+.settings-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.settings-row select,
+.settings-row input[type="number"] {
+  padding: 5px 6px;
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--panel);
   color: var(--text);
+}
+.settings-row select {
+  min-width: 110px;
+}
+.settings-row input[type="number"] {
+  width: 70px;
+}
+.settings-unit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--secondary);
+}
+.settings-row select:focus-visible,
+.settings-row input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.settings-dialog .settings-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.settings-dialog .settings-save-error {
+  margin: 16px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 22px;
+}
+.settings-actions .settings-note {
+  flex: 1;
+  margin: 0;
 }
 .dialog-actions {
   display: flex;
@@ -783,12 +898,12 @@ p {
   border: 1px solid var(--border);
 }
 .danger-button {
-  background: #a13f3f;
-  color: #fff;
-  border-color: #a13f3f;
+  background: var(--danger-strong);
+  color: var(--on-danger);
+  border-color: var(--danger-strong);
 }
 .danger-button:not(:disabled):hover {
-  background: #883535;
+  background: var(--danger-strong-hover);
 }
 .platform-error {
   position: absolute;
@@ -796,7 +911,7 @@ p {
   left: 250px;
   right: 15px;
   padding: 10px 15px;
-  border: 1px solid #b45151;
+  border: 1px solid var(--danger-border);
   color: var(--text);
   background: var(--surface);
   border-radius: 6px;
@@ -891,7 +1006,7 @@ p {
   line-height: 1.5;
 }
 .connection-sidebar-error {
-  border: 1px solid #b45151;
+  border: 1px solid var(--danger-border);
 }
 .connection-notice {
   background: var(--accent-soft);
@@ -911,7 +1026,7 @@ p {
 }
 .connection-dialog::backdrop,
 .connection-delete-dialog::backdrop {
-  background: #07171491;
+  background: var(--backdrop);
 }
 .connection-dialog h2,
 .connection-delete-dialog h2 {
@@ -959,7 +1074,7 @@ p {
 .connection-fields select,
 .connection-fields textarea {
   width: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
@@ -1090,7 +1205,7 @@ p {
 }
 .connection-form-error,
 .connection-desktop-note {
-  color: #b45151 !important;
+  color: var(--error-text) !important;
 }
 .connection-test-result,
 .connection-help {
@@ -1131,7 +1246,7 @@ p {
   max-width: 220px;
   background: var(--panel);
   color: inherit;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   padding: 5px;
 }
@@ -1197,7 +1312,7 @@ p {
   max-width: 180px;
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 4px;
   padding: 4px;
 }
@@ -1244,7 +1359,7 @@ p {
   font-size: 11px;
 }
 .clause input:hover:not(:disabled) {
-  border-color: var(--border);
+  border-color: var(--control-border);
 }
 .clause input:focus {
   outline: none;
@@ -1254,7 +1369,7 @@ p {
 /* Typed and not yet run: the clause on screen is not the clause in effect,
    and Enter is what closes that gap. */
 .clause input.clause-pending {
-  border-color: var(--border);
+  border-color: var(--control-border);
   background: var(--active-line);
 }
 /* The right corner, where DataGrip keeps the export action. */
@@ -1496,7 +1611,7 @@ button.grid-column-label {
 }
 .result-match {
   color: inherit;
-  background: #d6a34580;
+  background: var(--match);
   border-radius: 2px;
 }
 .null-value {
@@ -1629,23 +1744,23 @@ button.grid-column-label {
   margin: 6px 0;
 }
 .message-error {
-  border-left-color: #d16b6b;
+  border-left-color: var(--error-mark);
 }
 .query-message button {
   padding: 4px 8px;
   font-size: 10px;
 }
 .cm-query-error {
-  text-decoration: underline wavy #d16b6b;
+  text-decoration: underline wavy var(--error-mark);
   text-underline-offset: 3px;
-  background: color-mix(in srgb, #d16b6b 12%, transparent);
+  background: color-mix(in srgb, var(--error-mark) 12%, transparent);
 }
 .cm-query-executed {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   box-shadow: inset 0 -1px var(--accent);
 }
 .cm-query-error-line {
-  background: color-mix(in srgb, #d16b6b 12%, transparent);
+  background: color-mix(in srgb, var(--error-mark) 12%, transparent);
 }
 .schema-explorer {
   display: flex;
@@ -1661,7 +1776,7 @@ button.grid-column-label {
 .explorer-search {
   margin: 0 12px 8px;
   padding: 6px 9px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--surface);
   color: var(--text);
@@ -1751,7 +1866,7 @@ button.grid-column-label {
   min-width: 0;
 }
 .explorer-key {
-  color: #e2b085;
+  color: var(--syntax-number);
   font-size: 11px;
   margin-right: 4px;
 }
@@ -1760,10 +1875,10 @@ button.grid-column-label {
   font-style: italic;
 }
 .cell-changed {
-  background: #2a4a7a55 !important;
+  background: var(--cell-changed) !important;
 }
 .row-new {
-  background: #274c3955;
+  background: var(--row-new);
 }
 .row-deleted {
   opacity: 0.55;
@@ -1774,9 +1889,9 @@ button.grid-column-label {
   z-index: 2;
   box-sizing: border-box;
   padding: 0 8px;
-  background: var(--background, #18202b);
-  color: var(--text, #fff);
-  border: 1px solid var(--accent, #78a6e8);
+  background: var(--editor);
+  color: var(--text);
+  border: 1px solid var(--accent);
 }
 .edit-readonly {
   margin: 4px 12px;
@@ -1793,7 +1908,7 @@ button.grid-column-label {
 }
 .edit-bar p {
   margin: 0 0 0 8px;
-  color: var(--danger, #f6a8a8);
+  color: var(--danger);
 }
 .value-inspector textarea {
   width: 100%;
@@ -1826,7 +1941,7 @@ button.grid-column-label {
   gap: 8px;
   margin: 4px 10px;
   padding: 7px 8px;
-  border: 1px solid #b45151;
+  border: 1px solid var(--danger-border);
   border-radius: 5px;
   font-size: 11px;
   line-height: 1.5;
@@ -1872,7 +1987,7 @@ button.grid-column-label {
   overflow: auto;
 }
 .history-dialog::backdrop {
-  background: #07171491;
+  background: var(--backdrop);
 }
 .history-dialog h2 {
   font-size: 17px;
@@ -1899,7 +2014,7 @@ button.grid-column-label {
 .history-controls input,
 .history-controls select {
   width: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
@@ -1914,7 +2029,7 @@ button.grid-column-label {
   gap: 8px;
   margin: 12px 0 0;
   padding: 10px;
-  border: 1px solid #b45151;
+  border: 1px solid var(--danger-border);
   border-radius: 6px;
   font-size: 12px;
 }
@@ -1950,7 +2065,7 @@ button.grid-column-label {
 }
 .history-status.status-failed,
 .history-status.status-timedOut {
-  color: #e08a8a;
+  color: var(--danger);
 }
 .history-status.status-cancelled,
 .history-status.status-truncated {
@@ -1976,7 +2091,7 @@ button.grid-column-label {
 .history-error {
   margin: 8px 0 0;
   font-size: 11px;
-  color: #e08a8a;
+  color: var(--danger);
   overflow-wrap: anywhere;
 }
 .history-actions {
@@ -2090,7 +2205,7 @@ button.grid-column-label {
 .goto-input {
   width: 100%;
   padding: 9px 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 7px;
   background: var(--panel);
   color: var(--text);
@@ -2166,7 +2281,7 @@ button.grid-column-label {
 .result-find input {
   width: 240px;
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--surface);
   color: var(--text);

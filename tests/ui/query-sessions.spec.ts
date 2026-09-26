@@ -672,7 +672,10 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
 
   // Text that never was a number is refused on the way back in, too.
   await page.evaluate(() =>
-    localStorage.setItem("transaction-warning-seconds", "abc"),
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ transactionWarningSeconds: "abc" }),
+    ),
   );
   await page.reload();
   await runOn(page, "p1", "begin");
@@ -680,6 +683,41 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
   await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
     "60",
   );
+});
+
+test("the old warning key is ignored, and Reset leaves the session, its block and its results alone", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("transaction-warning-seconds", "15"),
+  );
+  await workbench(page);
+  await runOn(page, "p1", "begin");
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
+    "60",
+  );
+  await page.getByLabel("Transaction warning seconds").fill("30");
+  await page.getByLabel("Theme").selectOption("light");
+  await page.getByRole("button", { name: "Reset settings" }).click();
+  await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
+    "60",
+  );
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await expect(page.getByRole("grid", { name: "Query results" })).toHaveCount(
+    1,
+  );
+  await expect(page.locator(".cm-content")).toHaveText("begin");
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "begin",
+  ]);
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem("transaction-warning-seconds"),
+    ),
+  ).toBe("15");
 });
 
 test("the one-second tick does not make the result grid read again", async ({

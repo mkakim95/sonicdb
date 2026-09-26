@@ -199,7 +199,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`system ${colorScheme} theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
     await expect(page.locator(".workbench")).toBeVisible();
-    // Dark is the only theme, so the system preference must not change it.
+    // Dark is the default; the OS preference only matters once System is chosen.
     await expect(page.locator(".workbench")).toHaveCSS(
       "background-color",
       "rgb(22, 27, 29)",

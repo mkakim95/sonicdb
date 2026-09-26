@@ -3,8 +3,8 @@ import { QUERY_HISTORY_VISIBLE } from "./features";
 import {
   computed,
   defineAsyncComponent,
+  inject,
   nextTick,
-  onMounted,
   ref,
   useTemplateRef,
   watch,
@@ -26,8 +26,6 @@ import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
   connectionState,
-  DEFAULT_WARN_AFTER_SECONDS,
-  warnAfterSeconds,
   type ConnectionState,
 } from "./queries/status";
 import SqlEditor from "./components/SqlEditor.vue";
@@ -37,7 +35,7 @@ import RecentTabs from "./components/RecentTabs.vue";
 import type { ConsoleRequest } from "./components/SchemaExplorer.vue";
 import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
-import { createSqlState } from "./editor/config";
+import { createSqlState, type EditorAppearance } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
 import { useSqlFiles } from "./editor/useSqlFiles";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
@@ -47,12 +45,25 @@ import type { SelectionSummary } from "./queries/selectionSummary";
 import { useMenu } from "./components/useMenu";
 import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
+import SettingsDialog from "./components/SettingsDialog.vue";
+import { usePreferences } from "./settings/usePreferences";
+import { resolvedThemeKey } from "./settings/theme";
 import "./style.css";
 
 const DiagnosticsPanel = import.meta.env.DEV
   ? defineAsyncComponent(() => import("./components/DiagnosticsPanel.vue"))
   : null;
-const workspace = useWorkspace(createSqlState);
+const preferences = usePreferences();
+const resolvedTheme = inject(resolvedThemeKey, ref("dark" as const));
+const editorAppearance = computed<EditorAppearance>(() => ({
+  resolvedTheme: resolvedTheme.value,
+  fontSize: preferences.values.editorFontSize,
+  lineWrapping: preferences.values.editorLineWrapping,
+}));
+// A tab is created looking as the settings say, not as the defaults do.
+const workspace = useWorkspace((doc) =>
+  createSqlState(doc, editorAppearance.value),
+);
 const {
   tabs,
   activeTab,
@@ -124,19 +135,9 @@ async function resolvePending(choice: "submit" | "discard" | "cancel") {
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
-const settingsDialog = useTemplateRef<HTMLDialogElement>("settingsDialog");
+const settingsDialog =
+  useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
 const showDiagnostics = ref(false);
-const warningSeconds = ref(DEFAULT_WARN_AFTER_SECONDS);
-const WARN_AFTER_KEY = "transaction-warning-seconds";
-onMounted(() => {
-  warningSeconds.value = warnAfterSeconds(localStorage.getItem(WARN_AFTER_KEY));
-});
-function saveWarning(event: Event) {
-  const input = event.target as HTMLInputElement;
-  warningSeconds.value = warnAfterSeconds(input.value);
-  input.value = String(warningSeconds.value);
-  localStorage.setItem(WARN_AFTER_KEY, input.value);
-}
 const profiles = ref<ConnectionProfile[]>([]);
 const {
   sessions,
@@ -521,6 +522,7 @@ const {
   setText,
   setPage,
   runQuery: executeQuery,
+  defaultPageSize: () => preferences.values.defaultPageSize,
   onOpened: (id, source, profile) => {
     if (profile.targetKey)
       setBinding(id, {
@@ -1054,7 +1056,7 @@ watch(
         <QueryControls
           :session="session"
           :color="colorOf(session.profileId)"
-          :warn-after-seconds="warningSeconds"
+          :warn-after-seconds="preferences.values.transactionWarningSeconds"
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="!!activeSql.trim()"
@@ -1073,7 +1075,7 @@ watch(
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
-          @settings="settingsDialog?.showModal()"
+          @settings="settingsDialog?.open()"
           @mode="sessions.setTransactionMode(activeId, $event)"
           @transaction="sessions.transaction(activeId, $event)"
         />
@@ -1084,6 +1086,7 @@ watch(
             :error="errorPosition"
             :engine="activeEngine"
             :completion="completion"
+            :appearance="editorAppearance"
             @change="update"
             @scroll="saveScroll"
             @ready="editorReady"
@@ -1182,7 +1185,7 @@ watch(
         >
       </div>
       <div>
-        <button class="settings-toggle" @click="settingsDialog?.showModal()">
+        <button class="settings-toggle" @click="settingsDialog?.open()">
           Settings
         </button>
         <button
@@ -1202,33 +1205,7 @@ watch(
     >
       {{ platformError || saveError || fileError || fileNotice }}
     </div>
-    <dialog
-      ref="settingsDialog"
-      class="discard-dialog settings-dialog"
-      aria-label="Settings"
-    >
-      <h2>Settings</h2>
-      <label class="settings-field">
-        Warn about open transactions after
-        <span>
-          <input
-            aria-label="Transaction warning seconds"
-            type="number"
-            min="1"
-            step="1"
-            :value="warningSeconds"
-            @change="saveWarning"
-            @blur="saveWarning"
-          />
-          seconds
-        </span>
-      </label>
-      <div class="dialog-actions">
-        <button class="secondary-button" @click="settingsDialog?.close()">
-          Done
-        </button>
-      </div>
-    </dialog>
+    <SettingsDialog ref="settingsDialog" />
     <component
       :is="DiagnosticsPanel"
       v-if="DiagnosticsPanel && showDiagnostics"

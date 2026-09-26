@@ -58,6 +58,12 @@ export interface TableBrowserOptions {
     source: ReturnType<typeof tableSource> & {},
     profile: ConnectionProfile,
   ) => void;
+  /**
+   * The size a newly opened tab starts on, read when it opens so a changed
+   * setting reaches the next tab. A tab already open, or restored, keeps the
+   * size it has.
+   */
+  defaultPageSize?: () => number;
 }
 
 async function firstCell(resultId: string): Promise<string | undefined> {
@@ -147,7 +153,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
   ): Promise<void> {
     const source = tableSource(request.profile, request.node);
     if (!source) return Promise.resolve();
-    const page = newPage(source);
+    const page = newPage(source, options.defaultPageSize?.());
     if (filter) {
       page.filter = filter;
       page.sql = pageSql(page);
