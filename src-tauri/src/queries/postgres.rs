@@ -1,9 +1,16 @@
+use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
+use super::full_export::CsvSink;
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
-use futures_util::StreamExt;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use std::{
+    collections::HashSet,
+    fs::File,
+    io::Write,
     net::SocketAddr,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -63,6 +70,142 @@ impl Drop for PostgresSession {
     }
 }
 impl PostgresSession {
+    /// Import mapped CSV columns through COPY, with one server transaction.
+    /// No intermediate rows become visible if a file or server error occurs.
+    pub(crate) async fn import_csv(
+        &self,
+        path: &Path,
+        namespace: &str,
+        relation: &str,
+        mapping: &[Option<String>],
+    ) -> Result<u64, String> {
+        let columns = self
+            .client
+            .query(
+                "SELECT a.attname, a.attgenerated <> '', a.attidentity = 'a' \
+                 FROM pg_attribute a \
+                 JOIN pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2 \
+                   AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
+                &[&namespace, &relation],
+            )
+            .await
+            .map_err(copy_error)?;
+        if columns.is_empty() {
+            return Err("The PostgreSQL table is no longer available for CSV import.".into());
+        }
+        let writable: HashSet<String> = columns
+            .iter()
+            .filter(|row| !row.get::<_, bool>(1) && !row.get::<_, bool>(2))
+            .map(|row| row.get(0))
+            .collect();
+        let selected: Vec<&str> = mapping.iter().filter_map(|name| name.as_deref()).collect();
+        for name in &selected {
+            if !writable.contains(*name) {
+                return Err(format!("Column {name} is not writable in this table."));
+            }
+        }
+        let file = File::open(path).map_err(|_| "Could not reopen the CSV file.".to_string())?;
+        let mut reader = CsvReader::new(file);
+        let header = reader.record()?.ok_or("The CSV file has no header row.")?;
+        if header.fields.len() != mapping.len() {
+            return Err("The CSV header changed after preview. Choose the file again.".into());
+        }
+        let table = format!("{}.{}", quote(namespace), quote(relation));
+        let names = selected
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let command = format!("COPY {table} ({names}) FROM STDIN WITH (FORMAT CSV, NULL '\\N')");
+        self.client
+            .batch_execute("BEGIN")
+            .await
+            .map_err(copy_error)?;
+        let result = async {
+            let sink = self.client.copy_in(&command).await.map_err(copy_error)?;
+            futures_util::pin_mut!(sink);
+            let mut count = 0u64;
+            let mut buffer = Vec::with_capacity(65536);
+            while let Some(record) = reader.record()? {
+                count += 1;
+                if record.fields.len() != mapping.len() {
+                    return Err(format!(
+                        "CSV data row {count} (file line {}) has {} columns; expected {}.",
+                        record.line,
+                        record.fields.len(),
+                        mapping.len()
+                    ));
+                }
+                buffer.extend(mapped_csv(&record, mapping));
+                if buffer.len() >= 65536 {
+                    sink.as_mut()
+                        .send(Bytes::from(std::mem::take(&mut buffer)))
+                        .await
+                        .map_err(copy_error)?;
+                }
+            }
+            if !buffer.is_empty() {
+                sink.as_mut()
+                    .send(Bytes::from(buffer))
+                    .await
+                    .map_err(copy_error)?;
+            }
+            let copied = sink.as_mut().finish().await.map_err(copy_error)?;
+            if copied != count {
+                return Err(
+                    "PostgreSQL did not confirm every CSV row. Nothing was imported.".into(),
+                );
+            }
+            Ok::<u64, String>(copied)
+        }
+        .await;
+        match result {
+            Ok(rows) => {
+                self.client
+                    .batch_execute("COMMIT")
+                    .await
+                    .map_err(copy_error)?;
+                Ok(rows)
+            }
+            Err(error) => {
+                let _ = self.client.batch_execute("ROLLBACK").await;
+                Err(error)
+            }
+        }
+    }
+
+    /// A separate connection is deliberately used for full export. COPY OUT
+    /// yields bounded byte chunks, and the read-only transaction prevents a
+    /// selected statement from changing data when it is run again.
+    pub(crate) async fn export_csv<W: Write>(
+        &self,
+        sql: &str,
+        sink: &mut CsvSink<W>,
+    ) -> Result<u64, String> {
+        self.client
+            .batch_execute("BEGIN READ ONLY")
+            .await
+            .map_err(safe_error)?;
+        let selected = sql.trim().trim_end_matches(';').trim_end();
+        if selected.is_empty() {
+            return Err("Select a query to export.".into());
+        }
+        // Extended COPY accepts one statement only; the newline also keeps a
+        // trailing SQL line comment from hiding the closing parenthesis.
+        let copy =
+            format!("COPY ({selected}\n) TO STDOUT WITH (FORMAT CSV, HEADER TRUE, NULL '\\N')");
+        let stream = self.client.copy_out(&copy).await.map_err(safe_error)?;
+        futures_util::pin_mut!(stream);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(safe_error)?;
+            sink.write_chunk(&chunk)
+                .map_err(|_| "Could not write CSV. Check destination access and free space.")?;
+        }
+        Ok(sink.rows())
+    }
+
     pub async fn connect(
         draft: &ConnectionDraft,
         password: &str,

@@ -4573,6 +4573,7 @@ dependencies = [
 name = "sonicdb"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures-util",
  "keyring",
  "libc",

@@ -477,6 +477,97 @@ async fn succeeds(session: &mut PostgresSession, sql: &str) {
 }
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_csv_import_maps_columns_and_rolls_back_bad_row() {
+    let schema = conflict_schema();
+    let mut session = session().await;
+    succeeds(
+        &mut session,
+        &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".items (id integer PRIMARY KEY, note text)"),
+    )
+    .await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "skip,ID,note\nunused,1,\"\"\nunused,2,\\N\n").unwrap();
+    let rows = session
+        .import_csv(
+            file.path(),
+            &schema,
+            "items",
+            &[None, Some("id".into()), Some("note".into())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows, 2);
+    let actual = session
+        .client
+        .query(
+            &format!("SELECT id, note FROM \"{schema}\".items ORDER BY id"),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(actual[0].get::<_, i32>(0), 1);
+    assert_eq!(actual[0].get::<_, Option<String>>(1), Some(String::new()));
+    assert_eq!(actual[1].get::<_, i32>(0), 2);
+    assert_eq!(actual[1].get::<_, Option<String>>(1), None);
+
+    std::fs::write(file.path(), "id,note\n3,ok\n2,duplicate\n").unwrap();
+    let error = session
+        .import_csv(
+            file.path(),
+            &schema,
+            "items",
+            &[Some("id".into()), Some("note".into())],
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("CSV data row 2"), "{error}");
+    assert!(error.contains("duplicate key"), "{error}");
+    let count: i64 = session
+        .client
+        .query_one(&format!("SELECT count(*) FROM \"{schema}\".items"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 2, "the first row of the failed file was rolled back");
+    std::fs::write(file.path(), "id,note\nnot-an-integer,bad\n").unwrap();
+    let error = session
+        .import_csv(
+            file.path(),
+            &schema,
+            "items",
+            &[Some("id".into()), Some("note".into())],
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("CSV data row 1 (column id)"), "{error}");
+    let mut large = String::from("id,note\n");
+    for id in 100..10_100 {
+        large.push_str(&format!("{id},\"mapped row {id}\"\n"));
+    }
+    std::fs::write(file.path(), large).unwrap();
+    assert_eq!(
+        session
+            .import_csv(
+                file.path(),
+                &schema,
+                "items",
+                &[Some("id".into()), Some("note".into())],
+            )
+            .await
+            .unwrap(),
+        10_000
+    );
+    let count: i64 = session
+        .client
+        .query_one(&format!("SELECT count(*) FROM \"{schema}\".items"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 10_002, "COPY must stream past multiple send buffers");
+    succeeds(&mut session, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_session_state_and_independence() {
     let mut first = session().await;
     let mut second = session().await;

@@ -401,6 +401,30 @@ p {
   border-bottom: 1px solid var(--border);
   gap: 14px;
 }
+.query-export-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 4px 17px;
+  border-bottom: 1px solid var(--border);
+  color: var(--secondary);
+  font-size: 12px;
+}
+.query-export-banner span {
+  flex: 1;
+}
+.query-export-banner .secondary-button {
+  padding: 4px 9px;
+}
+.query-export-dismiss {
+  color: var(--secondary);
+  font-size: 17px;
+  line-height: 1;
+}
+.query-export-compact {
+  display: none;
+}
 .connection-chip {
   display: flex;
   align-items: center;
@@ -800,6 +824,63 @@ p {
 .discard-dialog p {
   margin: 12px 0 24px;
 }
+.csv-import-dialog {
+  width: min(760px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+}
+.csv-import-dialog .csv-import-intro,
+.csv-import-dialog .csv-import-note,
+.csv-import-dialog .csv-import-error {
+  margin: 10px 0;
+  line-height: 1.5;
+}
+.csv-import-note {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.csv-import-error {
+  color: var(--danger-strong);
+  font-size: 12px;
+}
+.csv-import-table-wrap {
+  max-height: 45vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.csv-import-preview-heading {
+  margin: 14px 0 8px;
+  font-size: 13px;
+}
+.csv-import-preview-wrap {
+  max-height: 27vh;
+}
+.csv-import-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.csv-import-table th,
+.csv-import-table td {
+  padding: 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+.csv-import-table thead {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.csv-import-table select {
+  width: 100%;
+  min-width: 180px;
+}
+.csv-import-sample {
+  max-width: 250px;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+}
 /* One column of small groups; the dialog scrolls inside a short window
    rather than pushing Done off the screen. */
 .settings-dialog {
@@ -923,7 +1004,7 @@ p {
     display: none;
   }
   .query-controls {
-    gap: 8px;
+    gap: 4px;
     padding: 0 10px;
   }
   .query-controls select {
@@ -937,6 +1018,12 @@ p {
   }
   .query-controls .secondary-button {
     padding: 6px 8px;
+  }
+  .query-controls .query-export-label {
+    display: none;
+  }
+  .query-controls .query-export-compact {
+    display: inline;
   }
   .transaction-warning-word {
     display: none;

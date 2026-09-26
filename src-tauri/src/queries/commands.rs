@@ -1,6 +1,11 @@
 //! Tauri IPC boundary. Command names and payloads remain stable.
-use super::{completion::complete_query, export, model::*, results, SessionManager};
+use super::{completion::complete_query, export, full_export, model::*, results, SessionManager};
 use crate::connections;
+use crate::connections::model::{validate_id, validate_identity, Engine};
+use std::{
+    io::{BufWriter, Write},
+    sync::Arc,
+};
 use tauri::{Emitter, Manager};
 
 #[tauri::command]
@@ -312,4 +317,165 @@ pub async fn export_result_json(
     })
     .await
     .map_err(|_| "JSON export task could not finish.".to_string())?
+}
+
+/// Re-executes the selected statement on a separate read-only connection and
+/// writes its complete CSV response to a sibling temporary file. It never
+/// reads or changes the retained grid result.
+#[tauri::command]
+pub async fn export_query_csv(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    export_id: String,
+    profile_id: String,
+    database: Option<String>,
+    sql: String,
+) -> Result<full_export::FullExportOutcome, String> {
+    validate_id(&export_id)?;
+    validate_id(&profile_id)?;
+    let database = database.unwrap_or_default();
+    if !database.is_empty() {
+        validate_identity("Database", &database, 256)?;
+    }
+    if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
+        return Err("SQL must contain between 1 byte and 1 MiB, without NUL characters.".into());
+    }
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let progress = Arc::new(full_export::Progress::default());
+    let registration = full_export::Registration::new(
+        state.active_export.clone(),
+        export_id.clone(),
+        progress.clone(),
+    )?;
+    let Some(path) = export::choose_destination(&app, "query.csv").await? else {
+        return Ok(full_export::FullExportOutcome {
+            status: "cancelled",
+            rows_exported: 0,
+        });
+    };
+    let worker = tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let _registration = registration;
+        if progress.is_cancelled() {
+            return Ok(full_export::FullExportOutcome {
+                status: "cancelled",
+                rows_exported: 0,
+            });
+        }
+        progress.stage(1);
+        let credentials = async {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                .await
+        };
+        let (mut draft, password, tunnel) = tokio::select! {
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            result = credentials => result?,
+        };
+        if !database.is_empty() {
+            draft.database = database;
+        }
+        // Full exports get a one-hour server budget; the ordinary interactive
+        // query timeout remains unchanged. The user can stop an export at any time.
+        draft.query_timeout_seconds = 3600;
+        let tunnel = tokio::select! {
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            result = async { match tunnel { Some(request) => request.open().await.map(Some), None => Ok(None) } } => result?,
+        };
+        let parent = path.parent().ok_or("Invalid CSV destination.")?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|_| "Cannot create CSV at the selected destination.")?;
+        let rows = {
+            let mut writer = BufWriter::with_capacity(65536, temporary.as_file_mut());
+            let mut sink = full_export::CsvSink::new(&mut writer, progress.clone());
+            let rows = match draft.engine {
+                Engine::PostgreSql => {
+                    let session = tokio::select! {
+                        _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                        result = super::postgres::PostgresSession::connect(&draft, &password, tunnel) => result?,
+                    };
+                    progress.stage(2);
+                    tokio::select! {
+                        _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                        result = session.export_csv(&sql, &mut sink) => result?,
+                    }
+                }
+                Engine::ClickHouse => {
+                    let session = tokio::select! {
+                        _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                        result = super::clickhouse::ClickHouseSession::connect_with_tunnel(&draft, &password, tunnel) => result?,
+                    };
+                    progress.stage(2);
+                    let result = tokio::select! {
+                        _ = progress.cancelled() => None,
+                        result = session.export_csv(&sql, &export_id, &mut sink) => Some(result),
+                    };
+                    match result {
+                        Some(result) => result?,
+                        None => {
+                            session.cancel_export(&export_id).await;
+                            return Ok(full_export::FullExportOutcome {
+                                status: "cancelled",
+                                rows_exported: 0,
+                            });
+                        }
+                    }
+                }
+            };
+            progress.stage(3);
+            if progress.is_cancelled() {
+                return Ok(full_export::FullExportOutcome {
+                    status: "cancelled",
+                    rows_exported: 0,
+                });
+            }
+            drop(sink);
+            writer
+                .flush()
+                .map_err(|_| "Could not finish writing CSV.")?;
+            rows
+        };
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|_| "Could not sync CSV output.")?;
+        if progress.is_cancelled() {
+            return Ok(full_export::FullExportOutcome {
+                status: "cancelled",
+                rows_exported: 0,
+            });
+        }
+        temporary
+            .persist(path)
+            .map_err(|_| "Could not replace the selected CSV destination.")?;
+        Ok(full_export::FullExportOutcome {
+            status: "saved",
+            rows_exported: rows,
+        })
+    });
+    worker
+        .await
+        .map_err(|_| "Full query export task could not finish.".to_string())?
+}
+
+#[tauri::command]
+pub fn query_export_progress(
+    state: tauri::State<'_, SessionManager>,
+    export_id: String,
+) -> Option<full_export::ProgressSnapshot> {
+    state
+        .active_export
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(id, progress)| (id == &export_id).then(|| progress.snapshot()))
+}
+
+#[tauri::command]
+pub fn cancel_query_export(state: tauri::State<'_, SessionManager>, export_id: String) {
+    if let Some((id, progress)) = state.active_export.lock().unwrap().as_ref() {
+        if id == &export_id {
+            progress.cancel();
+        }
+    }
 }

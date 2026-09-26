@@ -23,6 +23,13 @@ import type { RowTarget } from "../queries/references";
 import ResultGrid from "./ResultGrid.vue";
 import type { GridBounds } from "../queries/gridCopy";
 import {
+  csvImportApi,
+  type CsvImportTarget,
+  type CsvPreview,
+} from "../queries/csvImport";
+import { errorText } from "../connections/errors";
+import CsvImportDialog from "./CsvImportDialog.vue";
+import {
   summarizeSelection,
   type SelectionSummary,
 } from "../queries/selectionSummary";
@@ -41,6 +48,8 @@ const props = defineProps<{
    */
   page: PageState | null;
   edits?: GridEdits | null;
+  importTarget?: CsvImportTarget | null;
+  importDisabledReason?: string;
 }>();
 const emit = defineEmits<{
   navigate: [position: number];
@@ -59,12 +68,42 @@ const emit = defineEmits<{
   pinTab: [resultId: string, setIndex: number];
   selectionSummary: [summary: SelectionSummary | null];
   load: [];
+  imported: [];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
  *  that clause is one plain column. */
 const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
 const panel = ref<"results" | "messages">("results");
+const importPreview = ref<CsvPreview | null>(null);
+const importBusy = ref(false);
+const importMessage = ref("");
+const importable = computed(
+  () =>
+    !!props.page &&
+    !!props.importTarget &&
+    !!props.edits?.info &&
+    !props.edits.info.view &&
+    setIndex.value === 0 &&
+    props.outcome?.session.engine === "postgresql",
+);
+async function chooseCsv() {
+  if (!importable.value || importBusy.value || props.importDisabledReason)
+    return;
+  importBusy.value = true;
+  importMessage.value = "";
+  try {
+    importPreview.value = await csvImportApi.prepare();
+  } catch (cause) {
+    importMessage.value = errorText(cause);
+  } finally {
+    importBusy.value = false;
+  }
+}
+function csvImported(rows: number) {
+  importMessage.value = `${formatCount(rows)} rows imported.`;
+  emit("imported");
+}
 const setIndex = ref(0),
   busyAction = ref<"csv" | "json" | "copy" | null>(null),
   exportMessage = ref("");
@@ -496,6 +535,7 @@ async function copyResult() {
             formatColumns(result.sets[setIndex]?.columns.length ?? 0)
           }}</span>
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
+          <span v-if="importMessage" role="status">{{ importMessage }}</span>
           <button
             class="secondary-button result-find-toggle"
             title="Find in results (⌘F)"
@@ -503,6 +543,25 @@ async function copyResult() {
             @click="findOpen ? closeFind() : openFind()"
           >
             Find
+          </button>
+          <button
+            v-if="importable"
+            class="secondary-button"
+            :disabled="importBusy || !!importDisabledReason"
+            :title="
+              importDisabledReason || 'Import CSV into this PostgreSQL table'
+            "
+            @click="chooseCsv"
+          >
+            {{ importBusy ? "Reading CSV…" : "Import CSV" }}
+          </button>
+          <button
+            v-if="page && edits?.state === 'editable' && setIndex === 0"
+            class="secondary-button"
+            :disabled="busy || edits.submitting"
+            @click="edits.addRow()"
+          >
+            Add row
           </button>
           <div
             ref="exportRoot"
@@ -792,4 +851,12 @@ async function copyResult() {
       </div>
     </div>
   </section>
+  <CsvImportDialog
+    v-if="importPreview && importTarget && edits?.info"
+    :preview="importPreview"
+    :target="importTarget"
+    :info="edits.info"
+    @close="importPreview = null"
+    @imported="csvImported"
+  />
 </template>

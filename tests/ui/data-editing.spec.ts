@@ -30,6 +30,9 @@ async function native(page: Page) {
       rowKey: true,
       cellDelayMs: 0,
       cellReadsCompleted: 0,
+      imports: [] as any[],
+      importFailure: "",
+      failVersionRow: -1,
       transaction: "none" as "none" | "active" | "failed",
       results: {} as Record<
         string,
@@ -193,6 +196,28 @@ async function native(page: Page) {
           state.relationCalls.push(String(args.nodeId));
           return info(String(args.nodeId).split(unit).at(-1)!);
         }
+        if (command === "prepare_csv_import")
+          return {
+            status: "selected",
+            path: "/tmp/data.csv",
+            name: "data.csv",
+            fingerprint: "previewed",
+            headers: ["ID", "name", "extra"],
+            sample: [
+              ["3", "Cara", "unused"],
+              ["4", "Dan", "unused"],
+            ],
+            rows: 2,
+          };
+        if (command === "import_csv") {
+          state.imports.push(args);
+          if (state.importFailure) throw state.importFailure;
+          state.tables.accounts.rows.push(
+            ["3", "Cara", null],
+            ["4", "Dan", null],
+          );
+          return { rowsImported: 2 };
+        }
         if (command === "execute_query") {
           const sql = String(args.sql ?? "");
           state.sql.push(sql);
@@ -320,6 +345,7 @@ async function native(page: Page) {
             : rows;
         }
         if (command === "result_row_version") {
+          if (Number(args.row) === state.failVersionRow) return null;
           const result = state.results[String(args.resultId)];
           return result?.rows[Number(args.row)]
             ? {
@@ -506,6 +532,7 @@ test("a relation without a row key explains why its cells are read-only", async 
   await expect(page.getByRole("note")).toContainText(
     "No primary key or unique NOT NULL index",
   );
+  await expect(page.getByRole("button", { name: "Import CSV" })).toBeVisible();
   await page.locator("main").evaluate((main) => {
     main.style.setProperty("--results-height", "480px");
   });
@@ -789,4 +816,141 @@ test("a huge value blocks only its own cell, and says so", async ({ page }) => {
   ).toHaveText(
     "Could not read this row: Copy is limited to 1 MiB of exact values. Export this result instead.",
   );
+});
+
+test("CSV preview maps columns, imports rows, and refreshes the table", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into PostgreSQL",
+  });
+  await expect(dialog).toContainText("data.csv · 2 data rows");
+  await expect(
+    dialog.getByRole("table", { name: "CSV preview" }),
+  ).toContainText("Cara");
+  await expect(dialog.getByLabel("Map CSV column ID")).toHaveValue("id");
+  await expect(dialog.getByLabel("Map CSV column name")).toHaveValue("name");
+  await expect(dialog.getByLabel("Map CSV column extra")).toHaveValue("");
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("status")).toContainText("2 rows imported");
+  await expect(cell(page, 3, "name")).toContainText("Cara");
+  const imported = await page.evaluate(
+    () => (window as any).__editTest.imports,
+  );
+  expect(imported).toHaveLength(1);
+  expect(imported[0].mapping).toEqual(["id", "name", null]);
+  expect(imported[0].expectedTargetKey).toBe("route-1");
+});
+
+test("CSV import reports the failing row and keeps the preview open", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    (window as any).__editTest.importFailure =
+      "CSV data row 2 (column id): invalid input syntax (SQLSTATE 22P02).";
+  });
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into PostgreSQL",
+  });
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("CSV data row 2");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "No rows from this import were saved",
+  );
+});
+
+test("Excel range paste stages a rectangle and leaves saving to Submit", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Ann\tfirst\r\nBee\tsecond\r\n");
+    document
+      .querySelector('[role="gridcell"][aria-label="Row 1, name"]')!
+      .dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+  });
+  await expect(cell(page, 1, "name")).toContainText("Ann");
+  await expect(cell(page, 2, "note")).toContainText("second");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("2 updates");
+  expect(
+    (await sql(page)).filter((statement) => statement.startsWith("DO ")),
+  ).toHaveLength(0);
+});
+
+test("Excel range paste can fill newly added PostgreSQL rows", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Add row" }).click();
+  await page.getByRole("gridcell", { name: "New row 1, name" }).click();
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Eva\tmemo\nFinn\tmore\n");
+    document
+      .querySelector('[role="gridcell"][aria-label="New row 1, name"]')!
+      .dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+  });
+  await expect(
+    page.getByRole("gridcell", { name: "New row 1, name" }),
+  ).toContainText("Eva");
+  await expect(
+    page.getByRole("gridcell", { name: "New row 2, note" }),
+  ).toContainText("more");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("2 inserts");
+});
+
+test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
+  await native(page);
+  await page.evaluate(() => ((window as any).__editTest.failVersionRow = 1));
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Ann\tfirst\nBee\tsecond\n");
+    document
+      .querySelector('[role="gridcell"][aria-label="Row 1, name"]')!
+      .dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+  });
+  await expect(page.locator(".grid-error[role='alert']")).toContainText(
+    "version",
+  );
+  await expect(cell(page, 1, "name")).toContainText("a");
+  await expect(cell(page, 1, "name")).not.toHaveClass(/cell-changed/);
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("0 changes");
+  await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
 });

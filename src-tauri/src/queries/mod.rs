@@ -3,10 +3,12 @@ mod acceptance_tests;
 mod clickhouse;
 mod commands;
 mod completion;
+pub(crate) mod csv_import;
 pub use commands::*;
 #[cfg(test)]
 use completion::{cache_verdict, CacheVerdict};
 pub mod export;
+mod full_export;
 pub mod model;
 mod postgres;
 pub mod results;
@@ -60,6 +62,7 @@ struct SessionSlot {
 #[derive(Default, Clone)]
 pub struct SessionManager {
     export_busy: Arc<AtomicBool>,
+    active_export: full_export::ActiveExport,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionSlot>>>>,
     results: Arc<Mutex<results::ResultStore>>,
 }

@@ -82,6 +82,8 @@ export interface GridEdits {
   editable(column: string): boolean;
   value(row: number, column: string): CellValue | undefined;
   begin(row: number, column: string): Promise<string | null | undefined>;
+  /** Null when ready, otherwise the reason the exact row could not be read. */
+  prepareRow(row: number, columns: string[]): Promise<string | null>;
   /** Forget a row an editor was opened on and closed without a change. */
   release(row: number): void;
   set(row: number, column: string, value: CellValue): void;

@@ -2,6 +2,7 @@
 use super::*;
 use crate::connections::model::TlsMode;
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 
 fn draft(engine: Engine) -> ConnectionDraft {
     let mut d = crate::connections::model::example();
@@ -50,6 +51,74 @@ fn release(manager: &SessionManager, result: &results::ResultDescriptor, baselin
     );
     assert!(store.descriptor(&result.result_id).is_err());
     started.elapsed().as_secs_f64() * 1000.0
+}
+
+async fn full_csv(engine: Engine, sql: &str) -> (u64, tempfile::NamedTempFile) {
+    let mut source = draft(engine.clone());
+    source.query_timeout_seconds = 3600;
+    let progress = Arc::new(super::full_export::Progress::default());
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let rows = {
+        let mut writer = BufWriter::new(file.as_file_mut());
+        let mut sink = super::full_export::CsvSink::new(&mut writer, progress);
+        let rows = match engine {
+            Engine::PostgreSql => {
+                let session =
+                    postgres::PostgresSession::connect(&source, "sonicdb-test-only", None)
+                        .await
+                        .unwrap();
+                session.export_csv(sql, &mut sink).await.unwrap()
+            }
+            Engine::ClickHouse => {
+                let session = clickhouse::ClickHouseSession::connect(&source, "sonicdb-test-only")
+                    .await
+                    .unwrap();
+                session
+                    .export_csv(sql, &uuid::Uuid::new_v4().to_string(), &mut sink)
+                    .await
+                    .unwrap()
+            }
+        };
+        writer.flush().unwrap();
+        rows
+    };
+    (rows, file)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and ClickHouse SONICDB_TEST_*_PORT"]
+async fn acceptance_full_query_export_writes_one_million_rows_per_engine() {
+    for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+        let sql = if engine == Engine::PostgreSql {
+            "SELECT n FROM generate_series(1, 1000000) AS n;"
+        } else {
+            "SELECT number + 1 AS n FROM numbers(1000000)"
+        };
+        let (rows, file) = full_csv(engine.clone(), sql).await;
+        assert_eq!(rows, 1_000_000, "{engine:?}");
+        let mut lines = BufReader::new(file.reopen().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap().trim_matches('"'), "n");
+        assert_eq!(lines.next().unwrap().unwrap().trim_matches('"'), "1");
+        assert_eq!(lines.count(), 999_999, "{engine:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and ClickHouse SONICDB_TEST_*_PORT"]
+async fn acceptance_full_query_export_exceeds_the_64_mib_result_budget() {
+    for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+        let sql = if engine == Engine::PostgreSql {
+            "SELECT repeat('x', 1024) AS payload FROM generate_series(1, 70000)"
+        } else {
+            "SELECT repeat('x', 1024) AS payload FROM numbers(70000)"
+        };
+        let (rows, file) = full_csv(engine.clone(), sql).await;
+        assert_eq!(rows, 70_000, "{engine:?}");
+        assert!(
+            file.as_file().metadata().unwrap().len() > 64 * 1024 * 1024,
+            "{engine:?}"
+        );
+    }
 }
 
 // Missing adapter cancellation, disabled row/byte bounds, unbounded IPC previews or

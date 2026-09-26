@@ -41,5 +41,5 @@ export SONICDB_TEST_PG_PORT
 export SONICDB_TEST_CH_PORT
 SONICDB_TEST_PG_PORT=$(docker port "$pg_id" 5432/tcp | sed 's/.*://')
 SONICDB_TEST_CH_PORT=$(docker port "$ch_id" 8123/tcp | sed 's/.*://')
-cargo test --manifest-path src-tauri/Cargo.toml --locked acceptance_ -- --ignored --test-threads=1 --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --locked "${SONICDB_ACCEPTANCE_FILTER:-acceptance_}" -- --ignored --test-threads=1 --nocapture
 printf 'Backend acceptance reports: %s\n' "$SONICDB_ACCEPTANCE_OUTPUT"

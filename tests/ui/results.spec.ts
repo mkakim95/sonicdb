@@ -3,6 +3,8 @@ async function fixture(page: Page) {
   await page.addInitScript(() => {
     const calls: any[] = [];
     let clipboard = "";
+    let finishFullExport:
+      ((value: { status: string; rowsExported: number }) => void) | undefined;
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
@@ -46,6 +48,8 @@ async function fixture(page: Page) {
       isTauri: true,
       __resultCalls: calls,
       __copiedText: () => clipboard,
+      __finishFullExport: (value: { status: string; rowsExported: number }) =>
+        finishFullExport?.(value),
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
@@ -193,6 +197,21 @@ async function fixture(page: Page) {
               // Only the JSON document has keys that can collide.
               renamedKeys: command === "export_result_json" ? 2 : 0,
             };
+          if (command === "export_query_csv")
+            return new Promise((resolve) => {
+              finishFullExport = resolve;
+            });
+          if (command === "query_export_progress")
+            return {
+              stage: "writing",
+              rows: 250000,
+              bytes: 5242880,
+              cancelling: false,
+            };
+          if (command === "cancel_query_export") {
+            finishFullExport?.({ status: "cancelled", rowsExported: 0 });
+            return null;
+          }
           if (command === "session_snapshot") return session;
           // Seven cells hold "needle"; the one after row 5,000 is the second.
           if (command === "result_find")
@@ -307,6 +326,69 @@ async function run(page: Page, sql = "select synthetic_results") {
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
 }
+test("full query export writes separately from the retained result and can be cancelled", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("select * from million_rows;");
+  await page.getByRole("button", { name: "Export query" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "250 000 rows" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.find(
+        (call: any) => call.command === "export_query_csv",
+      ),
+    ),
+  ).toMatchObject({
+    profileId: "p",
+    sql: "select * from million_rows;",
+  });
+  await page.getByRole("button", { name: "Cancel export" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Export cancelled." }),
+  ).toBeVisible();
+});
+test("full query export uses the cursor statement and reports the completed file", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page
+    .locator(".cm-content")
+    .fill("select 1;\nselect number from numbers(1000000);");
+  await page.getByRole("button", { name: "Export query" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query_csv",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select number from numbers(1000000);" });
+  await page.evaluate(() =>
+    (window as any).__finishFullExport({
+      status: "saved",
+      rowsExported: 1000000,
+    }),
+  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Exported 1 000 000 rows to CSV." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Export query" }),
+  ).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "execute_query",
+      ),
+    ),
+  ).toBe(false);
+});
 test("keeps one compact result status and copies the chosen set from Export", async ({
   page,
 }) => {

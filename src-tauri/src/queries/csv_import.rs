@@ -1,0 +1,457 @@
+//! PostgreSQL CSV import. The preview and the import read the same selected
+//! file, identified by its digest. COPY streams mapped columns to PostgreSQL
+//! inside one transaction, so a bad row leaves the destination unchanged.
+use crate::connections;
+use crate::connections::model::{validate_id, Engine};
+use crate::metadata::model::NodeId;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+use tauri::Manager;
+
+const SAMPLE_ROWS: usize = 10;
+const MAX_COLUMNS: usize = 1024;
+const MAX_RECORD_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Field {
+    text: String,
+    quoted: bool,
+}
+#[derive(Debug)]
+pub(super) struct Record {
+    pub fields: Vec<Field>,
+    pub line: u64,
+}
+#[derive(Clone, Copy)]
+enum State {
+    Start,
+    Unquoted,
+    Quoted,
+    AfterQuote,
+}
+
+pub(super) struct CsvReader<R: Read> {
+    input: BufReader<R>,
+    line: u64,
+    previous_cr: bool,
+    skip_lf: bool,
+}
+impl<R: Read> CsvReader<R> {
+    pub fn new(input: R) -> Self {
+        let mut input = BufReader::new(input);
+        if input
+            .fill_buf()
+            .is_ok_and(|buffer| buffer.starts_with(&[0xef, 0xbb, 0xbf]))
+        {
+            input.consume(3);
+        }
+        Self {
+            input,
+            line: 1,
+            previous_cr: false,
+            skip_lf: false,
+        }
+    }
+    fn byte(&mut self) -> Result<Option<u8>, String> {
+        let mut byte = [0];
+        let read = self
+            .input
+            .read(&mut byte)
+            .map_err(|_| "Could not read the CSV file.".to_string())?;
+        if read == 0 {
+            return Ok(None);
+        }
+        match byte[0] {
+            b'\r' => {
+                self.line += 1;
+                self.previous_cr = true;
+            }
+            b'\n' => {
+                if !self.previous_cr {
+                    self.line += 1;
+                }
+                self.previous_cr = false;
+            }
+            _ => self.previous_cr = false,
+        }
+        Ok(Some(byte[0]))
+    }
+    pub fn record(&mut self) -> Result<Option<Record>, String> {
+        let line = self.line;
+        let mut fields = Vec::new();
+        let mut raw = Vec::new();
+        let mut quoted = false;
+        let mut state = State::Start;
+        let mut seen = false;
+        let mut size = 0;
+        loop {
+            let byte = self.byte()?;
+            if self.skip_lf {
+                self.skip_lf = false;
+                if byte == Some(b'\n') {
+                    continue;
+                }
+            }
+            let Some(byte) = byte else {
+                if !seen {
+                    return Ok(None);
+                }
+                if matches!(state, State::Quoted) {
+                    return Err(format!(
+                        "CSV record starting on line {line} has an unclosed quote."
+                    ));
+                }
+                fields.push(field(&raw, quoted, line)?);
+                return Ok(Some(Record { fields, line }));
+            };
+            seen = true;
+            size += 1;
+            if size > MAX_RECORD_BYTES {
+                return Err(format!("CSV record starting on line {line} exceeds 1 MiB."));
+            }
+            match state {
+                State::Start => match byte {
+                    b',' => fields.push(field(&raw, false, line)?),
+                    b'"' => {
+                        quoted = true;
+                        state = State::Quoted;
+                    }
+                    b'\n' | b'\r' => {
+                        fields.push(field(&raw, false, line)?);
+                        self.skip_lf = byte == b'\r';
+                        return Ok(Some(Record { fields, line }));
+                    }
+                    _ => {
+                        raw.push(byte);
+                        state = State::Unquoted;
+                    }
+                },
+                State::Unquoted => match byte {
+                    b',' => {
+                        fields.push(field(&raw, false, line)?);
+                        raw.clear();
+                        state = State::Start;
+                    }
+                    b'\n' | b'\r' => {
+                        fields.push(field(&raw, false, line)?);
+                        self.skip_lf = byte == b'\r';
+                        return Ok(Some(Record { fields, line }));
+                    }
+                    b'"' => {
+                        return Err(format!("CSV record starting on line {line} has a quote inside an unquoted field."));
+                    }
+                    _ => raw.push(byte),
+                },
+                State::Quoted => match byte {
+                    b'"' => state = State::AfterQuote,
+                    _ => raw.push(byte),
+                },
+                State::AfterQuote => {
+                    match byte {
+                        b'"' => {
+                            raw.push(b'"');
+                            state = State::Quoted;
+                        }
+                        b',' => {
+                            fields.push(field(&raw, quoted, line)?);
+                            raw.clear();
+                            quoted = false;
+                            state = State::Start;
+                        }
+                        b'\n' | b'\r' => {
+                            fields.push(field(&raw, quoted, line)?);
+                            self.skip_lf = byte == b'\r';
+                            return Ok(Some(Record { fields, line }));
+                        }
+                        _ => {
+                            return Err(format!("CSV record starting on line {line} has text after a closing quote."));
+                        }
+                    }
+                }
+            }
+            if fields.len() > MAX_COLUMNS {
+                return Err(format!(
+                    "CSV record starting on line {line} has too many columns."
+                ));
+            }
+        }
+    }
+}
+fn field(raw: &[u8], quoted: bool, line: u64) -> Result<Field, String> {
+    let text = String::from_utf8(raw.to_vec())
+        .map_err(|_| format!("CSV record starting on line {line} is not UTF-8."))?;
+    Ok(Field { text, quoted })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvPreview {
+    status: &'static str,
+    path: String,
+    name: String,
+    fingerprint: String,
+    headers: Vec<String>,
+    sample: Vec<Vec<Option<String>>>,
+    rows: u64,
+}
+
+fn fingerprint(path: &Path) -> Result<String, String> {
+    let mut input = File::open(path).map_err(|_| "Could not open the CSV file.".to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let read = input
+            .read(&mut buffer)
+            .map_err(|_| "Could not read the CSV file.".to_string())?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn inspect(path: &Path) -> Result<CsvPreview, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Could not open the CSV file.".to_string())?;
+    let name = canonical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("data.csv")
+        .to_string();
+    let digest = fingerprint(&canonical)?;
+    let mut reader = CsvReader::new(
+        File::open(&canonical).map_err(|_| "Could not open the CSV file.".to_string())?,
+    );
+    let mut header = reader.record()?.ok_or("The CSV file has no header row.")?;
+    if let Some(first) = header.fields.first_mut() {
+        first.text = first.text.trim_start_matches('\u{feff}').to_string();
+    }
+    if header.fields.is_empty() || header.fields.len() > MAX_COLUMNS {
+        return Err("The CSV header has an invalid number of columns.".into());
+    }
+    let width = header.fields.len();
+    let mut rows = 0;
+    let mut sample = Vec::new();
+    while let Some(record) = reader.record()? {
+        rows += 1;
+        if record.fields.len() != width {
+            return Err(format!(
+                "CSV data row {rows} (file line {}) has {} columns; the header has {width}.",
+                record.line,
+                record.fields.len()
+            ));
+        }
+        if sample.len() < SAMPLE_ROWS {
+            sample.push(
+                record
+                    .fields
+                    .into_iter()
+                    .map(|field| {
+                        if !field.quoted && field.text == "\\N" {
+                            None
+                        } else {
+                            Some(field.text)
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    Ok(CsvPreview {
+        status: "selected",
+        path: canonical.to_string_lossy().into_owned(),
+        name,
+        fingerprint: digest,
+        headers: header.fields.into_iter().map(|field| field.text).collect(),
+        sample,
+        rows,
+    })
+}
+
+#[tauri::command]
+pub async fn prepare_csv_import(app: tauri::AppHandle) -> Result<Option<CsvPreview>, String> {
+    let Some(path) = crate::sql_files::choose_open_path(&app).await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || inspect(&path))
+        .await
+        .map_err(|_| "Could not inspect the CSV file.".to_string())
+        .and_then(|result| result.map(Some))
+}
+
+pub(super) fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+pub(super) fn mapped_csv(record: &Record, mapping: &[Option<String>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, column) in mapping.iter().enumerate() {
+        if column.is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(b',');
+        }
+        let field = &record.fields[index];
+        if !field.quoted && field.text == "\\N" {
+            out.extend_from_slice(b"\\N");
+        } else {
+            out.push(b'"');
+            for byte in field.text.as_bytes() {
+                if *byte == b'"' {
+                    out.push(b'"');
+                }
+                out.push(*byte);
+            }
+            out.push(b'"');
+        }
+    }
+    out.push(b'\n');
+    out
+}
+pub(super) fn copy_error(error: tokio_postgres::Error) -> String {
+    let Some(db) = error.as_db_error() else {
+        return "PostgreSQL import failed. Check the connection and try again.".into();
+    };
+    let row = db.where_().and_then(|where_| {
+        where_.split("line ").nth(1).and_then(|part| {
+            part.chars()
+                .take_while(|char| char.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .ok()
+        })
+    });
+    let prefix = row.map_or_else(
+        || "CSV import".to_string(),
+        |row| format!("CSV data row {row}"),
+    );
+    let column = db.column().map(str::to_string).or_else(|| {
+        db.where_().and_then(|where_| {
+            where_
+                .split("column ")
+                .nth(1)
+                .and_then(|part| part.split(':').next())
+                .map(|name| name.trim_matches('"').to_string())
+        })
+    });
+    let column = column
+        .map(|name| format!(" (column {name})"))
+        .unwrap_or_default();
+    format!(
+        "{prefix}{column}: {} (SQLSTATE {}).",
+        db.message(),
+        db.code().code()
+    )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvImportResult {
+    rows_imported: u64,
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn import_csv(
+    app: tauri::AppHandle,
+    profile_id: String,
+    expected_target_key: String,
+    node_id: String,
+    path: String,
+    expected_fingerprint: String,
+    mapping: Vec<Option<String>>,
+) -> Result<CsvImportResult, String> {
+    validate_id(&profile_id)?;
+    let NodeId::Relation {
+        database: Some(database),
+        namespace,
+        relation,
+    } = NodeId::parse(&node_id)?
+    else {
+        return Err("CSV import requires a PostgreSQL table.".into());
+    };
+    let selected: Vec<String> = mapping.iter().filter_map(Clone::clone).collect();
+    if mapping.is_empty() || mapping.len() > MAX_COLUMNS || selected.is_empty() {
+        return Err("Map at least one CSV column to a table column.".into());
+    }
+    if selected.iter().any(|name| name.is_empty())
+        || selected.iter().collect::<HashSet<_>>().len() != selected.len()
+    {
+        return Err("Each table column can be mapped only once.".into());
+    }
+    let path = PathBuf::from(path);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let canonical = path
+            .canonicalize()
+            .map_err(|_| "The CSV file is no longer available.")?;
+        if fingerprint(&canonical)? != expected_fingerprint {
+            return Err("The CSV file changed after preview. Choose it again.".into());
+        }
+        Ok::<_, String>(canonical)
+    })
+    .await
+    .map_err(|_| "Could not verify the CSV file.".to_string())??;
+    let connection_state = app.state::<connections::ConnectionsState>();
+    let (mut draft, password, tunnel) =
+        connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
+    if draft.engine != Engine::PostgreSql || draft.target_key() != expected_target_key {
+        return Err("The table's connection changed. Reopen the table before importing.".into());
+    }
+    draft.database = database;
+    let tunnel = match tunnel {
+        Some(request) => Some(request.open().await?),
+        None => None,
+    };
+    let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
+    session
+        .import_csv(&checked, &namespace, &relation, &mapping)
+        .await
+        .map(|rows_imported| CsvImportResult { rows_imported })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rfc_csv_and_tracks_source_lines() {
+        let bytes =
+            b"\xef\xbb\xbf\"id\",\"note\"\r\n1,\"hello,\r\n\"\"world\"\"\"\r\n2,\"\\N\"\n3,\\N";
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let preview = inspect(file.path()).unwrap();
+        assert_eq!(preview.headers, ["id", "note"]);
+        assert_eq!(preview.rows, 3);
+        assert_eq!(
+            preview.sample[0],
+            [Some("1".into()), Some("hello,\r\n\"world\"".into())]
+        );
+        assert_eq!(preview.sample[1], [Some("2".into()), Some("\\N".into())]);
+        assert_eq!(preview.sample[2], [Some("3".into()), None]);
+    }
+    #[test]
+    fn reports_the_bad_data_row_and_line_before_writing() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"a,b\r\n1,\"two\nlines\"\n3\n").unwrap();
+        let error = inspect(file.path()).err().unwrap();
+        assert!(error.contains("CSV data row 2 (file line 4)"), "{error}");
+        assert!(error.contains("1 columns; the header has 2"), "{error}");
+    }
+    #[test]
+    fn maps_and_escapes_only_chosen_fields_and_preserves_null() {
+        let mut reader = CsvReader::new(&b"1,\\N,\"\\N\",\"x\"\"y\""[..]);
+        let record = reader.record().unwrap().unwrap();
+        let csv = mapped_csv(
+            &record,
+            &[None, Some("a".into()), Some("b".into()), Some("c".into())],
+        );
+        assert_eq!(csv, b"\\N,\"\\N\",\"x\"\"y\"\n");
+    }
+}

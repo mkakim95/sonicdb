@@ -31,6 +31,7 @@ import { useMenu } from "./useMenu";
 import type { GridEdits } from "../queries/useTableEdits";
 import type { CellValue } from "../queries/tableEdits";
 import type { GridBounds } from "../queries/gridCopy";
+import { parseSpreadsheetPaste } from "../queries/spreadsheetPaste";
 import {
   referencedRow,
   referencingRows,
@@ -72,6 +73,9 @@ const selection = shallowRef<GridSelection | null>(null);
 const copying = ref(false);
 const copyError = ref("");
 const copied = ref("");
+const pasteMessage = ref("");
+const pasteError = ref("");
+const pasting = ref(false);
 const editing = ref<{ row: number; column: number; text: string } | null>(null);
 const editInput = useTemplateRef<HTMLInputElement>("editInput");
 /**
@@ -361,6 +365,93 @@ function copyFromMenu(format: CopyFormat) {
   closeMenu(false);
   host.value?.focus({ preventScroll: true });
   void copy(format);
+}
+async function pasteRange(event: ClipboardEvent) {
+  if (
+    editing.value ||
+    !(event.target instanceof Node) ||
+    !host.value?.contains(event.target) ||
+    event.target instanceof HTMLInputElement ||
+    event.target instanceof HTMLTextAreaElement
+  )
+    return;
+  if (props.edits?.state !== "editable" || selection.value?.mode !== "cells")
+    return;
+  const content = event.clipboardData?.getData("text/plain");
+  if (!content) return;
+  event.preventDefault();
+  if (pasting.value) return;
+  pasteError.value = "";
+  pasteMessage.value = "";
+  pasting.value = true;
+  const edits = props.edits;
+  const resultId = props.result.resultId;
+  const start = bounds.value;
+  const preparedRows: number[] = [];
+  let applied = false;
+  try {
+    if (!start) throw new Error("Select the first destination cell.");
+    const rows = parseSpreadsheetPaste(content);
+    if (!rows.length) return;
+    const width = rows[0]!.length;
+    if (rows.length * width > 10_000)
+      throw new Error(
+        "This range is too large for a grid paste. Import it as CSV instead.",
+      );
+    if (start.columnStart + width > columns.value.length)
+      throw new Error("The pasted range extends beyond the table columns.");
+    const names = columns.value
+      .slice(start.columnStart, start.columnStart + width)
+      .map((column) => column.name);
+    const readonly = names.find((name) => !edits.editable(name));
+    if (readonly) throw new Error(`Column ${readonly} cannot be edited.`);
+    const end = start.rowStart + rows.length;
+    if (start.rowStart < rowCount.value && end > rowCount.value)
+      throw new Error(
+        "The pasted range extends beyond loaded rows. Add a new row before pasting new records.",
+      );
+    // Read every original and version before changing a cell. A failed read
+    // cannot leave a half-pasted rectangle in the pending changes.
+    for (let row = start.rowStart; row < Math.min(end, rowCount.value); row++) {
+      if (edits.deleted(row))
+        throw new Error(`Row ${row + 1} is marked for deletion.`);
+      const problem = await edits.prepareRow(row, names);
+      if (problem) throw new Error(problem);
+      preparedRows.push(row);
+      if (
+        props.result.resultId !== resultId ||
+        props.edits?.state !== "editable"
+      )
+        return;
+    }
+    if (start.rowStart >= rowCount.value) {
+      while (rowCount.value + newRows.value.length < end) edits.addRow();
+    }
+    rows.forEach((values, rowIndex) => {
+      const row = start.rowStart + rowIndex;
+      values.forEach((text, columnIndex) => {
+        const name = names[columnIndex]!;
+        if (row < rowCount.value) edits.set(row, name, { text });
+        else {
+          const insert = newRows.value[row - rowCount.value];
+          if (insert) edits.setNew(insert.id, name, { text });
+        }
+      });
+    });
+    applied = true;
+    selection.value = {
+      anchor: { row: start.rowStart, column: start.columnStart },
+      focus: { row: end - 1, column: start.columnStart + width - 1 },
+      mode: "cells",
+    };
+    pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Submit to save.`;
+  } catch (error) {
+    pasteError.value =
+      error instanceof Error ? error.message : "Could not paste the range.";
+  } finally {
+    if (!applied) for (const row of preparedRows) edits.release(row);
+    pasting.value = false;
+  }
 }
 function columnName(column: number) {
   return columns.value[column]?.name ?? "";
@@ -658,6 +749,12 @@ defineExpose({
     <div v-if="copyError" class="grid-error query-error" role="alert">
       {{ copyError }}
     </div>
+    <div v-if="pasteError" class="grid-error query-error" role="alert">
+      {{ pasteError }}
+    </div>
+    <div v-if="pasteMessage" class="grid-copy-status" role="status">
+      {{ pasteMessage }}
+    </div>
     <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
     <div v-if="!rowCount" class="result-empty">No rows returned</div>
     <div
@@ -670,6 +767,7 @@ defineExpose({
       tabindex="0"
       @scroll="scroll"
       @keydown="move"
+      @paste="pasteRange"
       @contextmenu="contextMenu($event)"
     >
       <div

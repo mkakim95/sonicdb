@@ -18,6 +18,7 @@ const props = defineProps<{
   profiles: ConnectionProfile[];
   desktop: boolean;
   hasSql: boolean;
+  exportingQuery: boolean;
   /** The databases of the chosen connection's server the tab could run in. */
   databases: string[];
   databasesLoading: boolean;
@@ -46,6 +47,7 @@ const emit = defineEmits<{
   database: [name: string];
   loadDatabases: [];
   run: [];
+  exportQuery: [];
   cancel: [];
   disconnect: [];
   history: [];
@@ -205,6 +207,16 @@ const manualTransactions = computed(() =>
       @click="emit('run')"
     >
       ▶ Run
+    </button>
+    <button
+      class="secondary-button query-export-button"
+      aria-label="Export query"
+      title="Run the selected statement again on a separate read-only connection and save all rows as CSV. Uncommitted changes, temporary tables and other session settings are not included."
+      :disabled="!canRun || exportingQuery"
+      @click="emit('exportQuery')"
+    >
+      <span class="query-export-label">Export query…</span>
+      <span class="query-export-compact" aria-hidden="true">⇩</span>
     </button>
     <select
       v-if="mounted"

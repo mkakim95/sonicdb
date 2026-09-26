@@ -16,12 +16,15 @@ import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
 import { useTableBrowser } from "./queries/useTableBrowser";
 import { useTableEdits, type GridEdits } from "./queries/useTableEdits";
+import type { CsvImportTarget } from "./queries/csvImport";
 import { metadataApi } from "./metadata/api";
 import { parseRelationId } from "./metadata/tableData";
 import { restoreTablePage } from "./queries/tableTabSnapshot";
 import { relationId } from "./metadata/tree";
 import type { RowTarget } from "./queries/references";
 import { resultApi } from "./queries/results";
+import { fullExportApi, type FullExportProgress } from "./queries/fullExport";
+import { resultErrorText } from "./queries/resultError";
 import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
@@ -475,6 +478,96 @@ function runFromKeyboard(fullDocument = false) {
     void guarded(() => doRunFromKeyboard(fullDocument));
   else doRunFromKeyboard(fullDocument);
 }
+type QueryExportState = FullExportProgress & {
+  id: string;
+  busy: boolean;
+  message: string;
+};
+const queryExport = ref<QueryExportState | null>(null);
+const queryExportLabel = computed(() => {
+  const current = queryExport.value;
+  if (!current) return "";
+  if (!current.busy) return current.message;
+  if (current.message) return current.message;
+  if (current.cancelling)
+    return `Cancelling export… ${formatRows(current.rows)} written.`;
+  if (current.stage === "choosing") return "Choose a CSV destination…";
+  if (current.stage === "connecting") return "Connecting for full export…";
+  if (current.stage === "finishing")
+    return `Finishing CSV… ${formatRows(current.rows)} written.`;
+  return `${formatRows(current.rows)} written · ${formatCount(current.bytes)} bytes`;
+});
+async function startQueryExport() {
+  if (queryExport.value?.busy) return;
+  const current = session.value;
+  const sql = captureExecution(activeTab.value.state, activeEngine.value).sql;
+  if (!current.profileId || !canRunQuery(current, desktop, !!sql.trim()))
+    return;
+  const database =
+    current.snapshot?.connected && current.snapshot.engine === "clickhouse"
+      ? current.snapshot.currentDatabase || current.database
+      : current.database;
+  const id = crypto.randomUUID();
+  queryExport.value = {
+    id,
+    busy: true,
+    stage: "choosing",
+    rows: 0,
+    bytes: 0,
+    cancelling: false,
+    message: "",
+  };
+  const refresh = async () => {
+    try {
+      const progress = await fullExportApi.progress(id);
+      if (progress && queryExport.value?.id === id && queryExport.value.busy)
+        Object.assign(queryExport.value, progress);
+    } catch {
+      // The command's final response supplies the actionable error.
+    }
+  };
+  const poll = setInterval(() => void refresh(), 250);
+  try {
+    const outcome = await fullExportApi.start(
+      id,
+      current.profileId,
+      database,
+      sql,
+    );
+    if (queryExport.value?.id === id)
+      queryExport.value.message =
+        outcome.status === "saved"
+          ? `Exported ${formatRows(outcome.rowsExported)} to CSV.`
+          : "Export cancelled.";
+  } catch (error) {
+    if (queryExport.value?.id === id)
+      queryExport.value.message = resultErrorText(
+        error,
+        "Could not export this query.",
+      );
+  } finally {
+    clearInterval(poll);
+    if (queryExport.value?.id === id) queryExport.value.busy = false;
+  }
+}
+async function cancelQueryExport() {
+  const current = queryExport.value;
+  if (!current?.busy || current.stage === "choosing" || current.cancelling)
+    return;
+  current.message = "";
+  current.cancelling = true;
+  try {
+    await fullExportApi.cancel(current.id);
+  } catch (error) {
+    if (queryExport.value?.id === current.id) {
+      current.cancelling = false;
+      queryExport.value.message = resultErrorText(
+        error,
+        "Could not cancel export.",
+      );
+    }
+  }
+}
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
@@ -712,6 +805,23 @@ const activeEdits = computed<GridEdits | null>(() => {
       );
       return pending?.original[column];
     },
+    prepareRow: async (row, wanted) => {
+      if (!versioned)
+        return "This result is no longer editable. Reload the table.";
+      const result = sessions.get(id).outcome?.result;
+      if (!result?.resultId) return "The table result is no longer available.";
+      const pending = await edits.begin(
+        id,
+        result.resultId,
+        row,
+        result.sets[0]?.columns.map((item) => item.name) ?? [],
+        wanted,
+      );
+      return pending
+        ? null
+        : edits.tabs[id]?.error ||
+            `Could not prepare row ${row + 1} for editing.`;
+    },
     release: (row) => edits.release(id, row),
     set: (row, column, value) => edits.set(id, row, column, value),
     revertCell: (row, column) => edits.revertCell(id, row, column),
@@ -719,6 +829,36 @@ const activeEdits = computed<GridEdits | null>(() => {
     submit: () => edits.submit(id),
     script: () => edits.script(id),
   };
+});
+const activeCsvTarget = computed<CsvImportTarget | null>(() => {
+  const page = activePage.value;
+  const profile = activeProfile.value;
+  const binding = getBinding(activeId.value);
+  if (
+    !page ||
+    !profile ||
+    !binding ||
+    profile.engine !== "postgresql" ||
+    !profile.targetKey ||
+    binding.targetKey !== profile.targetKey ||
+    binding.profileId !== profile.id ||
+    parseRelationId(page.source.nodeId)?.database !==
+      (binding.database || profile.database)
+  )
+    return null;
+  return {
+    profileId: profile.id,
+    expectedTargetKey: profile.targetKey,
+    nodeId: page.source.nodeId,
+  };
+});
+const csvImportDisabledReason = computed(() => {
+  if (session.value.busy) return "Wait for the current query to finish.";
+  if (session.value.snapshot?.transaction !== "none")
+    return "Finish the current transaction before importing CSV.";
+  if (activeEdits.value?.count)
+    return "Submit or revert pending changes before importing CSV.";
+  return "";
 });
 function openRelatedRow(target: RowTarget) {
   const page = activePage.value;
@@ -1060,6 +1200,7 @@ watch(
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="!!activeSql.trim()"
+          :exporting-query="!!queryExport?.busy"
           :databases="databases"
           :databases-loading="databasesLoading"
           :database="activeDatabase"
@@ -1072,6 +1213,7 @@ watch(
           @database="chooseDatabase"
           @load-databases="loadDatabases"
           @run="runFromKeyboard()"
+          @export-query="startQueryExport()"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
@@ -1079,6 +1221,31 @@ watch(
           @mode="sessions.setTransactionMode(activeId, $event)"
           @transaction="sessions.transaction(activeId, $event)"
         />
+        <div
+          v-if="queryExport"
+          class="query-export-banner"
+          role="status"
+          :aria-live="queryExport.busy ? 'off' : 'polite'"
+        >
+          <span>{{ queryExportLabel }}</span>
+          <button
+            v-if="queryExport.busy && queryExport.stage !== 'choosing'"
+            class="secondary-button"
+            aria-label="Cancel export"
+            :disabled="queryExport.cancelling"
+            @click="cancelQueryExport"
+          >
+            Cancel
+          </button>
+          <button
+            v-else-if="!queryExport.busy"
+            class="query-export-dismiss"
+            aria-label="Dismiss export status"
+            @click="queryExport = null"
+          >
+            ×
+          </button>
+        </div>
         <section class="editor-region" aria-label="Query editor">
           <SqlEditor
             ref="editor"
@@ -1118,6 +1285,9 @@ watch(
           "
           :can-load="!!session.profileId && !session.busy && !session.closing"
           :edits="activeEdits"
+          :import-target="activeCsvTarget"
+          :import-disabled-reason="csvImportDisabledReason"
+          @imported="guarded(() => reloadPage(activeId))"
           @selection-summary="selectionSummary = $event"
           @navigate="navigateError"
           @goto="guarded(() => goToPage($event))"

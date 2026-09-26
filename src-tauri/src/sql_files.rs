@@ -326,7 +326,7 @@ pub enum SaveOutcome {
 }
 
 #[cfg(target_os = "macos")]
-async fn choose_open_path(app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+pub(crate) async fn choose_open_path(app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
         use objc2_app_kit::NSOpenPanel;
@@ -351,7 +351,7 @@ async fn choose_open_path(app: &tauri::AppHandle) -> Result<Option<PathBuf>, Str
         .map_err(|_| "Native Open dialog closed unexpectedly.".into())
 }
 #[cfg(not(target_os = "macos"))]
-async fn choose_open_path(_app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+pub(crate) async fn choose_open_path(_app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
     Err("Native SQL file dialogs are available on macOS.".into())
 }
 

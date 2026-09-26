@@ -88,6 +88,102 @@ async fn fixture_many(
     });
     (draft, task)
 }
+#[tokio::test]
+async fn full_csv_export_uses_readonly_unlimited_stream_and_counts_rows() {
+    let tag = "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";
+    let body = "\"n\"\n1\n2\n";
+    let (draft, server) = fixture_many(vec![
+        response("", tag),
+        response(body, &format!("X-ClickHouse-Format: CSVWithNames\r\n{tag}")),
+    ])
+    .await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let mut sink = crate::queries::full_export::CsvSink::new(
+        Vec::new(),
+        Arc::new(crate::queries::full_export::Progress::default()),
+    );
+    assert_eq!(
+        session
+            .export_csv("SELECT n", "fixture", &mut sink)
+            .await
+            .unwrap(),
+        2
+    );
+    let requests = server.await.unwrap();
+    let target = requests[1]
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+    let pairs = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(pairs["default_format"], "CSVWithNames");
+    assert_eq!(pairs["wait_end_of_query"], "0");
+    assert_eq!(pairs["max_result_rows"], "0");
+    assert_eq!(pairs["max_result_bytes"], "0");
+    assert_eq!(pairs["readonly"], "1");
+    assert_eq!(pairs["database"], draft.database);
+}
+
+#[tokio::test]
+async fn full_csv_export_rejects_a_late_clickhouse_exception() {
+    let tag = "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";
+    let body = "\"n\"\n1\n\r\n__exception__\r\nabcdefghijklmnop\r\nCode: 1. DB::Exception";
+    let (draft, server) = fixture_many(vec![
+        response("", tag),
+        response(body, &format!("X-ClickHouse-Format: CSVWithNames\r\n{tag}")),
+    ])
+    .await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let mut sink = crate::queries::full_export::CsvSink::new(
+        Vec::new(),
+        Arc::new(crate::queries::full_export::Progress::default()),
+    );
+    assert!(session
+        .export_csv("SELECT n", "fixture", &mut sink)
+        .await
+        .is_err());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn full_csv_export_buffers_on_a_server_without_exception_tags() {
+    let body = "\"n\"\n1\n2\n";
+    let (draft, server) = fixture_many(vec![
+        response("", ""),
+        response(body, "X-ClickHouse-Format: CSVWithNames\r\n"),
+    ])
+    .await;
+    let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    let mut sink = crate::queries::full_export::CsvSink::new(
+        Vec::new(),
+        Arc::new(crate::queries::full_export::Progress::default()),
+    );
+    assert_eq!(
+        session
+            .export_csv("SELECT n", "fixture", &mut sink)
+            .await
+            .unwrap(),
+        2
+    );
+    let requests = server.await.unwrap();
+    let target = requests[1]
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+    let pairs = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(pairs["wait_end_of_query"], "1");
+}
 fn response(body: &str, extra: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nX-ClickHouse-Query-Id: fixture\r\n{extra}\r\n{body}",body.len())
 }

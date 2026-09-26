@@ -1,0 +1,169 @@
+use serde::Serialize;
+use std::{
+    io::{self, Write},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        Arc, Mutex,
+    },
+};
+use tokio::sync::Notify;
+
+/// Counts CSV records without treating a newline inside a quoted value as a row.
+/// Both PostgreSQL COPY CSV and ClickHouse CSVWithNames end records with LF.
+#[derive(Default)]
+pub(crate) struct CsvProgress {
+    quoted: bool,
+    records: u64,
+}
+impl CsvProgress {
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            match byte {
+                b'"' => self.quoted = !self.quoted,
+                b'\n' if !self.quoted => self.records += 1,
+                _ => {}
+            }
+        }
+    }
+    pub fn rows(&self) -> u64 {
+        self.records.saturating_sub(1) // CSV header
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Progress {
+    stage: AtomicU8,
+    rows: AtomicU64,
+    bytes: AtomicU64,
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+impl Progress {
+    pub fn stage(&self, stage: u8) {
+        self.stage.store(stage, Ordering::SeqCst);
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+    pub fn snapshot(&self) -> ProgressSnapshot {
+        ProgressSnapshot {
+            stage: match self.stage.load(Ordering::SeqCst) {
+                0 => "choosing",
+                1 => "connecting",
+                2 => "writing",
+                _ => "finishing",
+            },
+            rows: self.rows.load(Ordering::SeqCst),
+            bytes: self.bytes.load(Ordering::SeqCst),
+            cancelling: self.is_cancelled(),
+        }
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressSnapshot {
+    stage: &'static str,
+    rows: u64,
+    bytes: u64,
+    cancelling: bool,
+}
+
+/// The response is written once, without allocating a row collection.
+pub(crate) struct CsvSink<W: Write> {
+    writer: W,
+    count: CsvProgress,
+    bytes: u64,
+    progress: Arc<Progress>,
+}
+impl<W: Write> CsvSink<W> {
+    pub fn new(writer: W, progress: Arc<Progress>) -> Self {
+        Self {
+            writer,
+            count: CsvProgress::default(),
+            bytes: 0,
+            progress,
+        }
+    }
+    pub fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.writer.write_all(bytes)?;
+        self.count.feed(bytes);
+        self.bytes += bytes.len() as u64;
+        self.progress
+            .rows
+            .store(self.count.rows(), Ordering::SeqCst);
+        self.progress.bytes.store(self.bytes, Ordering::SeqCst);
+        Ok(())
+    }
+    pub fn rows(&self) -> u64 {
+        self.count.rows()
+    }
+}
+
+pub(crate) type ActiveExport = Arc<Mutex<Option<(String, Arc<Progress>)>>>;
+pub(crate) struct Registration {
+    active: ActiveExport,
+    id: String,
+}
+impl Registration {
+    pub fn new(active: ActiveExport, id: String, progress: Arc<Progress>) -> Result<Self, String> {
+        let mut slot = active.lock().unwrap();
+        if slot.is_some() {
+            return Err("Another full query export is already active.".into());
+        }
+        *slot = Some((id.clone(), progress));
+        drop(slot);
+        Ok(Self { active, id })
+    }
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut slot = self.active.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _)| id == &self.id) {
+            *slot = None;
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullExportOutcome {
+    pub status: &'static str,
+    pub rows_exported: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CsvProgress;
+
+    #[test]
+    fn counts_complete_csv_records_across_chunks_and_quoted_newlines() {
+        let mut count = CsvProgress::default();
+        count.feed(b"\"id\",\"note\"\n1,\"line one\nline");
+        assert_eq!(count.rows(), 0);
+        count.feed(b" two \"\"quoted\"\"\"\n2,\"ok\"\n");
+        assert_eq!(count.rows(), 2);
+    }
+
+    #[test]
+    fn counts_a_million_rows_without_retaining_them() {
+        let mut count = CsvProgress::default();
+        count.feed(b"n\n");
+        for _ in 0..1_000_000 {
+            count.feed(b"1\n");
+        }
+        assert_eq!(count.rows(), 1_000_000);
+    }
+}
