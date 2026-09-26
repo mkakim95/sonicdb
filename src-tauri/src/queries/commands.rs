@@ -314,8 +314,8 @@ pub fn result_copy_range(
     )
 }
 /// Off the main thread: it reads every retained cell of the set.
-#[tauri::command(async)]
-pub fn result_find(
+#[tauri::command]
+pub async fn result_find(
     state: tauri::State<'_, SessionManager>,
     result_id: String,
     set: usize,
@@ -323,11 +323,14 @@ pub fn result_find(
     start: i64,
     backward: bool,
 ) -> Result<Option<results::FoundCell>, String> {
-    state
-        .results
-        .lock()
-        .unwrap()
-        .find(&result_id, set, &term, start, backward)
+    let search = state.result_search.clone();
+    let store = state.results.clone();
+    let token = search.request();
+    tauri::async_runtime::spawn_blocking(move || {
+        search.find(&store, token, &result_id, set, &term, start, backward)
+    })
+    .await
+    .map_err(|_| "Could not search this result.".to_string())?
 }
 #[tauri::command]
 pub async fn export_result_csv(

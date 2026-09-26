@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+mod search;
+pub use search::ResultSearch;
+
+#[cfg(test)]
+mod search_tests;
 
 pub const QUERY_BYTES: usize = 64 * 1024 * 1024;
 pub const GLOBAL_BYTES: usize = 256 * 1024 * 1024;
@@ -253,11 +265,18 @@ fn contains_folded(haystack: &[u8], needle: &str) -> bool {
                 .windows(needle.len())
                 .any(|window| window.eq_ignore_ascii_case(needle));
     }
-    text(haystack).to_lowercase().contains(needle)
+    // A non-ASCII needle cannot occur in ASCII text. Avoid allocating two
+    // strings per cell (including for the common ASCII-only result).
+    !haystack.is_ascii()
+        && String::from_utf8_lossy(haystack)
+            .to_lowercase()
+            .contains(needle)
 }
 struct ResultSet {
     columns: Box<[ColumnDescriptor]>,
-    rows: Vec<Row>,
+    // Only the running query writes this vector. Completed searches borrow
+    // its immutable allocation without holding the store's global mutex.
+    rows: Arc<Vec<Row>>,
     versions: Option<Vec<Option<RowVersion>>>,
 }
 impl ResultSet {
@@ -266,6 +285,7 @@ impl ResultSet {
     }
 }
 struct StoredResult {
+    searchable: Arc<AtomicBool>,
     generation: u64,
     owner: String,
     id: String,
@@ -277,6 +297,11 @@ struct StoredResult {
     touched: u64,
     limit_reason: Option<String>,
     table_node_id: Option<String>,
+}
+impl Drop for StoredResult {
+    fn drop(&mut self) {
+        self.searchable.store(false, Ordering::Release);
+    }
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,6 +391,7 @@ impl ResultStore {
                 .map(|(key, _)| key.clone())
                 .unwrap();
             let e = self.entries.get_mut(&key).unwrap();
+            e.searchable.store(false, Ordering::Release);
             e.sets = Vec::new();
             e.rows = 0;
             e.bytes = 512 + e.owner.capacity() + e.id.capacity() * 2;
@@ -374,6 +400,7 @@ impl ResultStore {
         self.entries.insert(
             id.into(),
             StoredResult {
+                searchable: Arc::new(AtomicBool::new(true)),
                 generation: self.clock,
                 owner: owner.into(),
                 id: id.into(),
@@ -427,6 +454,7 @@ impl ResultStore {
                 return false;
             };
             let entry = self.entries.get_mut(&victim).unwrap();
+            entry.searchable.store(false, Ordering::Release);
             entry.sets = Vec::new();
             entry.rows = 0;
             entry.bytes = 512 + entry.owner.capacity() + entry.id.capacity() * 2;
@@ -451,6 +479,8 @@ impl ResultStore {
             return false;
         }
         let bytes = columns.iter().map(ColumnDescriptor::bytes).sum::<usize>()
+            + (std::mem::size_of::<Vec<Row>>() + 2 * std::mem::size_of::<usize>())
+                .next_multiple_of(16)
             + if entry.sets.len() == entry.sets.capacity() {
                 entry.sets.capacity().max(4) * std::mem::size_of::<ResultSet>()
             } else {
@@ -464,7 +494,7 @@ impl ResultStore {
         // Track row pointer capacity explicitly during row insertion.
         e.sets.push(ResultSet {
             columns: columns.into_boxed_slice(),
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             versions: None,
         });
         true
@@ -551,7 +581,11 @@ impl ResultStore {
         e.bytes += bytes;
         e.rows += 1;
         let set = e.sets.last_mut().unwrap();
-        set.rows.push(packed);
+        // Search snapshots are handed out only after finish(), and allow()
+        // refuses appends afterwards. Running results always have one owner.
+        Arc::get_mut(&mut set.rows)
+            .expect("running rows have a single owner")
+            .push(packed);
         if let (Some(versions), Some(version)) = (&mut set.versions, version) {
             versions.push(version.filter(RowVersion::valid));
         }
@@ -767,6 +801,8 @@ impl ResultStore {
     /// wrapping round; `backward` looks the other way. NULL matches nothing;
     /// binary is searched as the hex the grid draws. Every retained cell is
     /// read, which is what the total needs anyway.
+    // Keep the original scanner only as an oracle for navigation parity tests.
+    #[cfg(test)]
     pub fn find(
         &mut self,
         id: &str,

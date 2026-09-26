@@ -90,6 +90,7 @@ pub struct SessionManager {
     active_export: full_export::ActiveExport,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionSlot>>>>,
     results: Arc<Mutex<results::ResultStore>>,
+    result_search: Arc<results::ResultSearch>,
 }
 
 impl SessionManager {

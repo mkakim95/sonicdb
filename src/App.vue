@@ -5,6 +5,7 @@ import {
   defineAsyncComponent,
   inject,
   nextTick,
+  onBeforeUnmount,
   ref,
   useTemplateRef,
   watch,
@@ -40,6 +41,11 @@ import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState, type EditorAppearance } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
+import {
+  createSqlFormatter,
+  sameFormatTarget,
+  type FormatTarget,
+} from "./editor/formatClient";
 import { useSqlFiles } from "./editor/useSqlFiles";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
@@ -458,23 +464,49 @@ const connectionManager =
   useTemplateRef<InstanceType<typeof ConnectionManager>>("connectionManager");
 const resultOutput =
   useTemplateRef<InstanceType<typeof ResultOutput>>("resultOutput");
-/**
- * ⌥⌘L. The formatter is its own chunk, fetched the first time it is asked
- * for, so it costs startup nothing.
- */
+const formatter = createSqlFormatter();
+const formatting = ref(false);
+let formatTarget: FormatTarget | null = null;
+function currentFormatTarget(): FormatTarget {
+  return {
+    tabId: activeId.value,
+    state: activeTab.value.state,
+    engine: activeEngine.value,
+  };
+}
+function cancelFormatting() {
+  formatTarget = null;
+  formatting.value = false;
+  formatter.cancel();
+}
+/** ⌥⌘L parses in a lazy worker; only an unchanged target receives its edit. */
 async function formatActive() {
-  const id = activeId.value;
-  const { formatSql } = await import("./editor/format");
-  if (id !== activeId.value) return;
-  const engine = activeProfile.value?.engine ?? session.value.snapshot?.engine;
-  const outcome = formatSql(activeTab.value.state, engine);
-  if (!outcome) return;
-  if ("error" in outcome) sessions.note(id, outcome.error);
+  if (formatTarget) cancelFormatting();
+  const target = currentFormatTarget();
+  formatTarget = target;
+  formatting.value = true;
+  const outcome = await formatter.format(target.state, target.engine);
+  if (formatTarget !== target) return;
+  formatTarget = null;
+  formatting.value = false;
+  if (!sameFormatTarget(target, currentFormatTarget()) || !outcome) return;
+  if ("error" in outcome) sessions.note(target.tabId, outcome.error);
   else {
-    sessions.note(id, "");
+    sessions.note(target.tabId, "");
     editor.value?.dispatch(outcome.change);
   }
 }
+// Synchronous invalidation also catches changing away and back before a reply.
+watch(
+  currentFormatTarget,
+  (target) => {
+    if (formatTarget && !sameFormatTarget(formatTarget, target))
+      cancelFormatting();
+  },
+  { flush: "sync" },
+);
+onBeforeUnmount(cancelFormatting);
+
 function cancelActive() {
   if (session.value.busy && !session.value.cancelling)
     void sessions.cancel(activeId.value);
@@ -1289,6 +1321,21 @@ watch(
             @click="queryExport = null"
           >
             ×
+          </button>
+        </div>
+        <div
+          v-if="formatting"
+          class="query-export-banner"
+          role="status"
+          aria-label="SQL formatting"
+        >
+          <span>Formatting SQL…</span>
+          <button
+            class="secondary-button"
+            aria-label="Cancel formatting"
+            @click="cancelFormatting"
+          >
+            Cancel
           </button>
         </div>
         <section class="editor-region" aria-label="Query editor">

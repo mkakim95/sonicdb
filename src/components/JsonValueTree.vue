@@ -1,102 +1,65 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import type { JsonDocumentNode } from "../queries/jsonDocument";
+import {
+  buildJsonTree,
+  expandJsonAncestors,
+  findJsonMatches,
+  type JsonTreeNode as JsonNode,
+} from "../queries/jsonTreeSearch";
 
 const props = defineProps<{ document: JsonDocumentNode }>();
 
-type Kind = "object" | "array" | "string" | "number" | "boolean" | "null";
-interface JsonNode {
-  id: number;
-  parent: number | null;
-  depth: number;
-  key: string | null;
-  keyToken: string | null;
-  path: string;
-  kind: Kind;
-  literal: string;
-  last: boolean;
-  children: number[];
-}
 interface VisibleRow {
   kind: "node" | "close";
   node: JsonNode;
 }
 const PAGE_SIZE = 400;
 
-function buildNodes(document: JsonDocumentNode): JsonNode[] {
-  const nodes: JsonNode[] = [];
-  function add(
-    item: JsonDocumentNode,
-    parent: number | null,
-    last: boolean,
-  ): number {
-    const id = nodes.length;
-    const parentNode = parent === null ? null : nodes[parent]!;
-    nodes.push({
-      id,
-      parent,
-      depth: parentNode ? parentNode.depth + 1 : 0,
-      key: item.key,
-      keyToken: item.keyToken,
-      path: item.key ?? "root",
-      kind: item.kind,
-      literal: item.literal,
-      last,
-      children: [],
-    });
-    if (parentNode) parentNode.children.push(id);
-    return id;
-  }
-  const root = add(document, null, true);
-  const pending: { id: number; value: JsonDocumentNode }[] = [
-    { id: root, value: document },
-  ];
-  while (pending.length) {
-    const current = pending.pop()!;
-    const entries = current.value.children;
-    const children = entries.map((item, index) => ({
-      id: add(item, current.id, index === entries.length - 1),
-      value: item,
-    }));
-    for (let index = children.length - 1; index >= 0; index--)
-      pending.push(children[index]!);
-  }
-  return nodes;
-}
-
-const nodes = computed(() => buildNodes(props.document));
-const expanded = ref(new Set<number>([0]));
+const nodes = computed(() => buildJsonTree(props.document));
+const expanded = shallowRef<ReadonlySet<number>>(new Set([0]));
 const query = ref("");
+const matches = shallowRef<number[]>([]);
+const searching = ref(false);
 const activeIndex = ref(0);
 const windowStart = ref(0);
 const tree = ref<HTMLElement | null>(null);
+let searchGeneration = 0;
+let focusGeneration = 0;
+let searchController: AbortController | undefined;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+function cancelSearch() {
+  searchGeneration++;
+  focusGeneration++;
+  searchController?.abort();
+  searchController = undefined;
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+}
+onBeforeUnmount(cancelSearch);
 watch(
   () => props.document,
   () => {
+    cancelSearch();
     expanded.value = new Set([0]);
     query.value = "";
+    matches.value = [];
+    searching.value = false;
     activeIndex.value = 0;
     windowStart.value = 0;
   },
+  { flush: "sync" },
 );
 
-function keyText(node: JsonNode): string {
-  if (node.key === null) return "";
-  return node.parent !== null && nodes.value[node.parent]?.kind === "array"
-    ? `[${node.key}]`
-    : (node.keyToken ?? JSON.stringify(node.key));
-}
 const term = computed(() => query.value.trim().toLocaleLowerCase());
-const matches = computed(() => {
-  if (!term.value) return [];
-  return nodes.value
-    .filter((node) =>
-      [keyText(node), node.literal].some((part) =>
-        part.toLocaleLowerCase().includes(term.value),
-      ),
-    )
-    .map((node) => node.id);
-});
 const activeId = computed(() => matches.value[activeIndex.value] ?? null);
 function isExpanded(node: JsonNode): boolean {
   return expanded.value.has(node.id);
@@ -141,31 +104,62 @@ const visibleRows = computed(() =>
 );
 
 async function focusMatch() {
-  if (activeId.value === null) return;
-  const next = new Set(expanded.value);
-  let parent = nodes.value[activeId.value]!.parent;
-  while (parent !== null) {
-    next.add(parent);
-    parent = nodes.value[parent]!.parent;
-  }
-  expanded.value = next;
+  const id = activeId.value;
+  if (id === null) return;
+  const token = ++focusGeneration;
+  expanded.value = expandJsonAncestors(nodes.value, id, expanded.value);
   await nextTick();
+  if (token !== focusGeneration) return;
   const position = allRows.value.findIndex(
-    (row) => row.kind === "node" && row.node.id === activeId.value,
+    (row) => row.kind === "node" && row.node.id === id,
   );
   if (position < 0) return;
   windowStart.value = Math.floor(position / PAGE_SIZE) * PAGE_SIZE;
   await nextTick();
-  const row = tree.value?.querySelector(`[data-json-node="${activeId.value}"]`);
+  if (token !== focusGeneration) return;
+  const row = tree.value?.querySelector(`[data-json-node="${id}"]`);
   (row?.querySelector("mark") ?? row)?.scrollIntoView({
     block: "nearest",
     inline: "nearest",
   });
 }
-watch(query, () => {
-  activeIndex.value = 0;
-  void focusMatch();
-});
+watch(
+  query,
+  () => {
+    cancelSearch();
+    activeIndex.value = 0;
+    matches.value = [];
+    searching.value = Boolean(term.value);
+    if (!term.value) return;
+    const token = searchGeneration;
+    const controller = new AbortController();
+    searchController = controller;
+    const requestedTerm = term.value;
+    const indexedNodes = nodes.value;
+    const run = async () => {
+      searchTimer = undefined;
+      const found = await findJsonMatches(
+        indexedNodes,
+        requestedTerm,
+        controller.signal,
+      );
+      if (
+        found === null ||
+        controller.signal.aborted ||
+        token !== searchGeneration
+      )
+        return;
+      matches.value = found;
+      searching.value = false;
+      void focusMatch();
+    };
+    // Coalesce rapid typing in large documents; small values respond immediately.
+    if (indexedNodes.length > 32_768)
+      searchTimer = setTimeout(() => void run(), 32);
+    else void run();
+  },
+  { flush: "sync" },
+);
 function moveMatch(by: number) {
   if (!matches.value.length) return;
   activeIndex.value =
@@ -176,9 +170,11 @@ function pageLines(by: number) {
   windowStart.value = Math.max(0, safeStart.value + by * PAGE_SIZE);
   tree.value?.scrollTo({ top: 0 });
 }
-function highlighted(text: string): { text: string; hit: boolean }[] {
+function highlighted(
+  text: string,
+  lower: string,
+): { text: string; hit: boolean }[] {
   if (!term.value) return [{ text, hit: false }];
-  const lower = text.toLocaleLowerCase();
   const found = lower.indexOf(term.value);
   if (found < 0) return [{ text, hit: false }];
   return [
@@ -203,7 +199,8 @@ function opening(node: JsonNode): string {
       placeholder="Search keys and values"
       @keydown.enter.prevent="moveMatch($event.shiftKey ? -1 : 1)"
     />
-    <span v-if="query" class="inspector-meta">
+    <span v-if="searching" class="inspector-meta">Searching…</span>
+    <span v-else-if="query" class="inspector-meta">
       {{ matches.length }} {{ matches.length === 1 ? "match" : "matches" }}
     </span>
     <button
@@ -221,7 +218,13 @@ function opening(node: JsonNode): string {
       ↓
     </button>
   </div>
-  <div ref="tree" class="json-tree" aria-label="Formatted JSON" tabindex="0">
+  <div
+    ref="tree"
+    class="json-tree"
+    aria-label="Formatted JSON"
+    :aria-busy="searching"
+    tabindex="0"
+  >
     <div
       v-for="row in visibleRows"
       :key="`${row.kind}-${row.node.id}`"
@@ -250,7 +253,10 @@ function opening(node: JsonNode): string {
         <span v-else class="json-toggle-spacer"></span>
         <span v-if="row.node.key !== null" class="json-key">
           <template
-            v-for="(part, index) in highlighted(keyText(row.node))"
+            v-for="(part, index) in highlighted(
+              row.node.keyText,
+              row.node.searchKey,
+            )"
             :key="index"
           >
             <mark v-if="part.hit">{{ part.text }}</mark
@@ -265,7 +271,10 @@ function opening(node: JsonNode): string {
         >
         <span v-else :class="`json-${row.node.kind}`">
           <template
-            v-for="(part, index) in highlighted(row.node.literal)"
+            v-for="(part, index) in highlighted(
+              row.node.literal,
+              row.node.searchLiteral,
+            )"
             :key="index"
           >
             <mark v-if="part.hit">{{ part.text }}</mark
