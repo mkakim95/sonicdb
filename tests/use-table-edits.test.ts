@@ -50,6 +50,7 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
         "ROLLBACK TO SAVEPOINT sonicdb_edit;\nRELEASE SAVEPOINT sonicdb_edit;\n"
       )
         status = "completed";
+      return deps.session(_id).outcome ?? undefined;
     },
     session: () => ({
       outcome: {
@@ -301,6 +302,20 @@ describe("useTableEdits", () => {
     );
     expect(h.edits.count("t")).toBe(0);
     expect(h.reloads()).toBe(1);
+  });
+
+  it("keeps pending edits when safety preflight refuses a run with an older successful result", async () => {
+    const h = harness([["1", "a", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS);
+    h.edits.set("t", 0, "name", { text: "A" });
+    const previous = h.deps.session("t");
+    h.deps.session = () => previous;
+    h.deps.run = async () => undefined;
+    expect(await h.edits.submit("t")).toBe(false);
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.ran).toEqual([]);
+    expect(h.reloads()).toBe(0);
   });
 
   it("keeps every change and says why when the server refuses them", async () => {

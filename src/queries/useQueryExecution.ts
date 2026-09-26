@@ -4,6 +4,7 @@ import type { Engine } from "../connections/types";
 import { captureExecution, positionInEditor } from "./errors";
 import { QuerySessions, type TableReadContext } from "./sessions";
 import { queryApi, queriesAvailable } from "./api";
+import { checkQuerySafety, type QueryWarning } from "./safety";
 
 export function useQueryExecution(options: {
   activeId: Ref<string>;
@@ -11,9 +12,30 @@ export function useQueryExecution(options: {
   getState: (id: string) => EditorState | undefined;
   engineOf?: (id: string) => Engine | undefined;
   revealActiveError?: () => void;
+  confirmDangerous?: (
+    id: string,
+    sql: string,
+    warnings: QueryWarning[],
+  ) => Promise<boolean>;
 }) {
   const { activeId, activeTab } = options;
-  const sessions = new QuerySessions(queryApi);
+  const sessions = new QuerySessions(queryApi, undefined, async (id, sql) => {
+    const tab = sessions.get(id);
+    const profileId = tab.profileId;
+    const database = tab.database;
+    const warnings = await checkQuerySafety(profileId, sql);
+    if (
+      sessions.states[id] !== tab ||
+      tab.closing ||
+      tab.profileId !== profileId ||
+      tab.database !== database
+    )
+      return false;
+    if (!warnings.length) return "safe";
+    return (await options.confirmDangerous?.(id, sql, warnings))
+      ? "confirmed"
+      : false;
+  });
   const desktop = queriesAvailable();
   const revealActiveError = options.revealActiveError ?? (() => {});
 

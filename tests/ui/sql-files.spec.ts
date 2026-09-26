@@ -45,6 +45,7 @@ async function native(page: Page) {
           return id;
         },
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "query_safety") return [];
           if (command === "plugin:event|listen") {
             eventHandlers[String(args.event)] = Number(args.handler);
             return args.handler;

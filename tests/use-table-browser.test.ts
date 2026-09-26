@@ -57,6 +57,8 @@ function browser(
     filtered?: number;
     failing?: RegExp;
     defaultPageSize?: () => number;
+    refuseCounts?: boolean;
+    firstCell?: string;
   } = {},
 ) {
   const total = options.rows ?? 1203;
@@ -101,7 +103,11 @@ function browser(
       select: (id, profileId, database = "") => {
         bound[id] = { profileId, database };
       },
-      run: async (id, sql) => submit(id, sql),
+      run: async (id, sql) => {
+        if (options.refuseCounts && /count\(\*\)/.test(sql)) return undefined;
+        submit(id, sql);
+        return outcomes[id] ?? undefined;
+      },
       get: (id) => ({ outcome: outcomes[id] ?? null }),
     },
     openTab: (sql, title) => {
@@ -120,7 +126,7 @@ function browser(
       return { sql, outcome: outcomes[id] };
     },
     readCell: async (resultId) =>
-      resultId in counts ? String(counts[resultId]) : undefined,
+      resultId in counts ? String(counts[resultId]) : options.firstCell,
     defaultPageSize: options.defaultPageSize,
   });
 
@@ -497,6 +503,13 @@ describe("paging", () => {
 });
 
 describe("counting", () => {
+  it("does not use a previous row as the count when preflight refuses the count query", async () => {
+    const pager = browser({ refuseCounts: true, firstCell: "7" });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    await pager.countPage(true);
+    expect(pager.activePage.value?.total).toBe(-1);
+    expect(pager.activePage.value?.offset).toBe(0);
+  });
   it("counts, then draws the last page", async () => {
     const pager = browser();
     await pager.openTableRows({ profile: profile(), node: orders });

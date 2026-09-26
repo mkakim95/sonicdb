@@ -27,7 +27,7 @@ import type { QueryOutcome, TableReadContext } from "./sessions";
  */
 export interface TableBrowserSessions {
   select(id: string, profileId: string, database?: string): void;
-  run(id: string, sql: string): Promise<void>;
+  run(id: string, sql: string): Promise<QueryOutcome | undefined>;
   get(id: string): {
     outcome: QueryOutcome | null;
     busy?: boolean;
@@ -208,9 +208,8 @@ export function useTableBrowser(options: TableBrowserOptions) {
       page.sql === sql &&
       text(id) === sql &&
       !sessions.get(id).closing;
-    await sessions.run(id, countSql(page));
-    if (!current()) return;
-    const outcome = sessions.get(id).outcome;
+    const outcome = await sessions.run(id, countSql(page));
+    if (!current() || !outcome) return;
     const resultId = outcome?.result?.resultId;
     let total = page.total;
     if (outcome?.status === "completed" && resultId) {

@@ -54,6 +54,7 @@ async function fixture(page: Page) {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         invoke: async (command: string, args: any = {}) => {
+          if (command === "query_safety") return [];
           calls.push({ command, ...args });
           if (command === "list_connections") return profiles;
           if (command === "execute_query") {

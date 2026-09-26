@@ -40,6 +40,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         invoke: async (command: string, args: any = {}) => {
+          if (command === "query_safety") return [];
           calls.push({ command, ...args });
           if (command === "list_connections") return profiles;
           if (command === "save_connection") {
@@ -221,6 +222,7 @@ async function workbench(page: import("@playwright/test").Page) {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         invoke: async (command: string, args: any = {}) => {
+          if (command === "query_safety") return [];
           if (command === "list_connections") return profiles;
           if (command === "execute_query") {
             statements.push(args.sql);

@@ -74,6 +74,7 @@ async fn run(
         sql.into(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();

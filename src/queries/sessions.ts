@@ -62,6 +62,7 @@ export interface QueryApi {
     /** The database to run in, empty for the one the profile names. */
     database: string,
     tableRead?: TableReadContext,
+    dangerousConfirmed?: boolean,
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
@@ -82,6 +83,7 @@ export interface QueryTab {
   database: string;
   bound: boolean;
   busy: boolean;
+  checking: boolean;
   closing: boolean;
   cancelling: boolean;
   queryId: string | null;
@@ -117,6 +119,10 @@ export class QuerySessions {
   constructor(
     private api: QueryApi,
     private uuid = () => crypto.randomUUID(),
+    private authorize?: (
+      id: string,
+      sql: string,
+    ) => Promise<"safe" | "confirmed" | false>,
   ) {}
   activate(id: string): Promise<void> {
     this.activeId = id;
@@ -178,6 +184,7 @@ export class QuerySessions {
         database: "",
         bound: false,
         busy: false,
+        checking: false,
         closing: false,
         cancelling: false,
         queryId: null,
@@ -283,16 +290,49 @@ export class QuerySessions {
     sql: string,
     origin?: ExecutionOrigin,
     tableRead?: TableReadContext,
-  ): Promise<void> {
+  ): Promise<QueryOutcome | undefined> {
     const s = this.get(id);
-    if (s.busy || s.closing || !s.profileId || !sql.trim()) return;
+    if (
+      this.shuttingDown ||
+      s.checking ||
+      s.busy ||
+      s.closing ||
+      !s.profileId ||
+      !sql.trim()
+    )
+      return;
+    const profileId = s.profileId;
+    const database = s.database;
+    const stillCurrent = () =>
+      this.states[id] === s &&
+      !s.closing &&
+      !this.shuttingDown &&
+      s.profileId === profileId &&
+      s.database === database;
+    let confirmed = false;
+    if (this.authorize) {
+      s.checking = true;
+      try {
+        const decision = await this.authorize(id, sql);
+        if (!decision || !stillCurrent()) return;
+        confirmed = decision === "confirmed";
+      } catch {
+        if (stillCurrent())
+          s.error = "Could not check query safety. Nothing was run. Try again.";
+        return;
+      } finally {
+        s.checking = false;
+      }
+    }
     if (
       s.transactionMode === "manual" &&
       (!s.snapshot || s.snapshot.transaction === "none")
     ) {
       if (!(await this.submit(id, "BEGIN", undefined, false))) return;
     }
-    await this.submit(id, sql, origin, true, tableRead);
+    if (!stillCurrent() || s.busy) return;
+    await this.submit(id, sql, origin, true, tableRead, confirmed);
+    if (stillCurrent()) return s.latestExecution ?? undefined;
   }
   private submit(
     id: string,
@@ -300,6 +340,7 @@ export class QuerySessions {
     origin: ExecutionOrigin | undefined,
     display: boolean,
     tableRead?: TableReadContext,
+    dangerousConfirmed = false,
   ): Promise<boolean> {
     const s = this.get(id);
     if (this.shuttingDown || s.busy || s.closing || !s.profileId || !sql.trim())
@@ -316,8 +357,17 @@ export class QuerySessions {
     const queryId = this.uuid();
     s.queryId = queryId;
     let accepted = false;
-    const execution =
-      tableRead === undefined
+    const execution = dangerousConfirmed
+      ? this.api.execute(
+          id,
+          s.profileId,
+          queryId,
+          sql,
+          s.database,
+          tableRead,
+          true,
+        )
+      : tableRead === undefined
         ? this.api.execute(id, s.profileId, queryId, sql, s.database)
         : this.api.execute(
             id,
@@ -389,6 +439,7 @@ export class QuerySessions {
             error instanceof Error ? error.message : String(error);
           s.error =
             message.startsWith("This connection is read-only.") ||
+            message.startsWith("Dangerous SQL requires confirmation.") ||
             message.startsWith("The connection mode changed.")
               ? message
               : "Query execution failed. Disconnect before retrying if session state was lost.";

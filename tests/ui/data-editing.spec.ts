@@ -142,6 +142,7 @@ async function native(
         command: string,
         args: Record<string, any> = {},
       ): Promise<unknown> => {
+        if (command === "query_safety") return [];
         if (command === "plugin:event|listen") return args.handler;
         if (command === "plugin:event|unlisten") return null;
         if (command === "list_connections") return [only];
@@ -429,6 +430,34 @@ test("a read-only connection shows table data without edit or import controls", 
   await expect(page.getByRole("button", { name: "Add row" })).toHaveCount(0);
   await cell(page, 1, "name").dblclick();
   await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveCount(0);
+  expect(await sql(page)).toHaveLength(1);
+});
+
+test("a failed SQL safety check preserves pending edits without saving or reloading", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page.getByRole("textbox", { name: "Edit name" }).fill("Unsaved");
+  await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page.evaluate(() => {
+    const internal = (window as any).__TAURI_INTERNALS__;
+    const invoke = internal.invoke;
+    internal.invoke = (command: string, args: unknown) =>
+      command === "query_safety"
+        ? Promise.reject(new Error("Safety check unavailable"))
+        : invoke(command, args);
+  });
+  await page.getByRole("grid", { name: "Query results" }).press("Meta+Enter");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("Nothing was run");
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  await expect(cell(page, 1, "name")).toContainText("Unsaved");
   expect(await sql(page)).toHaveLength(1);
 });
 

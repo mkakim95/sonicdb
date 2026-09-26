@@ -27,10 +27,11 @@ export interface TableEditsDeps {
     columnStart: number,
     columnEnd: number,
   ): Promise<CopyCell[][]>;
-  run(id: string, sql: string): Promise<void>;
+  run(id: string, sql: string): Promise<QueryOutcome | undefined>;
   session(id: string): {
     outcome: QueryOutcome | null;
     snapshot: SessionSnapshot | null;
+    error?: string;
   };
   reloadPage(id: string): Promise<void>;
   readVersion(
@@ -470,10 +471,10 @@ export function useTableEdits(deps: TableEditsDeps) {
     const recover = async () => {
       if (!wrapped) return;
       try {
-        await deps.run(id, RECOVER_SAVEPOINT);
+        const outcome = await deps.run(id, RECOVER_SAVEPOINT);
         const state = deps.session(id);
         if (
-          state.outcome?.status !== "completed" ||
+          outcome?.status !== "completed" ||
           state.snapshot?.transaction !== "active"
         )
           tab.error +=
@@ -483,8 +484,13 @@ export function useTableEdits(deps: TableEditsDeps) {
       }
     };
     try {
-      await deps.run(id, sql);
-      const outcome = deps.session(id).outcome;
+      const outcome = await deps.run(id, sql);
+      if (!outcome) {
+        tab.error =
+          deps.session(id).error ||
+          "The changes were not submitted. Try again.";
+        return false;
+      }
       if (outcome?.status === "completed") {
         revertAll(id);
         await refresh();

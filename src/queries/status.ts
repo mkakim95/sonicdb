@@ -60,6 +60,7 @@ export function canRunQuery(
     !!tab.profileId &&
     hasSql &&
     !tab.busy &&
+    !tab.checking &&
     !tab.closing &&
     !(tab.bound && tab.snapshot?.connected === false)
   );

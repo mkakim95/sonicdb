@@ -190,6 +190,7 @@ pub fn run_with_native_main_start(
             connections::list_databases,
             connections::choose_ssh_private_key,
             queries::execute_query,
+            queries::query_safety,
             queries::analyze_clickhouse_query,
             queries::analyze_postgres_query,
             queries::result_descriptor,

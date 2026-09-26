@@ -157,6 +157,7 @@ async function native(page: Page) {
           return id;
         },
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "query_safety") return [];
           if (command === "plugin:event|listen") {
             state.listeners[String(args.event)] = Number(args.handler);
             return args.handler;
@@ -509,6 +510,7 @@ async function huge(page: Page, tables = 10, columns = 1000) {
             command: string,
             args: Record<string, unknown> = {},
           ) => {
+            if (command === "query_safety") return [];
             if (command === "plugin:event|listen") return args.handler;
             if (command === "list_connections") return [only];
             if (command === "metadata_children")
@@ -898,6 +900,7 @@ async function pair(page: Page) {
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "query_safety") return [];
           if (command === "plugin:event|listen") return args.handler;
           if (command === "list_connections")
             return [

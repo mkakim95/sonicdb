@@ -92,6 +92,92 @@ fn read_only_sql_accepts_reads_and_refuses_session_changes_and_writes() {
     }
 }
 
+#[test]
+fn shared_scanner_preserves_read_only_boundaries_in_both_dialects() {
+    let allows = super::read_only::allows_sql_for_engine;
+    assert!(allows(
+        "SELECT E'escaped\\\'; DELETE FROM users'",
+        &Engine::PostgreSql
+    ));
+    assert!(!allows(
+        "SELECT 'backslash\\'; DELETE FROM users",
+        &Engine::PostgreSql
+    ));
+    assert!(allows(
+        "SELECT 'escaped\\\'; DROP TABLE users'",
+        &Engine::ClickHouse
+    ));
+    assert!(!allows(
+        "SELECT 'escaped\\\''; DROP TABLE users",
+        &Engine::ClickHouse
+    ));
+    for sql in [
+        "SELECT 'unclosed",
+        "SELECT 1 /* unclosed",
+        "SELECT $$unclosed",
+        "SELECT 1; \"SELECT\"",
+        "EXPLAIN ANALYSE DELETE FROM users",
+    ] {
+        assert!(!allows(sql, &Engine::PostgreSql), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn dangerous_sql_is_refused_before_reserving_a_session_and_cannot_override_read_only() {
+    use crate::connections::model::PasswordChange;
+    use tauri::Manager;
+    for read_only in [false, true] {
+        let mock = crate::test_app::mock_app();
+        let app = mock.handle();
+        let mut draft = crate::connections::model::example();
+        draft.id = None;
+        draft.read_only = read_only;
+        let saved = crate::connections::save_connection(
+            app.clone(),
+            app.state(),
+            draft,
+            PasswordChange::Forget,
+            None,
+        )
+        .await
+        .unwrap();
+        let profile = saved.profile.draft.id.unwrap();
+        let warnings = query_safety(app.clone(), profile.clone(), "DELETE FROM users".into())
+            .await
+            .unwrap();
+        assert_eq!(warnings.is_empty(), read_only);
+        for confirmed in [None, Some(false), Some(true)] {
+            // An invalid tab lets the confirmed case prove it reached normal
+            // validation without connecting to any database.
+            let error = execute_query(
+                app.clone(),
+                app.state(),
+                "invalid tab".into(),
+                profile.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                "DELETE FROM users".into(),
+                None,
+                None,
+                confirmed,
+            )
+            .await
+            .unwrap_err();
+            let expected = if read_only {
+                super::read_only::REFUSAL
+            } else if confirmed == Some(true) {
+                "Invalid editor tab identifier."
+            } else {
+                super::safety::REFUSAL
+            };
+            assert_eq!(error, expected);
+            assert!(app
+                .state::<SessionManager>()
+                .snapshot("invalid tab")
+                .is_none());
+        }
+    }
+}
+
 #[tokio::test]
 async fn closing_an_unbound_tab_releases_results_kept_during_rebind() {
     let manager = SessionManager::default();
@@ -677,6 +763,7 @@ async fn an_open_data_context_that_does_not_match_the_sql_still_runs_the_read() 
             size: 100,
             offset: 0,
         }),
+        None,
     )
     .await
     .expect("a mismatched Open Data context must not refuse the read");

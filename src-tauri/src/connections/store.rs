@@ -193,6 +193,11 @@ impl ProfileStore {
         Ok(self.get(id)?.draft.read_only)
     }
 
+    pub fn query_policy(&self, id: &str) -> Result<(bool, Engine), String> {
+        let draft = self.get(id)?.draft;
+        Ok((draft.read_only, draft.engine))
+    }
+
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db

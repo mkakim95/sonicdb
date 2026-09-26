@@ -36,6 +36,7 @@ async fn run(
         sql.into(),
         None,
         None,
+        None,
     )
     .await
     .expect("a submission that cannot connect is still an outcome")

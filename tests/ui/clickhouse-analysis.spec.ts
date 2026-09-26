@@ -38,6 +38,7 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "query_safety") return [];
           calls.push({ command, ...args });
           if (command === "list_connections") return profiles;
           if (command === "execute_query")

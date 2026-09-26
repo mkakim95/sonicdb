@@ -73,6 +73,7 @@ async function native(page: Page, rows: number) {
           command: string,
           args: Record<string, any> = {},
         ): Promise<unknown> => {
+          if (command === "query_safety") return [];
           if (command === "plugin:event|listen") return args.handler;
           if (command === "plugin:event|unlisten") return null;
           if (command === "list_connections") return [only];

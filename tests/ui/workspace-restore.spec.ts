@@ -65,6 +65,7 @@ async function native(
       Object.assign(window.__TAURI_INTERNALS__ as object, {
         transformCallback: () => ++handler,
         invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === "query_safety") return [];
           if (command === "plugin:event|listen") return args.handler;
           if (command === "plugin:event|unlisten") return null;
           calls.push({ command, args });

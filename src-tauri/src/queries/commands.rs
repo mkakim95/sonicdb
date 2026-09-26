@@ -9,6 +9,26 @@ use std::{
 use tauri::{Emitter, Manager};
 
 #[tauri::command]
+pub async fn query_safety<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    profile_id: String,
+    sql: String,
+) -> Result<Vec<super::safety::Warning>, String> {
+    let (read_only, engine) = connections::connection_query_policy(
+        app.clone(),
+        app.state::<connections::ConnectionsState>().inner(),
+        profile_id,
+    )
+    .await?;
+    // Read-only writes are refused by execution; never suggest that confirming
+    // a warning could grant this connection write access.
+    if read_only {
+        return Ok(vec![]);
+    }
+    super::safety::warnings(&sql, &engine)
+}
+
+#[tauri::command]
 pub async fn execute_query<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, SessionManager>,
@@ -21,15 +41,19 @@ pub async fn execute_query<R: tauri::Runtime>(
     // elsewhere; `None` and an empty string both mean the profile's own.
     database: Option<String>,
     table_read: Option<super::table_read::TableReadRequest>,
+    dangerous_confirmed: Option<bool>,
 ) -> Result<QueryOutcome, String> {
-    let read_only = connections::connection_read_only(
+    let (read_only, engine) = connections::connection_query_policy(
         app.clone(),
         app.state::<connections::ConnectionsState>().inner(),
         profile_id.clone(),
     )
     .await?;
-    if read_only && !super::read_only::allows_sql(&sql) {
+    if read_only && !super::read_only::allows_sql_for_engine(&sql, &engine) {
         return Err(super::read_only::REFUSAL.into());
+    }
+    if dangerous_confirmed != Some(true) && !super::safety::warnings(&sql, &engine)?.is_empty() {
+        return Err(super::safety::REFUSAL.into());
     }
     if state
         .session_read_only(&tab_id)

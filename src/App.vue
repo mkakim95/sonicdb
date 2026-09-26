@@ -12,6 +12,7 @@ import {
 } from "vue";
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
+import QuerySafetyDialog from "./components/QuerySafetyDialog.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
@@ -148,6 +149,8 @@ const settingsDialog =
   useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
 const showDiagnostics = ref(false);
 const profiles = ref<ConnectionProfile[]>([]);
+const querySafetyDialog =
+  useTemplateRef<InstanceType<typeof QuerySafetyDialog>>("querySafetyDialog");
 const {
   sessions,
   desktop,
@@ -168,6 +171,17 @@ const {
       (profile) => profile.id === sessions.states[id]?.profileId,
     )?.engine,
   revealActiveError: () => editor.value?.revealError(),
+  confirmDangerous: (id, sql, warnings) => {
+    const tab = sessions.get(id);
+    const profile = profiles.value.find((item) => item.id === tab.profileId);
+    const database =
+      tab.snapshot?.currentDatabase ?? (tab.database || profile?.database);
+    const target = [profile?.name, database].filter(Boolean).join(" · ");
+    return (
+      querySafetyDialog.value?.confirm({ sql, warnings, target }) ??
+      Promise.resolve(false)
+    );
+  },
 });
 
 // Restore a saved console only when its profile still points to the same
@@ -757,6 +771,7 @@ const edits = useTableEdits({
   session: (id) => ({
     outcome: sessions.get(id).latestExecution,
     snapshot: sessions.get(id).snapshot,
+    error: sessions.get(id).error,
   }),
   reloadPage,
 });
@@ -1469,6 +1484,7 @@ watch(
       {{ platformError || saveError || fileError || fileNotice }}
     </div>
     <SettingsDialog ref="settingsDialog" />
+    <QuerySafetyDialog ref="querySafetyDialog" />
     <component
       :is="DiagnosticsPanel"
       v-if="DiagnosticsPanel && showDiagnostics"

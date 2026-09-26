@@ -48,12 +48,12 @@ pub async fn list_connections<R: tauri::Runtime>(
     with_store(app, state.0.clone(), |store| store.list()).await
 }
 
-pub(crate) async fn connection_read_only<R: tauri::Runtime>(
+pub(crate) async fn connection_query_policy<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &ConnectionsState,
     id: String,
-) -> Result<bool, String> {
-    with_store(app, state.0.clone(), move |store| store.read_only(&id)).await
+) -> Result<(bool, model::Engine), String> {
+    with_store(app, state.0.clone(), move |store| store.query_policy(&id)).await
 }
 
 #[tauri::command]

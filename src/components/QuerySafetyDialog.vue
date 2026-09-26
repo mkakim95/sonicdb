@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, shallowRef, useTemplateRef } from "vue";
+import { warningText, type QuerySafetyRequest } from "../queries/safety";
+
+const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const cancelButton = useTemplateRef<HTMLButtonElement>("cancelButton");
+const request = shallowRef<QuerySafetyRequest | null>(null);
+let pending: ((confirmed: boolean) => void) | null = null;
+
+async function confirm(next: QuerySafetyRequest): Promise<boolean> {
+  if (pending) return false;
+  request.value = next;
+  const decision = new Promise<boolean>((resolve) => (pending = resolve));
+  await nextTick();
+  if (pending && dialog.value) {
+    dialog.value.showModal();
+    cancelButton.value?.focus();
+  } else resolve(false);
+  return decision;
+}
+
+function resolve(confirmed: boolean) {
+  const done = pending;
+  pending = null;
+  dialog.value?.close();
+  request.value = null;
+  done?.(confirmed);
+}
+
+onBeforeUnmount(() => resolve(false));
+defineExpose({ confirm });
+</script>
+
+<template>
+  <dialog
+    ref="dialog"
+    class="discard-dialog query-safety-dialog"
+    aria-labelledby="query-safety-title"
+    @cancel.prevent="resolve(false)"
+    @close="resolve(false)"
+  >
+    <template v-if="request">
+      <h2 id="query-safety-title">Run dangerous SQL?</h2>
+      <p class="query-safety-target">{{ request.target }}</p>
+      <ul class="query-safety-reasons">
+        <li v-for="warning in request.warnings" :key="warning">
+          {{ warningText[warning] }}
+        </li>
+      </ul>
+      <pre class="query-safety-sql" aria-label="SQL to execute">{{
+        request.sql
+      }}</pre>
+      <div class="dialog-actions">
+        <button
+          ref="cancelButton"
+          class="secondary-button"
+          autofocus
+          @click="resolve(false)"
+        >
+          Cancel
+        </button>
+        <button class="danger-button" @click="resolve(true)">Run anyway</button>
+      </div>
+    </template>
+  </dialog>
+</template>
+
+<style scoped>
+.query-safety-dialog {
+  width: 600px;
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+}
+.query-safety-target {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.query-safety-reasons {
+  padding-left: 20px;
+  line-height: 1.6;
+}
+.query-safety-sql {
+  margin: 18px 0 24px;
+  padding: 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>
