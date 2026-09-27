@@ -9,6 +9,7 @@ export type ThemePreference = "dark" | "light" | "system";
 /** Everything the Settings dialog holds, which is everything stored here. */
 export interface Preferences {
   theme: ThemePreference;
+  interfaceScale: number;
   editorFontSize: number;
   editorLineWrapping: boolean;
   defaultPageSize: number;
@@ -19,11 +20,13 @@ export interface Preferences {
 export const PREFERENCES_KEY = "sonicdb.preferences";
 
 export const THEMES: readonly ThemePreference[] = ["dark", "light", "system"];
+export const INTERFACE_SCALES: readonly number[] = [90, 100, 110, 125, 150];
 export const MIN_EDITOR_FONT_SIZE = 11;
 export const MAX_EDITOR_FONT_SIZE = 20;
 
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   theme: "dark",
+  interfaceScale: 100,
   editorFontSize: 13,
   editorLineWrapping: false,
   defaultPageSize: DEFAULT_PAGE_SIZE,
@@ -49,6 +52,9 @@ export function normalizePreferences(value: unknown): Preferences {
   const theme = THEMES.find((known) => known === saved.theme);
   return {
     theme: theme ?? DEFAULT_PREFERENCES.theme,
+    interfaceScale: INTERFACE_SCALES.includes(saved.interfaceScale as number)
+      ? (saved.interfaceScale as number)
+      : DEFAULT_PREFERENCES.interfaceScale,
     editorFontSize: isFontSize(saved.editorFontSize)
       ? saved.editorFontSize
       : DEFAULT_PREFERENCES.editorFontSize,

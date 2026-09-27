@@ -399,8 +399,8 @@ defineExpose({ keydown, contextmenu, close });
 .sql-documentation {
   position: fixed;
   z-index: 100;
-  width: min(490px, calc(100vw - 16px));
-  max-height: min(450px, calc(100vh - 16px));
+  width: min(490px, calc(var(--ui-viewport-width) - 16px));
+  max-height: min(450px, calc(var(--ui-viewport-height) - 16px));
   display: flex;
   flex-direction: column;
   gap: 10px;

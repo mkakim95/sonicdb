@@ -11,8 +11,8 @@
   --panel: #141a1c;
   --border: #2a3335;
   --text: #d8e3dd;
-  --secondary: #99aaa2;
-  --muted: #687d72;
+  --secondary: #afbeb6;
+  --muted: #91a59a;
   --accent: #78caaa;
   --accent-soft: #233f34;
   --active-line: #202a2a;
@@ -274,7 +274,7 @@ p {
   border-radius: 5px;
   padding: 5px 9px;
   margin-top: 18px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .small-dot {

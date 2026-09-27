@@ -3,6 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 const KEY = "sonicdb.preferences";
 const DEFAULTS = {
   theme: "dark",
+  interfaceScale: 100,
   editorFontSize: 13,
   editorLineWrapping: false,
   defaultPageSize: 500,
@@ -48,7 +49,7 @@ const stored = (page: Page) =>
 const openFromFooter = (page: Page) =>
   page.getByRole("button", { name: "Settings", exact: true }).click();
 
-test("the footer opens one small dialog with the five settings at their defaults", async ({
+test("the footer opens one small dialog with the settings at their defaults", async ({
   page,
 }) => {
   await page.goto("/");
@@ -61,6 +62,7 @@ test("the footer opens one small dialog with the five settings at their defaults
   for (const group of ["Appearance", "Editor", "Data", "Transactions"])
     await expect(dialog.getByRole("group", { name: group })).toBeVisible();
   await expect(dialog.getByLabel("Theme")).toHaveValue("dark");
+  await expect(dialog.getByLabel("Interface scale")).toHaveValue("100");
   await expect(dialog.getByLabel("SQL font size")).toHaveValue("13");
   await expect(dialog.getByLabel("Wrap long lines")).not.toBeChecked();
   await expect(dialog.getByLabel("Default page size")).toHaveValue("500");
@@ -86,6 +88,75 @@ test("the footer opens one small dialog with the five settings at their defaults
   ).toBeFocused();
 });
 
+test("interface scale enlarges controls without changing the chosen SQL font size", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const settingsButton = page.getByRole("button", {
+    name: "Settings",
+    exact: true,
+  });
+  const before = await settingsButton.boundingBox();
+  await openFromFooter(page);
+  await settings(page).getByLabel("Interface scale").selectOption("125");
+  const after = await settingsButton.boundingBox();
+  expect(after!.height).toBeGreaterThan(before!.height * 1.15);
+  expect(
+    await page
+      .locator(".cm-content")
+      .evaluate((element) => getComputedStyle(element).fontSize),
+  ).toBe("13px");
+  expect(
+    await page
+      .locator(".workbench")
+      .evaluate((element) => Math.round(element.getBoundingClientRect().width)),
+  ).toBe(1200);
+  await page.reload();
+  await openFromFooter(page);
+  await expect(settings(page).getByLabel("Interface scale")).toHaveValue("125");
+  await settings(page).getByLabel("SQL font size").selectOption("18");
+  await expect(settings(page).getByLabel("Interface scale")).toHaveValue("125");
+});
+
+test("small labels are readable in the dark theme", async ({ page }) => {
+  await page.goto("/");
+  for (const selector of [
+    ".status-bar",
+    ".settings-toggle",
+    '.tab-item > [role="tab"]',
+  ])
+    expect(
+      await page
+        .locator(selector)
+        .evaluate((element) => parseFloat(getComputedStyle(element).fontSize)),
+    ).toBeGreaterThanOrEqual(12);
+  const contrast = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    const rgb = (value: string) => {
+      const hex = value.trim().slice(1);
+      return [0, 2, 4].map(
+        (offset) => parseInt(hex.slice(offset, offset + 2), 16) / 255,
+      );
+    };
+    const luminance = (value: string) =>
+      rgb(value)
+        .map((channel) =>
+          channel <= 0.04045
+            ? channel / 12.92
+            : ((channel + 0.055) / 1.055) ** 2.4,
+        )
+        .reduce(
+          (sum, channel, index) =>
+            sum + channel * [0.2126, 0.7152, 0.0722][index],
+          0,
+        );
+    const foreground = luminance(style.getPropertyValue("--muted"));
+    const background = luminance(style.getPropertyValue("--editor"));
+    return (foreground + 0.05) / (background + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+});
+
 test("the Tx menu opens the same dialog, and Escape hands focus back to Tx", async ({
   page,
 }) => {
@@ -107,6 +178,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   const dialog = settings(page);
   await dialog.getByLabel("Theme").selectOption("light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await dialog.getByLabel("Interface scale").selectOption("125");
   await dialog.getByLabel("SQL font size").selectOption("16");
   await dialog.getByLabel("Wrap long lines").check();
   await dialog.getByLabel("Default page size").selectOption("1000");
@@ -115,6 +187,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await page.keyboard.press("Escape");
   expect(await stored(page)).toEqual({
     theme: "light",
+    interfaceScale: 125,
     editorFontSize: 16,
     editorLineWrapping: true,
     defaultPageSize: 1000,
@@ -125,6 +198,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await openFromFooter(page);
   await expect(dialog.getByLabel("Theme")).toHaveValue("light");
+  await expect(dialog.getByLabel("Interface scale")).toHaveValue("125");
   await expect(dialog.getByLabel("SQL font size")).toHaveValue("16");
   await expect(dialog.getByLabel("Wrap long lines")).toBeChecked();
   await expect(dialog.getByLabel("Default page size")).toHaveValue("1000");
@@ -133,7 +207,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   );
 });
 
-test("Reset returns only these five values, and leaves the layout alone", async ({
+test("Reset returns only the settings values, and leaves the layout alone", async ({
   page,
 }) => {
   await page.addInitScript((key) => {
@@ -143,6 +217,7 @@ test("Reset returns only these five values, and leaves the layout alone", async 
       key,
       JSON.stringify({
         theme: "light",
+        interfaceScale: 125,
         editorFontSize: 20,
         editorLineWrapping: true,
         defaultPageSize: 100,
@@ -159,6 +234,7 @@ test("Reset returns only these five values, and leaves the layout alone", async 
   await openFromFooter(page);
   await settings(page).getByRole("button", { name: "Reset settings" }).click();
   await expect(settings(page).getByLabel("Theme")).toHaveValue("dark");
+  await expect(settings(page).getByLabel("Interface scale")).toHaveValue("100");
   await expect(settings(page).getByLabel("SQL font size")).toHaveValue("13");
   await expect(settings(page).getByLabel("Wrap long lines")).not.toBeChecked();
   await expect(settings(page).getByLabel("Default page size")).toHaveValue(
@@ -299,6 +375,24 @@ test("the dialog fits a 900×600 window and every control is reachable", async (
     dialog.getByRole("button", { name: "Reset settings" }),
   ).toBeInViewport();
   await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport();
+  await dialog.getByLabel("Interface scale").selectOption("150");
+  const enlarged = (await dialog.boundingBox())!;
+  expect(enlarged.y).toBeGreaterThanOrEqual(0);
+  expect(enlarged.y + enlarged.height).toBeLessThanOrEqual(600);
+  expect(enlarged.x + enlarged.width).toBeLessThanOrEqual(900);
+  await dialog.getByRole("button", { name: "Done" }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Done" })).toBeInViewport();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  for (const control of [
+    page.getByRole("button", { name: "Run query" }),
+    page.getByLabel("Query connection"),
+    page.getByRole("textbox", { name: "SQL editor" }),
+    page.getByRole("button", { name: "Settings", exact: true }),
+  ]) {
+    const bounds = (await control.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(900);
+  }
 });
 
 test("every control works from the keyboard and focus stays in the dialog", async ({

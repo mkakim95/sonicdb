@@ -7,7 +7,7 @@
 }
 .explorer-message {
   padding: 2px 17px 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .explorer-search {
   margin: 0 12px 8px;
@@ -16,7 +16,7 @@
   border-radius: 5px;
   background: var(--surface);
   color: var(--text);
-  font-size: 11px;
+  font-size: 12px;
   min-width: 0;
 }
 .explorer-search:focus-visible {
@@ -35,7 +35,7 @@
   text-align: left;
   padding: 5px 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -93,7 +93,7 @@
 .explorer-detail {
   margin-left: auto;
   padding-left: 8px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -103,7 +103,7 @@
 }
 .explorer-key {
   color: var(--syntax-number);
-  font-size: 11px;
+  font-size: 12px;
   margin-right: 4px;
 }
 .explorer-group .explorer-name {

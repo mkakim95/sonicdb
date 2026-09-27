@@ -4,7 +4,7 @@
   background: var(--surface);
   color: var(--text);
   width: 420px;
-  max-width: calc(100vw - 40px);
+  max-width: calc(var(--ui-viewport-width) - 40px);
   padding: 26px;
   box-shadow: var(--shadow);
 }
@@ -31,8 +31,8 @@
   margin: 12px 0 24px;
 }
 .csv-import-dialog {
-  width: min(760px, calc(100vw - 40px));
-  max-height: calc(100vh - 40px);
+  width: min(760px, calc(var(--ui-viewport-width) - 40px));
+  max-height: calc(var(--ui-viewport-height) - 40px);
   overflow: auto;
 }
 .csv-import-dialog .csv-import-intro,
@@ -91,7 +91,7 @@
    rather than pushing Done off the screen. */
 .settings-dialog {
   width: 440px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(var(--ui-viewport-height) - 32px);
   overflow: auto;
 }
 .settings-group {
@@ -103,7 +103,7 @@
 .settings-group legend {
   padding: 0;
   margin-bottom: 8px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--secondary);
 }
@@ -151,7 +151,7 @@
 }
 .settings-dialog .settings-note {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 .settings-dialog .settings-save-error {
@@ -210,8 +210,8 @@
     display: none;
   }
   .query-controls {
-    gap: 4px;
-    padding: 0 10px;
+    gap: 3px;
+    padding: 0 5px;
   }
   .query-controls select {
     max-width: 145px;

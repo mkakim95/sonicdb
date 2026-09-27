@@ -4,14 +4,14 @@
   flex-wrap: wrap;
   gap: 5px 10px;
   padding: 7px 14px;
-  font-size: 11px;
+  font-size: 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   color: var(--secondary);
 }
 .result-summary h2 {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text);
   text-transform: capitalize;
 }
@@ -23,7 +23,7 @@
   align-items: center;
   gap: 12px;
   padding: 6px 12px;
-  font-size: 11px;
+  font-size: 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -42,7 +42,7 @@
   padding: 4px;
 }
 .result-actions button {
-  font-size: 11px;
+  font-size: 12px;
   padding: 5px 9px;
 }
 /* The clause boxes above the grid, as DataGrip's data editor has them: the
@@ -53,7 +53,7 @@
   align-items: stretch;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 .clause {
   display: flex;
@@ -81,7 +81,7 @@
   border-radius: 4px;
   padding: 3px 6px;
   font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
 }
 .clause input:hover:not(:disabled) {
   border-color: var(--control-border);
@@ -130,7 +130,7 @@
   border-radius: 999px;
   background: var(--surface);
   box-shadow: var(--shadow);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .pager button {
@@ -149,7 +149,7 @@
   font-variant-numeric: tabular-nums;
 }
 .pager-count {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--accent) !important;
 }
 .pager-unsorted {
@@ -157,7 +157,7 @@
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--syntax-number);
-  font-size: 10px;
+  font-size: 12px;
   cursor: help;
 }
 .pager-size {
@@ -168,10 +168,10 @@
   margin-left: 2px;
   border-left: 1px solid var(--border);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .pager-size select {
-  font-size: 10px;
+  font-size: 12px;
   padding: 1px 3px;
 }
 .grid-panel {
@@ -211,7 +211,7 @@
   z-index: 3;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 12px;
 }
 .grid-column {
   position: absolute;
@@ -255,7 +255,7 @@ button.grid-column-label {
   width: 20px;
   height: 100%;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .grid-select-column:hover,
 .grid-row-number:hover {
@@ -302,7 +302,7 @@ button.grid-column-label {
   position: absolute;
   left: 0;
   width: 100%;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 28px;
 }
 .grid-row-number {
@@ -321,7 +321,7 @@ button.grid-column-label {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 27px;
 }
 .grid-row:nth-child(even) .grid-cell {
@@ -381,5 +381,5 @@ button.grid-column-label {
   border-radius: 4px;
   color: var(--text);
   background: var(--surface);
-  font-size: 11px;
+  font-size: 12px;
 }

@@ -10,6 +10,7 @@ describe("preference normalization", () => {
   it("fills every field with its default when nothing was stored", () => {
     expect(parsePreferences(null)).toEqual({
       theme: "dark",
+      interfaceScale: 100,
       editorFontSize: 13,
       editorLineWrapping: false,
       defaultPageSize: 500,
@@ -21,6 +22,7 @@ describe("preference normalization", () => {
   it("keeps each valid field", () => {
     const stored = {
       theme: "system",
+      interfaceScale: 125,
       editorFontSize: 20,
       editorLineWrapping: true,
       defaultPageSize: 5000,
@@ -35,6 +37,17 @@ describe("preference normalization", () => {
       expect(normalizePreferences({ theme }).theme).toBe(theme);
     for (const theme of ["Dark", "auto", "", 1, null, true])
       expect(normalizePreferences({ theme }).theme).toBe("dark");
+  });
+
+  it("accepts only offered interface scales", () => {
+    for (const scale of [90, 100, 110, 125, 150])
+      expect(
+        normalizePreferences({ interfaceScale: scale }).interfaceScale,
+      ).toBe(scale);
+    for (const scale of [80, 99, 151, 1.25, "125", null])
+      expect(
+        normalizePreferences({ interfaceScale: scale }).interfaceScale,
+      ).toBe(100);
   });
 
   it("accepts only whole font sizes from 11 to 20", () => {
@@ -103,6 +116,7 @@ describe("preference normalization", () => {
       }),
     ).toEqual({
       theme: "light",
+      interfaceScale: 100,
       editorFontSize: 13,
       editorLineWrapping: false,
       defaultPageSize: 1000,

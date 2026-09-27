@@ -2,6 +2,7 @@
 import { useTemplateRef } from "vue";
 import { PAGE_SIZES } from "../queries/paging";
 import {
+  INTERFACE_SCALES,
   MAX_EDITOR_FONT_SIZE,
   MIN_EDITOR_FONT_SIZE,
   warningFromInput,
@@ -81,6 +82,20 @@ defineExpose({ open });
             :value="theme.value"
           >
             {{ theme.label }}
+          </option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <label for="settings-interface-scale">Interface scale</label>
+        <select
+          id="settings-interface-scale"
+          :value="values.interfaceScale"
+          @change="
+            preferences.update({ interfaceScale: Number(selected($event)) })
+          "
+        >
+          <option v-for="scale in INTERFACE_SCALES" :key="scale" :value="scale">
+            {{ scale }}%
           </option>
         </select>
       </div>

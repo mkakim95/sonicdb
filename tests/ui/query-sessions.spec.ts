@@ -547,6 +547,36 @@ test("the transaction warning stays within the toolbar at 900 px", async ({
   expect(toolbar.scrollWidth).toBeLessThanOrEqual(toolbar.clientWidth);
 });
 
+test("interface scaling keeps a connected toolbar usable in a 900 px window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 720 });
+  await workbench(page);
+  await runOn(page, "p1", "begin");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByLabel("Interface scale")
+    .selectOption("150");
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("button", { name: "Done" })
+    .click();
+  const toolbar = page.locator(".query-controls");
+  const bounds = (await toolbar.boundingBox())!;
+  for (const control of [
+    toolbar.getByRole("button", { name: "Run query" }),
+    toolbar.getByLabel("Query connection"),
+    toolbar.locator(".transaction-trigger"),
+    toolbar.getByRole("button", { name: "Disconnect" }),
+  ]) {
+    const box = (await control.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+  }
+});
+
 // The clock is installed so the threshold is crossed deterministically rather
 // than by waiting, and so ten one-second ticks cost no wall time.
 test("the transaction warns once it is idle past the threshold, and not before", async ({

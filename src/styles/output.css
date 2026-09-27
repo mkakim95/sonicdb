@@ -22,7 +22,7 @@
 .output-header > [role="tablist"] > [role="tab"] {
   padding: 0 1px;
   position: relative;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--secondary);
 }
 .output-header > [role="tablist"] > [aria-selected="true"] {
@@ -38,7 +38,7 @@
   background: var(--accent);
 }
 .output-status {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .analysis-panel {
@@ -77,7 +77,7 @@
   font-weight: 600;
 }
 .analysis-source {
-  font-size: 11px;
+  font-size: 12px;
 }
 .analysis-plan {
   margin-top: 14px;
@@ -92,7 +92,7 @@
   overflow: auto;
   max-height: 300px;
   margin: 10px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 .postgres-plan {
@@ -129,7 +129,7 @@
   gap: 4px 12px;
   margin-top: 3px;
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .output-empty {
   display: flex;
@@ -152,7 +152,7 @@
   margin-bottom: 6px;
 }
 .output-empty p {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 .unloaded-table {

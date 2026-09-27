@@ -9,7 +9,7 @@
   flex-direction: column;
   gap: 7px;
   overflow: auto;
-  font-size: 11px;
+  font-size: 12px;
 }
 .inspector-heading {
   display: flex;
@@ -28,7 +28,7 @@
 }
 .inspector-meta {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   margin: 0;
 }
 .value-inspector pre {
@@ -41,7 +41,7 @@
   margin: 0;
   background: var(--editor);
   border: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 12px;
 }
 .inspector-view-switch {
   display: flex;
@@ -156,5 +156,5 @@
 }
 .inspector-actions button {
   padding: 5px 7px;
-  font-size: 10px;
+  font-size: 12px;
 }

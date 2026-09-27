@@ -13,7 +13,7 @@
 }
 .explorer-marker {
   padding: 4px 10px 6px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   line-height: 1.5;
 }
@@ -25,7 +25,7 @@
   padding: 7px 8px;
   border: 1px solid var(--danger-border);
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .explorer-error button {
@@ -33,6 +33,6 @@
   flex-shrink: 0;
   padding: 3px 7px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--accent);
 }

@@ -47,14 +47,14 @@
 }
 .connection-item-main small {
   color: var(--secondary);
-  font-size: 10px;
+  font-size: 12px;
 }
 .connection-sidebar-error,
 .connection-notice {
   margin: 4px 12px;
   padding: 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .connection-sidebar-error {
@@ -66,8 +66,8 @@
 }
 .connection-dialog,
 .connection-delete-dialog {
-  width: min(600px, calc(100vw - 32px));
-  max-height: min(90vh, 850px);
+  width: min(600px, calc(var(--ui-viewport-width) - 32px));
+  max-height: min(calc(var(--ui-viewport-height) * 0.9), 850px);
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -120,7 +120,7 @@
   gap: 5px;
   min-width: 0;
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .connection-fields input,
 .connection-fields select,
@@ -169,7 +169,7 @@
 .connection-transport-note {
   margin: -4px 0 0 !important;
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .connection-fields input:focus,
 .connection-fields select:focus,
@@ -224,12 +224,12 @@
 }
 .connection-database-note {
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .connection-advanced > summary {
   cursor: pointer;
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 0;
   list-style-position: inside;
 }
@@ -246,7 +246,7 @@
   margin: 14px 0 0 !important;
   color: var(--secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .connection-actions {

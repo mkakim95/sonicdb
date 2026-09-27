@@ -74,7 +74,7 @@ function submit() {
 </template>
 <style scoped>
 .query-export-dialog {
-  width: min(480px, calc(100vw - 40px));
+  width: min(480px, calc(var(--ui-viewport-width) - 40px));
 }
 label {
   display: grid;

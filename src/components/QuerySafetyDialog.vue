@@ -68,7 +68,7 @@ defineExpose({ confirm });
 <style scoped>
 .query-safety-dialog {
   width: 600px;
-  max-height: calc(100vh - 40px);
+  max-height: calc(var(--ui-viewport-height) - 40px);
   overflow: auto;
 }
 .query-safety-target {

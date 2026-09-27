@@ -2,8 +2,8 @@
    statement is the content, and it stays inside the narrowest window the
    workbench supports by wrapping its controls rather than scrolling sideways. */
 .history-dialog {
-  width: min(760px, calc(100vw - 32px));
-  max-height: min(90vh, 850px);
+  width: min(760px, calc(var(--ui-viewport-width) - 32px));
+  max-height: min(calc(var(--ui-viewport-height) * 0.9), 850px);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -48,7 +48,7 @@
   gap: 5px;
   min-width: 0;
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .history-search {
   flex: 1;
@@ -98,7 +98,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 .history-status {
@@ -128,12 +128,12 @@
 .history-entry small {
   display: block;
   margin-top: 6px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .history-error {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--danger);
   overflow-wrap: anywhere;
 }

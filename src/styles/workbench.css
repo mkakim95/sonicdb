@@ -4,6 +4,7 @@
   min-width: 0;
   flex: 1;
   background: var(--editor);
+  container-type: inline-size;
 }
 .tab-bar {
   height: 42px;
@@ -114,10 +115,23 @@
   border-bottom: 1px solid var(--border);
   gap: 14px;
 }
+@container (max-width: 600px) {
+  .query-controls {
+    height: auto;
+    min-height: 46px;
+    flex-wrap: wrap;
+    align-content: center;
+    padding: 5px;
+    gap: 3px;
+  }
+  .query-controls .toolbar-right {
+    margin-left: 0;
+  }
+}
 .read-only-label {
   flex-shrink: 0;
   color: var(--syntax-number);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 .query-export-banner {
@@ -148,7 +162,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--secondary);
 }
 .toolbar-separator {
@@ -157,7 +171,7 @@
   background: var(--border);
 }
 .dialect-label {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 /* The console's database, beside its connection. The menu hangs from it
@@ -204,7 +218,7 @@
   padding: 5px 7px;
   background: var(--panel);
   color: var(--secondary);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .transaction-trigger:disabled {
@@ -260,7 +274,7 @@
 .result-pin {
   margin-left: auto;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   padding: 5px 8px;
 }
 .transaction-warning-icon {
@@ -284,7 +298,7 @@
   margin-left: auto;
 }
 .connection-hint {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .run-button {
@@ -295,7 +309,7 @@
   color: var(--accent);
   padding: 7px 13px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.55;
 }
 .run-button span {
