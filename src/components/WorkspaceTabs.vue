@@ -62,9 +62,10 @@ void tabMenuRoot;
 void tabMenuItems;
 function openTabMenu(event: MouseEvent, id: string) {
   tabMenuId.value = id;
+  const tab = (event.currentTarget as HTMLElement).getBoundingClientRect();
   tabMenuPoint.value = {
-    x: Math.min(event.clientX, window.innerWidth - 180),
-    y: Math.min(event.clientY, window.innerHeight - 245),
+    x: Math.max(0, Math.min(tab.left, window.innerWidth - 180)),
+    y: Math.max(0, Math.min(tab.bottom, window.innerHeight - 245)),
   };
   void showTabMenu();
 }
@@ -211,35 +212,37 @@ watch(
       +
     </button>
   </div>
-  <div
-    v-if="tabMenuOpen"
-    ref="tabMenuRoot"
-    class="tab-context-menu"
-    :style="{ left: `${tabMenuPoint.x}px`, top: `${tabMenuPoint.y}px` }"
-    @keydown.esc.stop.prevent="escapeTabMenu()"
-    @keydown.down.stop.prevent="moveTabMenu(1)"
-    @keydown.up.stop.prevent="moveTabMenu(-1)"
-    @focusout="tabMenuFocusOut"
-  >
-    <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
-      <button role="menuitem" @click="fileTabMenu('open')">
-        Open SQL File…
-      </button>
-      <button role="menuitem" @click="fileTabMenu('save')">
-        Save SQL File
-      </button>
-      <button role="menuitem" @click="fileTabMenu('saveAs')">
-        Save SQL File As…
-      </button>
-      <hr />
-      <button role="menuitem" @click="closeTabMenu('one')">Close</button>
-      <button role="menuitem" @click="closeTabMenu('others')">
-        Close Others
-      </button>
-      <button role="menuitem" @click="closeTabMenu('right')">
-        Close to the Right
-      </button>
-      <button role="menuitem" @click="closeTabMenu('all')">Close All</button>
+  <Teleport to="body">
+    <div
+      v-if="tabMenuOpen"
+      ref="tabMenuRoot"
+      class="tab-context-menu"
+      :style="{ left: `${tabMenuPoint.x}px`, top: `${tabMenuPoint.y}px` }"
+      @keydown.esc.stop.prevent="escapeTabMenu()"
+      @keydown.down.stop.prevent="moveTabMenu(1)"
+      @keydown.up.stop.prevent="moveTabMenu(-1)"
+      @focusout="tabMenuFocusOut"
+    >
+      <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
+        <button role="menuitem" @click="fileTabMenu('open')">
+          Open SQL File…
+        </button>
+        <button role="menuitem" @click="fileTabMenu('save')">
+          Save SQL File
+        </button>
+        <button role="menuitem" @click="fileTabMenu('saveAs')">
+          Save SQL File As…
+        </button>
+        <hr />
+        <button role="menuitem" @click="closeTabMenu('one')">Close</button>
+        <button role="menuitem" @click="closeTabMenu('others')">
+          Close Others
+        </button>
+        <button role="menuitem" @click="closeTabMenu('right')">
+          Close to the Right
+        </button>
+        <button role="menuitem" @click="closeTabMenu('all')">Close All</button>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>

@@ -78,6 +78,43 @@ test("tab menu closes neighbors and drag changes their order", async ({
   await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
   await expect(page.getByRole("tab", { name: "Query 2" })).toBeVisible();
 });
+test("the tab context menu stays beside the clicked tab", async ({ page }) => {
+  const tab = page.getByRole("tab", { name: "Query 1", exact: true });
+  const menu = page.locator(".tab-context-menu");
+  for (const hideTree of [false, true]) {
+    if (hideTree) await page.getByRole("button", { name: "Hide tree" }).click();
+    const tabBox = await tab.boundingBox();
+    if (!tabBox) throw new Error("SQL tab is not visible");
+    await page.mouse.click(tabBox.x + 40, tabBox.y + tabBox.height / 2, {
+      button: "right",
+    });
+    await expect(menu).toBeVisible();
+    const menuBox = await menu.boundingBox();
+    if (!menuBox) throw new Error("SQL tab menu is not visible");
+    expect(Math.abs(menuBox.x - tabBox.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(menuBox.y - tabBox.y - tabBox.height)).toBeLessThanOrEqual(
+      2,
+    );
+    await page.keyboard.press("Escape");
+  }
+
+  for (let index = 0; index < 8; index++)
+    await page.getByRole("button", { name: "New SQL tab" }).click();
+  const scrolledTab = page.getByRole("tab", {
+    name: "Query 5",
+    exact: true,
+  });
+  await scrolledTab.scrollIntoViewIfNeeded();
+  const tabBox = await scrolledTab.boundingBox();
+  if (!tabBox) throw new Error("Scrolled SQL tab is not visible");
+  await page.mouse.click(tabBox.x + 40, tabBox.y + tabBox.height / 2, {
+    button: "right",
+  });
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  if (!menuBox) throw new Error("SQL tab menu is not visible");
+  expect(Math.abs(menuBox.x - tabBox.x)).toBeLessThanOrEqual(2);
+});
 test("middle click closes a tab, and the menu closes others or all", async ({
   page,
 }) => {
