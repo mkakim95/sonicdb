@@ -198,7 +198,7 @@ async function fixture(page: Page) {
               // Only the JSON document has keys that can collide.
               renamedKeys: command === "export_result_json" ? 2 : 0,
             };
-          if (command === "export_query_csv")
+          if (command === "export_query")
             return new Promise((resolve) => {
               finishFullExport = resolve;
             });
@@ -333,13 +333,14 @@ test("full query export writes separately from the retained result and can be ca
   await fixture(page);
   await page.locator(".cm-content").fill("select * from million_rows;");
   await page.getByRole("button", { name: "Export query" }).click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "250 000 rows" }),
   ).toBeVisible();
   expect(
     await page.evaluate(() =>
       (window as any).__resultCalls.find(
-        (call: any) => call.command === "export_query_csv",
+        (call: any) => call.command === "export_query",
       ),
     ),
   ).toMatchObject({
@@ -359,11 +360,12 @@ test("full query export uses the cursor statement and reports the completed file
     .locator(".cm-content")
     .fill("select 1;\nselect number from numbers(1000000);");
   await page.getByRole("button", { name: "Export query" }).click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
   await expect
     .poll(() =>
       page.evaluate(() =>
         (window as any).__resultCalls.find(
-          (call: any) => call.command === "export_query_csv",
+          (call: any) => call.command === "export_query",
         ),
       ),
     )
@@ -937,4 +939,67 @@ test("⌘/ comments the line and ⌥⌘L formats the tab", async ({ page }) => {
   await expect(page.locator(".query-notice")).toContainText(
     "Could not format this SQL.",
   );
+});
+
+for (const format of ["xlsx", "markdown", "sql"]) {
+  test(`full query export sends ${format} options and reports its format`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    await page.locator(".cm-content").fill("select 1;");
+    await page.getByRole("button", { name: "Export query" }).click();
+    const dialog = page.getByRole("dialog", { name: "Export query options" });
+    await dialog.getByLabel("Format", { exact: true }).selectOption(format);
+    if (format === "sql") {
+      await expect(
+        dialog.getByRole("button", { name: "Choose file…" }),
+      ).toBeDisabled();
+      await dialog.getByLabel("Target table", { exact: true }).fill('a"b');
+      await dialog
+        .getByLabel("Target schema or database (optional)")
+        .fill("public");
+    }
+    await dialog.getByRole("button", { name: "Choose file…" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as any).__resultCalls.find(
+            (call: any) => call.command === "export_query",
+          ),
+        ),
+      )
+      .toMatchObject({
+        options: {
+          format,
+          ...(format === "sql"
+            ? { target: { namespace: "public", table: 'a"b' } }
+            : {}),
+        },
+      });
+    await page.evaluate(() =>
+      (window as any).__finishFullExport({ status: "saved", rowsExported: 1 }),
+    );
+    const label =
+      format === "sql" ? "SQL INSERT" : format === "xlsx" ? "XLSX" : "Markdown";
+    await expect(
+      page.getByRole("status").filter({ hasText: `to ${label}.` }),
+    ).toBeVisible();
+  });
+}
+
+test("cancelling export options does not rerun the query", async ({ page }) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("select 1;");
+  await page.getByRole("button", { name: "Export query" }).click();
+  await page
+    .getByRole("dialog", { name: "Export query options" })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "export_query",
+      ),
+    ),
+  ).toBe(false);
 });

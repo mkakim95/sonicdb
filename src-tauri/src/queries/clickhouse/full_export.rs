@@ -2,19 +2,23 @@ use super::{
     drain_tagged_exception, exception_tag, replace_params, summary_result_rows, ClickHouseSession,
     ExceptionScanner, Reply,
 };
-use crate::queries::full_export::CsvSink;
-use std::io::Write;
+use crate::queries::full_export::ExportSink;
 
 impl ClickHouseSession {
     /// A one-shot, read-only request avoids the result store and the editor's
     /// stateful session. The chosen database is sent explicitly because no
     /// `USE` request is made on this separate connection.
-    pub(crate) async fn export_csv<W: Write>(
+    pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
         &self,
         sql: &str,
         query_id: &str,
-        sink: &mut CsvSink<W>,
+        sink: &mut S,
     ) -> Result<u64, String> {
+        let expected_format = if sink.needs_types() {
+            "TabSeparatedWithNamesAndTypes"
+        } else {
+            "CSVWithNames"
+        };
         let mut tagged = false;
         let probe_id = uuid::Uuid::new_v4().to_string();
         let probe_ok = self
@@ -32,7 +36,7 @@ impl ClickHouseSession {
         replace_params(
             &mut url,
             &[
-                ("default_format", "CSVWithNames"),
+                ("default_format", expected_format),
                 ("wait_end_of_query", wait),
                 ("max_result_rows", "0"),
                 ("max_result_bytes", "0"),
@@ -57,10 +61,10 @@ impl ClickHouseSession {
             .headers()
             .get("X-ClickHouse-Format")
             .and_then(|value| value.to_str().ok());
-        if format != Some("CSVWithNames") {
-            return Err(
-                "ClickHouse did not return CSVWithNames. Remove an explicit FORMAT clause.".into(),
-            );
+        if format != Some(expected_format) {
+            return Err(format!(
+                "ClickHouse did not return {expected_format}. Remove an explicit FORMAT clause."
+            ));
         }
         let reported = summary_result_rows(&response);
         let mut scanner = match (exception_tag(&response), wait) {
@@ -103,6 +107,6 @@ impl ClickHouseSession {
     }
 }
 
-fn write_error(_: std::io::Error) -> String {
-    "Could not write CSV. Check destination access and free space.".into()
+fn write_error(error: std::io::Error) -> String {
+    format!("Could not write export: {error}")
 }

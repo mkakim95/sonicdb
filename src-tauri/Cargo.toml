@@ -42,6 +42,7 @@ russh = { version = "0.63", default-features = false, features = ["ring", "flate
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 sha2 = "0.10"
+rust_xlsxwriter = { version = "0.99.1", features = ["constant_memory"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -51,6 +52,7 @@ keyring = { version = "3.6", features = ["apple-native"] }
 security-framework = "3.7"
 
 [dev-dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 libc = "0.2"
 # Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
 # A dev-dependency feature, so a release build never carries it.

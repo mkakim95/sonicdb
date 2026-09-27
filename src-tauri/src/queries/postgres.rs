@@ -1,5 +1,5 @@
 use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
-use super::full_export::CsvSink;
+use super::full_export::{formats::pg_column, ExportSink};
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
@@ -8,7 +8,6 @@ use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::HashSet,
     fs::File,
-    io::Write,
     net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
@@ -382,10 +381,10 @@ impl PostgresSession {
     /// A separate connection is deliberately used for full export. COPY OUT
     /// yields bounded byte chunks, and the read-only transaction prevents a
     /// selected statement from changing data when it is run again.
-    pub(crate) async fn export_csv<W: Write>(
+    pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
         &self,
         sql: &str,
-        sink: &mut CsvSink<W>,
+        sink: &mut S,
     ) -> Result<u64, String> {
         self.client
             .batch_execute("BEGIN READ ONLY")
@@ -394,6 +393,10 @@ impl PostgresSession {
         let selected = sql.trim().trim_end_matches(';').trim_end();
         if selected.is_empty() {
             return Err("Select a query to export.".into());
+        }
+        if sink.needs_types() {
+            let statement = self.client.prepare(selected).await.map_err(safe_error)?;
+            sink.columns(statement.columns().iter().map(pg_column).collect())?;
         }
         // Extended COPY accepts one statement only; the newline also keeps a
         // trailing SQL line comment from hiding the closing parenthesis.
@@ -404,7 +407,7 @@ impl PostgresSession {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(safe_error)?;
             sink.write_chunk(&chunk)
-                .map_err(|_| "Could not write CSV. Check destination access and free space.")?;
+                .map_err(|error| format!("Could not write export: {error}"))?;
         }
         Ok(sink.rows())
     }

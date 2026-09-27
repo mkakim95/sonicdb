@@ -448,3 +448,118 @@ async fn acceptance_postgres_bounded_results() {
 async fn acceptance_clickhouse_bounded_results() {
     acceptance(Engine::ClickHouse, "clickhouse").await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and ClickHouse SONICDB_TEST_*_PORT"]
+async fn acceptance_full_export_formats_roundtrip_exact_values() {
+    use super::full_export::{
+        formats::{ExportFormat, FormatSink, Target},
+        ExportSink,
+    };
+    for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+        let source = draft(engine.clone());
+        let sql = if engine == Engine::PostgreSql {
+            r#"SELECT 9007199254740993::bigint AS id, 1234567890.123456789::numeric AS amount, E'O''Brien\n\\N'::text AS note, ARRAY['a','b']::text[] AS items, decode('00ff', 'hex') AS bytes, NULL::text AS absent, ''::text AS empty"#
+        } else {
+            r#"SELECT toInt64(9007199254740993) AS id, toDecimal128('1234567890.123456789', 9) AS amount, 'O''Brien\n\\N' AS note, ['a','O''Brien', 'literal\\n', 'line\nbreak', 'back\\slash'] AS items, tuple('O''Brien\\n', 7) AS pair, CAST(NULL, 'Nullable(String)') AS absent, '' AS empty"#
+        };
+        let target = format!("export_{}", uuid::Uuid::new_v4().simple());
+        let manager = SessionManager::default();
+        let create = if engine == Engine::PostgreSql {
+            format!("CREATE TABLE {target} AS {sql} WITH NO DATA")
+        } else {
+            format!("CREATE TABLE {target} ENGINE = Memory AS {sql} WHERE 0")
+        };
+        let created = execute(&manager, &source, &create).await;
+        assert_eq!(
+            created.status,
+            QueryStatus::Completed,
+            "{}",
+            created.message
+        );
+        for format in [
+            ExportFormat::Markdown,
+            ExportFormat::Sql,
+            ExportFormat::Xlsx,
+        ] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let mut sink = FormatSink::new(
+                file.reopen().unwrap(),
+                format,
+                engine.clone(),
+                Some(Target {
+                    namespace: None,
+                    table: target.clone(),
+                }),
+                Arc::new(super::full_export::Progress::default()),
+            )
+            .unwrap();
+            let rows = if engine == Engine::PostgreSql {
+                let session =
+                    super::postgres::PostgresSession::connect(&source, "sonicdb-test-only", None)
+                        .await
+                        .unwrap();
+                session.export_csv(sql, &mut sink).await.unwrap()
+            } else {
+                let session =
+                    super::clickhouse::ClickHouseSession::connect(&source, "sonicdb-test-only")
+                        .await
+                        .unwrap();
+                session
+                    .export_csv(sql, &uuid::Uuid::new_v4().to_string(), &mut sink)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(rows, 1, "{engine:?}");
+            sink.finish().unwrap();
+            let bytes = std::fs::read(file.path()).unwrap();
+            if format == ExportFormat::Sql {
+                let insert = String::from_utf8(bytes).unwrap();
+                let result = execute(&manager, &source, &insert).await;
+                assert_eq!(
+                    result.status,
+                    QueryStatus::Completed,
+                    "{engine:?}: {}\n{insert}",
+                    result.message
+                );
+                // Compare the exported row to the original using each database's
+                // own value equality, including arrays, decimals and NULLs.
+                let compare = if engine == Engine::PostgreSql {
+                    format!("SELECT * FROM {target} EXCEPT ({sql})")
+                } else {
+                    format!("SELECT * FROM {target} EXCEPT {sql}")
+                };
+                let difference = execute(&manager, &source, &compare).await;
+                assert_eq!(
+                    difference.status,
+                    QueryStatus::Completed,
+                    "{}",
+                    difference.message
+                );
+                assert_eq!(difference.rows_seen, "0", "roundtrip changed values");
+                let count = execute(&manager, &source, &format!("SELECT * FROM {target}")).await;
+                assert_eq!(count.rows_seen, "1");
+            } else if format == ExportFormat::Markdown {
+                let text = String::from_utf8(bytes).unwrap();
+                assert!(text.contains("9007199254740993"));
+                assert!(text.contains("1234567890.123456789"));
+            } else {
+                let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+                let mut xml = String::new();
+                std::io::Read::read_to_string(
+                    &mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(),
+                    &mut xml,
+                )
+                .unwrap();
+                assert!(xml.contains("9007199254740993"));
+                assert!(xml.contains("1234567890.123456789"));
+            }
+        }
+        assert_eq!(
+            execute(&manager, &source, &format!("DROP TABLE {target}"))
+                .await
+                .status,
+            QueryStatus::Completed
+        );
+    }
+}

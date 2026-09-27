@@ -25,7 +25,13 @@ import { restoreTablePage } from "./queries/tableTabSnapshot";
 import { relationId } from "./metadata/tree";
 import type { RowTarget } from "./queries/references";
 import { resultApi } from "./queries/results";
-import { fullExportApi, type FullExportProgress } from "./queries/fullExport";
+import QueryExportDialog from "./components/QueryExportDialog.vue";
+import {
+  fullExportApi,
+  exportFormatLabels,
+  type ExportOptions,
+  type FullExportProgress,
+} from "./queries/fullExport";
 import { resultErrorText } from "./queries/resultError";
 import type { HistoryEntry } from "./queries/history";
 import {
@@ -565,10 +571,12 @@ function runFromKeyboard(fullDocument = false) {
 }
 type QueryExportState = FullExportProgress & {
   id: string;
+  formatLabel: string;
   busy: boolean;
   message: string;
 };
 const queryExport = ref<QueryExportState | null>(null);
+const exportDialogOpen = ref(false);
 const queryExportLabel = computed(() => {
   const current = queryExport.value;
   if (!current) return "";
@@ -576,13 +584,15 @@ const queryExportLabel = computed(() => {
   if (current.message) return current.message;
   if (current.cancelling)
     return `Cancelling export… ${formatRows(current.rows)} written.`;
-  if (current.stage === "choosing") return "Choose a CSV destination…";
+  if (current.stage === "choosing")
+    return `Choose a ${current.formatLabel} destination…`;
   if (current.stage === "connecting") return "Connecting for full export…";
   if (current.stage === "finishing")
-    return `Finishing CSV… ${formatRows(current.rows)} written.`;
+    return `Finishing ${current.formatLabel}… ${formatRows(current.rows)} written.`;
   return `${formatRows(current.rows)} written · ${formatCount(current.bytes)} bytes`;
 });
-async function startQueryExport() {
+async function startQueryExport(options: ExportOptions) {
+  exportDialogOpen.value = false;
   if (queryExport.value?.busy) return;
   const current = session.value;
   const sql = captureExecution(activeTab.value.state, activeEngine.value).sql;
@@ -596,6 +606,7 @@ async function startQueryExport() {
   queryExport.value = {
     id,
     busy: true,
+    formatLabel: exportFormatLabels[options.format],
     stage: "choosing",
     rows: 0,
     bytes: 0,
@@ -618,11 +629,12 @@ async function startQueryExport() {
       current.profileId,
       database,
       sql,
+      options,
     );
     if (queryExport.value?.id === id)
       queryExport.value.message =
         outcome.status === "saved"
-          ? `Exported ${formatRows(outcome.rowsExported)} to CSV.`
+          ? `Exported ${formatRows(outcome.rowsExported)} to ${exportFormatLabels[options.format]}.`
           : "Export cancelled.";
   } catch (error) {
     if (queryExport.value?.id === id)
@@ -1310,7 +1322,7 @@ watch(
           @database="chooseDatabase"
           @load-databases="loadDatabases"
           @run="runFromKeyboard()"
-          @export-query="startQueryExport()"
+          @export-query="exportDialogOpen = true"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
@@ -1643,5 +1655,10 @@ watch(
         </button>
       </div>
     </dialog>
+    <QueryExportDialog
+      v-if="exportDialogOpen"
+      @close="exportDialogOpen = false"
+      @export="startQueryExport"
+    />
   </main>
 </template>

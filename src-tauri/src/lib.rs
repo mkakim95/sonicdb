@@ -203,7 +203,7 @@ pub fn run_with_native_main_start(
             queries::result_find,
             queries::export_result_csv,
             queries::export_result_json,
-            queries::export_query_csv,
+            queries::export_query,
             queries::csv_import::prepare_csv_import,
             queries::csv_import::import_csv,
             queries::query_export_progress,

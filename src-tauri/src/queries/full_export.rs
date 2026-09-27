@@ -167,3 +167,71 @@ mod tests {
         assert_eq!(count.rows(), 1_000_000);
     }
 }
+
+#[cfg(test)]
+mod formats_tests;
+
+pub(crate) mod formats;
+
+pub(crate) trait ExportSink: Send {
+    fn needs_types(&self) -> bool {
+        false
+    }
+    fn columns(&mut self, _columns: Vec<formats::Column>) -> Result<(), String> {
+        Ok(())
+    }
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()>;
+    fn rows(&self) -> u64;
+    fn finish(&mut self) -> Result<(), String>;
+}
+impl<W: Write + Send> ExportSink for CsvSink<W> {
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        CsvSink::write_chunk(self, bytes)
+    }
+    fn rows(&self) -> u64 {
+        CsvSink::rows(self)
+    }
+    fn finish(&mut self) -> Result<(), String> {
+        self.writer
+            .flush()
+            .map_err(|e| format!("Could not finish CSV: {e}"))
+    }
+}
+
+/// Owns the partial output until every writer (including XLSX ZIP assembly)
+/// has completed. Cancellation and errors leave the previous destination intact.
+pub(crate) fn finish(
+    mut sink: Box<dyn ExportSink>,
+    temporary: tempfile::NamedTempFile,
+    path: std::path::PathBuf,
+    progress: Arc<Progress>,
+) -> Result<FullExportOutcome, String> {
+    let cancelled = || FullExportOutcome {
+        status: "cancelled",
+        rows_exported: 0,
+    };
+    if progress.is_cancelled() {
+        return Ok(cancelled());
+    }
+    let result = sink.finish();
+    if progress.is_cancelled() {
+        return Ok(cancelled());
+    }
+    result?;
+    let rows = sink.rows();
+    drop(sink);
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| "Could not sync export output.")?;
+    if progress.is_cancelled() {
+        return Ok(cancelled());
+    }
+    temporary
+        .persist(path)
+        .map_err(|_| "Could not replace the selected export destination.")?;
+    Ok(FullExportOutcome {
+        status: "saved",
+        rows_exported: rows,
+    })
+}
