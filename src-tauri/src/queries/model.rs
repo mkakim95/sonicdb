@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum Activity {
     Idle,
     Connecting,
@@ -17,6 +18,7 @@ pub enum Activity {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum Transaction {
     None,
     Active,
@@ -24,6 +26,7 @@ pub enum Transaction {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum Affinity {
     Clean,
     // Reserved by ADR-005; arbitrary SQL is conservatively Unknown in M1.2.
@@ -33,6 +36,7 @@ pub enum Affinity {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionSnapshot {
     pub profile_id: String,
     pub engine: Engine,
@@ -41,6 +45,9 @@ pub struct SessionSnapshot {
     pub affinity: Affinity,
     pub connected: bool,
     pub query_id: Option<String>,
+    // Serde sends a JSON number, which is exact below 2^53; this is a Unix
+    // time in milliseconds, so the frontend reads it as a number, not a bigint.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub transaction_started_at: Option<u64>,
     pub capabilities: Vec<String>,
     /** Effective PostgreSQL lookup path on this exact SQL session. */

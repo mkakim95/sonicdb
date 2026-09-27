@@ -9,9 +9,13 @@ row when done.
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| [001](001-show-backend-query-refusals.md) | Show the backend's own refusal message when `execute_query` rejects | P1 | S | — | DONE (uncommitted, branch advisor/plans-001-003) |
-| [002](002-typecheck-tests.md) | Type-check the test suites and fix the fixtures that drifted | P1 | S–M | 001 (same test file) | DONE (uncommitted, branch advisor/plans-001-003) |
-| [003](003-ci-format-and-lint-gates.md) | Make CI enforce rustfmt, Prettier and clippy | P2 | S | 002 (recommended) | DONE (uncommitted, branch advisor/plans-001-003) |
+| [001](001-show-backend-query-refusals.md) | Show the backend's own refusal message when `execute_query` rejects | P1 | S | — | DONE (commit 342ad6c) |
+| [002](002-typecheck-tests.md) | Type-check the test suites and fix the fixtures that drifted | P1 | S–M | 001 (same test file) | DONE (commit 552492a) |
+| [003](003-ci-format-and-lint-gates.md) | Make CI enforce rustfmt, Prettier and clippy | P2 | S | 002 (recommended) | DONE (commit 898d48d) |
+| [004](004-csp-and-unused-opener.md) | Set a Content Security Policy and remove the unused opener plugin | P2 | M | — | DONE (uncommitted) |
+| [005](005-app-vue-table-route-helpers.md) | Extract App.vue's table-route check and edit-mode start into single helpers | P2 | M | — | DONE (uncommitted) |
+| [006](006-ipc-contract-spike.md) | Spike: check one IPC type across Rust and TypeScript | P3 | M | 002, 003 | DONE (uncommitted) |
+| [007](007-refresh-planning-docs.md) | Remove the duplicate roadmap, mark shipped M3 candidates, finish the SonicDB rename | P3 | S | — | DONE (uncommitted) |
 
 Implementation notes (2026-09-27, branch `advisor/plans-001-003`):
 
@@ -36,28 +40,34 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 - 003 after 002: 002 adds `typecheck:tests` to `npm run check`, which CI already
   runs, so after 003 CI enforces every gate at once.
 
-## Findings audited but not yet planned
+Implementation notes for 004–007 (2026-09-27):
 
-The maintainer can ask for plans for these later:
+- 004: the packaged app was built (`npm run build:desktop`) and launched, but
+  it was **not checked visually**, because access to its window was declined.
+  The CSP is covered by `npm run test:csp`, which was seen failing without
+  `'unsafe-inline'` in `style-src` (`style-src-elem inline`) and passing
+  with the policy.
+- 005: at the CSV-import site, `!profile.targetKey` stays as an explicit
+  check. It is redundant with `tableRouteMatches`, but TypeScript needs it to
+  narrow `expectedTargetKey` to `string`. The open question about
+  `binding.profileId` remains for the maintainer.
+- 006: the plan's `src-tauri/.cargo/config.toml` is not picked up when cargo
+  runs from the repository root, as CI does, so the file lives at
+  `.cargo/config.toml` instead. A field rename in Rust does not compile, so
+  the negative check uses `#[serde(rename = "profileRef")]`, which changes the
+  wire name. Details are in `docs/architecture/IPC-CONTRACT.md`.
 
-- **App.vue orchestration duplication.** The "table page route matches"
-  predicate is repeated at `src/App.vue:203`, `:619`, `:703` and `:819`, and
-  the copies have diverged: only the CSV import copy checks
-  `binding.profileId === profile.id`. The "choose edit mode" block is repeated
-  at `:598`, `:641` and `:713`. `App.vue` is the most-churned file (38 commits
-  since 2026-09-15). Extract pure helpers with unit tests. Effort M.
-- **WebView hardening.** `src-tauri/tauri.conf.json` sets `"csp": null`.
-  `tauri_plugin_opener` is registered (`src-tauri/src/lib.rs:177`) and granted
-  as `opener:default` in `src-tauri/capabilities/default.json`, but the
-  frontend never uses it. No HTML sinks were found, so this is defence in
-  depth. Effort S.
-- **IPC contract drift.** 53 commands are mirrored by hand between serde
-  structs, TS types and untyped Playwright mocks in 19 specs. Builds on 002.
-  Effort M.
-- **Stale planning docs.** There are two `ROADMAP.md` copies, both last
-  touched at `a9f50d0`. "Candidate M3" lists features the README says have
-  shipped. "NimbleDB" remains in 25 files. The ADR index omits ADR-008, and
-  `Cargo.toml` still has placeholder `description`/`authors`. Effort S.
+## Notes for plans 004–007
+
+Written on 2026-09-27 against commit `898d48d`. They are independent of one
+another and can run in any order. A sensible order is 007 (quick docs), 004,
+005, then 006.
+- 004 changes `.github/workflows/check.yml` and `scripts/check.mjs`, and so
+  does 006. If both land, the second one must rebase onto the first.
+- 005 is a pure refactor of `src/App.vue`. Its only safety net there is the
+  WebKit suite, which is why that suite is required, not optional.
+- 006 is a spike. Its deliverable is a working slice for one type plus
+  `docs/architecture/IPC-CONTRACT.md`, not full coverage.
 
 ## Findings considered and rejected
 

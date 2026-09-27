@@ -55,6 +55,7 @@ libc = "0.2"
 # Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
 # A dev-dependency feature, so a release build never carries it.
 tauri = { version = "2", features = ["test"] }
+ts-rs = "12.0.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

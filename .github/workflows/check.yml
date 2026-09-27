@@ -32,6 +32,8 @@ jobs:
       - run: npm run test:ui
       - run: npm run test:csp
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: IPC bindings are up to date
+        run: git diff --exit-code -- src/ipc/generated && test -z "$(git status --porcelain -- src/ipc/generated)"
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
       - run: python3 scripts/sample-app-memory.py --self-check
       - uses: actions/upload-artifact@v4
