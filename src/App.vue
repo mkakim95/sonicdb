@@ -20,6 +20,7 @@ import type { CsvImportTarget } from "./queries/csvImport";
 import { metadataApi } from "./metadata/api";
 import { parseRelationId } from "./metadata/tableData";
 import { restoreTablePage } from "./queries/tableTabSnapshot";
+import { tableRouteMatches } from "./queries/tableRoute";
 import { relationId } from "./metadata/tree";
 import type { RowTarget } from "./queries/references";
 import { resultApi } from "./queries/results";
@@ -199,16 +200,11 @@ watch(profiles, (available) => {
     if (!binding) continue;
     const profile = available.find((item) => item.id === binding.profileId);
     const table = getTable(tab.id);
-    const relation = table ? parseRelationId(table.nodeId) : null;
-    const tableMatches =
-      !table ||
-      (profile?.engine === table.engine &&
-        (table.engine !== "postgresql" ||
-          relation?.database === (binding.database || profile?.database)));
     if (
-      profile?.targetKey &&
-      profile.targetKey === binding.targetKey &&
-      tableMatches
+      profile &&
+      (table
+        ? tableRouteMatches(profile, binding, table)
+        : !!profile.targetKey && profile.targetKey === binding.targetKey)
     )
       sessions.select(tab.id, binding.profileId, binding.database);
     else if (available.length)
@@ -595,10 +591,7 @@ const {
         database: source.database,
         targetKey: profile.targetKey,
       });
-    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
-    else if (profile.engine === "postgresql")
-      void edits.load(id, profile.id, source.nodeId, source.from);
-    else edits.readonly(id, "ClickHouse tables are read-only here.");
+    void beginTableEdits(id, profile, source);
   },
 });
 for (const tab of tabs.value) {
@@ -620,11 +613,7 @@ async function loadRestoredPage() {
     !page ||
     !profile ||
     !binding ||
-    profile.targetKey !== binding.targetKey ||
-    profile.engine !== page.source.engine ||
-    (profile.engine === "postgresql" &&
-      parseRelationId(page.source.nodeId)?.database !==
-        (binding.database || profile.database)) ||
+    !tableRouteMatches(profile, binding, page.source) ||
     !canRunQuery(sessions.get(id), desktop, !!getState(id)?.doc.length)
   )
     return;
@@ -637,12 +626,22 @@ async function loadRestoredPage() {
     state.outcome?.status !== "completed"
   )
     return;
-  if (!edits.tabs[id]) {
-    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
-    else if (profile.engine === "postgresql")
-      await edits.load(id, profile.id, page.source.nodeId, page.source.from);
-    else edits.readonly(id, "ClickHouse tables are read-only here.");
-  }
+  if (!edits.tabs[id]) await beginTableEdits(id, profile, page.source);
+}
+/**
+ * Start editing a table page as far as its connection allows: read-only
+ * connections and ClickHouse stay read-only, PostgreSQL reads the table's keys.
+ */
+function beginTableEdits(
+  id: string,
+  profile: ConnectionProfile,
+  source: { nodeId: string; from: string },
+): Promise<void> {
+  if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
+  else if (profile.engine === "postgresql")
+    return edits.load(id, profile.id, source.nodeId, source.from);
+  else edits.readonly(id, "ClickHouse tables are read-only here.");
+  return Promise.resolve();
 }
 const edits = useTableEdits({
   canEdit: (id) =>
@@ -703,17 +702,10 @@ watch(
     if (
       !profile ||
       !binding ||
-      profile.targetKey !== binding.targetKey ||
-      profile.engine !== page.source.engine ||
-      (profile.engine === "postgresql" &&
-        parseRelationId(page.source.nodeId)?.database !==
-          (binding.database || profile.database))
+      !tableRouteMatches(profile, binding, page.source)
     )
       return;
-    if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
-    else if (profile.engine === "postgresql")
-      void edits.load(id, profile.id, page.source.nodeId, page.source.from);
-    else edits.readonly(id, "ClickHouse tables are read-only here.");
+    void beginTableEdits(id, profile, page.source);
   },
 );
 const activeEdits = computed<GridEdits | null>(() => {
@@ -823,10 +815,8 @@ const activeCsvTarget = computed<CsvImportTarget | null>(() => {
     profile.engine !== "postgresql" ||
     profile.readOnly ||
     !profile.targetKey ||
-    binding.targetKey !== profile.targetKey ||
     binding.profileId !== profile.id ||
-    parseRelationId(page.source.nodeId)?.database !==
-      (binding.database || profile.database)
+    !tableRouteMatches(profile, binding, page.source)
   )
     return null;
   return {
