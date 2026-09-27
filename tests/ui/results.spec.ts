@@ -1,0 +1,1126 @@
+import { test, expect, type Page } from "@playwright/test";
+async function fixture(page: Page) {
+  await page.addInitScript(() => {
+    const calls: any[] = [];
+    let clipboard = "";
+    let finishFullExport:
+      ((value: { status: string; rowsExported: number }) => void) | undefined;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          clipboard = value;
+        },
+        write: async (items: ClipboardItem[]) => {
+          clipboard = await (await items[0]!.getType("text/plain")).text();
+        },
+      },
+    });
+    const descriptors: Record<string, any> = {};
+    const profiles = [
+      {
+        id: "p",
+        name: "Result fixture",
+        engine: "postgresql",
+        host: "localhost",
+        port: 5432,
+        database: "test",
+        username: "test",
+        targetKey: "result-fixture-route",
+        tlsMode: "disable",
+        connectTimeoutSeconds: 10,
+        queryTimeoutSeconds: 30,
+        hasPassword: false,
+      },
+    ];
+    const session = {
+      profileId: "p",
+      engine: "postgresql",
+      activity: "idle",
+      transaction: "none",
+      affinity: "unknown",
+      connected: true,
+      queryId: null,
+      transactionStartedAt: null,
+      capabilities: ["manualTransactions"],
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __resultCalls: calls,
+      __copiedText: () => clipboard,
+      __finishFullExport: (value: { status: string; rowsExported: number }) =>
+        finishFullExport?.(value),
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        invoke: async (command: string, args: any = {}) => {
+          if (command === "query_safety") return [];
+          calls.push({ command, ...args });
+          if (command === "list_connections") return profiles;
+          if (command === "execute_query") {
+            const failed = args.sql.includes("bad_name");
+            const limited = args.sql.includes("limited_result");
+            const result = {
+              resultId: args.queryId,
+              status: failed ? "failed" : limited ? "truncated" : "completed",
+              rowsRetained: 100000,
+              retainedBytes: 1024,
+              limitReason: limited ? "row_limit" : null,
+              sets: [
+                {
+                  rowCount: 100000,
+                  columns: Array.from({ length: 1000 }, (_, i) => ({
+                    name: i === 0 ? "exact_id" : `column_${i}`,
+                    nativeType: i === 0 ? "UInt64" : "String",
+                    nativeTypeId: null,
+                    typeModifier: null,
+                    nullable: true,
+                    representation: "textOrBinary",
+                  })),
+                },
+                {
+                  rowCount: 0,
+                  columns: [
+                    {
+                      name: "empty",
+                      nativeType: "text",
+                      nativeTypeId: 25,
+                      typeModifier: -1,
+                      nullable: null,
+                      representation: "textOrBinary",
+                    },
+                  ],
+                },
+                {
+                  rowCount: 2,
+                  columns: ["first", "second"].map((name) => ({
+                    name,
+                    nativeType: "text",
+                    nativeTypeId: 25,
+                    typeModifier: -1,
+                    nullable: true,
+                    representation: "textOrBinary",
+                  })),
+                },
+              ],
+            };
+            descriptors[args.queryId] = result;
+            const position = failed
+              ? Array.from(args.sql.slice(0, args.sql.indexOf("bad_name")))
+                  .length + 1
+              : null;
+            return {
+              queryId: args.queryId,
+              status: failed ? "failed" : limited ? "truncated" : "completed",
+              elapsedMs: 7,
+              rowsSeen: "100000",
+              message: failed ? "Query failed." : "Query completed.",
+              session,
+              result,
+              messages: [
+                {
+                  kind: failed ? "error" : "notice",
+                  text: failed
+                    ? "column bad_name does not exist"
+                    : "NOTICE: synthetic result",
+                  sqlState: failed ? "42703" : null,
+                  position,
+                  truncated: false,
+                },
+              ],
+              messagesTruncated: false,
+            };
+          }
+          if (command === "result_descriptor")
+            return descriptors[args.resultId];
+          if (command === "result_viewport")
+            return {
+              rowStart: args.rowStart,
+              columnStart: args.columnStart,
+              rows: Array.from({ length: args.rowCount }, (_, r) =>
+                Array.from({ length: args.columnCount }, (_, c) => ({
+                  text:
+                    args.rowStart + r === 5000 &&
+                    [3, 4].includes(args.columnStart + c)
+                      ? `needle ${args.columnStart + c}`
+                      : args.columnStart + c === 0
+                        ? "18446744073709551615"
+                        : args.rowStart + r === 0 && args.columnStart + c === 2
+                          ? "long prefix"
+                          : // A value no default column width can show, in the
+                            // script the user's own titles are written in.
+                            args.columnStart + c === 1 && args.rowStart + r > 0
+                            ? "Запрос на недавно зарегистрированные устройства"
+                            : `r${args.rowStart + r}c${args.columnStart + c}`,
+                  isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
+                  truncated:
+                    args.rowStart + r === 0 && args.columnStart + c === 2,
+                  encoding: "utf8",
+                })),
+              ),
+            };
+          if (command === "result_cell")
+            return {
+              data:
+                args.offset === 0 ? "First exact page 🙂" : "Second exact page",
+              encoding: "utf8",
+              isNull: args.columnIndex === 1,
+              offset: args.offset,
+              nextOffset: args.offset === 0 ? 65536 : 70000,
+              totalBytes: 70000,
+            };
+          if (command === "result_copy_range") {
+            if (
+              (args.rowEnd - args.rowStart) *
+                (args.columnEnd - args.columnStart) >
+              10_000
+            )
+              throw "Select at most 10,000 retained cells to copy.";
+            return Array.from({ length: args.rowEnd - args.rowStart }, (_, r) =>
+              Array.from(
+                { length: args.columnEnd - args.columnStart },
+                (_, c) => ({
+                  data: `exact-r${args.rowStart + r}c${args.columnStart + c}`,
+                  isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
+                  encoding: "utf8",
+                }),
+              ),
+            );
+          }
+          if (
+            command === "export_result_csv" ||
+            command === "export_result_json"
+          )
+            return {
+              status: "saved",
+              rowsExported: 100000,
+              incomplete: false,
+              resultStatus: "completed",
+              // Only the JSON document has keys that can collide.
+              renamedKeys: command === "export_result_json" ? 2 : 0,
+            };
+          if (command === "export_query")
+            return new Promise((resolve) => {
+              finishFullExport = resolve;
+            });
+          if (command === "query_export_progress")
+            return {
+              stage: "writing",
+              rows: 250000,
+              bytes: 5242880,
+              cancelling: false,
+            };
+          if (command === "cancel_query_export") {
+            finishFullExport?.({ status: "cancelled", rowsExported: 0 });
+            return null;
+          }
+          if (command === "session_snapshot") return session;
+          // Seven cells hold "needle"; the one after row 5,000 is the second.
+          if (command === "result_find")
+            return args.term === "needle"
+              ? { row: 5000, column: 3, index: 2, matches: 7 }
+              : null;
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByLabel("Query connection").selectOption("p");
+}
+test("keyboard runs and highlights the cursor statement, while Shift+Cmd+Enter runs all", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("SELECT 1;\nDELETE FROM important;");
+  await editor.press("Meta+Home");
+  await editor.press("Meta+Enter");
+  await expect(page.locator(".cm-query-executed")).toHaveText("SELECT 1;");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).__resultCalls
+            .filter((c: any) => c.command === "execute_query")
+            .at(-1)?.sql,
+      ),
+    )
+    .toBe("SELECT 1;");
+  await editor.press("Meta+Shift+Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as any).__resultCalls
+            .filter((c: any) => c.command === "execute_query")
+            .at(-1)?.sql,
+      ),
+    )
+    .toBe("SELECT 1;\nDELETE FROM important;");
+});
+test("restored console keeps its original connection route", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("SELECT 1;");
+  await page.reload();
+  await expect(page.getByLabel("Query connection")).toHaveValue("p");
+  await expect(page.locator(".cm-content")).toHaveText("SELECT 1;");
+});
+test("result cells, rows and columns can be selected and copied in multiple formats", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ modifiers: ["Shift"] });
+  await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(4);
+  await page.keyboard.press("Meta+c");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe("exact-r0c0\tNULL\nexact-r1c0\texact-r1c1");
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as CSV" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe('"exact_id","column_1"\n"exact-r0c0",\\N\n"exact-r1c0","exact-r1c1"');
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as JSON" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toContain('"column_1": null');
+  await grid
+    .getByRole("gridcell", { name: "Row 2, column_1" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as INSERT" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toContain('INSERT INTO "table_name" ("exact_id", "column_1") VALUES');
+  await grid.getByRole("rowheader", { name: "Row 2" }).click();
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 2, column_1" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await grid.getByRole("columnheader", { name: "column_1 String" }).click();
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 1, column_1" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    grid
+      .getByRole("columnheader", { name: "column_1 String" })
+      .getByRole("button", { name: "Select column column_1" }),
+  ).toBeVisible();
+  await page.keyboard.press("Meta+c");
+  await expect(
+    page.getByRole("alert").filter({
+      hasText: "Select up to 10 000 cells to copy.",
+    }),
+  ).toBeVisible();
+});
+async function run(page: Page, sql = "select synthetic_results") {
+  await page.locator(".cm-content").fill(sql);
+  await page.getByRole("button", { name: "Run query" }).click();
+}
+
+test("result tabs show a recognizable query, per-set rows, duration, and partial state", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill(
+    "SELECT * FROM users; SELECT * FROM orders; SELECT * FROM invoices",
+  );
+  await editor.press("Meta+Shift+Enter");
+  const tabs = page.getByRole("tablist", { name: "Query result tabs" });
+  const first = tabs.getByRole("tab").first();
+  await expect(first).toContainText("users #1");
+  await expect(first).toContainText("100 000 rows");
+  await expect(first).toContainText("7 ms");
+  await expect(first).toHaveAttribute("title", "SELECT * FROM users;");
+  await expect(tabs.getByRole("tab").nth(1)).toContainText("orders #2");
+  await expect(tabs.getByRole("tab").nth(1)).toContainText("0 rows");
+  await expect(tabs.getByRole("tab").nth(2)).toHaveAttribute(
+    "title",
+    "SELECT * FROM invoices",
+  );
+  await run(page, "SELECT * FROM limited_result");
+  const limited = tabs.getByRole("tab").first();
+  await expect(limited).toContainText("limited_result #1");
+  await expect(limited).toContainText("Partial");
+});
+
+test("full query export writes separately from the retained result and can be cancelled", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("select * from million_rows;");
+  await page
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "250 000 rows" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.find(
+        (call: any) => call.command === "export_query",
+      ),
+    ),
+  ).toMatchObject({
+    profileId: "p",
+    sql: "select * from million_rows;",
+  });
+  await page.getByRole("button", { name: "Cancel export" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Export cancelled." }),
+  ).toBeVisible();
+});
+
+test("limited result links directly to full query export without starting it", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  const warning = page.locator(".result-summary");
+  await expect(warning).toContainText("Export loaded rows");
+  await warning
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Execute query and export all rows" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "export_query",
+      ),
+    ),
+  ).toBe(false);
+});
+
+test("limited result full export reruns the result query after the editor changes", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  await page.locator(".cm-content").fill("select a_different_query");
+  await page
+    .locator(".result-summary")
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select limited_result", profileId: "p" });
+});
+
+test("pinned limited result exports its own query after a later run", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  await page.getByRole("button", { name: "Pin result" }).click();
+  await run(page, "select a_different_query");
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab")
+    .first()
+    .click();
+  await page
+    .locator(".result-summary")
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select limited_result", profileId: "p" });
+});
+test("full query export uses the cursor statement and reports the completed file", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page
+    .locator(".cm-content")
+    .fill("select 1;\nselect number from numbers(1000000);");
+  await page
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select number from numbers(1000000);" });
+  await page.evaluate(() =>
+    (window as any).__finishFullExport({
+      status: "saved",
+      rowsExported: 1000000,
+    }),
+  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Exported 1 000 000 rows to CSV." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Execute query and export all rows" }),
+  ).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "execute_query",
+      ),
+    ),
+  ).toBe(false);
+});
+test("keeps one compact result status and copies the chosen set from Export", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  await expect(page.locator(".app-header")).toHaveCount(0);
+  await expect(page.locator(".output-status")).toHaveText(
+    "100 000 rows · 7 ms",
+  );
+  await expect(page.locator(".result-summary")).toHaveCount(0);
+  await expect(page.getByLabel("Export format")).toHaveCount(0);
+  await expect(
+    page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
+  ).toHaveCount(3);
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
+  await expect(
+    page.getByText("This result is too large to copy. Export as CSV or JSON."),
+  ).toBeVisible();
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab")
+    .nth(2)
+    .click();
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedText()))
+    .toBe("exact-r0c0\tNULL\nexact-r1c0\texact-r1c1");
+});
+test("formats large row numbers without clipping the grid gutter", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.evaluate((element) => {
+    element.scrollTop = 100000 * 28;
+  });
+  const last = grid.getByRole("rowheader", { name: "Row 100 000" });
+  await expect(last).toHaveText("100 000");
+  const width = await last.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(width.scrollWidth).toBeLessThanOrEqual(width.clientWidth);
+});
+test("virtualizes both dimensions, reads exact pages, selects empty sets and exports only via Rust", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await expect(grid.getByRole("gridcell").first()).toHaveText(
+    "18446744073709551615",
+  );
+  await expect(grid.getByRole("gridcell").nth(1)).toHaveText("NULL");
+  expect(await grid.getByRole("gridcell").count()).toBeLessThan(600);
+  await grid.getByRole("gridcell").nth(2).click();
+  await expect(page.getByLabel("Exact cell value")).toHaveText(
+    "First exact page 🙂",
+  );
+  await page.getByRole("button", { name: "Next part" }).click();
+  await expect(page.getByLabel("Exact cell value")).toHaveText(
+    "Second exact page",
+  );
+  await expect(page.getByLabel("Exact cell value")).not.toContainText("First");
+  await page.getByRole("button", { name: "Close value inspector" }).click();
+  await grid.getByRole("gridcell").first().click();
+  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowDown");
+  await expect(grid).toBeFocused();
+  await expect(
+    page.getByLabel("Value inspector", { exact: true }),
+  ).toContainText("Row 21");
+  await page.getByRole("button", { name: "Close value inspector" }).click();
+  await grid.evaluate((e) => {
+    e.scrollTop = 70000;
+    e.scrollLeft = 100000;
+  });
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (window as any).__resultCalls
+            .filter((c: any) => c.command === "result_viewport")
+            .at(-1)?.columnStart,
+      ),
+    )
+    .toBeGreaterThan(100);
+  expect(await grid.getByRole("gridcell").count()).toBeLessThan(600);
+  const calls = await page.evaluate(() =>
+    (window as any).__resultCalls.filter(
+      (c: any) => c.command === "result_viewport",
+    ),
+  );
+  for (const c of calls) {
+    expect(c.rowCount * c.columnCount).toBeLessThanOrEqual(2048);
+    expect(c.rowCount).toBeLessThanOrEqual(200);
+    expect(c.columnCount).toBeLessThanOrEqual(64);
+  }
+  // The one menu chooses the action without a permanent format field.
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "CSV" }).click();
+  await expect(page.getByText("Exported 100 000 rows.")).toBeVisible();
+  // The same status line, and the renaming a JSON document had to do is
+  // stated rather than left for the reader to discover in the file.
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "JSON" }).click();
+  await expect(
+    page.getByText(
+      "Exported 100 000 rows. 2 duplicate or empty column names were renamed.",
+    ),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls
+        .filter((c: any) => String(c.command).startsWith("export_result"))
+        .map((c: any) => c.command),
+    ),
+  ).toEqual(["export_result_csv", "export_result_json"]);
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab")
+    .nth(1)
+    .click();
+  await expect(page.getByText("No rows returned")).toBeVisible();
+  await grid.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+});
+
+test("formats JSON, folds nested values, and finds text inside collapsed branches", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json = JSON.stringify({
+    profile: { flags: { enabled: true }, email: "ada@example.com" },
+    items: [{ code: "needle" }, { code: "other" }],
+  });
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      return original(command, args);
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await expect(inspector).not.toContainText("ada@example.com");
+  await inspector.getByRole("button", { name: "Expand profile" }).click();
+  await expect(inspector).toContainText("ada@example.com");
+  await inspector.getByRole("button", { name: "Collapse profile" }).click();
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("needle");
+  await expect(inspector.getByText("1 match", { exact: true })).toBeVisible();
+  await expect(inspector.locator("mark")).toHaveText("needle");
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("code");
+  await expect(inspector.getByText("2 matches", { exact: true })).toBeVisible();
+  await inspector.getByRole("button", { name: "Next match" }).click();
+  await expect(
+    inspector.locator('.json-row[data-active="true"]'),
+  ).toContainText("code");
+  await inspector.getByRole("button", { name: "Text" }).click();
+  await expect(inspector.getByLabel("Exact cell value")).toHaveText(json);
+  await inspector.getByRole("button", { name: "JSON" }).click();
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await page.getByRole("gridcell").first().click();
+  await expect(inspector.getByLabel("Formatted JSON")).toHaveCount(0);
+  await expect(
+    inspector.getByRole("searchbox", { name: "Search in value" }),
+  ).toHaveCount(0);
+});
+
+test("loads a JSON cell beyond the first 64 KiB before searching it", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json = JSON.stringify({
+    padding: "x".repeat(66_000),
+    tail: { found: "far away" },
+  });
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value.slice(0, 65_536),
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: 65_536,
+          totalBytes: value.length,
+        };
+      if (command === "result_copy_cell" && args.column === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      const response = await original(command, args);
+      if (command === "execute_query")
+        response.result.sets[0].columns[2].nativeType = "jsonb";
+      return response;
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
+  await inspector
+    .getByRole("searchbox", { name: "Search in value" })
+    .fill("far away");
+  const hit = inspector.locator("mark");
+  await expect(hit).toHaveText("far away");
+  await expect
+    .poll(() =>
+      hit.evaluate((element) => {
+        const viewport = element.closest(".json-tree")!.getBoundingClientRect();
+        const found = element.getBoundingClientRect();
+        return found.left >= viewport.left && found.right <= viewport.right;
+      }),
+    )
+    .toBe(true);
+});
+
+test("JSON view keeps large numeric tokens, duplicate keys, and source order", async ({
+  page,
+}) => {
+  await fixture(page);
+  const json =
+    '{"z":1,"big":9007199254740993,"huge":1e400,"dup":"one","dup":"two","2":2,"1":1}';
+  await page.evaluate((value) => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const original = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === "result_cell" && args.columnIndex === 2)
+        return {
+          data: value,
+          encoding: "utf8",
+          isNull: false,
+          offset: 0,
+          nextOffset: value.length,
+          totalBytes: value.length,
+        };
+      return original(command, args);
+    };
+  }, json);
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  const lines = page.getByLabel("Formatted JSON").locator(".json-row");
+  await expect(lines).toContainText([
+    "{",
+    '"z": 1,',
+    '"big": 9007199254740993,',
+    '"huge": 1e400,',
+    '"dup": "one",',
+    '"dup": "two",',
+    '"2": 2,',
+    '"1": 1',
+    "}",
+  ]);
+});
+test("maps a selected Unicode SQL error into CodeMirror and clears it after edits", async ({
+  page,
+}) => {
+  await fixture(page);
+  const sql = "-- prefix\nSELECT '🙂Ж', bad_name";
+  await page.locator(".cm-content").fill(sql);
+  // Execute only line two; offsets returned by PostgreSQL start at this selection.
+  await page.locator(".cm-content").press("End");
+  await page.locator(".cm-content").press("Shift+Home");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.getByRole("tabpanel", { name: "Messages" })).toBeVisible();
+  await expect(page.locator(".cm-query-error")).toHaveText("b");
+  await page.getByRole("button", { name: "Go to error" }).click();
+  await page.locator(".cm-content").press("ArrowRight");
+  await page.locator(".cm-content").press("x");
+  await expect(page.locator(".cm-query-error")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Go to error" }),
+  ).toBeDisabled();
+});
+for (const colorScheme of ["light", "dark"] as const)
+  test(`result inspector ${colorScheme} theme`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await fixture(page);
+    await run(page);
+    await page.getByRole("gridcell").nth(2).click();
+    await expect(page.getByLabel("Exact cell value")).toBeVisible();
+    await page.screenshot({
+      path: `test-results/result-inspector-${colorScheme}.png`,
+    });
+  });
+
+test("discards late inspector responses across cell changes and query replacement", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__heldCells = [];
+    w.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      const response = await original(command, args);
+      if (command !== "result_cell") return response;
+      return new Promise((resolve) =>
+        w.__heldCells.push(() =>
+          resolve({
+            ...response,
+            isNull: false,
+            data: `column-${args.columnIndex}`,
+          }),
+        ),
+      );
+    };
+  });
+  await page.getByRole("gridcell").nth(0).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__heldCells.length))
+    .toBe(1);
+  await page.getByRole("gridcell").nth(1).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__heldCells.length))
+    .toBe(2);
+  await page.evaluate(() => (window as any).__heldCells[1]());
+  await expect(page.getByLabel("Exact cell value")).toHaveText("column-1");
+  await page.evaluate(() => (window as any).__heldCells[0]());
+  await expect(page.getByLabel("Exact cell value")).toHaveText("column-1");
+  await page.getByRole("gridcell").nth(2).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__heldCells.length))
+    .toBe(3);
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+  await page.evaluate(() => (window as any).__heldCells[2]());
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText(
+    "18446744073709551615",
+  );
+});
+
+test("widens a column by drag, keyboard and a fit, and keeps the width across tabs", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const header = grid.getByRole("columnheader", { name: "column_1 String" });
+  const neighbour = grid.getByRole("columnheader", { name: "column_2 String" });
+  const cell = grid.getByRole("gridcell", { name: "Row 2, column_1" });
+  const grip = grid.getByRole("separator", {
+    name: "Resize column column_1",
+    exact: true,
+  });
+  const width = (target: typeof header) =>
+    target.evaluate((e) => e.getBoundingClientRect().width);
+  /** What the column is not showing of the value it holds. The laid-out text
+   *  is measured rather than `scrollWidth`, which rounds a cell's overflow to
+   *  whole pixels and reports none at all for the fraction of one that still
+   *  costs the tail of a value and an ellipsis. */
+  const clipped = (target: typeof cell) =>
+    target.evaluate((e) => {
+      const style = getComputedStyle(e);
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return (
+        range.getBoundingClientRect().width -
+        (e.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight))
+      );
+    });
+  const canvas = () => width(grid.locator(".grid-canvas"));
+  const drag = async (by: number) => {
+    const box = (await grip.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + by, y, { steps: 6 });
+    await page.mouse.up();
+  };
+  await expect(cell).toHaveText(
+    "Запрос на недавно зарегистрированные устройства",
+  );
+  const opened = await width(header);
+  expect(await clipped(cell)).toBeGreaterThan(0);
+  // Dragging the border widens that column and nothing else: the neighbour
+  // keeps its width, and the canvas grows by exactly what the column gained,
+  // which is what the horizontal scrollbar is measured against.
+  const beside = await width(neighbour);
+  const total = await canvas();
+  await drag(140);
+  const gained = (await width(header)) - opened;
+  expect(gained).toBeGreaterThan(120);
+  expect(await width(neighbour)).toBe(beside);
+  expect(await canvas()).toBe(total + gained);
+  // The keyboard reaches the same handle, a step at a time, and an arrow
+  // spent on a grip does not also walk the grid's selection sideways.
+  const dragged = await width(header);
+  await grip.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  expect(await width(header)).toBe(dragged + 32);
+  await page.keyboard.press("ArrowLeft");
+  expect(await width(header)).toBe(dragged + 16);
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+  // A double-click on the border fits the column to the widest value it is
+  // holding, which is the whole of what the user was trying to read.
+  await drag(-(await width(header)) + 80);
+  expect(await clipped(cell)).toBeGreaterThan(0);
+  await grip.dblclick();
+  await expect.poll(() => clipped(cell)).toBeLessThanOrEqual(0);
+  const fitted = await width(header);
+  expect(fitted).toBeGreaterThan(opened);
+  // The width belongs to the result, not to the component that drew it: a
+  // walk to another tab and back finds the column where it was left.
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await expect(grid).toHaveCount(0);
+  await page
+    .getByRole("tab", { name: "Result fixture — console", exact: true })
+    .click();
+  await expect(grid).toBeVisible();
+  expect(await width(header)).toBe(fitted);
+  expect(await clipped(cell)).toBeLessThanOrEqual(0);
+  // Narrowing is bounded too: a column cannot be dragged out of existence.
+  await drag(-600);
+  expect(await width(header)).toBe(56);
+});
+test("⌘F in the results finds a cell, and ⌘F in the editor still searches the SQL", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("SELECT 1");
+  await editor.press("Meta+Enter");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await expect(grid).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText(
+    "100 000 rows · 7 ms",
+  );
+  // From the editor, ⌘F is the editor's own search.
+  await editor.press("Meta+f");
+  await expect(page.locator(".cm-search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("search", { name: "Find in results" }),
+  ).toHaveCount(0);
+
+  await grid.getByRole("gridcell").first().click();
+  await expect(page.locator(".status-bar")).toContainText("Count 1");
+  await page.keyboard.press("Meta+f");
+  const input = page.getByRole("searchbox", { name: "Find in results" });
+  await expect(input).toBeFocused();
+  await input.fill("needle");
+  const found = page.locator(".result-find-status");
+  await expect(found).toHaveText("2 of 7");
+  await expect(grid.locator(".result-match")).toHaveCount(2);
+  // It starts from the cell the grid has, so typing stays where it is.
+  const finds = () =>
+    page.evaluate(() =>
+      (window as any).__resultCalls.filter(
+        (call: any) => call.command === "result_find",
+      ),
+    );
+  expect((await finds()).at(-1)).toMatchObject({
+    term: "needle",
+    start: 0,
+    backward: false,
+  });
+  // The match is selected and scrolled to, far past what was on screen.
+  await expect(
+    grid.locator('[role="gridcell"][aria-selected="true"]'),
+  ).toHaveCount(1);
+  expect(await grid.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+    100_000,
+  );
+  await input.press("Enter");
+  await expect
+    .poll(async () => (await finds()).at(-1)?.start)
+    .toBe(5000 * 1000 + 3 + 1);
+  await input.press("Shift+Enter");
+  await expect
+    .poll(async () => (await finds()).at(-1))
+    .toMatchObject({
+      start: 5000 * 1000 + 3 - 1,
+      backward: true,
+    });
+  await input.fill("absent");
+  await expect(found).toHaveText("No matches");
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await expect(grid).toBeFocused();
+});
+
+test("⌘/ comments the line and ⌥⌘L formats the tab", async ({ page }) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("select a, b from t where x = 1");
+  await editor.press("Meta+/");
+  await expect(editor).toHaveText("-- select a, b from t where x = 1");
+  await editor.press("Meta+/");
+  await expect(editor).toHaveText("select a, b from t where x = 1");
+  await editor.press("Meta+Alt+l");
+  await expect(page.locator(".cm-line")).toHaveText([
+    "select",
+    "  a,",
+    "  b",
+    "from",
+    "  t",
+    "where",
+    "  x = 1",
+  ]);
+  // One step of undo takes the whole layout back.
+  await editor.press("Meta+z");
+  await expect(editor).toHaveText("select a, b from t where x = 1");
+  // What it cannot parse is left alone, and the tab says why.
+  await editor.fill("select 'unterminated");
+  await editor.press("Meta+Alt+l");
+  await expect(editor).toHaveText("select 'unterminated");
+  await expect(page.locator(".query-notice")).toContainText(
+    "Could not format this SQL.",
+  );
+});
+
+for (const format of ["xlsx", "markdown", "sql"]) {
+  test(`full query export sends ${format} options and reports its format`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    await page.locator(".cm-content").fill("select 1;");
+    await page
+      .getByRole("button", { name: "Execute query and export all rows" })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Execute query and export all rows",
+    });
+    await dialog.getByLabel("Format", { exact: true }).selectOption(format);
+    if (format === "sql") {
+      await expect(
+        dialog.getByRole("button", { name: "Choose file…" }),
+      ).toBeDisabled();
+      await dialog.getByLabel("Target table", { exact: true }).fill('a"b');
+      await dialog
+        .getByLabel("Target schema or database (optional)")
+        .fill("public");
+    }
+    await dialog.getByRole("button", { name: "Choose file…" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as any).__resultCalls.find(
+            (call: any) => call.command === "export_query",
+          ),
+        ),
+      )
+      .toMatchObject({
+        options: {
+          format,
+          ...(format === "sql"
+            ? { target: { namespace: "public", table: 'a"b' } }
+            : {}),
+        },
+      });
+    await page.evaluate(() =>
+      (window as any).__finishFullExport({ status: "saved", rowsExported: 1 }),
+    );
+    const label =
+      format === "sql" ? "SQL INSERT" : format === "xlsx" ? "XLSX" : "Markdown";
+    await expect(
+      page.getByRole("status").filter({ hasText: `to ${label}.` }),
+    ).toBeVisible();
+  });
+}
+
+test("cancelling export options does not rerun the query", async ({ page }) => {
+  await fixture(page);
+  await page.locator(".cm-content").fill("select 1;");
+  await page
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Execute query and export all rows" })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "export_query",
+      ),
+    ),
+  ).toBe(false);
+});

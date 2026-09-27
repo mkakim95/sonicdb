@@ -1,0 +1,17 @@
+/* Keep this order: the feature styles retain the original cascade. */
+@import "./styles/base.css";
+@import "./styles/workbench.css";
+@import "./styles/output.css";
+@import "./styles/status.css";
+@import "./styles/dialogs.css";
+@import "./styles/connections.css";
+@import "./styles/query-messages.css";
+@import "./styles/results.css";
+@import "./styles/value-inspector.css";
+@import "./styles/execution-messages.css";
+@import "./styles/explorer.css";
+@import "./styles/table-editing.css";
+@import "./styles/explorer-feedback.css";
+@import "./styles/history.css";
+@import "./styles/session-monitor.css";
+@import "./styles/navigation.css";

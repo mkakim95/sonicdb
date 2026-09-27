@@ -1,0 +1,390 @@
+/* M1 result workbench: measured viewport only, no content-driven table sizing. */
+.result-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+.result-summary h2 {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+  text-transform: capitalize;
+}
+.result-incomplete {
+  border-left: 3px solid var(--accent);
+}
+.result-summary a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.result-actions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.result-actions select {
+  max-width: 180px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  padding: 4px;
+}
+.result-actions button {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+/* The clause boxes above the grid, as DataGrip's data editor has them: the
+   keyword stands to the left of the field it belongs to, and the two share
+   the row. */
+.clause-bar {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.clause {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  min-width: 0;
+  flex: 1;
+}
+.clause + .clause {
+  border-left: 1px solid var(--border);
+}
+.clause span {
+  color: var(--muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.clause input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+}
+.clause input:hover:not(:disabled) {
+  border-color: var(--control-border);
+}
+.clause input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--editor);
+}
+/* Typed and not yet run: the clause on screen is not the clause in effect,
+   and Enter is what closes that gap. */
+.clause input.clause-pending {
+  border-color: var(--control-border);
+  background: var(--active-line);
+}
+/* The right corner, where DataGrip keeps the export action. */
+.result-export {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+.result-export .menu {
+  left: auto;
+  right: 0;
+  min-width: 180px;
+}
+.result-export .secondary-button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+/* Floating over the grid, where DataGrip keeps its own pager. It sits above
+   the horizontal scrollbar so it never covers the control under it. */
+.pager {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pager button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--secondary);
+}
+.pager button:disabled {
+  opacity: 0.35;
+}
+.pager-range {
+  padding: 0 6px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.pager-count {
+  font-size: 12px;
+  color: var(--accent) !important;
+}
+.pager-unsorted {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--syntax-number);
+  font-size: 12px;
+  cursor: help;
+}
+.pager-size {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 4px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+.pager-size select {
+  font-size: 12px;
+  padding: 1px 3px;
+}
+.grid-panel {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+  /* The pager floats against this box, not against the scrolling grid. */
+  position: relative;
+}
+.result-content {
+  display: flex;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.grid-scroll {
+  position: relative;
+  overflow: auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+  background: var(--editor);
+}
+.grid-scroll:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.grid-canvas {
+  position: relative;
+  min-width: 100%;
+}
+.grid-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.grid-column {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* The column grip is the shared resize handle placed on the header's own
+   border: absolute in the header strip, full height, and above the header
+   cell so a drag can start on the border itself. */
+.resize-handle.column-grip {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  z-index: 5;
+}
+/* A button where the header sorts and a span where it does not, so the two
+   read the same; only one of them is a control. */
+.grid-column-label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+  padding: 3px 9px;
+  overflow: hidden;
+  text-align: left;
+}
+button.grid-column-label {
+  padding-right: 18px;
+  padding-left: 24px;
+}
+.grid-select-column {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: 20px;
+  height: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}
+.grid-select-column:hover,
+.grid-row-number:hover {
+  color: var(--accent);
+  background: var(--active-line);
+}
+.grid-sort-arrow {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 8px;
+  color: var(--accent) !important;
+}
+.grid-column strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grid-column span {
+  font-size: 9px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grid-corner,
+.grid-row-number {
+  display: block;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  text-align: right;
+  padding: 0 8px;
+  background: var(--surface);
+  color: var(--muted);
+  border-right: 1px solid var(--border);
+  height: 100%;
+}
+.grid-corner {
+  line-height: 34px;
+  z-index: 4;
+}
+.grid-row {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  font-size: 12px;
+  line-height: 28px;
+}
+.grid-row-number {
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.grid-cell {
+  position: absolute;
+  top: 0;
+  height: 28px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 0 9px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  line-height: 27px;
+}
+.grid-row:nth-child(even) .grid-cell {
+  background: color-mix(in srgb, var(--surface) 40%, var(--editor));
+}
+.grid-cell:hover {
+  background: var(--active-line);
+}
+.grid-cell.cell-selected {
+  background: var(--selection);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.result-match {
+  color: inherit;
+  background: var(--match);
+  border-radius: 2px;
+}
+.null-value {
+  color: var(--muted);
+  font-style: italic;
+}
+.cell-loading {
+  color: var(--muted);
+}
+.cell-ellipsis {
+  padding-left: 3px;
+  color: var(--accent);
+}
+.cell-binary {
+  font: 9px system-ui;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.result-empty {
+  position: absolute;
+  z-index: 4;
+  left: 56px;
+  top: 46px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.grid-error {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  z-index: 5;
+  padding: 8px;
+}
+.grid-copy-status {
+  position: absolute;
+  z-index: 5;
+  bottom: 4px;
+  left: 56px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 12px;
+}

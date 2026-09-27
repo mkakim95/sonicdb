@@ -1,0 +1,42 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { resultApi } from "./results";
+import type { QueryApi } from "./sessions";
+export const queriesAvailable = isTauri;
+export const queryApi: QueryApi = {
+  execute: (
+    tabId,
+    profileId,
+    queryId,
+    sql,
+    database,
+    tableRead,
+    dangerousConfirmed,
+  ) =>
+    invoke("execute_query", {
+      tabId,
+      profileId,
+      queryId,
+      sql,
+      database,
+      tableRead,
+      dangerousConfirmed,
+    }),
+  resultDescriptor: resultApi.descriptor,
+  resultProgress: resultApi.progress,
+  setResultActive: (resultId, active) =>
+    invoke("set_result_active", { resultId, active }),
+  releaseResult: resultApi.release,
+  cancel: (tabId, queryId) => invoke("cancel_query", { tabId, queryId }),
+  snapshot: (tabId) => invoke("session_snapshot", { tabId }),
+  reconnect: (tabId, profileId, database) =>
+    invoke("reconnect_session", { tabId, profileId, database }),
+  close: async (tabId) => {
+    if (isTauri()) await invoke("close_session", { tabId });
+  },
+  closeKeepingResults: async (tabId) => {
+    if (isTauri()) await invoke("close_session_keep_results", { tabId });
+  },
+  closeAll: async () => {
+    if (isTauri()) await invoke("close_all_sessions");
+  },
+};

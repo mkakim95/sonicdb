@@ -1,0 +1,305 @@
+# SonicDB
+
+A focused desktop SQL workbench for PostgreSQL and ClickHouse, built with Tauri 2, Vue 3, CodeMirror 6 and Rust.
+
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE) · [Commercial license available](LICENSING.md)
+
+## Status
+
+Stages M0–M2 of the [roadmap](ROADMAP.md) are delivered: the editor shell, the query core (profiles, per-tab sessions, exact bounded results, the grid, the inspector and CSV export), the lazy schema explorer, the SSH tunnel, query history with JSON export, and the status indicators. Later work followed friction found in daily use: SQL completion, table data editing, CSV import, full-query export to XLSX, Markdown and SQL INSERT, query analysis, a read-only connection mode, confirmation before destructive SQL, manual transactions, an active-query monitor, SQL files and settings.
+
+macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so treat any other build as unvalidated. Keychain credential storage and the native file pickers are macOS-only. A task counts as complete only after its acceptance checks pass.
+
+## Features
+
+- **Editor:** CodeMirror SQL tabs, completion for each engine, formatting, search and replace, SQL files, Quick Documentation, and a workspace restored between launches.
+- **Connections:** PostgreSQL and ClickHouse profiles with TLS verification, URL import, folders, colours, a read-only mode and SSH through a bastion. Passwords are kept in macOS Keychain.
+- **Sessions:** one session per tab, with timeouts, cancellation, explicit reconnect and database switching inside the tab. PostgreSQL adds manual transactions with an age warning. Destructive SQL needs confirmation first.
+- **Results:** exact values kept in Rust, a virtualized grid and pinnable result tabs. There is an exact-value and JSON inspector, find in results, selection totals, messages with **Go to error**, and query analysis.
+- **Export:** loaded rows as CSV or JSON, or all rows from a fresh run streamed to CSV, XLSX, Markdown or SQL INSERT.
+- **Table data:** a pager with WHERE and ORDER BY. PostgreSQL tables with a usable key also get cell and row editing, spreadsheet paste, CSV import and foreign-key navigation.
+- **Explorer:** a lazy, virtualized tree with server-side search, **Go to Table** and object menus. It shows databases, schemas, tables, views and columns, plus PostgreSQL keys, foreign keys and indexes.
+- **History and monitoring:** searchable query history for each connection, live session indicators, and a monitor that lists active queries and can cancel them.
+
+## Develop
+
+Prerequisites: Node.js 24 or newer, npm, stable Rust/Cargo, and the native Tauri prerequisites for your OS. On macOS this project uses Xcode Command Line Tools. Dependencies are locked in `package-lock.json` and `src-tauri/Cargo.lock`.
+
+```sh
+npm ci
+npm run tauri dev
+```
+
+`npm run dev` previews the UI in a browser. Database access, native file dialogs, native metrics and application quit handling need the desktop app. The diagnostics panel appears only in development builds and samples only while it is open.
+
+## Check and build
+
+```sh
+npm run check
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+npx playwright install webkit
+npm run test:ui
+npm run build:desktop
+```
+
+`npm run check:all` runs these checks in order: frontend tests and build, Rust formatting (`cargo fmt --check`), Rust tests, then the WebKit UI tests. The UI tests need an environment that can run a graphical WebKit. `.github/workflows/check.yml` defines the same checks for GitHub Actions. It also defines a job that runs result acceptance against disposable PostgreSQL and ClickHouse containers.
+
+`npm run format` and `npm run format:check` run Prettier. Two benchmarks are available: `npm run bench:startup` measures startup and `npm run bench:completion` measures completion latency.
+
+The macOS app is written to `src-tauri/target/release/bundle/macos/SonicDB.app`. It is a local development bundle and is not notarized for distribution.
+
+### Live tests
+
+The live runners need Docker Desktop. Each one starts disposable containers on random loopback ports and removes them on exit. None of them reads an existing database or credential.
+
+```sh
+bash scripts/test-connections-live.sh
+bash scripts/test-results-live.sh
+bash scripts/test-completion-live.sh
+```
+
+- `test-connections-live.sh` covers profiles, TLS with a generated certificate (CA and hostname verification), Keychain, session persistence, transactions, cancellation and timeouts. Its Keychain test creates, reads and deletes one temporary SonicDB entry.
+- `test-results-live.sh` runs the generated result acceptance on both engines.
+- `test-completion-live.sh` checks that identifiers inserted by completion run on real servers.
+
+These runners are separate from `npm run check:all`. The regular suite uses local protocol fixtures and isolated profile storage.
+
+## Documentation
+
+- [Roadmap and stage status](ROADMAP.md)
+- Progress and verification evidence: [M0](docs/tasks/M0.md), [M1](docs/tasks/M1.md), [M2](docs/tasks/M2.md)
+- [Architecture overview](docs/architecture/README.md) and [ADRs](docs/architecture/ADR/), including [data editing](docs/architecture/ADR/ADR-008-data-editing.md)
+- [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
+- Stage plans: [M0](docs/plans/M0.md), [M1.1 connections](docs/plans/M1-connections.md), [M1.2 query sessions](docs/plans/M1-query-sessions.md), [M1.3 typed results](docs/plans/M1-typed-results.md), [M1.4 result UI](docs/plans/M1-result-ui.md), [M2.1 schema explorer](docs/plans/M2-schema-explorer.md), [M2.2 SSH tunnel](docs/plans/M2-ssh-tunnel.md), [M2.3 history and JSON export](docs/plans/M2-history-export.md), [M2.4 status indicators](docs/plans/M2-status-indicators.md)
+- Feature plans since M2: [docs/superpowers/plans](docs/superpowers/plans/)
+- Benchmarks: [method](docs/benchmarks/README.md), [macOS M0 reference](docs/benchmarks/2026-09-11-macos.md), [M1 result acceptance](docs/benchmarks/2026-09-12-m1-results.md), [large schemas](docs/benchmarks/2026-09-14-m2-metadata.md), [SSH tunnel cost](docs/benchmarks/2026-09-14-m2-ssh.md), [history and JSON export](docs/benchmarks/2026-09-14-m2-history-export.md), [ClickHouse decoding](docs/benchmarks/2026-09-24-clickhouse-decode.md), [retained row memory](docs/benchmarks/2026-09-24-result-memory.md), [tree virtualization](docs/benchmarks/2026-09-24-tree-virtualization.md), [completion latency](docs/benchmarks/2026-09-25-completion.md), [formatting and result search](docs/benchmarks/2026-09-26-search-format-json.md), [early results and workspace saves](docs/benchmarks/2026-09-26-stream-workspace-completion.md)
+
+## Editor
+
+| Action | macOS | Other |
+|---|---|---|
+| New tab / close tab | ⌘T / ⌘W | Ctrl+T / Ctrl+W |
+| Reopen closed tab | ⇧⌘T | Shift+Ctrl+T |
+| Recent tabs | ⌘E | Ctrl+E |
+| Go to Table (across open connections) | ⌘O | Ctrl+O |
+| Run current query or selection | ⌘Enter | Ctrl+Enter |
+| Run entire script | ⇧⌘Enter | Shift+Ctrl+Enter |
+| Cancel query | ⌘. or ⌘F2 | Ctrl+. or Ctrl+F2 |
+| Format SQL | ⌥⌘L | Alt+Ctrl+L |
+| Find in editor, or in results when they have focus | ⌘F | Ctrl+F |
+| Open SQL file / Save / Save As | ⇧⌘O / ⌘S / ⇧⌘S | Shift+Ctrl+O / Ctrl+S / Shift+Ctrl+S |
+| Open table data, or go to the referenced row in the grid | ⌘B | Ctrl+B |
+| Quick Documentation | ⌥Space | Alt+Space |
+| Toggle comment | ⌘/ | Ctrl+/ |
+| Completion | Ctrl+Space | Ctrl+Space |
+| Tree row menu | ⇧F10 | Shift+F10 |
+
+- **Open table data** works on a table name or alias qualifier. It uses the console's connection, database and schema search path.
+- **Quick Documentation** also opens from the right-click menu. It shows columns and types, PostgreSQL primary, unique and foreign keys, and actions to open the data or reveal the table in the explorer. Escape closes it. Editing or switching context dismisses pending lookups.
+- **Resizing panels:** drag a divider, or focus it and use the arrow keys. The status bar can hide the tree and expand either the editor or the results. Panel sizes and these choices persist.
+- **Active queries:** right-click a connection → **Active queries…**. The list refreshes every three seconds and shows up to 200 running queries. **Cancel query** asks for confirmation and uses that connection's server privileges. ClickHouse shows the current server node.
+- **Closing the window or quitting:** the app first resolves dirty files, workspace save failures, pending data edits and active query sessions. Session cleanup follows those decisions.
+
+Closing the last tab opens a new, empty one. Switching tabs keeps each document's text, selections, undo history and scroll position. An untitled tab is named for where it runs (`db — console`) and numbered when there are twins. Double-click a tab to rename it. A connection's colour marks its tree row, its tabs and the toolbar.
+
+The local workspace restores SQL text, tab names and order, the active tab, and each tab's saved connection route. Open Data tabs also restore their relation, applied WHERE/ORDER BY, page size and offset. They start as **Data not loaded**: switching tabs or restarting does not execute SQL or reconnect. **Load data** reads the saved page and refreshes its metadata. Results, pending data edits, row versions and transactions are not restored. If the saved profile is missing or its target changed, the SQL and page settings stay visible, but loading needs an explicit connection choice. Editing a table tab's generated SQL by hand turns it into an ordinary SQL tab and leaves the text intact. Typing is saved after a short pause, and pending text is flushed on explicit save, on quit and when the window loses visibility.
+
+**Open SQL File…** uses the macOS file chooser and opens one UTF-8 `.sql` file of up to 1 MiB in a separate tab. Opening does not run SQL or connect. Save writes the whole document to the same file; an unbound tab opens Save As instead. In an Open Data tab, Save As writes a copy of the page SQL and leaves the table page and any pending data edits alone. A file tab shows a dot while its text differs from the last file save. Workspace autosave keeps drafts between launches, but it does not write the SQL file or clear that dot. If the file on disk changed or was removed, Save is blocked and the draft stays available for Save As to a different path. When closing, choose Save, Don't Save or Cancel. Quit can save files, or keep drafts if workspace persistence succeeds. Files with uniform LF or CRLF line endings keep them, and a UTF-8 BOM is preserved. Mixed line endings are normalized to LF, with a notice.
+
+**Format SQL** runs in a background worker for the tab's dialect. It formats the selection or the whole document and applies the result as a single undo step. Cancelling the format, or editing while it runs, discards the result.
+
+### SQL completion
+
+Completion follows the tab's connection. PostgreSQL and ClickHouse each have their own dialect with its own keywords, types and functions. PostgreSQL has `ON CONFLICT`, `jsonb` and `date_trunc`; ClickHouse has `PREWHERE`, `ARRAY JOIN`, `LowCardinality` and `uniqExact`. These work offline, before anything is read from the server. Functions are inserted as their bare name. Nothing is offered inside a comment or string literal, even on Ctrl+Space, but completion does work inside an unfinished quoted name.
+
+Tables and columns come from the catalog of the tab's database and from the SQL around the cursor:
+
+- **Tables after FROM, JOIN, UPDATE and INSERT INTO.** PostgreSQL resolves an unqualified name through the session's own `search_path`, as the server confirmed it after the last statement. `SET`, `RESET`, and a `SET LOCAL` undone by a rollback all count. `schema.` offers that schema's tables and nothing else. On ClickHouse, unqualified names mean the session's current database as the server confirmed it after a `USE`, and `other_db.` reads that database. A `USE` or `SET` that has only been typed changes nothing. When a moved ClickHouse session's database cannot be confirmed, only qualified names are completed, and the database button shows `?`.
+- **Columns of the tables the statement actually names.** They are offered bare, through an alias (`o.`), and in `UPDATE … SET`, `INSERT INTO t (` and `DELETE … WHERE`. A column that two tables share is offered as `o.id` or `u.id`, never as a bare `id`, unless `USING` merged it. An alias hides its table's own name, and an unknown qualifier gets no columns rather than some other table's.
+- **Scope follows the SQL.** A FROM after the cursor counts. Each statement, subquery and UNION branch keeps its own aliases, and an inner alias hides an outer one. A PostgreSQL correlated subquery sees the outer query's aliases.
+- **Simple CTEs and derived tables** offer the columns their SELECT states: an explicit column list, `AS` aliases, bare column references, and `*` or `alias.*` expanded from the catalog. An expression with no name is left out, never guessed. ClickHouse's scalar `WITH 10 AS x` is offered as a name, not a table.
+- **Names are inserted exactly.** Only the name being typed is replaced. A name is quoted when it has to be (`"Order Total"` and `"UserID"` on PostgreSQL, `` `a.b` `` on ClickHouse), and a quote you already opened is closed once.
+
+The catalog is read lazily, only when completion asks. Reads use the metadata connection, never the tab's own session.
+
+- **What is read.** PostgreSQL reads the schemas on the search path, up to 50, without being asked; any other schema is read once named. ClickHouse reads only the current database. Columns are read only for tables the statement mentions, at most 16 per attempt and two reads at a time per connection.
+- **How long it waits.** An attempt waits at most 2 seconds and keeps whatever it has.
+- **How long answers last.** Answers are kept for 15 minutes and marked as possibly out of date while they are read again. Refresh drops them, and so does DDL committed from any tab. DDL still inside an open transaction is not seen until it commits.
+- **Failures.** After a failed read, typing retries only after 30 seconds; Ctrl+Space retries at once.
+- **Answers that arrive too late** are not shown if the tab, engine, connection route, database or search path changed, or the statement was edited elsewhere.
+- **The status bar** says `Completion is partial`, `may be out of date` or `paused`, with the reason on hover. Every listing is capped at 1,000 items, and a cut is reported, not hidden.
+
+What completion does not see, and does not promise:
+
+- **Objects only your own session can see.** The separate metadata connection cannot see temporary tables, or DDL not yet committed in the tab's PostgreSQL transaction.
+- **DDL run by other clients.** It appears after Refresh or the 15-minute expiry.
+- **Session state beyond the search path and the current database.** `SET ROLE` and changed parser settings are not tracked.
+- **Full SQL analysis.** Recursive CTEs offer only their explicit column list. Past the supported size (more than 32 nested query blocks, or a statement over 100,000 characters), only keywords and functions are offered.
+
+Completion is not a full SQL analyser, and editing and running SQL never depend on it. Latency is measured in [the completion reference](docs/benchmarks/2026-09-25-completion.md).
+
+## Connections
+
+Use **+** in the connection sidebar to add a PostgreSQL or ClickHouse profile, a folder, or a profile inside a folder. An empty sidebar offers **Add connection** directly. Choose the host, port, database, username and TLS mode, and optionally paste a PEM CA certificate. In a new profile, **Import URL** fills the same editable form without testing, connecting or saving. It replaces the connection settings but keeps the name, folder and history choice. Examples with disposable credentials:
+
+```text
+postgresql://demo:example@localhost:5432/app?sslmode=verify-full
+https://demo:example@localhost:8443/?database=default
+```
+
+PostgreSQL import accepts `postgresql://` and `postgres://` URLs with one TCP host, percent encoding and IPv6 in brackets. It accepts the query keys `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `ssl=true` and `connect_timeout`. ClickHouse import accepts HTTP(S) endpoint URLs whose path is empty or `/`, with only the query keys `database`, `user` and `password`. An HTTP(S) URL without a port uses 80 or 443; explicit ports stay unchanged. Other query keys, native ClickHouse URLs, JDBC URLs and multi-host URLs are refused rather than silently ignored.
+
+Imported PostgreSQL URLs use verified TLS by default. `sslmode=disable` uses plaintext, and `verify-full` is used as supplied. `require`, `verify-ca` and `ssl=true` are strengthened to certificate and hostname verification, with a visible notice. `allow`, `prefer` and `ssl=false` are not imported. ClickHouse HTTP uses plaintext, and HTTPS verifies the certificate and hostname. Manual profiles keep their own TLS controls: selecting **Use SSL** enables verification. ClickHouse connects over its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000. Import is a limited convenience, not a full libpq, JDBC or ClickHouse native URL parser.
+
+**Read-only connection** disables SQL writes, table editing and CSV import for that profile. SonicDB only accepts statements that start with `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`, `EXISTS`, `EXPLAIN` without `ANALYZE`, or `USE`, plus bare `BEGIN`, `COMMIT` and `ROLLBACK`. The database itself is the second barrier, for writes hidden behind a read verb such as a data-modifying CTE or a function: PostgreSQL sessions start with `default_transaction_read_only=on`, and ClickHouse sessions send `readonly=1`. Changing the mode closes the profile's open sessions.
+
+**Show all databases in the explorer** is ticked by default, and shows every database the account can open. Untick it to choose which databases appear. The profile's own database, where new sessions start, is chosen for you and marked _queries run here_. **Load from server** fills the list over a separate connection, and the tree shows exactly what is ticked. Unticking everything is the same as showing all databases, so the explorer is never left empty. A chosen database that the server no longer has stays in the list, marked _not on this server_, so it can be removed. The choice belongs to the connection profile and to the tree's identity, so saving a narrower choice reloads the tree. It is not part of the credential's identity, so narrowing never asks for the password again.
+
+**Test connection** runs a fixed `SELECT 1` and closes the temporary connection. Success does not open an editor session. Saving a profile performs no network operation. The row menu edits, duplicates (with its own Keychain copies of the secrets), colours and deletes profiles. Passwords are kept, replaced or removed explicitly. Changing the target or TLS configuration requires re-entering a saved password or choosing no password. An open editor session keeps the settings it connected with, and a saved edit takes effect on its next connect. Saving always drops the profile's metadata connection and SSH tunnel.
+
+Non-secret profiles live in an application-private SQLite file. A released build stores passwords only in macOS Keychain and never returns them to the form. The browser preview shows the form but explains that Test and Save need the desktop app. Credential storage in a released build is macOS-only. If Keychain access fails, SonicDB returns an error instead of waiting on a system dialog; unlock Keychain or re-enter the password.
+
+A development build does not read Keychain for a password it already has. An ad-hoc signed binary has no stable code identity, so macOS treated each rebuild as a different application and asked again for every entry the previous build had saved. Debug builds therefore also keep passwords in `dev-credentials.json` beside the profiles. That file is owner-readable but plain text, and both the file and the code that writes it exist only in a debug build. A password is still written to Keychain as well, so one entered in a development build is found by a released build. A reference the file does not hold, such as a profile saved before the file existed, is read from Keychain once and then kept in the file. The system asks once rather than on every rebuild. Set `SONICDB_KEYCHAIN=1` to put a development build back on Keychain alone; that exercises the real path without a release build.
+
+The connection timeout is 1–120 seconds and the query timeout is 1–3600 seconds. PostgreSQL applies them separately to connection establishment and to its test query. ClickHouse limits connection establishment and server execution separately, and the overall HTTP test deadline is their sum.
+
+### SSH tunnel
+
+A profile can reach a database that is only routable through a bastion. The SSH section of the connection form takes the bastion's host, port and user, and logs in either by password or by private key. A private key can be chosen in a native panel or typed as a full path, with an optional passphrase. The SSH password or key passphrase gets its own Keychain entry beside the database password.
+
+Each profile opens one authenticated session, shared by everything that profile does. The editor tabs, the object browser and Test Connection each open their own channel on it, so the bastion sees one login rather than one per tab. PostgreSQL uses a forwarded channel as its stream, so there is no local port for another process to reach. ClickHouse uses HTTP, so it is served by an authenticated loopback SOCKS5h listener locked to that one target. Cancelling a query opens a second channel on the same session. It never logs in again and never uses the channel the query is running on.
+
+The route changes; who is verified does not. On both engines, TLS still terminates against the database's own hostname. The bastion's host key is checked against `~/.ssh/known_hosts`, including hashed entries, with no trust on first use: an unknown or changed key refuses the connection and names the fingerprint. A key file readable by anyone but its owner is refused, as OpenSSH does, and only its path is ever stored. The SSH target is part of the connection's identity, so moving a profile to another bastion requires an explicit decision about the saved password and discards the cached tree.
+
+A tunnel session closes when its last consumer drops it and five idle minutes pass. It also closes on profile edit, delete or disconnect, and when the application closes. A dead tunnel session is never re-established underneath a live connection. Connections on it fail and report lost session state, and the next connect builds a fresh tunnel.
+
+The cost is measured in [the SSH latency reference](docs/benchmarks/2026-09-14-m2-ssh.md). The bastion login takes about 45 ms and a profile pays it once. After that, a tunnelled connection behaves like a direct one, and on loopback the tunnel adds nothing measurable per query. Known limits:
+
+- There is no `ssh-agent` support.
+- The tunnel has no indicator of its own. A tunnelled session shows the same connection state as a direct one, because the tunnel's health is only observable through the session it carries. "The bastion is up but the database is not" calls for the same reconnect either way.
+
+## Query sessions
+
+Choose a saved connection and database in each tab's toolbar, then **Run** the selection or the query at the cursor. The Run menu offers **Current query**, **Selection** and **Entire script**. Opening a tab or choosing a connection does not connect; the first Run does. While a query runs, **Cancel query** requests cancellation. Completion can race with cancellation, so a cancel never proves that a write was undone. **Disconnect** cancels active work, closes the session and rolls back any PostgreSQL transaction that is still open. When the last editor session for a profile disconnects, its metadata connection and SSH pool entry are released too. Object browsing stays paused until Refresh or a new editor connection.
+
+The toolbar switches a tab's connection or database in place by reconnecting. If the tab has an open transaction, it asks first, because the reconnect rolls the transaction back. An Open Data tab stays in the database of the table it reads; to query another database, edit its statement or open a console.
+
+A lost session is never silently re-established. The tab keeps its SQL and states that its transactions, temporary tables and settings are gone. **Reconnect** opens a fresh session on the same connection and database, and the SQL then has to be run again by hand.
+
+Before SQL runs, Rust scans it for `DELETE` or `UPDATE` without `WHERE`, `DROP` and `TRUNCATE`. If any is found, **Run dangerous SQL?** shows the target, the reasons and the exact SQL, and nothing runs until you confirm. The backend refuses unconfirmed dangerous SQL as well. SQL that cannot be scanned, for example because a quote, comment or parenthesis is unclosed, is not run.
+
+### PostgreSQL
+
+Each active editor session has a dedicated connection. `SET`, temporary tables and explicit SQL transactions persist across Run operations. The **Tx** menu switches between **Auto** and **Manual** transaction modes. In Manual mode, SonicDB issues `BEGIN` before the first statement and keeps the transaction open until **Commit** or **Roll back**. Auto can be selected again only when no transaction is open. The UI takes transaction state from PostgreSQL's protocol: `Open`, or `Failed`, which requires `ROLLBACK`. It shows the transaction's age as `mm:ss`, with a configurable threshold of 60 seconds by default. Past the threshold it warns `idle too long`, but only while the session is **idle** inside the transaction; while a statement is still running, only the age is shown. There is no automatic idle rollback or reconnect. After a cancellation, the connection stays unavailable until protocol recovery completes, and a failed recovery closes it.
+
+The transaction age is a client estimate from submission time, confirmed by the server's transaction state. It includes execution time and resets at observed transaction boundaries; it is not the server's exact `xact_start`. A server statement timeout with PostgreSQL's English timeout message is reported as timed out. SQLSTATE 57014 alone cannot distinguish a timeout from an external cancellation, so unrecognized or localized messages get the cancelled status with an explanation that it was a cancellation or a timeout.
+
+### ClickHouse
+
+Each tab uses its own logical HTTP session and query IDs. Cancellation sends a separate authenticated `KILL QUERY` request without the occupied session ID. A session asks the server to keep it alive for an hour while nothing runs; if the server caps that lower, it asks again for 60 seconds. If the server expires an established session anyway, it is reported as lost and never silently recreated. Disconnect drops the local HTTP client, and any temporary state on the server expires with the session. ClickHouse has no manual transaction controls.
+
+SonicDB asks the server once per session how to read typed results. A server that sends `X-ClickHouse-Exception-Tag` (26.3 and later) is read as it streams. A server without it is asked to complete each query before answering. This way an exception arrives as an HTTP status, not as untagged text at the end of a body, but rows arrive all at once instead of progressively; the session says so once, in a notice. Omit an explicit FORMAT or use RowBinaryWithNamesAndTypes. Tagged late exceptions, unsupported types or formats, and partial values fail explicitly. Structured values, UUID and FixedString can keep their exact native binary bytes. Dates and timestamps keep exact epoch values plus their type declarations. See [result mappings](docs/architecture/M1-result-mappings.md) for presentation limitations.
+
+### Execution limits
+
+SQL is sent once, exactly as written. PostgreSQL accepts simple-query batches with its own transaction semantics, while ClickHouse rejects multiple statements. SonicDB does not split statements on the client, and `COPY` streaming from the editor is unsupported. There are at most 32 open backend sessions, and each execution is limited to 1 MiB of SQL. Native execution requires the desktop app.
+
+Results stay in Rust as exact values. PostgreSQL keeps the server's text plus native OID and type modifiers from the original response; ClickHouse uses binary RowBinaryWithNamesAndTypes. Only descriptors and bounded viewport and exact-cell requests cross IPC. The defaults are 100,000 retained rows and 64 MiB of decoded data per query, and 256 MiB globally. Runtime settings can lower those budgets or change row limits within validated bounds. Old inactive results can be evicted; reactivating their tab shows an explicit rerun message. Rerunning, disconnecting, releasing or closing the owner cleans up the data. Nothing spills to disk. These limits cover result storage only; they do not bound the whole process's memory. See the [acceptance method](docs/benchmarks/M1-results.md) and the [retained row reference](docs/benchmarks/2026-09-24-result-memory.md).
+
+## Results
+
+Rows appear while a query is still running and the grid grows in place. Completion, cancellation or a late failure updates the status without resetting the selected result or the scroll position. Each run adds one result tab per result set. A tab is named after the table the statement reads, or an excerpt of its SQL, and shows the start time, row count and duration; hovering shows the full SQL. Truncated, cancelled and failed results are marked partial, and an evicted result says so. A new run replaces the tab's earlier results except the pinned ones.
+
+The grid virtualizes rows and columns. Click a cell to inspect its exact value. Arrow keys move the selection and Escape closes the inspector. NULL is distinct from empty text, and truncated previews end with an ellipsis. Columns can be resized, and in an Open Data tab a column header sorts. The status bar shows Count for the selection, plus Sum and Avg when the values are numeric. ⌘C copies the selection as tab-separated text, and the grid menu also offers **Copy as CSV**, **Copy as JSON** and **Copy as INSERT**. Exact copy supports up to 1 MiB of encoded text. **Find in results** searches the retained values in the background.
+
+JSON objects and arrays open in a formatted, collapsible view with search across keys and values, including collapsed branches. Valid `json` and `jsonb` values larger than one source page load in full for this view, up to 1 MiB, and other JSON-like text can be loaded on demand. In text mode, the inspector replaces each 64 KiB source page instead of accumulating a large value. Native binary values are shown as hexadecimal.
+
+**Messages** shows bounded PostgreSQL notices, command completions, errors and SQLSTATE. **Go to error** accounts for Unicode and for a selected SQL fragment, and editing the document clears obsolete highlighting. Query and server messages stay in memory and are never logged or persisted.
+
+**Analysis** is available for a completed query:
+
+- **PostgreSQL:** **Run EXPLAIN ANALYZE** runs one read statement (`SELECT`, `WITH`, `VALUES` or `TABLE`) again on a separate read-only connection, with a 30-second limit. It shows the plan tree with execution and planning time, the slowest node by estimated own time, rows per loop, loops and buffer blocks. Temporary tables, uncommitted changes and session settings may differ from the tab's session, and functions called from SELECT can still have external effects.
+- **ClickHouse:** the panel reads the query's duration, rows and bytes read, and memory usage from `system.query_log`, retrying while the log has not been flushed yet. For SELECT queries it also shows `EXPLAIN indexes = 1`.
+
+### Export
+
+**Export loaded rows** saves the selected result set that Rust already holds, without rerunning SQL, as CSV or JSON. Truncated, cancelled or failed results are explicitly marked incomplete. A result-limit warning links to **Execute query and export all rows…**, which reruns the SQL that produced that result even if the editor text has changed since. CSV uses quoted UTF-8 values and headers, CRLF record separators, unquoted `\N` for NULL, `""` for empty text, and `\x` plus hex for native binary. Quotes and embedded line breaks are preserved. JSON keeps exact integers beyond JavaScript's safe range as strings. If a result is closed or replaced during export, the unfinished file is aborted. An existing destination is replaced only after a successful write.
+
+**Execute query and export all rows…** reruns the selected SQL, or the statement at the cursor, on a separate read-only connection and streams every returned row to a file. The formats are CSV, Excel (XLSX), Markdown and SQL INSERT. Progress and cancellation are available until the file is finalized. An error or cancellation discards the temporary file and leaves any existing destination untouched. Temporary tables and uncommitted changes from the editor session are not visible to this connection.
+
+- **CSV** is written straight from the database stream. The other formats keep the source column types and convert rows in Rust without holding the complete result.
+- **XLSX** spools rows to disk using [rust_xlsxwriter constant-memory mode](https://docs.rs/rust_xlsxwriter/latest/rust_xlsxwriter/performance/index.html). Each sheet has a header and up to 1,048,575 data rows, and further rows continue on new sheets. Exact decimals, floating-point values, dates, complex values and integers longer than 15 digits are written as text. Text is never interpreted as a formula. NULL and empty values appear as blank cells. More than 16,384 columns, or a value over 32,767 UTF-16 code units, stops the export instead of silently truncating it.
+- **Markdown** escapes markup and pipes, writes newlines as `<br>`, and shows NULL as `NULL`.
+- **SQL INSERT** needs a target table and an optional schema or database, entered as literal names without SQL quotes. It uses the source database's dialect with explicit casts to the source types, writes one INSERT per row, and does not create tables. Result column names must be non-empty and unique, so alias expressions and duplicate names before exporting. The destination must have compatible columns and types.
+- Markdown, XLSX and SQL INSERT need UTF-8 text. PostgreSQL binary values use the server's hex representation.
+
+The native file picker requires macOS.
+
+## Table data
+
+Double-click a table in the tree, or choose **Open Data**, to open its rows in their own tab, in the database the table lives in. The tab has a pager (100, 500, 1,000 or 5,000 rows; 500 by default), **WHERE** and **ORDER BY** fields, and sortable column headers. The generated SQL stays visible and editable.
+
+PostgreSQL tables opened this way can be edited if they have a primary key, or a valid unique index that is not partial and has no expressions and whose key columns are all `NOT NULL`. Views, query results, generated columns and `GENERATED ALWAYS AS IDENTITY` columns are read-only, and so are ClickHouse grids and read-only connections.
+
+- **Changes stay pending until Submit** (⌘Enter in the grid). You can edit cells, **Set NULL**, **Add row**, **Delete Row(s)**, revert a cell or everything, and **Preview SQL**.
+- **Submit is atomic.** It sends one PL/pgSQL `DO` block through the tab's own session. Every changed row must affect exactly one row, or nothing is written.
+- **Conflicts are detected.** Updates and deletes check the row's original key plus `tableoid`, `xmin` and `ctid`, which were read with the page. A row that changed since then is reported by key and is not overwritten.
+- **Transactions.** Inside an open transaction, Submit uses a savepoint. A failed transaction refuses submission.
+- **Spreadsheet paste.** A range copied from Excel or Numbers pastes into the grid as pending changes. Paste new records into rows you have already added. For large ranges, use CSV import.
+- **CSV import.** **Import CSV** maps a UTF-8 file's columns to table columns and previews the first rows. It then streams the file with `COPY` in one transaction, so an error leaves the table unchanged. A record may be up to 1 MiB, and a file up to 1,024 columns.
+- **Foreign keys.** **Go to Referenced Row** (⌘B) opens the referenced row in a filtered tab. The tree lists each PostgreSQL table's keys, foreign keys and indexes.
+
+The design and its limits are recorded in [ADR-008](docs/architecture/ADR/ADR-008-data-editing.md).
+
+## Schema explorer
+
+The sidebar holds one tree, with a node for each connection, grouped into folders. It is loaded lazily, one level at a time: a connection's databases, then a PostgreSQL database's schemas, then tables and views, then columns with their native types. ClickHouse has one level fewer, because a database holds its tables directly. PostgreSQL tables also list their keys, foreign keys and indexes. Opening a node reads that node alone, and nothing loads a level that has not been opened. A node that fails reports the error on itself and retries alone, while the rest of the tree keeps working.
+
+Right-click a row, or press ⇧F10, for its actions:
+
+- **Connection rows:** New Query Console, Active queries…, Refresh, Edit…, Duplicate, Color and Delete….
+- **Database rows:** New Query Console (bound to that database), Refresh and Copy Name.
+- **Table rows:** Open Data, SELECT * in Console, Show DDL and Copy Name.
+
+Objects are read over a separate connection, never an editor session, so browsing cannot run inside a user's open transaction. The cost is that **uncommitted DDL is invisible until it commits**. A schema-changing statement run from the editor discards the cached tree and reloads what is open. The reload happens when the change actually becomes visible, not when the statement text was submitted.
+
+Search runs on the server, needs two characters, covers every database open in the tree, and reveals a hit by opening its ancestors. Listings stop at 1,000 children per node and search stops at 200 hits; both limits are reported, never cut silently. The tree draws only the rows in view, so every open row can be reached by scrolling, however many branches are open. Cached objects live for 15 minutes, and the whole tree can be refreshed by hand. The cache is a separate, discardable `metadata.sqlite3` keyed by the connection's target. Changing a profile's host, database, role, TLS settings or SSH route therefore drops what an earlier role could see. The cache stores object names and type text only: no values, no SQL and no credentials.
+
+Visibility follows what the role can actually read, column by column. A table where the role was granted only some columns is listed with only those columns, because the role can still query it. The same rule applies to databases: ones the role cannot connect to, and templates, are not listed. Metadata connections are capped at eight profiles. They close after five idle minutes, and are dropped when a profile is saved, deleted or disconnected. Within one profile, PostgreSQL holds one connection per database being browsed, at most four, because a connection cannot read another database's catalog.
+
+Measurements: [expansion on schemas well past the cap](docs/benchmarks/2026-09-14-m2-metadata.md) and [what virtualization changed](docs/benchmarks/2026-09-24-tree-virtualization.md). Known limits:
+
+- A schema change made inside a function, procedure or `DO` block is not detected, so the 15-minute TTL is what bounds staleness there.
+- ClickHouse tables show no keys or indexes.
+- Databases are chosen whole, with no per-schema ticks, no pattern fields and no schema counts beside a row.
+
+## Query history and status
+
+Every submission is recorded in a durable history for its connection, unless **Record query history for this connection** is unticked in the profile. **History** in the toolbar searches the statements, opens one in a new tab, and clears the history. History recall binds the new tab automatically only when the recorded server, database, user, TLS configuration and SSH route still match the saved profile. Older entries without a recorded target, and entries whose target changed, open without a connection selected. Deleting a profile also deletes its history.
+
+Each connection in the sidebar shows whether it holds a live session and what that session is doing, and the header aggregates them. The indicators report the last known state, so a backend that the server kills while idle is still shown as connected.
+
+## Settings
+
+**Settings** in the status bar holds:
+
+- **Appearance:** theme (Dark, Light or System) and interface scale (90–150%).
+- **Editor:** SQL font size (11–20 px) and wrapping of long lines.
+- **Data:** the default Open Data page size, which applies to newly opened table tabs.
+- **Transactions:** the threshold for the open-transaction warning.
+
+The transaction warning can also be reached from the **Tx** menu. Preferences are stored locally. An unreadable value falls back to its own default without affecting the others.
+
+## Language
+
+English is the language for all product UI text, accessibility labels, documentation, code comments and test descriptions. Non-English text is reserved for user data and intentional Unicode or keyboard-layout test fixtures, and is never used as application copy.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Every contributor signs the [Contributor License Agreement](CLA.md) once, and the project follows a [code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Copyright © 2026 Merey Kakim.
+
+SonicDB is free software under the [GNU Affero General Public License v3.0 only](LICENSE). Organizations that cannot accept the AGPL's conditions can buy a commercial license instead. [LICENSING.md](LICENSING.md) explains both options, and inquiries go to kakimerey@gmail.com.

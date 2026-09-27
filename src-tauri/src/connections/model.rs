@@ -1,0 +1,430 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    PostgreSql,
+    ClickHouse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    VerifyFull,
+    Disable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionDraft {
+    pub id: Option<String>,
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub tls_mode: TlsMode,
+    pub ca_certificate_pem: Option<String>,
+    pub connect_timeout_seconds: u64,
+    pub query_timeout_seconds: u64,
+    /// Absent in every profile stored before M2.2, which is a direct connection.
+    #[serde(default)]
+    pub ssh: Option<crate::ssh::model::SshSettings>,
+    /// Absent in every profile stored before M2.3. Those profiles were
+    /// recording history before the switch existed, so they keep doing it.
+    #[serde(default = "recording")]
+    pub history_enabled: bool,
+    /// Existing profiles were writable before this switch existed.
+    #[serde(default)]
+    pub read_only: bool,
+    /// The databases the explorer shows, or empty for every database the
+    /// account can open. Empty is also what every profile stored before the
+    /// picker existed has, which is the tree they already had.
+    #[serde(default)]
+    pub databases: Vec<String>,
+    /// The sidebar folder this connection is filed under, empty for the top
+    /// level — the folders DataGrip's Database Explorer groups data sources
+    /// into. Absent in every profile stored before folders existed, which is
+    /// the top level they were already drawn at. It names nothing on the
+    /// server, so it is deliberately outside `target_key` and `same_target`:
+    /// filing a connection must not invalidate its cache or its password.
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// A selection no larger than one listing: the tree caps a level at
+/// `MAX_CHILDREN`, so a longer one could never be shown in full anyway.
+pub const MAX_SELECTED_DATABASES: usize = 1_000;
+
+fn recording() -> bool {
+    true
+}
+
+/// One rule for every address a connection can name. A bastion is validated
+/// exactly like a database host: neither may carry a scheme, port or path.
+pub fn validate_host(host: &str) -> Result<(), String> {
+    let ip = host.parse::<std::net::IpAddr>().is_ok();
+    let dns = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        && host.bytes().any(|c| c.is_ascii_alphanumeric());
+    if !ip && !dns {
+        return Err("Enter a hostname or IP address without a scheme, port or path.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_identity(name: &str, value: &str, limit: usize) -> Result<(), String> {
+    if value.trim().is_empty() || value.len() > limit || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{name} is required and must contain at most {limit} bytes without control characters."
+        ));
+    }
+    Ok(())
+}
+
+/// A name may contain any character, so parts are length-prefixed. Joining them
+/// with a separator alone would let two different targets produce one string.
+fn part(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+// FNV-1a. A CA certificate is too large to embed in the fingerprint, and this
+// stays identical across toolchains, unlike the standard library's hasher.
+fn digest(value: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Identify the target a cache entry belongs to. Object visibility follows the
+/// role, so a different username must not read what the previous one could see.
+impl ConnectionDraft {
+    pub fn target_key(&self) -> String {
+        let draft = self;
+        let engine = match draft.engine {
+            Engine::PostgreSql => "postgresql",
+            Engine::ClickHouse => "clickhouse",
+        };
+        let tls = match draft.tls_mode {
+            TlsMode::VerifyFull => "verify-full",
+            TlsMode::Disable => "disable",
+        };
+        let route = match &draft.ssh {
+            None => "direct".to_string(),
+            Some(ssh) => format!(
+                "ssh|{}|{}|{}|{}|{}",
+                part(&ssh.host),
+                ssh.port,
+                part(&ssh.username),
+                part(&ssh.private_key_path),
+                if ssh.uses_password() {
+                    "password"
+                } else {
+                    "privateKey"
+                }
+            ),
+        };
+        // The leading number is the fingerprint format itself: changing how a
+        // target is described has to invalidate every entry written before it.
+        format!(
+            "3|{}|{}|{}|{}|{}|{}|{:016x}|{}",
+            part(engine),
+            part(&draft.host),
+            part(&draft.port.to_string()),
+            part(&draft.database),
+            part(&draft.username),
+            part(tls),
+            digest(draft.ca_certificate_pem.as_deref().unwrap_or_default()),
+            route
+        )
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value, limit) in [
+            ("Name", &self.name, 128),
+            ("Database", &self.database, 256),
+            ("Username", &self.username, 256),
+        ] {
+            validate_identity(name, value, limit)?;
+        }
+        validate_host(&self.host)?;
+        if self.port == 0 {
+            return Err("Port must be between 1 and 65535.".into());
+        }
+        if !(1..=120).contains(&self.connect_timeout_seconds) {
+            return Err("Connection timeout must be between 1 and 120 seconds.".into());
+        }
+        if !(1..=3600).contains(&self.query_timeout_seconds) {
+            return Err("Query timeout must be between 1 and 3600 seconds.".into());
+        }
+        if let Some(id) = &self.id {
+            validate_id(id)?;
+        }
+        if let Some(ssh) = &self.ssh {
+            ssh.validate()?;
+        }
+        // Empty is the top level. Anything else is a name a user reads in
+        // the tree, held to the same rule as every other identity.
+        if !self.folder.is_empty() {
+            validate_identity("Folder", &self.folder, 128)?;
+        }
+        if self.databases.len() > MAX_SELECTED_DATABASES {
+            return Err(format!(
+                "Choose at most {MAX_SELECTED_DATABASES} databases."
+            ));
+        }
+        for database in &self.databases {
+            validate_identity("Database", database, 256)?;
+        }
+        if let Some(pem) = &self.ca_certificate_pem {
+            if self.tls_mode == TlsMode::Disable {
+                return Err("A CA certificate requires verified TLS.".into());
+            }
+            if pem.len() > 65536 || native_tls::Certificate::from_pem(pem.as_bytes()).is_err() {
+                return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.engine == other.engine
+            && self.host == other.host
+            && self.port == other.port
+            && self.database == other.database
+            && self.username == other.username
+            && self.tls_mode == other.tls_mode
+            && self.ca_certificate_pem == other.ca_certificate_pem
+            && self.ssh == other.ssh
+    }
+}
+
+pub fn validate_id(id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(id)
+        .map(|_| ())
+        .map_err(|_| "Invalid connection identifier.".into())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionProfile {
+    pub target_key: String,
+    #[serde(flatten)]
+    pub draft: ConnectionDraft,
+    pub has_password: bool,
+    pub has_ssh_passphrase: bool,
+}
+
+// Deliberately no Debug/Serialize: secrets only enter Rust through this type.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PasswordChange {
+    Keep,
+    Replace { value: String },
+    Forget,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveConnectionResult {
+    pub profile: ConnectionProfile,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct DeleteConnectionResult {
+    pub warning: Option<String>,
+}
+
+#[cfg(test)]
+pub(crate) fn example() -> ConnectionDraft {
+    ConnectionDraft {
+        id: None,
+        name: "Local PostgreSQL".into(),
+        engine: Engine::PostgreSql,
+        host: "localhost".into(),
+        port: 5432,
+        database: "postgres".into(),
+        username: "postgres".into(),
+        tls_mode: TlsMode::VerifyFull,
+        ca_certificate_pem: None,
+        connect_timeout_seconds: 5,
+        query_timeout_seconds: 30,
+        ssh: None,
+        history_enabled: true,
+        read_only: false,
+        // Empty: every database the account can open, which is what a profile
+        // that has never been told otherwise shows.
+        databases: Vec::new(),
+        // Empty: the tree's top level, where an unfiled connection sits.
+        folder: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_profile_round_trips_and_old_profile_remains_writable() {
+        let mut saved = example();
+        saved.read_only = true;
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["readOnly"], true);
+        assert!(
+            serde_json::from_value::<ConnectionDraft>(json.clone())
+                .unwrap()
+                .read_only
+        );
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("readOnly");
+        assert!(
+            !serde_json::from_value::<ConnectionDraft>(old)
+                .unwrap()
+                .read_only
+        );
+    }
+
+    #[test]
+    fn a_chosen_database_is_an_identifier_and_the_choice_is_bounded() {
+        let mut draft = example();
+        // No choice is the choice every profile had before the picker existed.
+        assert!(draft.validate().is_ok());
+        draft.databases = vec!["analytics".into(), "kcell-zoo".into()];
+        assert!(draft.validate().is_ok());
+        // The selection is about what the tree shows, never about which
+        // credential a profile uses, so it must not move the target a stored
+        // password belongs to.
+        let mut chosen = example();
+        chosen.databases = vec!["analytics".into()];
+        assert!(example().same_target(&chosen));
+
+        for databases in [
+            vec!["".to_string()],
+            vec!["ok".to_string(), "  ".to_string()],
+            vec!["na\nme".to_string()],
+            vec!["x".repeat(257)],
+            vec!["d".to_string(); MAX_SELECTED_DATABASES + 1],
+        ] {
+            let mut draft = example();
+            draft.databases = databases.clone();
+            assert!(
+                draft.validate().is_err(),
+                "accepted {:?}",
+                databases.first()
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_names_the_tree_and_never_the_target() {
+        // Unfiled is what every profile written before folders existed has.
+        let mut draft = example();
+        assert!(draft.folder.is_empty());
+        assert!(draft.validate().is_ok());
+        draft.folder = "mock-server".into();
+        assert!(draft.validate().is_ok());
+
+        // Filing a connection must not move the target its saved password and
+        // its cached tree belong to, or every folder change would demand the
+        // password again and throw the tree away.
+        assert!(example().same_target(&draft));
+        assert_eq!(example().target_key(), draft.target_key());
+
+        for folder in ["   ", "mock\nserver", &"f".repeat(129)] {
+            let mut draft = example();
+            draft.folder = folder.into();
+            assert!(draft.validate().is_err(), "accepted {folder:?}");
+        }
+
+        // What a profile stored before folders existed looks like on disk.
+        let mut json = serde_json::to_value(example()).unwrap();
+        json.as_object_mut().unwrap().remove("folder");
+        let decoded: ConnectionDraft = serde_json::from_value(json).unwrap();
+        assert!(
+            decoded.folder.is_empty(),
+            "an older profile stays at the top level rather than failing to load"
+        );
+    }
+
+    #[test]
+    fn reject_addresses_that_could_change_the_transport_target() {
+        for host in [
+            "",
+            "https://example.com",
+            "user@host",
+            "localhost/path",
+            "host?password=x",
+            "localhost:5432",
+            "host\n",
+            " host",
+            "/tmp",
+        ] {
+            let mut draft = example();
+            draft.host = host.into();
+            assert!(draft.validate().is_err(), "accepted {host:?}");
+        }
+        for host in ["localhost", "db.example.com", "127.0.0.1", "::1"] {
+            let mut draft = example();
+            draft.host = host.into();
+            assert!(draft.validate().is_ok(), "rejected {host}");
+        }
+    }
+
+    #[test]
+    fn reject_unbounded_timeouts_and_empty_identity() {
+        let mut draft = example();
+        draft.port = 0;
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.name = " ".into();
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.username.clear();
+        assert!(draft.validate().is_err());
+        draft = example();
+        draft.database.clear();
+        assert!(draft.validate().is_err());
+        for timeout in [0, 121, u64::MAX] {
+            draft = example();
+            draft.connect_timeout_seconds = timeout;
+            assert!(draft.validate().is_err());
+        }
+        draft = example();
+        draft.query_timeout_seconds = 0;
+        assert!(draft.validate().is_err());
+        draft.query_timeout_seconds = 3601;
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn a_profile_stored_before_history_existed_decodes_as_recording() {
+        let mut json = serde_json::to_value(example()).unwrap();
+        assert_eq!(json["historyEnabled"], serde_json::Value::Bool(true));
+        // What every profile written before M2.3 looks like on disk.
+        json.as_object_mut().unwrap().remove("historyEnabled");
+        let decoded: ConnectionDraft = serde_json::from_value(json).unwrap();
+        assert!(
+            decoded.history_enabled,
+            "an older profile keeps recording, rather than silently going quiet"
+        );
+    }
+
+    #[test]
+    fn reject_ca_when_tls_is_disabled_and_reject_secret_in_profile() {
+        let mut draft = example();
+        draft.tls_mode = TlsMode::Disable;
+        draft.ca_certificate_pem = Some("certificate".into());
+        assert!(draft.validate().is_err());
+        let mut json = serde_json::to_value(example()).unwrap();
+        json["password"] = "must-not-persist".into();
+        assert!(serde_json::from_value::<ConnectionDraft>(json).is_err());
+    }
+}

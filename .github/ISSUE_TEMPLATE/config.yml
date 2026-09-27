@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/mkakim95/sonicdb/security/advisories/new
+    about: Report it privately. Do not open a public issue.
+  - name: Commercial licensing
+    url: https://github.com/mkakim95/sonicdb/blob/main/LICENSING.md
+    about: How to get SonicDB under terms other than the AGPL.

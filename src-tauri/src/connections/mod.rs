@@ -1,0 +1,273 @@
+pub mod clickhouse_transport;
+mod credentials;
+mod key_picker;
+pub mod model;
+pub(crate) mod postgres_tls;
+mod probe;
+mod store;
+
+use model::{
+    ConnectionDraft, ConnectionProfile, DeleteConnectionResult, PasswordChange,
+    SaveConnectionResult,
+};
+use probe::ConnectionTestResult;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+
+// Opening the app initializes only a lock. SQLite/Keychain run lazily on
+// blocking workers; every credential operation is serialized in this process.
+#[derive(Default)]
+pub struct ConnectionsState(Arc<Mutex<()>>);
+
+async fn with_store<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    gate: Arc<Mutex<()>>,
+    action: impl FnOnce(store::ProfileStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = gate
+            .lock()
+            .map_err(|_| "Connection storage is unavailable. Restart SonicDB.")?;
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "Application data directory is unavailable.")?
+            .join("connections");
+        let store = store::ProfileStore::open(&directory, credentials::vault(&directory))?;
+        action(store)
+    })
+    .await
+    .map_err(|_| "Could not complete the connection storage operation.")?
+}
+
+#[tauri::command]
+pub async fn list_connections<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+) -> Result<Vec<ConnectionProfile>, String> {
+    with_store(app, state.0.clone(), |store| store.list()).await
+}
+
+pub(crate) async fn connection_query_policy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<(bool, model::Engine), String> {
+    with_store(app, state.0.clone(), move |store| store.query_policy(&id)).await
+}
+
+#[tauri::command]
+pub async fn save_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
+) -> Result<SaveConnectionResult, String> {
+    let edited = draft.id.clone();
+    let (mut saved, previous_read_only) = with_store(app.clone(), state.0.clone(), move |store| {
+        let previous = draft
+            .id
+            .as_deref()
+            .map(|id| store.read_only(id))
+            .transpose()?;
+        let saved = store.save_with_ssh(
+            draft,
+            password,
+            ssh_passphrase.unwrap_or(PasswordChange::Keep),
+        )?;
+        Ok((saved, previous))
+    })
+    .await?;
+    // The saved target may authenticate as a different role, so the metadata
+    // connection opened for the old configuration must not be reused.
+    if let Some(id) = edited {
+        if previous_read_only.is_some_and(|previous| previous != saved.profile.draft.read_only) {
+            if app
+                .state::<crate::queries::SessionManager>()
+                .close_profile(&id)
+                .await
+                .is_err()
+            {
+                let message = "The mode was saved, but an open session could not be closed. Disconnect it before running more SQL.";
+                saved.warning = Some(match saved.warning.take() {
+                    Some(existing) => format!("{existing} {message}"),
+                    None => message.into(),
+                });
+            }
+        }
+        app.state::<crate::metadata::MetadataManager>().forget(&id);
+        // The saved profile may reach a different bastion, or reach the same
+        // one as a different user, so its tunnel must not be reused either.
+        app.state::<crate::ssh::SshManager>().forget(&id);
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    id: String,
+) -> Result<DeleteConnectionResult, String> {
+    let forgotten = id.clone();
+    let deleted = with_store(app.clone(), state.0.clone(), move |store| store.delete(&id)).await?;
+    app.state::<crate::metadata::MetadataManager>()
+        .forget(&forgotten);
+    app.state::<crate::ssh::SshManager>().forget(&forgotten);
+    // Deleting a connection is how a user asks to be rid of it; its SQL must
+    // not stay behind in a file they cannot see. A failure here is reported
+    // beside the Keychain's, because the profile itself is already gone.
+    let cleared = crate::history::forget_profile(&app, forgotten).await;
+    let warning = match (deleted.warning, cleared) {
+        (existing, Ok(_)) => existing,
+        (None, Err(_)) => {
+            Some("The connection was deleted, but its query history could not be removed.".into())
+        }
+        (Some(existing), Err(_)) => Some(format!(
+            "{existing} Its query history could not be removed either."
+        )),
+    };
+    Ok(DeleteConnectionResult { warning })
+}
+
+/// A copy of a saved profile, secrets included, under a name of its own.
+#[tauri::command]
+pub async fn duplicate_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    id: String,
+) -> Result<SaveConnectionResult, String> {
+    with_store(app, state.0.clone(), move |store| store.duplicate(&id)).await
+}
+
+/// The form asks for the key by its path, and only a native panel can report
+/// one. Cancelling returns `None`, which the form leaves the field alone for.
+#[tauri::command]
+pub async fn choose_ssh_private_key(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    key_picker::choose_private_key(&app).await
+}
+
+#[tauri::command]
+pub async fn test_connection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
+) -> Result<ConnectionTestResult, String> {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+    let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
+    // Replacing/forgetting a passphrase must prove that credential, not borrow
+    // an already authenticated session from an editor.
+    let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
+    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
+        let secret = store.resolve_password(&draft, password)?;
+        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
+        Ok((draft, secret, passphrase))
+    })
+    .await?;
+    let test_id = if fresh {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        draft.id.clone().unwrap()
+    };
+    let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
+    let result = probe::test_with_tunnel(draft, secret, request).await;
+    if fresh {
+        manager.forget(&test_id);
+    }
+    result
+}
+
+/// The databases a draft's server offers, for the connection form's picker.
+/// It takes the same secret decisions as `test_connection` and, like it, opens
+/// a connection of its own so an unsaved draft can be asked before it exists.
+#[tauri::command]
+pub async fn list_databases<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    ssh_passphrase: Option<PasswordChange>,
+) -> Result<Vec<String>, String> {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+    let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
+    // A replaced or forgotten passphrase must prove that credential rather
+    // than borrow an authenticated session, exactly as a connection test does.
+    let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
+    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
+        let secret = store.resolve_password(&draft, password)?;
+        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
+        Ok((draft, secret, passphrase))
+    })
+    .await?;
+    let listing_id = if fresh {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        draft.id.clone().unwrap()
+    };
+    let request = tunnel_request(manager.clone(), &draft, passphrase, listing_id.clone());
+    let listed = crate::metadata::list_databases(&draft, &secret, request).await;
+    if fresh {
+        manager.forget(&listing_id);
+    }
+    listed
+}
+
+fn tunnel_request(
+    manager: crate::ssh::SshManager,
+    draft: &ConnectionDraft,
+    passphrase: Option<String>,
+    profile: String,
+) -> Option<crate::ssh::TunnelRequest> {
+    draft
+        .ssh
+        .as_ref()
+        .map(|settings| crate::ssh::TunnelRequest {
+            manager,
+            profile,
+            settings: settings.clone(),
+            passphrase,
+            budget: std::time::Duration::from_secs(draft.connect_timeout_seconds),
+        })
+}
+
+/// Resolve a saved profile's target without touching its secret. Serving a
+/// cached tree must not require Keychain access.
+pub(crate) async fn profile_target<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<ConnectionDraft, String> {
+    with_store(app, state.0.clone(), move |store| {
+        store
+            .list()?
+            .into_iter()
+            .find(|profile| profile.draft.id.as_deref() == Some(&id))
+            .map(|profile| profile.draft)
+            .ok_or_else(|| "Connection profile no longer exists. Select another profile.".into())
+    })
+    .await
+}
+
+// Resolve only a stored profile, on the existing serialized blocking boundary.
+pub(crate) async fn session_credentials<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<(ConnectionDraft, String, Option<crate::ssh::TunnelRequest>), String> {
+    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+    with_store(app, state.0.clone(), move |store| {
+        let profile = store
+            .list()?
+            .into_iter()
+            .find(|profile| profile.draft.id.as_deref() == Some(&id))
+            .ok_or("Connection profile no longer exists. Select another profile.")?;
+        let password = store.resolve_password(&profile.draft, PasswordChange::Keep)?;
+        let passphrase = store.resolve_ssh_passphrase(&profile.draft, PasswordChange::Keep)?;
+        let tunnel = tunnel_request(manager, &profile.draft, passphrase, id);
+        Ok((profile.draft, password, tunnel))
+    })
+    .await
+}

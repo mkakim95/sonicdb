@@ -1,0 +1,87 @@
+{
+  "block": "M2.2",
+  "date": "2026-09-14",
+  "engines": {
+    "clickhouse": {
+      "connect_ms": {
+        "direct": {
+          "max": 0.23,
+          "p50": 0.01
+        },
+        "tunnel_cold": {
+          "max": 58.52,
+          "p50": 50.46
+        },
+        "tunnel_warm": {
+          "max": 3.23,
+          "p50": 1.54
+        },
+        "tunnel_warm_tls": {
+          "max": 4.5,
+          "p50": 1.4
+        }
+      },
+      "engine": "clickhouse",
+      "query_ms": {
+        "direct": {
+          "max": 5.91,
+          "p50": 2.65
+        },
+        "tunnel": {
+          "max": 4.8,
+          "p50": 3.24
+        },
+        "tunnel_tls": {
+          "max": 8.15,
+          "p50": 2.6
+        }
+      },
+      "rounds": 10,
+      "route": {
+        "direct": "127.0.0.1:published, plaintext",
+        "tunnel": "ch:8123 through the bastion, plaintext",
+        "tunnel_tls": "ch:8443 through the bastion, TLS verify-full"
+      }
+    },
+    "postgresql": {
+      "connect_ms": {
+        "direct": {
+          "max": 54.46,
+          "p50": 40.72
+        },
+        "tunnel_cold": {
+          "max": 87.85,
+          "p50": 85.38
+        },
+        "tunnel_warm": {
+          "max": 51.39,
+          "p50": 40.11
+        }
+      },
+      "engine": "postgresql",
+      "query_ms": {
+        "direct": {
+          "max": 1.38,
+          "p50": 0.55
+        },
+        "tunnel": {
+          "max": 1.46,
+          "p50": 0.69
+        }
+      },
+      "rounds": 10,
+      "route": {
+        "direct": "localhost:published, TLS verify-full",
+        "tunnel": "pg:5432 through the bastion, TLS verify-full"
+      }
+    }
+  },
+  "reference": {
+    "build": "debug test process",
+    "machine": "MacBookPro18,2, Apple M1 Max, 32 GiB RAM",
+    "os": "macOS 15.3.2 (24D81)",
+    "rounds": 10,
+    "servers": "disposable local PostgreSQL 16, ClickHouse 26.3 and an OpenSSH bastion in Docker 20.10.22, on one machine",
+    "topology": "client, bastion and databases all on loopback; the tunnel's network cost is therefore excluded by construction"
+  }
+}

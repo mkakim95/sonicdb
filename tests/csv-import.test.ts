@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { mappingProblem, suggestColumnMapping } from "../src/queries/csvImport";
+import type { RelationColumn } from "../src/metadata/types";
+
+const column = (name: string, generated = false): RelationColumn => ({
+  name,
+  dataType: "text",
+  notNull: false,
+  hasDefault: false,
+  generated,
+  identityAlways: false,
+});
+
+describe("CSV column mapping", () => {
+  it("matches names and avoids assigning a column twice", () => {
+    expect(
+      suggestColumnMapping(
+        ["name", "NAME", "VALUE", "unknown", "computed"],
+        [column("name"), column("value"), column("computed", true)],
+      ),
+    ).toEqual(["name", null, "value", null, null]);
+  });
+  it("requires one unique target column", () => {
+    expect(mappingProblem([null, null])).toMatch(/at least one/);
+    expect(mappingProblem(["id", "id"])).toMatch(/only once/);
+    expect(mappingProblem(["id", "name"])).toBeNull();
+  });
+});

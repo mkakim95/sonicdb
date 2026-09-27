@@ -1,0 +1,34 @@
+# cargo-deny policy: https://embarkstudios.github.io/cargo-deny/
+#
+# SonicDB is offered under AGPL-3.0-only and under a separate commercial
+# license (see LICENSING.md). Every shipped dependency therefore has to allow
+# both: it must be compatible with the AGPL and must not require the app itself
+# to stay copyleft. Permissive licenses and file-level MPL-2.0 satisfy both;
+# GPL, LGPL and AGPL dependencies do not, so they are left off the list.
+
+[graph]
+# Dev-dependencies never reach a user's machine.
+exclude-dev = true
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+# The application crate itself is AGPL-3.0-only and never published.
+ignore = true

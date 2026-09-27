@@ -1,0 +1,2 @@
+ROLLBACK TO SAVEPOINT sonicdb_edit;
+RELEASE SAVEPOINT sonicdb_edit;

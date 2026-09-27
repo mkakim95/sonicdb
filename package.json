@@ -1,0 +1,61 @@
+{
+  "name": "sonicdb",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A focused desktop SQL workbench for PostgreSQL and ClickHouse",
+  "license": "AGPL-3.0-only",
+  "author": "Merey Kakim",
+  "homepage": "https://github.com/mkakim95/sonicdb",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mkakim95/sonicdb.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mkakim95/sonicdb/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "test": "vitest run",
+    "test:ui": "playwright test",
+    "check": "npm run test && npm run build",
+    "bench:startup": "node scripts/benchmark-startup.mjs",
+    "check:all": "node scripts/check.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "build:desktop": "tauri build --bundles app && cargo build --manifest-path src-tauri/Cargo.toml --release --example disclaimed-launch",
+    "format": "prettier --write src tests scripts *.ts",
+    "format:check": "prettier --check src tests scripts *.ts",
+    "bench:completion": "vitest run --config vitest.measure.config.ts"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.3",
+    "@codemirror/commands": "^6.11.0",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.12.4",
+    "@codemirror/search": "^6.7.2",
+    "@codemirror/state": "^6.7.4",
+    "@codemirror/view": "^6.43.11",
+    "@lezer/highlight": "^1.2.3",
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-opener": "^2",
+    "sql-formatter": "^15.9.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@tauri-apps/cli": "^2",
+    "@types/node": "^22.20.2",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "prettier": "^3.9.6",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16",
+    "vitest": "^5.0.0",
+    "vue-tsc": "^3.3.5"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

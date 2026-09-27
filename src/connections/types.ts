@@ -1,0 +1,70 @@
+export type Engine = "postgresql" | "clickhouse";
+export type TlsMode = "verify-full" | "disable";
+
+export type SshAuth = "privateKey" | "password";
+
+export interface SshSettings {
+  host: string;
+  port: number;
+  username: string;
+  /** Absent in profiles saved before password logins existed, which use keys. */
+  auth: SshAuth;
+  /** Empty for a password login; Rust refuses a path it would not use. */
+  privateKeyPath: string;
+}
+
+export interface ConnectionDraft {
+  id: string | null;
+  name: string;
+  engine: Engine;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  tlsMode: TlsMode;
+  caCertificatePem: string | null;
+  connectTimeoutSeconds: number;
+  queryTimeoutSeconds: number;
+  ssh: SshSettings | null;
+  /** Absent in profiles saved before M2.3, which recorded history. */
+  historyEnabled: boolean;
+  /** Protect this profile from SQL writes and table edits. */
+  readOnly: boolean;
+  /**
+   * The databases the explorer shows, empty for every one the account can
+   * open. Absent in profiles saved before the picker existed, which is the
+   * same thing: the whole server.
+   */
+  databases: string[];
+  /**
+   * The sidebar folder this connection is filed under, empty for the tree's
+   * top level. Absent in profiles saved before folders existed, which is the
+   * top level they were already drawn at.
+   */
+  folder: string;
+}
+
+export interface ConnectionProfile extends ConnectionDraft {
+  id: string;
+  /** Non-secret identity of the full database route, computed by Rust. */
+  targetKey?: string;
+  hasPassword: boolean;
+  hasSshPassphrase?: boolean;
+}
+
+export type PasswordChange =
+  | { action: "keep" }
+  | { action: "replace"; value: string }
+  | { action: "forget" };
+
+export interface SaveConnectionResult {
+  profile: ConnectionProfile;
+  warning: string | null;
+}
+export interface DeleteConnectionResult {
+  warning: string | null;
+}
+export interface ConnectionTestResult {
+  elapsedMs: number;
+  message: string;
+}

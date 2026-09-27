@@ -1,0 +1,72 @@
+{
+  "block": "M2.3",
+  "date": "2026-09-14",
+  "export": {
+    "columns": 6,
+    "csv": {
+      "bytes": 13777811,
+      "save_ms": {
+        "max": 110.36,
+        "p50": 101.97
+      },
+      "stream_ms": {
+        "max": 81.17,
+        "p50": 80.16
+      }
+    },
+    "json": {
+      "bytes": 19406343,
+      "save_ms": {
+        "max": 115.24,
+        "p50": 105.06
+      },
+      "stream_ms": {
+        "max": 92.62,
+        "p50": 91.74
+      }
+    },
+    "rounds": 5,
+    "rows": 100000
+  },
+  "history": {
+    "all_connections_page_ms": {
+      "max": 0.08,
+      "p50": 0.08
+    },
+    "append_at_cap_ms": {
+      "max": 1.92,
+      "p50": 1.85
+    },
+    "entries_per_profile": 2000,
+    "file_bytes": 770048,
+    "filter_hit_ms": {
+      "max": 0.08,
+      "p50": 0.07
+    },
+    "filter_no_match_ms": {
+      "max": 1.0,
+      "p50": 0.95
+    },
+    "first_page_ms": {
+      "max": 0.18,
+      "p50": 0.07
+    },
+    "older_page_ms": {
+      "max": 0.1,
+      "p50": 0.09
+    },
+    "open_ms": {
+      "max": 0.47,
+      "p50": 0.25
+    },
+    "page_size": 100,
+    "profiles": 2,
+    "rounds": 10
+  },
+  "machine": "MacBookPro18,2, Apple M1 Max, 32 GiB RAM, macOS 15.3.2 (24D81)",
+  "process": "release test binary",
+  "sources": {
+    "export": "src-tauri/src/queries/export.rs::export_cost::what_each_export_format_costs",
+    "history": "src-tauri/src/history/store.rs::history_cost::what_a_full_history_costs"
+  }
+}

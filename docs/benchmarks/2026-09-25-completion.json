@@ -1,0 +1,318 @@
+{
+  "measuredAt": "2026-09-25T17:34:08.299Z",
+  "environment": {
+    "cpu": "Apple M1 Max",
+    "cores": 10,
+    "memoryGiB": 32,
+    "os": "darwin 24.3.0",
+    "node": "v26.7.0",
+    "runner": "vitest (node), not the WebKit view"
+  },
+  "catalog": {
+    "schemas": 5,
+    "tablesPerSchema": 300,
+    "columnsPerTable": 30,
+    "searchPath": [
+      "public"
+    ]
+  },
+  "rows": [
+    {
+      "document": "statement",
+      "documentChars": 434,
+      "scenario": "local keywords (`WHERE co|`)",
+      "cache": "none",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0,
+      "p95Ms": 0.01,
+      "maxMs": 0.04
+    },
+    {
+      "document": "statement",
+      "documentChars": 432,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0.11,
+      "p95Ms": 0.19,
+      "maxMs": 0.3
+    },
+    {
+      "document": "statement",
+      "documentChars": 432,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 0.07,
+      "p95Ms": 0.16,
+      "maxMs": 4.87
+    },
+    {
+      "document": "statement",
+      "documentChars": 429,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0.09,
+      "p95Ms": 0.14,
+      "maxMs": 0.38
+    },
+    {
+      "document": "statement",
+      "documentChars": 429,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 5,
+      "p50Ms": 0.1,
+      "p95Ms": 0.12,
+      "maxMs": 0.41
+    },
+    {
+      "document": "statement",
+      "documentChars": 431,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0.05,
+      "p95Ms": 0.05,
+      "maxMs": 0.32
+    },
+    {
+      "document": "statement",
+      "documentChars": 431,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 0.06,
+      "p95Ms": 0.08,
+      "maxMs": 0.21
+    },
+    {
+      "document": "statement",
+      "documentChars": 428,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0.11,
+      "p95Ms": 0.13,
+      "maxMs": 0.44
+    },
+    {
+      "document": "statement",
+      "documentChars": 428,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 2,
+      "p50Ms": 0.11,
+      "p95Ms": 0.14,
+      "maxMs": 0.32
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207436,
+      "scenario": "local keywords (`WHERE co|`)",
+      "cache": "none",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0,
+      "p95Ms": 0,
+      "maxMs": 0.01
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207434,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 4.24,
+      "p95Ms": 4.49,
+      "maxMs": 5.53
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207434,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 4.28,
+      "p95Ms": 4.66,
+      "maxMs": 5.42
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207431,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 4.29,
+      "p95Ms": 4.47,
+      "maxMs": 4.82
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207431,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 5,
+      "p50Ms": 4.29,
+      "p95Ms": 4.57,
+      "maxMs": 4.75
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207433,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 4.26,
+      "p95Ms": 4.44,
+      "maxMs": 5.14
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207433,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 4.28,
+      "p95Ms": 4.56,
+      "maxMs": 4.83
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207430,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "warm",
+      "runs": 200,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 4.31,
+      "p95Ms": 4.59,
+      "maxMs": 4.99
+    },
+    {
+      "document": "script-200KB",
+      "documentChars": 207430,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "cold",
+      "runs": 200,
+      "catalogReadsPerAttempt": 2,
+      "p50Ms": 4.31,
+      "p95Ms": 4.62,
+      "maxMs": 4.78
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035436,
+      "scenario": "local keywords (`WHERE co|`)",
+      "cache": "none",
+      "runs": 60,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 0,
+      "p95Ms": 0,
+      "maxMs": 0
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035434,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "warm",
+      "runs": 60,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 20.95,
+      "p95Ms": 21.33,
+      "maxMs": 21.57
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035434,
+      "scenario": "alias columns (`t3.|`)",
+      "cache": "cold",
+      "runs": 60,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 20.98,
+      "p95Ms": 21.87,
+      "maxMs": 22.31
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035431,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "warm",
+      "runs": 60,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 21.05,
+      "p95Ms": 21.52,
+      "maxMs": 34.7
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035431,
+      "scenario": "unqualified, 3 relations + CTE (`SELECT |`)",
+      "cache": "cold",
+      "runs": 60,
+      "catalogReadsPerAttempt": 5,
+      "p50Ms": 21.04,
+      "p95Ms": 21.31,
+      "maxMs": 21.71
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035433,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "warm",
+      "runs": 60,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 20.98,
+      "p95Ms": 21.22,
+      "maxMs": 21.28
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035433,
+      "scenario": "CTE with alias.* (`r.|`)",
+      "cache": "cold",
+      "runs": 60,
+      "catalogReadsPerAttempt": 3,
+      "p50Ms": 20.98,
+      "p95Ms": 21.45,
+      "maxMs": 26.18
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035430,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "warm",
+      "runs": 60,
+      "catalogReadsPerAttempt": 0,
+      "p50Ms": 21.16,
+      "p95Ms": 21.68,
+      "maxMs": 22.76
+    },
+    {
+      "document": "script-1MB",
+      "documentChars": 1035430,
+      "scenario": "relations after FROM (`JOIN |`)",
+      "cache": "cold",
+      "runs": 60,
+      "catalogReadsPerAttempt": 2,
+      "p50Ms": 21.05,
+      "p95Ms": 21.34,
+      "maxMs": 22.02
+    }
+  ]
+}

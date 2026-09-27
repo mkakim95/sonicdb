@@ -1,0 +1,122 @@
+import { readonly, ref } from "vue";
+import {
+  connectionsAvailable,
+  deleteConnection,
+  duplicateConnection,
+  listConnections,
+  listDatabases,
+  saveConnection,
+  testConnection,
+} from "./api";
+import { errorText } from "./errors";
+import type {
+  ConnectionDraft,
+  ConnectionProfile,
+  PasswordChange,
+} from "./types";
+
+export function useConnections() {
+  const desktop = connectionsAvailable();
+  const profiles = ref<ConnectionProfile[]>([]);
+  const listError = ref("");
+  const notice = ref("");
+  const busy = ref(false);
+
+  async function load() {
+    if (!desktop) return;
+    try {
+      profiles.value = await listConnections();
+    } catch (error) {
+      listError.value = errorText(error);
+    }
+  }
+
+  // The guard is synchronous, so even two calls in the same render tick
+  // cannot start overlapping credential operations.
+  async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
+    if (busy.value || !desktop) return;
+    busy.value = true;
+    try {
+      return await action();
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  function save(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
+    return run(async () => {
+      const result = await saveConnection(draft, password, sshPassphrase);
+      profiles.value = [
+        ...profiles.value.filter((item) => item.id !== result.profile.id),
+        result.profile,
+      ].sort((a, b) => a.name.localeCompare(b.name));
+      notice.value =
+        result.warning ?? "Connection profile saved. No SQL session is active.";
+      return result;
+    });
+  }
+
+  function test(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
+    return run(() => testConnection(draft, password, sshPassphrase));
+  }
+
+  // On the same guard as save and test: listing databases opens a connection
+  // and resolves a secret, so it must not overlap either of them.
+  function databases(
+    draft: ConnectionDraft,
+    password: PasswordChange,
+    sshPassphrase?: PasswordChange,
+  ) {
+    return run(() => listDatabases(draft, password, sshPassphrase));
+  }
+
+  /** A copy filed beside the original, for the tree's Duplicate. */
+  async function duplicate(id: string) {
+    try {
+      return await run(async () => {
+        const result = await duplicateConnection(id);
+        profiles.value = [...profiles.value, result.profile].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        notice.value = result.warning ?? `${result.profile.name} created.`;
+        return result.profile;
+      });
+    } catch (error) {
+      listError.value = errorText(error);
+    }
+  }
+
+  async function remove(id: string) {
+    try {
+      await run(async () => {
+        const result = await deleteConnection(id);
+        profiles.value = profiles.value.filter((item) => item.id !== id);
+        notice.value = result.warning ?? "Connection profile deleted.";
+      });
+    } catch (error) {
+      listError.value = errorText(error);
+    }
+  }
+
+  return {
+    desktop,
+    profiles,
+    listError,
+    notice,
+    busy: readonly(busy),
+    load,
+    save,
+    test,
+    databases,
+    duplicate,
+    remove,
+  };
+}

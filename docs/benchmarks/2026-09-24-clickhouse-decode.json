@@ -1,0 +1,20 @@
+{
+  "block": "ClickHouse decode throughput",
+  "date": "2026-09-24",
+  "reference": {
+    "hardware": "MacBookPro18,2, Apple M1 Max, 32 GiB RAM",
+    "os": "macOS 15.3.2 (24D81)",
+    "rustc": "1.98.1 (48a229cea 2026-09-01)",
+    "build": "release test binary",
+    "baseCommit": "eb28e3a"
+  },
+  "test": "queries::clickhouse::binary::measurement_tests::what_decoding_a_full_result_costs",
+  "rows": 100000,
+  "rounds": 9,
+  "fixtures": {
+    "narrow": "UInt64, String of 32 bytes",
+    "typed": "UInt64, Int32, DateTime, Decimal(18, 2), String of 13 bytes, Int8"
+  },
+  "before": {"narrow":{"bytes":4100023,"chunk_16k_ms":{"max":39.02,"p50":36.27},"chunk_64k_ms":{"max":70.65,"p50":69.37}},"rounds":9,"rows":100000,"typed":{"bytes":3900077,"chunk_16k_ms":{"max":127.95,"p50":118.9},"chunk_64k_ms":{"max":152.54,"p50":151.55}}},
+  "after": {"narrow":{"bytes":4100023,"chunk_16k_ms":{"max":17.0,"p50":14.59},"chunk_64k_ms":{"max":14.3,"p50":13.5}},"rounds":9,"rows":100000,"typed":{"bytes":3900077,"chunk_16k_ms":{"max":43.41,"p50":42.96},"chunk_64k_ms":{"max":43.78,"p50":42.78}}}
+}

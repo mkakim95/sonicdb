@@ -1,0 +1,146 @@
+/**
+ * The IPC contract of `src-tauri/src/metadata`. Field names and the node-id
+ * encoding are fixed by the backend; `tests/metadata-tree.test.ts` pins the
+ * encoding so a change on either side fails a test rather than quietly
+ * breaking reveal.
+ */
+export type MetadataKind =
+  | "database"
+  | "namespace"
+  | "table"
+  | "view"
+  | "column"
+  | "group"
+  | "key"
+  | "foreignKey"
+  | "index";
+export type MetadataSource = "cache" | "server";
+
+export interface MetadataNode {
+  id: string;
+  kind: MetadataKind;
+  name: string;
+  /** Native column type, or a ClickHouse table engine. Empty otherwise. */
+  detail: string;
+  expandable: boolean;
+  primaryKey?: boolean;
+}
+export interface MetadataChildren {
+  nodes: MetadataNode[];
+  /** More children exist than the per-node cap. */
+  truncated: boolean;
+  source: MetadataSource;
+  loadedAtMs: number;
+  /** The cache was unusable and the tree fell back to the server. */
+  warning: string | null;
+}
+export interface MetadataSearchHit {
+  /** Null on an engine whose databases are the `namespace` below. */
+  database: string | null;
+  namespace: string;
+  object: string;
+  /** Null when the object itself matched rather than one of its columns. */
+  column: string | null;
+  kind: MetadataKind;
+  /**
+   * The hit's ancestors, outermost first, ending at the hit itself. Built by
+   * the backend, which is the side that knows how deep an engine's tree is.
+   */
+  path: string[];
+}
+export interface MetadataSearchResult {
+  hits: MetadataSearchHit[];
+  truncated: boolean;
+  /**
+   * The databases the search covered. Empty when that is the whole server;
+   * PostgreSQL reads one database's catalog per connection, so a tree showing
+   * more databases than this searched them not at all.
+   */
+  scope: string[];
+}
+
+/** What a search covers beyond its term. */
+export interface SearchOptions {
+  /**
+   * The databases to search, which on PostgreSQL are read one by one. Empty
+   * or absent is the one the profile connects to; ClickHouse ignores it and
+   * searches every database.
+   */
+  databases?: string[];
+  /** Tables and views only, leaving matching columns out. */
+  objectsOnly?: boolean;
+}
+
+export type RowKeyKind = "primary" | "unique";
+export interface RelationColumn {
+  name: string;
+  dataType: string;
+  notNull: boolean;
+  hasDefault: boolean;
+  generated: boolean;
+  identityAlways: boolean;
+}
+export interface RowKey {
+  kind: RowKeyKind;
+  name: string;
+  columns: string[];
+}
+export interface RelationKey {
+  name: string;
+  kind: RowKeyKind;
+  columns: string[];
+}
+export interface ForeignKey {
+  name: string;
+  columns: string[];
+  targetNamespace: string;
+  targetRelation: string;
+  targetColumns: string[];
+}
+export interface Reference {
+  name: string;
+  sourceNamespace: string;
+  sourceRelation: string;
+  columns: string[];
+  targetColumns: string[];
+}
+export interface RelationIndex {
+  name: string;
+  columns: string[];
+  definition: string;
+  unique: boolean;
+  primary: boolean;
+  method: string;
+}
+export interface RelationInfo {
+  view: boolean;
+  columns: RelationColumn[];
+  rowKey: RowKey | null;
+  keys: RelationKey[];
+  foreignKeys: ForeignKey[];
+  referencedBy: Reference[];
+  indexes: RelationIndex[];
+}
+
+export interface MetadataApi {
+  /** Effective schema lookup order for this role in a PostgreSQL database. */
+  searchPath(profileId: string, database: string): Promise<string[]>;
+  children(
+    profileId: string,
+    parentId: string | null,
+    refresh: boolean,
+  ): Promise<MetadataChildren>;
+  search(
+    profileId: string,
+    term: string,
+    options?: SearchOptions,
+  ): Promise<MetadataSearchResult>;
+  /** The `CREATE` statement of a table or view, read from the server. */
+  ddl(profileId: string, nodeId: string): Promise<string>;
+  relation(profileId: string, nodeId: string): Promise<RelationInfo>;
+  refresh(profileId: string): Promise<void>;
+  disconnect(profileId: string): Promise<void>;
+}
+
+export const MIN_SEARCH_CHARS = 2;
+export const MAX_CHILDREN = 1000;

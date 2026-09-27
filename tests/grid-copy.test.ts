@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { formatGridCopy, selectionBounds } from "../src/queries/gridCopy";
+
+const cells = [
+  [
+    { data: "O'Reilly\tbook", isNull: false, encoding: "utf8" as const },
+    { data: "", isNull: true, encoding: "utf8" as const },
+  ],
+  [
+    { data: "", isNull: false, encoding: "utf8" as const },
+    { data: "00ff", isNull: false, encoding: "hex" as const },
+  ],
+];
+
+describe("result grid copy", () => {
+  it("normalizes a cell rectangle and whole row or column selections", () => {
+    expect(
+      selectionBounds(
+        {
+          anchor: { row: 4, column: 2 },
+          focus: { row: 2, column: 1 },
+          mode: "cells",
+        },
+        10,
+        5,
+      ),
+    ).toEqual({ rowStart: 2, rowEnd: 5, columnStart: 1, columnEnd: 3 });
+    expect(
+      selectionBounds(
+        {
+          anchor: { row: 4, column: 2 },
+          focus: { row: 2, column: 1 },
+          mode: "rows",
+        },
+        10,
+        5,
+      ),
+    ).toEqual({ rowStart: 2, rowEnd: 5, columnStart: 0, columnEnd: 5 });
+    expect(
+      selectionBounds(
+        {
+          anchor: { row: 4, column: 2 },
+          focus: { row: 2, column: 1 },
+          mode: "columns",
+        },
+        10,
+        5,
+      ),
+    ).toEqual({ rowStart: 0, rowEnd: 10, columnStart: 1, columnEnd: 3 });
+  });
+
+  it("copies exact values with Excel-safe quoting, NULL and binary distinction", () => {
+    expect(
+      formatGridCopy(
+        "tsv",
+        ["name", "payload"],
+        cells,
+        "postgresql",
+        '"books"',
+      ),
+    ).toBe('"O\'Reilly\tbook"\tNULL\n\t\\x00ff');
+    expect(
+      formatGridCopy(
+        "csv",
+        ["name", "payload"],
+        cells,
+        "postgresql",
+        '"books"',
+      ),
+    ).toBe('"name","payload"\n"O\'Reilly\tbook",\\N\n"","\\x00ff"');
+    expect(
+      formatGridCopy(
+        "json",
+        ["name", "payload"],
+        cells,
+        "postgresql",
+        '"books"',
+      ),
+    ).toBe(
+      '[\n  {\n    "name": "O\'Reilly\\tbook",\n    "payload": null\n  },\n  {\n    "name": "",\n    "payload": "\\\\x00ff"\n  }\n]',
+    );
+    expect(
+      formatGridCopy(
+        "insert",
+        ["name", "payload"],
+        cells,
+        "postgresql",
+        '"books"',
+      ),
+    ).toBe(
+      "INSERT INTO \"books\" (\"name\", \"payload\") VALUES\n  (E'O''Reilly\\tbook', NULL),\n  (E'', decode('00ff', 'hex'));",
+    );
+  });
+  it("keeps duplicate and empty JSON column names distinct", () => {
+    const json = formatGridCopy(
+      "json",
+      ["id", "id", ""],
+      [
+        [
+          { data: "1", isNull: false, encoding: "utf8" },
+          { data: "2", isNull: false, encoding: "utf8" },
+          { data: "3", isNull: false, encoding: "utf8" },
+        ],
+      ],
+      "postgresql",
+    );
+    expect(json).toContain('"id_2": "2"');
+    expect(json).toContain('"_3": "3"');
+  });
+  it("quotes a literal CSV null marker so it remains distinct from NULL", () => {
+    expect(
+      formatGridCopy(
+        "csv",
+        ["v"],
+        [
+          [{ data: "\\N", isNull: false, encoding: "utf8" }],
+          [{ data: "", isNull: true, encoding: "utf8" }],
+        ],
+        "postgresql",
+      ),
+    ).toBe('"v"\n"\\N"\n\\N');
+  });
+});

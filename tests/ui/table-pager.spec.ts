@@ -1,0 +1,733 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * The pager against a relation of a known size: 1,203 rows, so the third page
+ * of 500 is short and the end is reachable both by paging and by counting.
+ */
+const ROWS = 1203;
+
+const profile = {
+  id: "profile-1",
+  name: "Warehouse",
+  engine: "postgresql",
+  host: "db.example.test",
+  port: 5432,
+  database: "analytics",
+  username: "analyst",
+  tlsMode: "disable",
+  caCertificatePem: null,
+  connectTimeoutSeconds: 10,
+  queryTimeoutSeconds: 30,
+  ssh: null,
+  historyEnabled: false,
+  databases: [],
+  hasPassword: true,
+};
+
+async function native(page: Page, rows: number) {
+  await page.addInitScript(
+    ([only, total]) => {
+      const unit = String.fromCharCode(0x1f);
+      const state = {
+        sql: [] as string[],
+        tabIds: [] as string[],
+        // Every result the mock has handed out, by id, so a viewport read can
+        // answer for the page or the count it belongs to.
+        results: {} as Record<
+          string,
+          {
+            count: boolean;
+            from: number;
+            descending: boolean;
+            /** The lowest id the statement's own `WHERE` let through. */
+            floor: number;
+            rows: number;
+          }
+        >,
+      };
+      Object.assign(window, {
+        __pagerTest: state,
+        isTauri: true,
+        // The workbench registers a close guard on the current window before
+        // anything else; an unanswered one draws an error banner over the UI.
+        __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+      });
+      const reply = (nodes: unknown[]) => ({
+        nodes,
+        truncated: false,
+        source: "server",
+        loadedAtMs: Date.now(),
+        warning: null,
+      });
+      const node = (id: string, kind: string, name: string) => ({
+        id,
+        kind,
+        name,
+        detail: "",
+        expandable: true,
+      });
+      let handler = 0;
+      Object.assign(window.__TAURI_INTERNALS__ as object, {
+        transformCallback: () => ++handler,
+        invoke: async (
+          command: string,
+          args: Record<string, any> = {},
+        ): Promise<unknown> => {
+          if (command === "query_safety") return [];
+          if (command === "plugin:event|listen") return args.handler;
+          if (command === "plugin:event|unlisten") return null;
+          if (command === "list_connections") return [only];
+          if (command === "metadata_children") {
+            const parent = (args.parentId as string | null) ?? null;
+            if (parent === null)
+              return reply([
+                node(`d${unit}analytics`, "database", "analytics"),
+              ]);
+            if (parent === `d${unit}analytics`)
+              return reply([
+                node(`n${unit}analytics${unit}public`, "namespace", "public"),
+              ]);
+            if (parent === `n${unit}analytics${unit}public`)
+              return reply([
+                node(
+                  `t${unit}analytics${unit}public${unit}orders`,
+                  "table",
+                  "orders",
+                ),
+              ]);
+            return reply([]);
+          }
+          if (command === "metadata_search")
+            return { hits: [], truncated: false, scope: [] };
+          if (command === "execute_query") {
+            const sql = String(args.sql ?? "");
+            state.sql.push(sql);
+            state.tabIds.push(String(args.tabId));
+            const count = sql.startsWith("SELECT count(*)");
+            const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
+            const from = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+            // The only filter this mock understands, which is enough to
+            // observe that the clause reached the server: `id` runs 1..total,
+            // so `WHERE id > n` is the relation without its first n rows.
+            const floor = Number(/WHERE id > (\d+)/.exec(sql)?.[1] ?? 0);
+            const rows = (total as number) - floor;
+            const rowCount = count
+              ? 1
+              : Math.max(0, Math.min(limit, rows - from));
+            const resultId = String(args.queryId);
+            state.results[resultId] = {
+              count,
+              from,
+              descending: /\bDESC\b/i.test(sql),
+              floor,
+              rows,
+            };
+            return {
+              queryId: args.queryId,
+              status: "completed",
+              elapsedMs: 1,
+              rowsSeen: String(rowCount),
+              message: "Done",
+              session: {
+                profileId: only.id,
+                engine: "postgresql",
+                activity: "idle",
+                transaction: "none",
+                affinity: "clean",
+                connected: true,
+                queryId: null,
+                transactionStartedAt: null,
+                capabilities: ["sessionState"],
+              },
+              result: {
+                resultId,
+                status: "completed",
+                sets: [
+                  {
+                    columns: [
+                      {
+                        name: count ? "count" : "id",
+                        nativeType: "int8",
+                        nativeTypeId: null,
+                        typeModifier: null,
+                        nullable: false,
+                        representation: "text",
+                      },
+                    ],
+                    rowCount,
+                  },
+                ],
+                rowsRetained: rowCount,
+                retainedBytes: rowCount * 8,
+                limitReason: null,
+              },
+              messages: [],
+              messagesTruncated: false,
+            };
+          }
+          if (command === "result_viewport") {
+            const entry = state.results[String(args.resultId)];
+            const cells = [];
+            for (let row = 0; row < Number(args.rowCount); row++)
+              cells.push([
+                {
+                  // A count answers its total; a page answers the absolute
+                  // row number, so the grid says which rows are on screen.
+                  // Ascending numbers the relation from 1; descending counts
+                  // back from its last row, so the grid says which order
+                  // actually reached the server.
+                  text: entry?.count
+                    ? String(entry.rows)
+                    : String(
+                        entry?.descending
+                          ? (total as number) -
+                              ((entry?.from ?? 0) + Number(args.rowStart) + row)
+                          : (entry?.floor ?? 0) +
+                              (entry?.from ?? 0) +
+                              Number(args.rowStart) +
+                              row +
+                              1,
+                      ),
+                  isNull: false,
+                  truncated: false,
+                  encoding: "utf8",
+                },
+              ]);
+            return {
+              rowStart: Number(args.rowStart),
+              columnStart: 0,
+              rows: cells,
+            };
+          }
+          return null;
+        },
+      });
+    },
+    [profile, rows] as const,
+  );
+  await page.goto("/");
+  await page.getByLabel("Query connection").selectOption(profile.id);
+}
+
+const pager = (page: Page) => page.getByRole("group", { name: "Result pages" });
+const statements = (page: Page) =>
+  page.evaluate(() => (window as any).__pagerTest.sql as string[]);
+
+async function openOrders(page: Page) {
+  const tree = page.getByRole("tree", { name: "Connections and objects" });
+  await tree.getByRole("treeitem", { name: "analytics" }).click();
+  await tree.getByRole("treeitem", { name: "public" }).click();
+  await tree.getByRole("treeitem", { name: "orders" }).dblclick();
+  await expect(pager(page)).toBeVisible();
+}
+
+test("pages a relation forward to its end, and back to its first row", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+
+  // A full page only proves 500 rows exist, which is the `+` DataGrip prints.
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  await expect(
+    pager(page).getByRole("button", { name: "Previous page" }),
+  ).toBeDisabled();
+
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1 000 of 1 000+");
+  // The statement is the tab's own text, so paging is visible and editable.
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+  );
+
+  // A short page is the end of the relation: an exact count that cost nothing.
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("1 001-1 203 of 1 203");
+  await expect(
+    pager(page).getByRole("button", { name: "Next page" }),
+  ).toBeDisabled();
+
+  // Going back keeps the count exact rather than putting the `+` back.
+  await pager(page).getByRole("button", { name: "First page" }).click();
+  await expect(pager(page)).toContainText("1-500 of 1 203");
+  await expect(
+    pager(page).getByRole("button", { name: "First page" }),
+  ).toBeDisabled();
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 1000`,
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  ]);
+});
+
+test("the last page counts the relation first, and the rows on screen are that page's", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+
+  await pager(page).getByRole("button", { name: "Last page" }).click();
+  await expect(pager(page)).toContainText("1 001-1 203 of 1 203");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+    `SELECT count(*) FROM "public"."orders"`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 1000`,
+  ]);
+  // The grid is showing row 1001 and not row 1, which is the whole point.
+  await expect(page.getByRole("gridcell").first()).toHaveText("1001");
+  // Counted, so the readout no longer offers to count.
+  await expect(
+    pager(page).getByRole("button", { name: "Count rows" }),
+  ).toBeHidden();
+});
+
+test("counting leaves the page where it was, and a size change keeps its first row", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1 000 of 1 000+");
+
+  await pager(page).getByRole("button", { name: "Count rows" }).click();
+  await expect(pager(page)).toContainText("501-1 000 of 1 203");
+
+  await pager(page).getByLabel("Rows per page").selectOption("1000");
+  await expect(pager(page)).toContainText("1-1 000 of 1 203");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    `SELECT count(*) FROM "public"."orders"`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  ]);
+});
+
+/** Nothing may rewrite SQL a user typed, so nothing pages it. */
+test("editing the statement retires the pager", async ({ page }) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.type(" ");
+  await expect(pager(page)).toBeHidden();
+});
+
+test("a relation shorter than one page is exact from the first read", async ({
+  page,
+}) => {
+  await native(page, 42);
+  await openOrders(page);
+  await expect(pager(page)).toContainText("1-42 of 42");
+  await expect(
+    pager(page).getByRole("button", { name: "Next page" }),
+  ).toBeDisabled();
+  await expect(
+    pager(page).getByRole("button", { name: "Count rows" }),
+  ).toBeHidden();
+});
+
+/**
+ * A header click is the only thing that makes paging mean anything:
+ * `LIMIT`/`OFFSET` over an unordered relation may hand the same row to two
+ * pages and no page to another.
+ */
+test("a column header sorts, reverses, and clears, starting from the first page", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1 000");
+  const header = page.getByRole("button", { name: "Sort by id" });
+
+  await header.click();
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    `SELECT * FROM "public"."orders" ORDER BY "id" ASC LIMIT 500`,
+  );
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1");
+
+  // Reversing turns the relation around: the first row is now its last.
+  await header.click();
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "descending",
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1203");
+
+  await header.click();
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500 OFFSET 500`,
+    `SELECT * FROM "public"."orders" ORDER BY "id" ASC LIMIT 500`,
+    `SELECT * FROM "public"."orders" ORDER BY "id" DESC LIMIT 500`,
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  ]);
+});
+
+test("the pager says a relation is unsorted only while that can cost a row", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(pager(page).getByText("unsorted")).toBeVisible();
+  await page.getByRole("button", { name: "Sort by id" }).click();
+  await expect(pager(page).getByText("unsorted")).toBeHidden();
+});
+
+test("a relation of one page is never called unsorted, and never sorts a typed query", async ({
+  page,
+}) => {
+  await native(page, 42);
+  await openOrders(page);
+  // One page: there is no other page for a row to move to.
+  await expect(pager(page).getByText("unsorted")).toBeHidden();
+
+  // A tab the user wrote themselves is read, never reordered.
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.type(" ");
+  await expect(pager(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Sort by id" })).toBeHidden();
+  await expect(page.getByRole("columnheader")).not.toHaveAttribute("aria-sort");
+});
+
+test("the WHERE and ORDER BY boxes over the grid run the relation again", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  const order = page.getByLabel("ORDER BY clause");
+  const editor = page.getByLabel("SQL editor");
+  // A filter starts the relation over, because page three of 1,203 rows is
+  // not page three of the rows the filter selects.
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1 000");
+  await where.fill("id > 1200");
+  await where.press("Enter");
+  await expect(editor).toContainText(
+    `SELECT * FROM "public"."orders" WHERE id > 1200 LIMIT 500`,
+  );
+  await expect(pager(page)).toContainText("1-3 of 3");
+  await expect(page.getByRole("gridcell").first()).toHaveText("1201");
+  // The order is its own clause and keeps the filter beside it.
+  await order.fill("id desc");
+  await order.press("Enter");
+  await expect(editor).toContainText(
+    `WHERE id > 1200 ORDER BY id desc LIMIT 500`,
+  );
+  await expect(page.getByRole("gridcell").first()).toHaveText("1203");
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "descending",
+  );
+  // A header click writes into that same box and continues the cycle from
+  // what the box already holds: descending by hand, so one click turns the
+  // sort off and the next starts it over ascending.
+  const header = page.getByRole("button", { name: "Sort by id" });
+  await header.click();
+  await expect(order).toHaveValue("");
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  await header.click();
+  await expect(order).toHaveValue(`"id" ASC`);
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
+  // An order no single arrow could describe is in effect all the same, and
+  // no header claims it.
+  await order.fill("id desc, id");
+  await order.press("Enter");
+  await expect(editor).toContainText(`ORDER BY id desc, id LIMIT 500`);
+  await expect(page.getByRole("columnheader")).toHaveAttribute(
+    "aria-sort",
+    "none",
+  );
+  // Escape puts a box back to the clause that is actually running.
+  await where.fill("nonsense");
+  await expect(where).toHaveValue("nonsense");
+  await where.press("Escape");
+  await expect(where).toHaveValue("id > 1200");
+  // Emptying the box is the whole relation again.
+  await where.fill("");
+  await where.press("Enter");
+  await expect(editor).not.toContainText("WHERE");
+  await expect(pager(page)).toContainText("1-500 of 500+");
+});
+
+test("the count counts the rows the filter selects, not the relation", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id > 700");
+  await where.press("Enter");
+  // A full first page proves nothing about the end, so the count is offered.
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  await pager(page).getByRole("button", { name: "Count rows" }).click();
+  await expect(pager(page)).toContainText("1-500 of 503");
+  expect(await statements(page)).toContain(
+    `SELECT count(*) FROM "public"."orders" WHERE id > 700`,
+  );
+});
+
+test("a statement runs from the keyboard, and a clause box keeps its own Enter", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  // ⌘/Ctrl+Enter in the editor submits what the tab holds.
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.press(`${modifier}+Enter`);
+  await expect.poll(async () => (await statements(page)).length).toBe(2);
+  expect((await statements(page))[1]).toBe(
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  );
+  // The editor keeps its text: the shortcut runs the statement rather than
+  // inserting the blank line its own default binding would.
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 500`,
+  );
+  // In a clause box the same chord applies the clause it was typed into,
+  // rather than running the statement the box has not changed yet.
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id > 1200");
+  await where.press(`${modifier}+Enter`);
+  await expect(page.getByLabel("SQL editor")).toContainText(`WHERE id > 1200`);
+  expect((await statements(page)).at(-1)).toBe(
+    `SELECT * FROM "public"."orders" WHERE id > 1200 LIMIT 500`,
+  );
+});
+
+async function holdCount(page: Page) {
+  await page.evaluate(() => {
+    const internal = (window as any).__TAURI_INTERNALS__;
+    const invoke = internal.invoke;
+    internal.invoke = async (command: string, args: any = {}) => {
+      if (
+        command === "execute_query" &&
+        String(args.sql).startsWith("SELECT count(*)")
+      ) {
+        (window as any).__countStarted = true;
+        await new Promise<void>(
+          (resolve) => ((window as any).__finishCount = resolve),
+        );
+      }
+      return invoke(command, args);
+    };
+  });
+  await pager(page).getByRole("button", { name: "Count rows" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__countStarted))
+    .toBe(true);
+}
+
+test("count completion preserves SQL edited while waiting", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await holdCount(page);
+  await page.getByLabel("SQL editor").fill("SELECT 'edited while counting'");
+  await page.evaluate(() => (window as any).__finishCount());
+  await expect(
+    page.getByRole("button", { name: "Run query", exact: true }),
+  ).toBeEnabled();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'edited while counting'",
+  );
+  await expect(pager(page)).toBeHidden();
+  expect(await statements(page)).toEqual([
+    'SELECT * FROM "public"."orders" LIMIT 500',
+    'SELECT count(*) FROM "public"."orders"',
+  ]);
+});
+
+test("running a selected fragment hides the table pager until a full rerun", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const editor = page.getByLabel("SQL editor");
+  await editor.click();
+  await page.keyboard.press("Meta+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Meta+Enter");
+  await expect.poll(async () => (await statements(page)).length).toBe(2);
+  await expect(pager(page)).toBeHidden();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Meta+Enter");
+  await expect(pager(page)).toContainText("1-500 of 500+");
+  expect((await statements(page))[1]).toBe("S");
+});
+
+test("count completion must not overwrite a different active tab", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await page.getByLabel("SQL editor").fill("SELECT 'my unsaved query'");
+  await openOrders(page);
+  await holdCount(page);
+  await page
+    .getByRole("tab", { name: "Warehouse — console", exact: true })
+    .click();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'my unsaved query'",
+  );
+  await page.evaluate(() => (window as any).__finishCount());
+  await expect
+    .poll(async () => (await statements(page)).length)
+    .toBeGreaterThanOrEqual(3);
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "SELECT 'my unsaved query'",
+  );
+  const tabIds = await page.evaluate(() => (window as any).__pagerTest.tabIds);
+  expect(tabIds).toEqual(["sql-2", "sql-2", "sql-2"]);
+  await page.getByRole("tab", { name: "public.orders", exact: true }).click();
+  await expect(pager(page)).toContainText("1-500 of 1 203");
+});
+
+test("a new table tab must not inherit another tab's undo history", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await page.getByLabel("SQL editor").fill("SELECT 'previous tab SQL'");
+  // Separate the editor undo groups, as a user pausing before opening a table does.
+  await page.waitForTimeout(800);
+  await openOrders(page);
+  await page.getByLabel("SQL editor").click();
+  await page.keyboard.press("Meta+z");
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    'SELECT * FROM "public"."orders" LIMIT 500',
+  );
+});
+
+for (const status of ["cancelled", "timedOut", "truncated"] as const) {
+  test(`${status} must not turn a partial page into an exact total`, async ({
+    page,
+  }) => {
+    await native(page, ROWS);
+    await openOrders(page);
+    await page.evaluate((status) => {
+      const internal = (window as any).__TAURI_INTERNALS__;
+      const invoke = internal.invoke;
+      internal.invoke = async (command: string, args: any = {}) => {
+        const result = await invoke(command, args);
+        if (
+          command === "execute_query" &&
+          String(args.sql).includes("OFFSET 500")
+        ) {
+          result.status = status;
+          result.result.status = status;
+          result.result.sets[0].rowCount = 17;
+          result.result.rowsRetained = 17;
+        }
+        return result;
+      };
+    }, status);
+    await pager(page).getByRole("button", { name: "Next page" }).click();
+    await expect(pager(page)).toContainText("501-517");
+    await expect(pager(page)).toContainText("501-517 of 517+");
+    await expect(
+      pager(page).getByRole("button", { name: "Next page" }),
+    ).toBeEnabled();
+  });
+}
+
+for (const trigger of ["Run", "keyboard"] as const) {
+  for (const change of [
+    { initial: ROWS, rows: 17, label: "1-17 of 17", name: "shrinks" },
+    { initial: 17, rows: 500, label: "1-500 of 500+", name: "grows" },
+  ]) {
+    test(`${trigger} must refresh the pager after the result ${change.name}`, async ({
+      page,
+    }) => {
+      await native(page, change.initial);
+      await openOrders(page);
+      await page.evaluate((rows) => {
+        const internal = (window as any).__TAURI_INTERNALS__;
+        const invoke = internal.invoke;
+        internal.invoke = async (command: string, args: any = {}) => {
+          const result = await invoke(command, args);
+          if (command === "execute_query") {
+            result.result.sets[0].rowCount = rows;
+            result.result.rowsRetained = rows;
+            result.rowsSeen = String(rows);
+          }
+          return result;
+        };
+      }, change.rows);
+      if (trigger === "Run") {
+        await page
+          .getByRole("button", { name: "Run query", exact: true })
+          .click();
+      } else {
+        await page.getByLabel("SQL editor").click();
+        await page.keyboard.press("Meta+Enter");
+      }
+      await expect.poll(async () => (await statements(page)).length).toBe(2);
+      await expect(
+        page.getByRole("button", { name: "Run query", exact: true }),
+      ).toBeEnabled();
+      await expect(pager(page)).toContainText(change.label);
+    });
+  }
+}
+
+test("a new table tab starts on the default page size, and an open one keeps its own", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ defaultPageSize: 1000 }),
+    );
+  });
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(pager(page)).toContainText("1-1 000 of 1 000+");
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  );
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Default page size").selectOption("100");
+  await page.getByRole("button", { name: "Done" }).click();
+  // The open tab is untouched, and the setting sent nothing.
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  );
+  await expect(pager(page)).toContainText("1-1 000 of 1 000+");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+  ]);
+
+  await page
+    .getByRole("tree", { name: "Connections and objects" })
+    .getByRole("treeitem", { name: "orders" })
+    .dblclick();
+  await expect(page.getByLabel("SQL editor")).toHaveText(
+    `SELECT * FROM "public"."orders" LIMIT 100`,
+  );
+  await expect(pager(page)).toContainText("1-100 of 100+");
+  expect(await statements(page)).toEqual([
+    `SELECT * FROM "public"."orders" LIMIT 1000`,
+    `SELECT * FROM "public"."orders" LIMIT 100`,
+  ]);
+});

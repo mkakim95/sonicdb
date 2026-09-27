@@ -1,0 +1,72 @@
+[package]
+name = "sonicdb"
+version = "0.1.0"
+description = "A focused desktop SQL workbench for PostgreSQL and ClickHouse"
+authors = ["Merey Kakim"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/mkakim95/sonicdb"
+homepage = "https://github.com/mkakim95/sonicdb"
+publish = false
+edition = "2021"
+# The crate also builds the benchmark launcher, so the application binary must
+# be named explicitly: otherwise `cargo run` is ambiguous and `tauri build`
+# bundles whichever target it picks.
+default-run = "sonicdb"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "sonicdb_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time", "net", "io-util", "macros", "rt-multi-thread", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+futures-util = "0.3"
+bytes = "1"
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "socks"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+# SSH tunnelling. The `ring` backend is deliberate: the default `aws-lc-rs`
+# needs a cmake/C toolchain this build otherwise does not. `rsa` is kept
+# because an RSA bastion host key we cannot verify is a connection we must
+# refuse; it currently pulls a release-candidate `rsa`, pinned by Cargo.lock.
+russh = { version = "0.63", default-features = false, features = ["ring", "flate2", "rsa"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+sha2 = "0.10"
+rust_xlsxwriter = { version = "0.99.1", features = ["constant_memory"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSSavePanel", "NSOpenPanel", "NSPanel", "NSWindow"] }
+keyring = { version = "3.6", features = ["apple-native"] }
+security-framework = "3.7"
+
+[dev-dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+libc = "0.2"
+# Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
+# A dev-dependency feature, so a release build never carries it.
+tauri = { version = "2", features = ["test"] }
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

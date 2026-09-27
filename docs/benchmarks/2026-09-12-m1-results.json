@@ -1,0 +1,495 @@
+{
+  "schemaVersion": 1,
+  "hardware": {
+    "model": "MacBookPro18,2",
+    "cpu": "Apple M1 Max",
+    "ramBytes": 34359738368
+  },
+  "os": "macOS 15.3.2 (24D81)",
+  "webkit": "20620",
+  "preFixNativeBinarySha256": "8eb4b3d71d2c5eb921bff2107757653bc87963eb0d3c2693be0d723baa80e891",
+  "nativePreFix": {
+    "clickhouse": {
+      "totalSamples": 574,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.1,
+      "sampledPeakTotalRssBytes": 255836160,
+      "sampledPeakTotalFootprintBytes": 230254976,
+      "medianTotalFootprintBytes": 204401024.0,
+      "medianTotalRssBytes": 209272832.0
+    },
+    "clickhouse-released": {
+      "totalSamples": 41,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.25,
+      "sampledPeakTotalRssBytes": 238436352,
+      "sampledPeakTotalFootprintBytes": 181610816,
+      "medianTotalFootprintBytes": 181283136,
+      "medianTotalRssBytes": 238272512
+    },
+    "idle": {
+      "totalSamples": 60,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.25,
+      "sampledPeakTotalRssBytes": 200114176,
+      "sampledPeakTotalFootprintBytes": 140585216,
+      "medianTotalFootprintBytes": 113846528.0,
+      "medianTotalRssBytes": 181862400.0
+    },
+    "postgres": {
+      "totalSamples": 472,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.25,
+      "sampledPeakTotalRssBytes": 236896256,
+      "sampledPeakTotalFootprintBytes": 218851712,
+      "medianTotalFootprintBytes": 153733504.0,
+      "medianTotalRssBytes": 198270976.0
+    },
+    "postgres-released": {
+      "totalSamples": 41,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.25,
+      "sampledPeakTotalRssBytes": 195444736,
+      "sampledPeakTotalFootprintBytes": 154413376,
+      "medianTotalFootprintBytes": 152316288,
+      "medianTotalRssBytes": 182501376
+    }
+  },
+  "backend": {
+    "postgres": {
+      "accepted": true,
+      "architecture": "aarch64",
+      "cancellation": {
+        "cancelToReusableSessionMs": 6.120209,
+        "observedActiveBeforeCancel": true,
+        "observedInactiveAfterCancel": true,
+        "reuseQueryCompleted": true
+      },
+      "closeSessionMs": 0.014375,
+      "engine": "postgres",
+      "ownerReplacementReleasedPrevious": true,
+      "platform": "macos",
+      "profile": "debug",
+      "retainedBytesAfterClose": 0,
+      "retainedBytesBeforeClose": 971,
+      "reuseFailures": [],
+      "samples": [
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 38.877209,
+          "releaseMs": 0.015833,
+          "repetition": 0,
+          "retainedBytes": 12826,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.614125,
+            0.293917,
+            0.578458
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 362.786458,
+          "releaseMs": 13.825333,
+          "repetition": 0,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.224041,
+            1.150167,
+            1.130458
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 581.355083,
+          "releaseMs": 12.823417000000001,
+          "repetition": 0,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.2069159999999999,
+            1.4835829999999999,
+            1.18025
+          ]
+        },
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 1.560958,
+          "releaseMs": 0.015209,
+          "repetition": 1,
+          "retainedBytes": 12826,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.5955,
+            0.29291700000000004,
+            0.5779160000000001
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 368.12825,
+          "releaseMs": 13.739875,
+          "repetition": 1,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.206458,
+            1.224917,
+            1.408083
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 496.855042,
+          "releaseMs": 13.522208000000001,
+          "repetition": 1,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.2275829999999999,
+            1.24925,
+            1.1788750000000001
+          ]
+        },
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 1.711083,
+          "releaseMs": 0.055333,
+          "repetition": 2,
+          "retainedBytes": 12826,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.599541,
+            0.294541,
+            0.580917
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 399.13525,
+          "releaseMs": 15.7225,
+          "repetition": 2,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.235458,
+            1.2121250000000001,
+            1.200916
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 673.6404160000001,
+          "releaseMs": 20.398375,
+          "repetition": 2,
+          "retainedBytes": 12187033,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.7368329999999998,
+            1.992875,
+            1.9470830000000001
+          ]
+        }
+      ],
+      "schemaVersion": 1,
+      "scope": "Rust test process; real DB adapters and SessionManager; excludes Tauri IPC, WebView and app footprint",
+      "sessionsAfterClose": 0,
+      "wideFixture": {
+        "candidateRows": 256,
+        "cellBytes": 524288,
+        "encodedViewportBytes": 138215,
+        "releaseMs": 1.7260000000000002,
+        "retainedBytes": 66591560,
+        "rowsRetained": 127,
+        "sessionReusable": true
+      }
+    },
+    "clickhouse": {
+      "accepted": true,
+      "architecture": "aarch64",
+      "cancellation": {
+        "cancelToReusableSessionMs": 103.744708,
+        "observedActiveBeforeCancel": true,
+        "observedInactiveAfterCancel": true,
+        "reuseQueryCompleted": true
+      },
+      "closeSessionMs": 0.019,
+      "engine": "clickhouse",
+      "ownerReplacementReleasedPrevious": true,
+      "platform": "macos",
+      "profile": "debug",
+      "retainedBytesAfterClose": 0,
+      "retainedBytesBeforeClose": 972,
+      "reuseFailures": [],
+      "samples": [
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 19.712416,
+          "releaseMs": 0.018084000000000003,
+          "repetition": 0,
+          "retainedBytes": 13438,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.6276670000000001,
+            0.317541,
+            0.569
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 388.195458,
+          "releaseMs": 12.667708,
+          "repetition": 0,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.233542,
+            1.165125,
+            1.1401670000000002
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 660.366041,
+          "releaseMs": 12.510874999999999,
+          "repetition": 0,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.232709,
+            1.1733749999999998,
+            1.146333
+          ]
+        },
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 3.685167,
+          "releaseMs": 0.015125,
+          "repetition": 1,
+          "retainedBytes": 13438,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.590125,
+            0.286458,
+            0.5698749999999999
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 387.852083,
+          "releaseMs": 12.791500000000001,
+          "repetition": 1,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.1416250000000001,
+            1.2231670000000001,
+            1.1409580000000001
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 644.6687089999999,
+          "releaseMs": 11.767,
+          "repetition": 1,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.1815,
+            1.166916,
+            1.168375
+          ]
+        },
+        {
+          "candidateRows": 100,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 16231,
+          "queryCompletionMs": 3.561,
+          "releaseMs": 0.017542,
+          "repetition": 2,
+          "retainedBytes": 13438,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            0.6456670000000001,
+            0.297875,
+            0.60275
+          ]
+        },
+        {
+          "candidateRows": 100000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 377.70112500000005,
+          "releaseMs": 13.566042,
+          "repetition": 2,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.2486249999999999,
+            1.2047080000000001,
+            1.183584
+          ]
+        },
+        {
+          "candidateRows": 1000000,
+          "fixture": "narrow-generated-v1",
+          "maxViewportEncodedBytes": 33044,
+          "queryCompletionMs": 647.933625,
+          "releaseMs": 14.03225,
+          "repetition": 2,
+          "retainedBytes": 12498142,
+          "retainedBytesAfterRelease": 0,
+          "rowsRetained": 100000,
+          "sessionReusable": true,
+          "viewportEncodeMs": [
+            1.190042,
+            1.204,
+            1.202125
+          ]
+        }
+      ],
+      "schemaVersion": 1,
+      "scope": "Rust test process; real DB adapters and SessionManager; excludes Tauri IPC, WebView and app footprint",
+      "sessionsAfterClose": 0,
+      "wideFixture": {
+        "candidateRows": 256,
+        "cellBytes": 524288,
+        "encodedViewportBytes": 138215,
+        "releaseMs": 2.359959,
+        "retainedBytes": 66591575,
+        "rowsRetained": 127,
+        "sessionReusable": true
+      }
+    }
+  },
+  "frontend": {
+    "kind": "synthetic Tauri transport; serialized payload accounting, not JS heap or native performance",
+    "scrollTargets": 128,
+    "smallCells": 25,
+    "maxDomCells": 25,
+    "maxDomNodes": 78,
+    "executions": 2,
+    "viewports": 132,
+    "active": 0,
+    "maxActive": 1,
+    "maxRows": 64,
+    "maxColumns": 16,
+    "maxCells": 1024,
+    "maxBytes": 79022,
+    "totalBytes": 10379071,
+    "descriptorBytes": 132073,
+    "closes": 0
+  },
+  "verification": {
+    "frontendUnitTests": 48,
+    "webkitTests": 26,
+    "rustTests": 70,
+    "ignoredLiveTests": 17,
+    "liveAcceptanceTestsPassed": 2,
+    "existingLiveTestsPassed": 15,
+    "clippyWarningsDenied": true,
+    "remoteCiExecuted": false
+  },
+  "finalNativeBinarySha256": "af594ad4f4d2bd1c0429bbc0a9e45ec817614c851d8cc072b9420e1334251a46",
+  "nativeFinal": {
+    "final-million": {
+      "totalSamples": 286,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.1,
+      "sampledPeakTotalRssBytes": 302022656,
+      "sampledPeakTotalFootprintBytes": 231287040
+    },
+    "final-released": {
+      "totalSamples": 96,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.1,
+      "sampledPeakTotalRssBytes": 295878656,
+      "sampledPeakTotalFootprintBytes": 182692032
+    },
+    "final-small": {
+      "totalSamples": 115,
+      "allSamplesVerified": true,
+      "requestedIntervalSeconds": 0.1,
+      "sampledPeakTotalRssBytes": 273661952,
+      "sampledPeakTotalFootprintBytes": 199485568
+    },
+    "uiVerification": {
+      "smallRows": 100,
+      "smallElapsedMs": 25,
+      "millionCandidateRows": 1000000,
+      "rowsRetained": 100000,
+      "elapsedMs": 344,
+      "sessionReusable": true,
+      "subsequentQueryValue": "42",
+      "subsequentQueryElapsedMs": 3,
+      "scrolled": true,
+      "disconnectClearedResult": true,
+      "temporaryProfilesRemoved": true
+    }
+  }
+}

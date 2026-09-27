@@ -1,0 +1,64 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  ConnectionDraft,
+  ConnectionProfile,
+  ConnectionTestResult,
+  DeleteConnectionResult,
+  PasswordChange,
+  SaveConnectionResult,
+} from "./types";
+
+export const connectionsAvailable = () => isTauri();
+
+function desktopOnly(): never {
+  throw new Error("Connections are available in the desktop app.");
+}
+
+export function listConnections(): Promise<ConnectionProfile[]> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("list_connections");
+}
+export function saveConnection(
+  draft: ConnectionDraft,
+  password: PasswordChange,
+  sshPassphrase?: PasswordChange,
+): Promise<SaveConnectionResult> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("save_connection", { draft, password, sshPassphrase });
+}
+export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("delete_connection", { id });
+}
+/** A copy of a saved profile, its secrets copied in the Keychain. */
+export function duplicateConnection(id: string): Promise<SaveConnectionResult> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("duplicate_connection", { id });
+}
+// The private key is named by its path, and only the native panel can report
+// one: a web file input hands over a name and bytes, never a location.
+export function chooseSshPrivateKey(): Promise<string | null> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("choose_ssh_private_key");
+}
+/**
+ * The databases a draft's server offers. It connects, so it takes the same
+ * secret decisions a test does; the reply is what the explorer's root would
+ * list if nothing were chosen.
+ */
+export function listDatabases(
+  draft: ConnectionDraft,
+  password: PasswordChange,
+  sshPassphrase?: PasswordChange,
+): Promise<string[]> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("list_databases", { draft, password, sshPassphrase });
+}
+export function testConnection(
+  draft: ConnectionDraft,
+  password: PasswordChange,
+  sshPassphrase?: PasswordChange,
+): Promise<ConnectionTestResult> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("test_connection", { draft, password, sshPassphrase });
+}

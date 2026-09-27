@@ -1,0 +1,160 @@
+.value-inspector {
+  flex: 0 0 min(38%, 440px);
+  min-width: 260px;
+  max-width: 50%;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: auto;
+  font-size: 12px;
+}
+.inspector-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inspector-heading strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-type {
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.inspector-meta {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+.value-inspector pre {
+  min-height: 60px;
+  flex: 1;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  margin: 0;
+  background: var(--editor);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.inspector-view-switch {
+  display: flex;
+  width: fit-content;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+}
+.inspector-view-switch button {
+  padding: 4px 9px;
+  border-radius: 3px;
+  color: var(--secondary);
+}
+.inspector-view-switch button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.json-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.json-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--editor);
+  color: var(--text);
+}
+.json-search button,
+.json-page-controls button {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.json-tree {
+  flex: 1;
+  min-height: 60px;
+  overflow: auto;
+  padding: 6px 0;
+  background: var(--editor);
+  border: 1px solid var(--border);
+  font:
+    11px/1.6 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.json-row {
+  display: flex;
+  align-items: baseline;
+  min-height: 19px;
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+  padding-right: 8px;
+}
+.json-row[data-active="true"] {
+  background: var(--active-line);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.json-toggle,
+.json-toggle-spacer {
+  width: 17px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0;
+  text-align: center;
+}
+.json-toggle {
+  color: var(--secondary);
+}
+.json-key {
+  color: var(--syntax-keyword);
+}
+.json-string {
+  color: var(--syntax-string);
+}
+.json-number {
+  color: var(--syntax-number);
+}
+.json-boolean,
+.json-null {
+  color: var(--syntax-keyword);
+}
+.json-punctuation {
+  color: var(--text);
+}
+.json-summary {
+  margin-left: 8px;
+  color: var(--muted);
+}
+.json-row mark {
+  color: var(--text);
+  background: var(--match);
+  border-radius: 2px;
+}
+.json-page-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.inspector-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.inspector-actions button {
+  padding: 5px 7px;
+  font-size: 12px;
+}

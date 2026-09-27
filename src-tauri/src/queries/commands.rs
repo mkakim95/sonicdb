@@ -1,0 +1,620 @@
+//! Tauri IPC boundary.
+use super::full_export::{
+    formats::{ExportFormat, ExportOptions, FormatSink},
+    ExportSink,
+};
+use super::{completion::complete_query, export, full_export, model::*, results, SessionManager};
+use crate::connections;
+use crate::connections::model::{validate_id, validate_identity, Engine};
+use std::{io::BufWriter, sync::Arc};
+use tauri::{Emitter, Manager};
+
+#[tauri::command]
+pub async fn query_safety<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    profile_id: String,
+    sql: String,
+) -> Result<Vec<super::safety::Warning>, String> {
+    let (read_only, engine) = connections::connection_query_policy(
+        app.clone(),
+        app.state::<connections::ConnectionsState>().inner(),
+        profile_id,
+    )
+    .await?;
+    // Read-only writes are refused by execution; never suggest that confirming
+    // a warning could grant this connection write access.
+    if read_only {
+        return Ok(vec![]);
+    }
+    super::safety::warnings(&sql, &engine)
+}
+
+#[tauri::command]
+pub async fn execute_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    profile_id: String,
+    query_id: String,
+    sql: String,
+    // The database to run in, when it is not the one the profile names. The
+    // tree browses a whole server, so a table opened from it may live
+    // elsewhere; `None` and an empty string both mean the profile's own.
+    database: Option<String>,
+    table_read: Option<super::table_read::TableReadRequest>,
+    dangerous_confirmed: Option<bool>,
+) -> Result<QueryOutcome, String> {
+    let (read_only, engine) = connections::connection_query_policy(
+        app.clone(),
+        app.state::<connections::ConnectionsState>().inner(),
+        profile_id.clone(),
+    )
+    .await?;
+    if read_only && !super::read_only::allows_sql_for_engine(&sql, &engine) {
+        return Err(super::read_only::REFUSAL.into());
+    }
+    if dangerous_confirmed != Some(true) && !super::safety::warnings(&sql, &engine)?.is_empty() {
+        return Err(super::safety::REFUSAL.into());
+    }
+    if state
+        .session_read_only(&tab_id)
+        .is_some_and(|previous| previous != read_only)
+    {
+        return Err("The connection mode changed. Disconnect this tab and run it again.".into());
+    }
+    let wanted = database.unwrap_or_default();
+    // A context that cannot be matched to this statement only costs the row
+    // versions: the page is still read as the ordinary SQL it is, and the
+    // grid stays read-only because the result carries no versions.
+    let read =
+        table_read.and_then(|request| super::table_read::TableRead::validate(request, &sql).ok());
+    let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
+    *control.table_read.lock().unwrap() = read;
+    let session = slot.clone();
+    // Kept for history, which records what was submitted whatever becomes of
+    // it. The submission is already bounded at 1 MiB by `reserve`.
+    let submitted = sql.clone();
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let manager = state.inner().clone();
+    // Decided before the SQL moves into the worker, and acted on only after the
+    // server accepted it.
+    let may_change_schema = crate::metadata::touches_schema(&sql);
+    let profile = profile_id.clone();
+    let host = app.clone();
+    // The worker owns cleanup even if the IPC caller disappears.
+    let outcome = tauri::async_runtime::spawn(async move {
+        let credentials = async move {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            let (mut draft, password, tunnel) =
+                connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                    .await?;
+            // Moved after the secret was resolved, never before: the password
+            // belongs to a role on a server, and its stored entry is found by
+            // the profile's own target. Reaching another database of that same
+            // server must not go looking for a different entry — which is the
+            // same thing the metadata tree already does to browse them.
+            if !wanted.is_empty() {
+                draft.database = wanted;
+            }
+            Ok((draft, password, tunnel))
+        };
+        manager.run(slot, control, query_id, sql, credentials).await
+    })
+    .await
+    .map_err(|_| "Query worker could not complete.".to_string())?;
+    complete_query(
+        &host,
+        &session,
+        &profile,
+        submitted,
+        started_at_ms,
+        may_change_schema,
+        &outcome,
+    )
+    .await;
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn reconnect_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    profile_id: String,
+    database: String,
+) -> Result<SessionSnapshot, String> {
+    let previous = state
+        .snapshot(&tab_id)
+        .ok_or("This tab has no lost session to reconnect.")?;
+    if previous.connected || previous.profile_id != profile_id {
+        return Err("This tab has no lost session on the selected connection.".into());
+    }
+    close_session_inner(app.clone(), state.clone(), tab_id.clone(), true).await?;
+    let query_id = uuid::Uuid::new_v4().to_string();
+    // Reserve a worker and its cancellation control without a result slot or SQL.
+    let (slot, control, _) =
+        state.reserve_connection(&tab_id, &profile_id, &database, &query_id)?;
+    let manager = state.inner().clone();
+    let host = app.clone();
+    let connection = tauri::async_runtime::spawn(async move {
+        let credentials = async move {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            let (mut draft, password, tunnel) =
+                connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                    .await?;
+            if !database.is_empty() {
+                draft.database = database;
+            }
+            Ok((draft, password, tunnel))
+        };
+        manager
+            .run_connect(slot, control, query_id, credentials)
+            .await
+    })
+    .await
+    .map_err(|_| "Reconnect worker could not complete.".to_string())?;
+    if !connection.session.connected {
+        let message = connection.message;
+        let _ = close_session_inner(host, state.clone(), tab_id, true).await;
+        return Err(message);
+    }
+    Ok(connection.session)
+}
+
+#[tauri::command]
+pub async fn cancel_query(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<(), String> {
+    state.cancel(&tab_id, &query_id)
+}
+
+#[tauri::command]
+pub async fn analyze_clickhouse_query(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<ClickHouseAnalysis, String> {
+    state.analyze_clickhouse(&tab_id, &query_id).await
+}
+#[tauri::command]
+pub async fn analyze_postgres_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<serde_json::Value, String> {
+    let (profile_id, bound, sql, search_path) =
+        state.postgres_analysis_target(&tab_id, &query_id)?;
+    let connection_state = app.state::<connections::ConnectionsState>();
+    let (mut draft, password, tunnel) =
+        connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
+    draft.database = bound.database.clone();
+    if !draft.same_target(&bound) {
+        return Err("The connection changed. Run the query again before analysis.".into());
+    }
+    draft.connect_timeout_seconds = bound.connect_timeout_seconds.min(15);
+    draft.query_timeout_seconds = bound.query_timeout_seconds.min(30);
+    let tunnel = match tunnel {
+        Some(request) => Some(
+            tokio::time::timeout(std::time::Duration::from_secs(15), request.open())
+                .await
+                .map_err(|_| "PostgreSQL analysis tunnel timed out.")??,
+        ),
+        None => None,
+    };
+    let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
+    session
+        .explain_json_in_path(&sql, search_path.as_deref().unwrap_or(&[]))
+        .await
+}
+#[tauri::command]
+pub fn session_snapshot(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+) -> Option<SessionSnapshot> {
+    state.snapshot(&tab_id)
+}
+#[tauri::command]
+pub async fn close_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+) -> Result<(), String> {
+    close_session_inner(app, state, tab_id, false).await
+}
+
+#[tauri::command]
+pub async fn close_session_keep_results<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+) -> Result<(), String> {
+    close_session_inner(app, state, tab_id, true).await
+}
+
+async fn close_session_inner<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    keep_results: bool,
+) -> Result<(), String> {
+    let profile = state.snapshot(&tab_id).map(|snapshot| snapshot.profile_id);
+    state.close_with_results(&tab_id, keep_results).await?;
+    if let Some(profile) = profile.filter(|id| !state.has_live_profile(id)) {
+        app.state::<crate::metadata::MetadataManager>()
+            .forget(&profile);
+        app.state::<crate::ssh::SshManager>().forget(&profile);
+        // Stop the browser's TTL timer from reopening the connection the user
+        // just closed. Other tabs on the profile keep their shared resources.
+        let _ = app.emit("metadata-disconnected", &profile);
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn close_all_sessions(
+    state: tauri::State<'_, SessionManager>,
+    metadata: tauri::State<'_, crate::metadata::MetadataManager>,
+    ssh: tauri::State<'_, crate::ssh::SshManager>,
+) -> Result<(), String> {
+    metadata.close_all();
+    // Sessions are closed after the registry is emptied, so a bastion login
+    // cannot outlive the connections it was opened for.
+    ssh.close_all();
+    state.close_all().await
+}
+
+#[tauri::command]
+pub fn result_descriptor(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<results::ResultDescriptor, String> {
+    state.results.lock().unwrap().descriptor(&result_id)
+}
+#[tauri::command]
+pub fn result_progress(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<results::ResultProgress, String> {
+    state.results.lock().unwrap().progress(&result_id)
+}
+#[tauri::command]
+pub fn result_row_version(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    result_id: String,
+    node_id: String,
+    row: usize,
+) -> Result<Option<results::RowVersion>, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .row_version(&result_id, &tab_id, &node_id, row)
+}
+#[tauri::command]
+pub fn result_viewport(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set_index: usize,
+    row_start: usize,
+    row_count: usize,
+    column_start: usize,
+    column_count: usize,
+) -> Result<results::Viewport, String> {
+    state.results.lock().unwrap().viewport(
+        &result_id,
+        set_index,
+        row_start,
+        row_count,
+        column_start,
+        column_count,
+    )
+}
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn result_cell(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set_index: usize,
+    row_index: usize,
+    column_index: usize,
+    offset: usize,
+    max_bytes: usize,
+) -> Result<results::ExactCell, String> {
+    state.results.lock().unwrap().cell(
+        &result_id,
+        set_index,
+        row_index,
+        column_index,
+        offset,
+        max_bytes,
+    )
+}
+#[tauri::command]
+pub fn set_result_active(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    active: bool,
+) -> Result<(), String> {
+    state.results.lock().unwrap().set_active(&result_id, active)
+}
+#[tauri::command]
+pub fn release_result(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+) -> Result<(), String> {
+    state.results.lock().unwrap().release(&result_id)
+}
+#[tauri::command]
+pub fn set_result_limits(
+    state: tauri::State<'_, SessionManager>,
+    limits: results::ResultLimits,
+) -> Result<(), String> {
+    state.results.lock().unwrap().set_limits(limits)
+}
+
+#[tauri::command]
+pub fn result_copy_cell(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    row: usize,
+    column: usize,
+) -> Result<results::ExactCell, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .copy_cell(&result_id, set, row, column)
+}
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn result_copy_range(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    row_start: usize,
+    row_end: usize,
+    column_start: usize,
+    column_end: usize,
+) -> Result<Vec<Vec<results::CopyCell>>, String> {
+    state.results.lock().unwrap().copy_range(
+        &result_id,
+        set,
+        row_start,
+        row_end,
+        column_start,
+        column_end,
+    )
+}
+/// Off the main thread: it reads every retained cell of the set.
+#[tauri::command]
+pub async fn result_find(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+    term: String,
+    start: i64,
+    backward: bool,
+) -> Result<Option<results::FoundCell>, String> {
+    let search = state.result_search.clone();
+    let store = state.results.clone();
+    let token = search.request();
+    tauri::async_runtime::spawn_blocking(move || {
+        search.find(&store, token, &result_id, set, &term, start, backward)
+    })
+    .await
+    .map_err(|_| "Could not search this result.".to_string())?
+}
+#[tauri::command]
+pub async fn export_result_csv(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+) -> Result<export::ExportOutcome, String> {
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let plan = export::ExportPlan::new(&state.results, &result_id, set)?;
+    let Some(path) = export::choose_destination(&app, "result.csv").await? else {
+        return Ok(plan.outcome(false, 0));
+    };
+    let store = state.results.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        export::save_csv(&store, &plan, &path)?;
+        Ok(plan.outcome(true, 0))
+    })
+    .await
+    .map_err(|_| "CSV export task could not finish.".to_string())?
+}
+#[tauri::command]
+pub async fn export_result_json(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set: usize,
+) -> Result<export::ExportOutcome, String> {
+    // One guard for both formats: the native panel is modal and a single
+    // streaming write at a time is what the result store is bounded for.
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let plan = export::ExportPlan::new(&state.results, &result_id, set)?;
+    let Some(path) = export::choose_destination(&app, "result.json").await? else {
+        return Ok(plan.outcome(false, 0));
+    };
+    let store = state.results.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let renamed = export::save_json(&store, &plan, &path)?;
+        Ok(plan.outcome(true, renamed))
+    })
+    .await
+    .map_err(|_| "JSON export task could not finish.".to_string())?
+}
+
+/// Re-executes the selected statement on a separate read-only connection and
+/// writes its complete formatted response to a sibling temporary file. It never
+/// reads or changes the retained grid result.
+#[tauri::command]
+pub async fn export_query(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SessionManager>,
+    export_id: String,
+    profile_id: String,
+    database: Option<String>,
+    sql: String,
+    options: ExportOptions,
+) -> Result<full_export::FullExportOutcome, String> {
+    options.validate()?;
+    validate_id(&export_id)?;
+    validate_id(&profile_id)?;
+    let database = database.unwrap_or_default();
+    if !database.is_empty() {
+        validate_identity("Database", &database, 256)?;
+    }
+    if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
+        return Err("SQL must contain between 1 byte and 1 MiB, without NUL characters.".into());
+    }
+    let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
+    let progress = Arc::new(full_export::Progress::default());
+    let registration = full_export::Registration::new(
+        state.active_export.clone(),
+        export_id.clone(),
+        progress.clone(),
+    )?;
+    let Some(path) =
+        export::choose_destination(&app, &format!("query.{}", options.format.extension())).await?
+    else {
+        return Ok(full_export::FullExportOutcome {
+            status: "cancelled",
+            rows_exported: 0,
+        });
+    };
+    let cancellation = progress.clone();
+    let worker = tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let _registration = registration;
+        if progress.is_cancelled() {
+            return Ok(full_export::FullExportOutcome {
+                status: "cancelled",
+                rows_exported: 0,
+            });
+        }
+        progress.stage(1);
+        let credentials = async {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                .await
+        };
+        let (mut draft, password, tunnel) = tokio::select! {
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            result = credentials => result?,
+        };
+        if !database.is_empty() {
+            draft.database = database;
+        }
+        // Full exports get a one-hour server budget; the ordinary interactive
+        // query timeout remains unchanged. The user can stop an export at any time.
+        draft.query_timeout_seconds = 3600;
+        let tunnel = tokio::select! {
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            result = async { match tunnel { Some(request) => request.open().await.map(Some), None => Ok(None) } } => result?,
+        };
+        let parent = path.parent().ok_or("Invalid export destination.")?;
+        let temporary = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|_| "Cannot create export at the selected destination.")?;
+        let file = temporary
+            .reopen()
+            .map_err(|_| "Cannot open export destination.")?;
+        let mut sink: Box<dyn ExportSink> = if options.format == ExportFormat::Csv {
+            Box::new(full_export::CsvSink::new(
+                BufWriter::with_capacity(65536, file),
+                progress.clone(),
+            ))
+        } else {
+            Box::new(FormatSink::new(
+                file,
+                options.format,
+                draft.engine.clone(),
+                options.target,
+                progress.clone(),
+            )?)
+        };
+        match draft.engine {
+            Engine::PostgreSql => {
+                let session = tokio::select! {
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    result = super::postgres::PostgresSession::connect(&draft, &password, tunnel) => result?,
+                };
+                progress.stage(2);
+                tokio::select! {
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    result = session.export_csv(&sql, sink.as_mut()) => result?,
+                }
+            }
+            Engine::ClickHouse => {
+                let session = tokio::select! {
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    result = super::clickhouse::ClickHouseSession::connect_with_tunnel(&draft, &password, tunnel) => result?,
+                };
+                progress.stage(2);
+                let result = tokio::select! {
+                    _ = progress.cancelled() => None,
+                    result = session.export_csv(&sql, &export_id, sink.as_mut()) => Some(result),
+                };
+                match result {
+                    Some(result) if !progress.is_cancelled() => result?,
+                    _ => {
+                        session.cancel_export(&export_id).await;
+                        return Ok(full_export::FullExportOutcome {
+                            status: "cancelled",
+                            rows_exported: 0,
+                        });
+                    }
+                }
+            }
+        };
+        progress.stage(3);
+        tauri::async_runtime::spawn_blocking(move || {
+            full_export::finish(sink, temporary, path, progress)
+        })
+        .await
+        .map_err(|_| "Full query export could not finish writing the file.".to_string())?
+    });
+    let result = worker
+        .await
+        .map_err(|_| "Full query export task could not finish.".to_string())?;
+    match result {
+        Err(_) if cancellation.is_cancelled() => Ok(full_export::FullExportOutcome {
+            status: "cancelled",
+            rows_exported: 0,
+        }),
+        result => result,
+    }
+}
+
+#[tauri::command]
+pub fn query_export_progress(
+    state: tauri::State<'_, SessionManager>,
+    export_id: String,
+) -> Option<full_export::ProgressSnapshot> {
+    state
+        .active_export
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(id, progress)| (id == &export_id).then(|| progress.snapshot()))
+}
+
+#[tauri::command]
+pub fn cancel_query_export(state: tauri::State<'_, SessionManager>, export_id: String) {
+    if let Some((id, progress)) = state.active_export.lock().unwrap().as_ref() {
+        if id == &export_id {
+            progress.cancel();
+        }
+    }
+}

@@ -1,0 +1,865 @@
+use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
+use super::full_export::{formats::pg_column, ExportSink};
+use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
+use crate::connections::model::{ConnectionDraft, TlsMode};
+use crate::connections::postgres_tls::verified_connector;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use std::{
+    collections::HashSet,
+    fs::File,
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio_postgres::{Client, Config, SimpleQueryMessage};
+mod transaction;
+mod transport;
+use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer, Stream};
+#[cfg(test)]
+const MAX_ROWS: u64 = 100_000;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
+const RECOVERY: Duration = Duration::from_secs(5);
+
+pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
+    let statement = sql.trim().trim_end_matches(';').trim_end();
+    if !super::read_only::allows_sql(statement) || !single_explainable_statement(statement) {
+        return Err(
+            "EXPLAIN ANALYZE needs one read statement (SELECT, WITH, VALUES or TABLE).".into(),
+        );
+    }
+    Ok(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}"
+    ))
+}
+
+fn single_explainable_statement(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut first_word: Option<&str> = None;
+    let mut ended = false;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i..].starts_with(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            let mut depth = 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return false;
+            }
+        } else if ended {
+            return false;
+        } else if bytes[i] == b';' {
+            ended = true;
+            i += 1;
+        } else if matches!(bytes[i], b'\'' | b'"') {
+            if first_word.is_none() {
+                return false;
+            }
+            let quote = bytes[i];
+            let escaped = quote == b'\'' && i > 0 && matches!(bytes[i - 1], b'e' | b'E');
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if escaped && bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i] == quote {
+                    i += 1;
+                    if bytes.get(i) == Some(&quote) {
+                        i += 1;
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return false;
+            }
+        } else if bytes[i] == b'$' {
+            let tag_end = bytes[i + 1..]
+                .iter()
+                .position(|byte| *byte == b'$')
+                .map(|offset| i + 1 + offset)
+                .filter(|end| {
+                    bytes[i + 1..*end]
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                });
+            if let Some(tag_end) = tag_end {
+                let marker = &bytes[i..=tag_end];
+                i = tag_end + 1;
+                let Some(close) = bytes[i..]
+                    .windows(marker.len())
+                    .position(|window| window == marker)
+                else {
+                    return false;
+                };
+                i += close + marker.len();
+            } else {
+                i += 1;
+            }
+        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if first_word.is_none() {
+                first_word = Some(&sql[start..i]);
+            }
+        } else if first_word.is_none() {
+            return false;
+        } else {
+            i += 1;
+        }
+    }
+    first_word.is_some_and(|word| {
+        ["SELECT", "WITH", "VALUES", "TABLE"]
+            .iter()
+            .any(|allowed| word.eq_ignore_ascii_case(allowed))
+    })
+}
+
+/// How a second connection to the same server is reached. Cancellation needs
+/// one, and it must not depend on anything the query's own connection holds.
+enum Route {
+    // The address the first connection actually resolved to, so a cancellation
+    // cannot land on a different host behind the same name.
+    Direct(SocketAddr),
+    Tunnel {
+        session: crate::ssh::SshLease,
+        host: String,
+        port: u16,
+    },
+}
+impl Route {
+    async fn open(&self) -> Result<Stream, String> {
+        match self {
+            Route::Direct(peer) => tokio::net::TcpStream::connect(peer)
+                .await
+                .map(Stream::Tcp)
+                .map_err(|_| "Could not connect to PostgreSQL.".into()),
+            // A second channel on the session that is already open: independent
+            // of the query's channel, and without a bastion login at the worst
+            // possible moment.
+            Route::Tunnel {
+                session,
+                host,
+                port,
+            } => session.open(host, *port).await.map(Stream::Tunnel),
+        }
+    }
+}
+
+pub struct PostgresSession {
+    client: Client,
+    task: tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+    observer: Arc<Mutex<Observer>>,
+    token: tokio_postgres::CancelToken,
+    route: Route,
+    host: String,
+    tls: Option<native_tls::TlsConnector>,
+    timeout: Duration,
+}
+impl Drop for PostgresSession {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl PostgresSession {
+    /// Run on a dedicated connection so the user's result and transaction are
+    /// untouched. PostgreSQL enforces read-only execution even inside a CTE.
+    #[cfg(test)]
+    pub(crate) async fn explain_json(&self, sql: &str) -> Result<serde_json::Value, String> {
+        self.explain_json_with_limit(sql, Duration::from_secs(35))
+            .await
+    }
+
+    pub(crate) async fn explain_json_in_path(
+        &self,
+        sql: &str,
+        search_path: &[String],
+    ) -> Result<serde_json::Value, String> {
+        self.explain_json_with_context(sql, search_path, Duration::from_secs(35))
+            .await
+    }
+
+    #[cfg(test)]
+    async fn explain_json_with_limit(
+        &self,
+        sql: &str,
+        limit: Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.explain_json_with_context(sql, &[], limit).await
+    }
+
+    async fn explain_json_with_context(
+        &self,
+        sql: &str,
+        search_path: &[String],
+        limit: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let explain = prepare_explain_sql(sql)?;
+        tokio::time::timeout(limit, async {
+            self.client
+                .batch_execute("BEGIN READ ONLY")
+                .await
+                .map_err(safe_error)?;
+            let result = async {
+                if !search_path.is_empty() {
+                    let path = search_path
+                        .iter()
+                        .map(|schema| quote(schema))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.client
+                        .query_one(
+                            "SELECT pg_catalog.set_config('search_path', $1, true)",
+                            &[&path],
+                        )
+                        .await
+                        .map_err(safe_error)?;
+                }
+                let row = self
+                    .client
+                    .query_one(&explain, &[])
+                    .await
+                    .map_err(safe_error)?;
+                let value: serde_json::Value = row.try_get(0).map_err(safe_error)?;
+                if serde_json::to_vec(&value)
+                    .map_err(|_| "PostgreSQL plan could not be read.")?
+                    .len()
+                    > MAX_PLAN_BYTES
+                {
+                    return Err("PostgreSQL plan is too large to display.".into());
+                }
+                Ok(value)
+            }
+            .await;
+            let rollback = self
+                .client
+                .batch_execute("ROLLBACK")
+                .await
+                .map_err(safe_error);
+            match (result, rollback) {
+                (Ok(value), Ok(())) => Ok(value),
+                (Err(error), _) => Err(error),
+                (_, Err(error)) => Err(error),
+            }
+        })
+        .await
+        .map_err(|_| "PostgreSQL analysis timed out.".to_string())?
+    }
+
+    /// Import mapped CSV columns through COPY, with one server transaction.
+    /// No intermediate rows become visible if a file or server error occurs.
+    pub(crate) async fn import_csv(
+        &self,
+        path: &Path,
+        namespace: &str,
+        relation: &str,
+        mapping: &[Option<String>],
+    ) -> Result<u64, String> {
+        let columns = self
+            .client
+            .query(
+                "SELECT a.attname, a.attgenerated <> '', a.attidentity = 'a' \
+                 FROM pg_attribute a \
+                 JOIN pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2 \
+                   AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
+                &[&namespace, &relation],
+            )
+            .await
+            .map_err(copy_error)?;
+        if columns.is_empty() {
+            return Err("The PostgreSQL table is no longer available for CSV import.".into());
+        }
+        let writable: HashSet<String> = columns
+            .iter()
+            .filter(|row| !row.get::<_, bool>(1) && !row.get::<_, bool>(2))
+            .map(|row| row.get(0))
+            .collect();
+        let selected: Vec<&str> = mapping.iter().filter_map(|name| name.as_deref()).collect();
+        for name in &selected {
+            if !writable.contains(*name) {
+                return Err(format!("Column {name} is not writable in this table."));
+            }
+        }
+        let file = File::open(path).map_err(|_| "Could not reopen the CSV file.".to_string())?;
+        let mut reader = CsvReader::new(file);
+        let header = reader.record()?.ok_or("The CSV file has no header row.")?;
+        if header.fields.len() != mapping.len() {
+            return Err("The CSV header changed after preview. Choose the file again.".into());
+        }
+        let table = format!("{}.{}", quote(namespace), quote(relation));
+        let names = selected
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let command = format!("COPY {table} ({names}) FROM STDIN WITH (FORMAT CSV, NULL '\\N')");
+        self.client
+            .batch_execute("BEGIN")
+            .await
+            .map_err(copy_error)?;
+        let result = async {
+            let sink = self.client.copy_in(&command).await.map_err(copy_error)?;
+            futures_util::pin_mut!(sink);
+            let mut count = 0u64;
+            let mut buffer = Vec::with_capacity(65536);
+            while let Some(record) = reader.record()? {
+                count += 1;
+                if record.fields.len() != mapping.len() {
+                    return Err(format!(
+                        "CSV data row {count} (file line {}) has {} columns; expected {}.",
+                        record.line,
+                        record.fields.len(),
+                        mapping.len()
+                    ));
+                }
+                buffer.extend(mapped_csv(&record, mapping));
+                if buffer.len() >= 65536 {
+                    sink.as_mut()
+                        .send(Bytes::from(std::mem::take(&mut buffer)))
+                        .await
+                        .map_err(copy_error)?;
+                }
+            }
+            if !buffer.is_empty() {
+                sink.as_mut()
+                    .send(Bytes::from(buffer))
+                    .await
+                    .map_err(copy_error)?;
+            }
+            let copied = sink.as_mut().finish().await.map_err(copy_error)?;
+            if copied != count {
+                return Err(
+                    "PostgreSQL did not confirm every CSV row. Nothing was imported.".into(),
+                );
+            }
+            Ok::<u64, String>(copied)
+        }
+        .await;
+        match result {
+            Ok(rows) => {
+                self.client
+                    .batch_execute("COMMIT")
+                    .await
+                    .map_err(copy_error)?;
+                Ok(rows)
+            }
+            Err(error) => {
+                let _ = self.client.batch_execute("ROLLBACK").await;
+                Err(error)
+            }
+        }
+    }
+
+    /// A separate connection is deliberately used for full export. COPY OUT
+    /// yields bounded byte chunks, and the read-only transaction prevents a
+    /// selected statement from changing data when it is run again.
+    pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
+        &self,
+        sql: &str,
+        sink: &mut S,
+    ) -> Result<u64, String> {
+        self.client
+            .batch_execute("BEGIN READ ONLY")
+            .await
+            .map_err(safe_error)?;
+        let selected = sql.trim().trim_end_matches(';').trim_end();
+        if selected.is_empty() {
+            return Err("Select a query to export.".into());
+        }
+        if sink.needs_types() {
+            let statement = self.client.prepare(selected).await.map_err(safe_error)?;
+            sink.columns(statement.columns().iter().map(pg_column).collect())?;
+        }
+        // Extended COPY accepts one statement only; the newline also keeps a
+        // trailing SQL line comment from hiding the closing parenthesis.
+        let copy =
+            format!("COPY ({selected}\n) TO STDOUT WITH (FORMAT CSV, HEADER TRUE, NULL '\\N')");
+        let stream = self.client.copy_out(&copy).await.map_err(safe_error)?;
+        futures_util::pin_mut!(stream);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(safe_error)?;
+            sink.write_chunk(&chunk)
+                .map_err(|error| format!("Could not write export: {error}"))?;
+        }
+        Ok(sink.rows())
+    }
+
+    pub async fn connect(
+        draft: &ConnectionDraft,
+        password: &str,
+        tunnel: Option<crate::ssh::SshLease>,
+    ) -> Result<Self, String> {
+        draft.validate()?;
+        if draft.ssh.is_some() && tunnel.is_none() {
+            return Err("This connection requires an SSH tunnel that was not opened.".into());
+        }
+        let mut config = Config::new();
+        config
+            .user(&draft.username)
+            .password(password)
+            .dbname(&draft.database)
+            .application_name("SonicDB")
+            .options(if draft.read_only {
+                format!(
+                    "-c statement_timeout={} -c default_transaction_read_only=on",
+                    draft.query_timeout_seconds * 1000
+                )
+            } else {
+                format!(
+                    "-c statement_timeout={}",
+                    draft.query_timeout_seconds * 1000
+                )
+            });
+        let observer = Arc::new(Mutex::new(Observer::default()));
+        let tls = if draft.tls_mode == TlsMode::VerifyFull {
+            config.ssl_mode(tokio_postgres::config::SslMode::Require);
+            Some(verified_connector(draft.ca_certificate_pem.as_deref())?)
+        } else {
+            config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+            None
+        };
+        let operation = async {
+            let (socket, route) = match &tunnel {
+                Some(session) => (
+                    Stream::Tunnel(session.open(&draft.host, draft.port).await?),
+                    Route::Tunnel {
+                        session: session.clone(),
+                        host: draft.host.clone(),
+                        port: draft.port,
+                    },
+                ),
+                None => {
+                    let socket = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))
+                        .await
+                        .map_err(|_| "Could not connect to PostgreSQL.")?;
+                    let peer = socket
+                        .peer_addr()
+                        .map_err(|_| "Could not identify PostgreSQL connection.")?;
+                    (Stream::Tcp(socket), Route::Direct(peer))
+                }
+            };
+            let (client, task) = if let Some(tls) = tls.clone() {
+                let connector = ObservedTls {
+                    connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
+                    observer: observer.clone(),
+                };
+                let (client, connection) = config
+                    .connect_raw(socket, connector)
+                    .await
+                    .map_err(safe_error)?;
+                (
+                    client,
+                    tokio::spawn(async move {
+                        let mut connection = connection;
+                        // The driver's Future logs server notices. Poll explicitly so
+                        // query/server content remains only in the bounded observer.
+                        while let Some(message) =
+                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
+                        {
+                            message?;
+                        }
+                        Ok::<_, tokio_postgres::Error>(())
+                    }),
+                )
+            } else {
+                let socket = Observed {
+                    inner: socket,
+                    observer: observer.clone(),
+                };
+                let (client, connection) = config
+                    .connect_raw(socket, tokio_postgres::NoTls)
+                    .await
+                    .map_err(safe_error)?;
+                (
+                    client,
+                    tokio::spawn(async move {
+                        let mut connection = connection;
+                        // The driver's Future logs server notices. Poll explicitly so
+                        // query/server content remains only in the bounded observer.
+                        while let Some(message) =
+                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
+                        {
+                            message?;
+                        }
+                        Ok::<_, tokio_postgres::Error>(())
+                    }),
+                )
+            };
+            Ok::<_, String>(Self {
+                token: client.cancel_token(),
+                client,
+                task,
+                observer,
+                route,
+                host: draft.host.clone(),
+                tls,
+                timeout: Duration::from_secs(draft.query_timeout_seconds),
+            })
+        };
+        tokio::time::timeout(
+            Duration::from_secs(draft.connect_timeout_seconds),
+            operation,
+        )
+        .await
+        .map_err(|_| "PostgreSQL connection timed out.".to_string())?
+    }
+
+    async fn cancel(&self) -> Result<(), String> {
+        let socket = self
+            .route
+            .open()
+            .await
+            .map_err(|_| "Cancellation connection failed.")?;
+        if let Some(tls) = self.tls.clone() {
+            self.token
+                .cancel_query_raw(
+                    socket,
+                    CancelTls(postgres_native_tls::TlsConnector::new(tls, &self.host)),
+                )
+                .await
+                .map_err(safe_error)
+        } else {
+            self.token
+                .cancel_query_raw(CancelStream(socket), tokio_postgres::NoTls)
+                .await
+                .map_err(safe_error)
+        }
+    }
+
+    pub async fn execute(&mut self, sql: &str, control: Arc<QueryControl>) -> ExecutionSummary {
+        control.activity(Activity::Running);
+        let mut rows = 0;
+        let initial_sequence = self.observer.lock().unwrap().sequence;
+        let table_read = control.table_read.lock().unwrap().clone();
+        {
+            let previous_start = control.state.lock().unwrap().transaction_started_at;
+            let mut observer = self.observer.lock().unwrap();
+            observer.transaction_started_at = previous_start;
+            observer.submission_started_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            observer.rollback_hints = transaction::rollback_hints(sql);
+            observer.descriptions.clear();
+            observer.messages = Default::default();
+            observer.oversized = false;
+            observer.committed = false;
+        }
+        let operation = async {
+            // The catalog check is part of this query's timeout and
+            // cancellation window. A view or foreign table stays readable,
+            // but cannot publish a heap version for editing.
+            let versioned = if let Some(read) = &table_read {
+                self.client.query_opt(
+                    "SELECT c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
+                    &[&read.namespace, &read.relation],
+                ).await.ok().flatten().and_then(|row| row.try_get::<_, String>(0).ok())
+                    .is_some_and(|kind| kind == "r" || kind == "p")
+            } else {
+                false
+            };
+            if table_read.is_some() {
+                let mut observer = self.observer.lock().unwrap();
+                observer.descriptions.clear();
+                observer.messages = Default::default();
+            }
+            // Reused for every row: a cell is copied once, into its stored row.
+            let mut built = super::results::RowBuilder::default();
+            let submitted_sql = if versioned {
+                &table_read.as_ref().unwrap().internal_sql
+            } else {
+                sql
+            };
+            let stream = self
+                .client
+                .simple_query_raw(submitted_sql)
+                .await
+                .map_err(execution_error)?;
+            futures_util::pin_mut!(stream);
+            let mut set_index = 0;
+            let mut versioned_set = false;
+            while let Some(message) = stream.next().await {
+                match message.map_err(execution_error)? {
+                    SimpleQueryMessage::RowDescription(_) => {
+                        let mut columns = self
+                            .observer
+                            .lock()
+                            .unwrap()
+                            .descriptions
+                            .pop_front()
+                            .ok_or_else(|| PostgresFailure {
+                                status: QueryStatus::Failed,
+                                message: "PostgreSQL native metadata was not available.".into(),
+                            })?;
+                        versioned_set = versioned && set_index == 0;
+                        if versioned_set {
+                            if columns.len() < 3
+                                || columns[columns.len() - 3..]
+                                    .iter()
+                                    .map(|column| column.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    != table_read
+                                        .as_ref()
+                                        .unwrap()
+                                        .version_columns
+                                        .iter()
+                                        .map(String::as_str)
+                                        .collect::<Vec<_>>()
+                            {
+                                return Err(PostgresFailure {
+                                    status: QueryStatus::Failed,
+                                    message: "Open Data row version metadata was unavailable."
+                                        .into(),
+                                });
+                            }
+                            columns.truncate(columns.len() - 3);
+                        }
+                        let stored = if versioned_set {
+                            control.table_columns(columns, &table_read.as_ref().unwrap().node_id)
+                        } else {
+                            control.columns(columns)
+                        };
+                        set_index += 1;
+                        if !stored {
+                            return Ok(QueryStatus::Truncated);
+                        }
+                    }
+                    SimpleQueryMessage::Row(row) => {
+                        rows += 1;
+                        built.clear();
+                        let visible = row.len() - if versioned_set { 3 } else { 0 };
+                        for column in 0..visible {
+                            match row.try_get(column).map_err(execution_error)? {
+                                None => built.null(),
+                                Some(value) => built.text(value),
+                            }
+                        }
+                        let version = if versioned_set {
+                            match (
+                                row.try_get(visible),
+                                row.try_get(visible + 1),
+                                row.try_get(visible + 2),
+                            ) {
+                                (Ok(Some(table_oid)), Ok(Some(xmin)), Ok(Some(ctid))) => {
+                                    Some(super::results::RowVersion {
+                                        table_oid: table_oid.into(),
+                                        xmin: xmin.into(),
+                                        ctid: ctid.into(),
+                                    })
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        if !(if versioned_set {
+                            control.table_row(&built, version)
+                        } else {
+                            control.row(&built)
+                        }) {
+                            return Ok(QueryStatus::Truncated);
+                        }
+                        if control.row_limit() {
+                            control.limit("Automatic row limit reached.");
+                            return Ok(QueryStatus::Truncated);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, PostgresFailure>(QueryStatus::Completed)
+        };
+        let (mut status, mut message, stopped) = tokio::select! {
+            biased;
+            _ = control.cancelled() => (QueryStatus::Cancelled, "Cancellation requested; the query may have completed before cancellation.".to_string(), true),
+            result = tokio::time::timeout(self.timeout, operation) => match result {
+                Err(_) => (QueryStatus::TimedOut, "Query timeout reached; cancellation requested. The query may have completed before cancellation.".to_string(), true),
+                Ok(Err(error)) => (error.status, error.message, false),
+                Ok(Ok(QueryStatus::Truncated)) => (QueryStatus::Truncated, "Result truncated at the retained row/decoded-memory limit.".to_string(), true),
+                Ok(Ok(_)) => (QueryStatus::Completed, "Query completed.".to_string(), false),
+            }
+        };
+        // Dropping the response stream lets the driver discard remaining frames.
+        // An empty simple-query fence proves that it processed ReadyForQuery,
+        // including after an ErrorResponse (which ends the public stream early).
+        let reusable = if status == QueryStatus::Completed {
+            !self.client.is_closed() && self.observer.lock().unwrap().sequence > initial_sequence
+        } else {
+            let recovery = async {
+                if stopped {
+                    control.activity(Activity::Cancelling);
+                    self.cancel().await?;
+                }
+                control.activity(Activity::Draining);
+                self.client.batch_execute("").await.map_err(safe_error)?;
+                Ok::<_, String>(())
+            };
+            matches!(tokio::time::timeout(RECOVERY, recovery).await, Ok(Ok(())))
+                && !self.client.is_closed()
+        };
+        if self.observer.lock().unwrap().oversized {
+            status = QueryStatus::Truncated;
+        }
+        if reusable {
+            let observer = self.observer.lock().unwrap();
+            if let Some(transaction) = observer.transaction {
+                control.postgres_state(
+                    transaction,
+                    Affinity::Unknown,
+                    observer.transaction_started_at,
+                );
+            }
+        } else {
+            self.task.abort();
+            message.push_str(" Session state was lost; use Reconnect before running again.");
+        }
+        // Read from the SQL connection itself: SET [LOCAL] search_path in this
+        // tab may differ from the role's metadata connection. A failed block
+        // cannot answer until it is rolled back, so retain the last good path.
+        if reusable && control.state.lock().unwrap().transaction != Transaction::Failed {
+            if let Ok(Ok(row)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                self.client
+                    .query_one("SELECT pg_catalog.current_schemas(false)", &[]),
+            )
+            .await
+            {
+                control.state.lock().unwrap().search_path = Some(row.get(0));
+            }
+        }
+        *control.messages.lock().unwrap() =
+            std::mem::take(&mut self.observer.lock().unwrap().messages);
+        ExecutionSummary {
+            status,
+            rows_seen: rows,
+            message,
+            reusable,
+            committed: self.observer.lock().unwrap().committed,
+        }
+    }
+}
+struct PostgresFailure {
+    status: QueryStatus,
+    message: String,
+}
+fn execution_error(error: tokio_postgres::Error) -> PostgresFailure {
+    let status = if error.code().is_some_and(|code| code.code() == "57014") {
+        // 57014 covers both timeout and external cancellation. PostgreSQL has
+        // no timeout-specific SQLSTATE; do not call every server cancel a timeout.
+        if error
+            .as_db_error()
+            .is_some_and(|db| db.message() == "canceling statement due to statement timeout")
+        {
+            QueryStatus::TimedOut
+        } else {
+            QueryStatus::Cancelled
+        }
+    } else {
+        QueryStatus::Failed
+    };
+    let message = match status {
+        QueryStatus::TimedOut => "PostgreSQL statement timeout reached.".into(),
+        QueryStatus::Cancelled => "PostgreSQL stopped the query (SQLSTATE 57014): cancellation or statement timeout; the server message could not distinguish them.".into(),
+        _ => safe_error(error),
+    };
+    PostgresFailure { status, message }
+}
+fn safe_error(error: tokio_postgres::Error) -> String {
+    match error.code() {
+        Some(code) => format!(
+            "PostgreSQL rejected the operation (SQLSTATE {}).",
+            code.code()
+        ),
+        None => {
+            "PostgreSQL operation failed. Check the connection, TLS and server settings.".into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn observer_fragmented_ready_statuses() {
+        let mut observer = Observer::default();
+        for (byte, expected) in [
+            (b'I', Transaction::None),
+            (b'T', Transaction::Active),
+            (b'E', Transaction::Failed),
+        ] {
+            for part in [b'Z', 0, 0, 0, 5, byte] {
+                observer.feed(&[part]).unwrap();
+            }
+            assert_eq!(observer.transaction, Some(expected));
+        }
+        assert_eq!(observer.sequence, 3);
+    }
+    #[test]
+    fn observer_skips_payload_without_treating_embedded_z_as_status() {
+        let mut observer = Observer::default();
+        observer.feed(&[b'D', 0, 0, 0, 10]).unwrap();
+        observer.feed(&[b'Z', 0, 0, 0, 5, b'T']).unwrap();
+        assert_eq!(observer.sequence, 0);
+        observer.feed(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        assert_eq!(observer.transaction, Some(Transaction::None));
+        assert!(std::mem::size_of::<Observer>() < 256);
+    }
+    #[test]
+    fn observer_rejects_invalid_and_unbounded_frames() {
+        for bytes in [
+            &[b'D', 0, 0, 0, 3][..],
+            &[b'T', 0, 0, 0, 3],
+            &[b'Z', 0, 0, 0, 6],
+            &[b'Z', 0, 0, 0, 5, b'X'],
+            &[b'D', 0x7f, 0xff, 0xff, 0xff],
+        ] {
+            assert!(Observer::default().feed(bytes).is_err());
+        }
+    }
+    #[test]
+    fn explain_prepares_one_read_statement_and_rejects_writes() {
+        assert_eq!(
+            prepare_explain_sql("SELECT 1;").unwrap(),
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1"
+        );
+        assert!(prepare_explain_sql("SELECT ';' AS value").is_ok());
+        assert!(prepare_explain_sql("SELECT $$;$$ AS value; -- done").is_ok());
+        assert!(prepare_explain_sql("/* plan */ -- read\nSELECT 1").is_ok());
+        assert!(prepare_explain_sql("UPDATE accounts SET balance = 0").is_err());
+        assert!(prepare_explain_sql("SELECT 1; DELETE FROM accounts").is_err());
+        assert!(prepare_explain_sql("SELECT 1; SELECT 2").is_err());
+        assert!(prepare_explain_sql("SHOW search_path").is_err());
+        assert!(prepare_explain_sql("EXPLAIN SELECT 1").is_err());
+    }
+}
+
+#[cfg(test)]
+mod live_tests;

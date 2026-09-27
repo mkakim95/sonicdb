@@ -1,0 +1,617 @@
+import { queryErrorField } from "./queryError";
+import { executedStatementField } from "./executedStatement";
+import {
+  Compartment,
+  EditorState,
+  type Extension,
+  type TransactionSpec,
+} from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+  placeholder,
+} from "@codemirror/view";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands";
+import {
+  LanguageSupport,
+  bracketMatching,
+  indentOnInput,
+  syntaxHighlighting,
+  HighlightStyle,
+} from "@codemirror/language";
+import {
+  search,
+  searchKeymap,
+  highlightSelectionMatches,
+} from "@codemirror/search";
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  type Completion,
+  type CompletionContext,
+  type CompletionSource,
+} from "@codemirror/autocomplete";
+import {
+  dialectFor,
+  inCommentOrLiteral,
+  localCompletionSource,
+} from "./sqlDialects";
+import type { Engine } from "../connections/types";
+import type {
+  CatalogRequest,
+  ColumnHint,
+  RelationHint,
+} from "../metadata/completionCatalog";
+import {
+  bindingFor,
+  type Binding,
+  type CompletionRequestContext,
+  type CompletionScope,
+} from "./completionContext";
+import {
+  analyzeCompletionAt,
+  completionDocumentField,
+} from "./completionDocument";
+import { applyIdentifier } from "./completionApply";
+import type { CompletionLoader } from "../metadata/useConsoleMetadata";
+import { tags } from "@lezer/highlight";
+
+// Colours come from the page's tokens, so this one theme serves both palettes;
+// what differs between them — the dark flag, the size, wrapping — is held in
+// `editorAppearance` below.
+const theme = EditorView.theme({
+  "&": {
+    height: "100%",
+    backgroundColor: "var(--editor)",
+    color: "var(--text)",
+  },
+  ".cm-scroller": {
+    fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+    lineHeight: "1.75",
+    overflow: "auto",
+  },
+  ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
+  ".cm-line": { padding: "0 20px 0 12px" },
+  ".cm-gutters": {
+    backgroundColor: "var(--editor)",
+    color: "var(--muted)",
+    border: "none",
+    padding: "0 6px 0 14px",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "var(--editor-active-line)",
+  },
+  ".cm-activeLineGutter": { backgroundColor: "var(--active-line)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  // The base theme colours the selection per light/dark at exactly these
+  // specificities, and this theme is mounted after it, so these win in
+  // both. CodeMirror marks light and dark with generated classes, never
+  // `cm-dark`, which is why a rule written against that never applied.
+  "& .cm-selectionBackground, .cm-content ::selection": {
+    backgroundColor: "var(--editor-selection)",
+  },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+    backgroundColor: "var(--editor-selection)",
+  },
+  ".cm-searchMatch": { backgroundColor: "var(--selection)" },
+  ".cm-panels": {
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+    borderColor: "var(--border)",
+  },
+  ".cm-textfield, .cm-button": {
+    background: "var(--editor)",
+    color: "var(--text)",
+    border: "1px solid var(--control-border)",
+    borderRadius: "4px",
+  },
+  "&.cm-focused": { outline: "none" },
+  ".cm-placeholder": { color: "var(--muted)" },
+  ".cm-tooltip": {
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+    border: "1px solid var(--border)",
+    borderRadius: "4px",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+    fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
+    fontSize: "12px",
+    maxHeight: "16em",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px" },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": {
+    backgroundColor: "var(--selection)",
+    color: "var(--text)",
+  },
+  ".cm-completionDetail": {
+    color: "var(--muted)",
+    fontStyle: "normal",
+    marginLeft: "1.5em",
+  },
+  ".cm-completionMatchedText": {
+    textDecoration: "none",
+    color: "var(--accent)",
+  },
+  ".cm-completionIcon-table:after": { content: "'▦'" },
+  ".cm-completionIcon-view:after": { content: "'◫'" },
+  ".cm-completionIcon-namespace:after": { content: "'▢'" },
+  ".cm-completionIcon-keyword:after": { content: "'k'" },
+});
+const highlight = HighlightStyle.define([
+  { tag: tags.keyword, color: "var(--syntax-keyword)" },
+  {
+    tag: [tags.string, tags.special(tags.string)],
+    color: "var(--syntax-string)",
+  },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--syntax-number)" },
+  { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
+  { tag: [tags.operator, tags.punctuation], color: "var(--secondary)" },
+]);
+
+/**
+ * The SQL language is held in a compartment of its own, because what it
+ * completes depends on the database the tab runs in — which is chosen after
+ * the document exists, and can change while it is open.
+ */
+export const sqlLanguage = new Compartment();
+const hintless = new Map<Engine, Extension>();
+const configured = new Map<Engine, WeakMap<CompletionLoader, Extension>>();
+
+const names = /^[\p{L}\p{N}_$]*$/u;
+const insideQuotes = { '"': /^[^"]*$/, "`": /^[^`]*$/ };
+
+/** What the context's own apply would insert, when that is not the label. */
+function applied(
+  request: CompletionRequestContext,
+  name: string,
+): string | undefined {
+  const text = applyIdentifier(request, name);
+  return text === name ? undefined : text;
+}
+
+const describe = (...parts: (string | undefined)[]) =>
+  parts.filter(Boolean).join(" · ");
+
+/**
+ * The columns of a binding: a table or view from the catalog; a CTE or
+ * derived table from its column list, or else the names its SELECT states
+ * and the catalog columns its stars stand for — each name once. Never the
+ * catalog columns of a table that merely shares a CTE's name.
+ */
+async function columnsOf(
+  catalog: CatalogRequest,
+  binding: Binding | null,
+): Promise<ColumnHint[] | null> {
+  if (!binding) return null;
+  if (binding.kind === "relation") {
+    const relation = await catalog.resolve(binding.parts);
+    return relation ? catalog.columns(relation) : null;
+  }
+  if (binding.columnList)
+    return unambiguousColumns(
+      binding.columnList.map((name) => ({ name, type: "" })),
+    );
+  if (!binding.projection) return null;
+  const found: ColumnHint[] = [];
+  for (const item of binding.projection.items) {
+    if ("name" in item) found.push({ name: item.name, type: "" });
+    else {
+      const expanded = await Promise.all(
+        item.star.map((source) => columnsOf(catalog, source)),
+      );
+      if (expanded.some((columns) => columns === null)) return null;
+      const merged = new Set(
+        item.star.length === 2
+          ? (item.using ?? []).filter((name) =>
+              expanded.every((columns) =>
+                columns!.some((column) => column.name === name),
+              ),
+            )
+          : [],
+      );
+      const seenInStar = new Set<string>();
+      for (const columns of expanded)
+        for (const column of columns!) {
+          if (merged.has(column.name) && seenInStar.has(column.name)) continue;
+          found.push(column);
+          seenInStar.add(column.name);
+        }
+    }
+  }
+  return unambiguousColumns(found);
+}
+
+/** A derived relation can expose a name twice, but SQL cannot resolve it. */
+function unambiguousColumns(columns: ColumnHint[]): ColumnHint[] {
+  const counts = new Map<string, number>();
+  for (const { name } of columns) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return columns.filter(({ name }) => counts.get(name) === 1);
+}
+
+const sameRelation = (a: RelationHint | null, b: RelationHint | null) =>
+  !!a && !!b && a.namespace === b.namespace && a.name === b.name;
+
+async function relationOptions(
+  request: CompletionRequestContext,
+  scope: CompletionScope,
+  catalog: CatalogRequest,
+): Promise<Completion[] | null> {
+  const option = (relation: RelationHint): Completion => ({
+    label: relation.name,
+    type: relation.kind,
+    detail: describe(relation.kind, relation.namespace),
+    apply: applied(request, relation.name),
+  });
+  if (request.qualifier.length === 1) {
+    const found = await catalog.relationsIn(request.qualifier[0]);
+    return found.length ? found.map(option) : null;
+  }
+  if (request.qualifier.length) return null;
+  const [relations, namespaces] = await Promise.all([
+    catalog.visibleRelations(),
+    catalog.namespaces(),
+  ]);
+  return [
+    ...scope.ctes.map((name) => ({
+      label: name,
+      type: "table",
+      detail: "CTE",
+      apply: applied(request, name),
+      boost: 1,
+    })),
+    ...relations
+      .filter((relation) => !scope.ctes.includes(relation.name))
+      .map(option),
+    ...namespaces.map((name) => ({
+      label: name,
+      type: "namespace",
+      apply: applied(request, name),
+    })),
+  ];
+}
+
+/**
+ * Columns of the relations the block actually names. A name two of them
+ * share is offered qualified — `o.id`, `u.id` — and never bare, unless a
+ * USING merged it into one.
+ */
+async function expressionOptions(
+  request: CompletionRequestContext,
+  scope: CompletionScope,
+  catalog: CatalogRequest,
+): Promise<Completion[] | null> {
+  const column = (binding: Binding, found: ColumnHint): Completion => ({
+    label: found.name,
+    type: "property",
+    detail: describe(found.type, binding.name),
+    apply: applied(request, found.name),
+    boost: 1,
+  });
+  if (request.qualifier.length) {
+    let binding = bindingFor(scope, request.qualifier);
+    if (!binding && request.qualifier.length > 1) {
+      const wanted = await catalog.resolve(request.qualifier);
+      for (const candidate of scope.bindings)
+        if (
+          !candidate.aliased &&
+          candidate.kind === "relation" &&
+          sameRelation(await catalog.resolve(candidate.parts), wanted)
+        ) {
+          binding = candidate;
+          break;
+        }
+    }
+    const found = await columnsOf(catalog, binding);
+    return found && found.map((item) => column(binding!, item));
+  }
+  const sources = await Promise.all(
+    scope.bindings.map(async (binding) => ({
+      binding,
+      columns: await columnsOf(catalog, binding),
+    })),
+  );
+  const uncertain = sources.some(({ columns }) => columns === null);
+  const count = new Map<string, number>();
+  for (const { columns } of sources)
+    for (const name of new Set((columns ?? []).map(({ name }) => name)))
+      count.set(name, (count.get(name) ?? 0) + 1);
+  const options: Completion[] = [
+    ...scope.bindings
+      .filter((binding) => binding.name)
+      .map((binding) => ({
+        label: binding.name,
+        type: "variable",
+        detail: binding.parts.join(".") || binding.kind,
+        apply: applied(request, binding.name),
+        boost: 2,
+      })),
+    // ClickHouse's `WITH expression AS name`: a name, of no known type.
+    ...scope.scalars.map((name) => ({
+      label: name,
+      type: "variable",
+      detail: "WITH",
+      apply: applied(request, name),
+      boost: 2,
+    })),
+  ];
+  const bare = new Set<string>();
+  for (const { binding, columns } of sources)
+    for (const found of columns ?? []) {
+      const name = found.name;
+      const mergedByUsing =
+        !uncertain &&
+        scope.bindings.length === 2 &&
+        count.get(name) === 2 &&
+        scope.using.has(name);
+      if (uncertain || ((count.get(name) ?? 0) > 1 && !mergedByUsing)) {
+        // Inside a quote the user opened, only a bare name can be finished.
+        if (request.quote) continue;
+        options.push({
+          ...column(binding, found),
+          displayLabel: `${binding.name}.${name}`,
+          apply: applyIdentifier(request, name, binding.name),
+        });
+      } else if (!bare.has(name)) {
+        bare.add(name);
+        options.push(column(binding, found));
+      }
+    }
+  return options;
+}
+
+/**
+ * Whether the statement around the cursor still reads as it did when the
+ * attempt began, apart from the name being typed. Anything else — a CTE's
+ * projection edited while its columns were being read — makes the list an
+ * answer about text that is gone.
+ */
+function unchanged(
+  context: CompletionContext,
+  request: CompletionRequestContext,
+): boolean {
+  const then = context.state.doc;
+  const now = context.view?.state.doc;
+  if (!now || now === then) return true;
+  const shift = now.length - then.length;
+  return (
+    now.sliceString(request.statementFrom, request.replaceFrom) ===
+      then.sliceString(request.statementFrom, request.replaceFrom) &&
+    now.sliceString(request.replaceTo + shift, request.statementTo + shift) ===
+      then.sliceString(request.replaceTo, request.statementTo)
+  );
+}
+
+/**
+ * Tables, views and columns from the catalog, for the clause and scope the
+ * cursor is in. Keywords are a source of their own and never wait on this
+ * one, so a slow catalog delays only the names it is reading — and for no
+ * more than the catalog's deadline. `current` says whether the editor still
+ * completes from this source once the reads settle: a list read for a tab,
+ * engine, route, database or path the editor has since left is dropped.
+ */
+function hintSource(
+  engine: Engine,
+  loader: CompletionLoader,
+  current: (context: CompletionContext) => boolean,
+): CompletionSource {
+  return async (context) => {
+    if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
+    const { context: request, scope } = analyzeCompletionAt(
+      context.state,
+      context.pos,
+      engine,
+    );
+    if (request.partial) {
+      const hints = await loader();
+      if (hints?.engine === engine) {
+        const catalog = hints.request({ explicit: context.explicit });
+        catalog.reasons.add("statement");
+        catalog.finish();
+      }
+      return null;
+    }
+    if (request.mode === "none" || request.mode === "type") return null;
+    if (
+      !context.explicit &&
+      !request.prefix &&
+      !request.qualifier.length &&
+      !request.quote
+    )
+      return null;
+    const hints = await loader();
+    // Hints read for another engine are another server's names.
+    if (!hints || hints.engine !== engine || context.aborted) return null;
+    const catalog = hints.request({ explicit: context.explicit });
+    let options: Completion[] | null;
+    try {
+      options =
+        request.mode === "relation"
+          ? await relationOptions(request, scope, catalog)
+          : request.mode === "targetColumn"
+            ? await columnsOf(catalog, scope.target).then(
+                (found) =>
+                  found &&
+                  found.map((item) => ({
+                    label: item.name,
+                    type: "property",
+                    detail: describe(item.type, scope.target!.name),
+                    apply: applied(request, item.name),
+                  })),
+              )
+            : await expressionOptions(request, scope, catalog);
+    } finally {
+      catalog.finish();
+    }
+    if (
+      !options ||
+      context.aborted ||
+      !current(context) ||
+      !unchanged(context, request)
+    )
+      return null;
+    return {
+      from: request.replaceFrom,
+      to: request.replaceTo,
+      options,
+      validFor: request.quote ? insideQuotes[request.quote] : names,
+    };
+  };
+}
+
+/** One engine's language with its local words, and no catalog behind it. */
+function languageOf(engine: Engine): Extension {
+  let extension = hintless.get(engine);
+  if (!extension) {
+    const { language } = dialectFor(engine);
+    extension = [
+      completionDocumentField,
+      new LanguageSupport(language, [
+        language.data.of({ autocomplete: localCompletionSource(engine) }),
+      ]),
+    ];
+    hintless.set(engine, extension);
+  }
+  return extension;
+}
+
+/**
+ * The language for an engine and a database's hints, built once per pair so
+ * asking for the same ones again is recognisably the extension already
+ * installed. The engine is always the connection's: a tab with no catalog
+ * to read still speaks its server's dialect.
+ */
+export function sqlLanguageFor(
+  engine: Engine,
+  loader: CompletionLoader | null,
+): Extension {
+  if (!loader) return languageOf(engine);
+  let loaders = configured.get(engine);
+  if (!loaders) {
+    loaders = new WeakMap();
+    configured.set(engine, loaders);
+  }
+  let extension = loaders.get(loader);
+  if (!extension) {
+    const built: Extension = [
+      languageOf(engine),
+      dialectFor(engine).language.data.of({
+        autocomplete: hintSource(
+          engine,
+          loader,
+          ({ view }) => !view || sqlLanguage.get(view.state) === built,
+        ),
+      }),
+    ];
+    extension = built;
+    loaders.set(loader, extension);
+  }
+  return extension;
+}
+
+export interface EditorAppearance {
+  resolvedTheme: "dark" | "light";
+  /** Whole pixels, already validated by the preferences. */
+  fontSize: number;
+  lineWrapping: boolean;
+}
+
+const DEFAULT_APPEARANCE: EditorAppearance = {
+  resolvedTheme: "dark",
+  fontSize: 13,
+  lineWrapping: false,
+};
+
+/**
+ * How the editor looks, apart from what it edits: held in a compartment of
+ * its own, independent of `sqlLanguage`, so a setting reconfigures the open
+ * view without a new state, a new language or a read of the catalog.
+ */
+export const editorAppearance = new Compartment();
+const appearances = new Map<string, Extension>();
+
+/** Built once per appearance, so asking again is the extension installed. */
+export function editorAppearanceFor(appearance: EditorAppearance): Extension {
+  const { resolvedTheme, fontSize, lineWrapping } = appearance;
+  const key = `${resolvedTheme}:${fontSize}:${lineWrapping}`;
+  let extension = appearances.get(key);
+  if (!extension) {
+    extension = [
+      EditorView.theme(
+        { "&": { fontSize: `${fontSize}px` } },
+        { dark: resolvedTheme === "dark" },
+      ),
+      lineWrapping ? EditorView.lineWrapping : [],
+    ];
+    appearances.set(key, extension);
+  }
+  return extension;
+}
+
+/**
+ * The transaction that brings a tab's state to an appearance, or null when
+ * it already has it. It changes no text and records no undo step.
+ */
+export function appearanceChange(
+  state: EditorState,
+  appearance: EditorAppearance,
+): TransactionSpec | null {
+  const wanted = editorAppearanceFor(appearance);
+  return editorAppearance.get(state) === wanted
+    ? null
+    : { effects: editorAppearance.reconfigure(wanted) };
+}
+
+export function createSqlState(
+  doc = "",
+  appearance: EditorAppearance = DEFAULT_APPEARANCE,
+): EditorState {
+  return EditorState.create({
+    doc,
+    extensions: [
+      queryErrorField,
+      executedStatementField,
+      lineNumbers(),
+      history(),
+      drawSelection(),
+      rectangularSelection(),
+      EditorState.allowMultipleSelections.of(true),
+      indentOnInput(),
+      bracketMatching(),
+      closeBrackets(),
+      highlightActiveLine(),
+      highlightActiveLineGutter(),
+      search({ top: true }),
+      highlightSelectionMatches(),
+      sqlLanguage.of(languageOf("postgresql")),
+      autocompletion({ icons: true }),
+      syntaxHighlighting(highlight),
+      theme,
+      editorAppearance.of(editorAppearanceFor(appearance)),
+      placeholder("Write a SQL query…"),
+      EditorView.contentAttributes.of({
+        "aria-label": "SQL editor",
+        spellcheck: "false",
+      }),
+      keymap.of([
+        ...closeBracketsKeymap,
+        ...completionKeymap,
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...searchKeymap,
+        indentWithTab,
+      ]),
+    ],
+  });
+}

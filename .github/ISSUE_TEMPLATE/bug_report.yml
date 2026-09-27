@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in SonicDB does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a security problem? Do not file it here. Follow [SECURITY.md](https://github.com/mkakim95/sonicdb/blob/main/SECURITY.md) instead.
+        Remove passwords, hostnames and private data from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what SonicDB did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows the problem. Include SQL if it matters.
+      placeholder: |
+        1. Connect to PostgreSQL 17 over SSH
+        2. Run `SELECT ...`
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SonicDB version or commit
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 15.3 on Apple silicon
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Database engine
+      options:
+        - PostgreSQL
+        - ClickHouse
+        - Both
+        - Not related to a database
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: Server version
+      placeholder: PostgreSQL 17.2, ClickHouse 25.3
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, error messages, or whether SSH or TLS is involved.

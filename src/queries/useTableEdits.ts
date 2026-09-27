@@ -1,0 +1,632 @@
+import { reactive } from "vue";
+import { errorText } from "../connections/errors";
+import type { RelationInfo } from "../metadata/types";
+import type { CopyCell } from "./results";
+import type { QueryOutcome, SessionSnapshot } from "./sessions";
+import {
+  editability,
+  RECOVER_SAVEPOINT,
+  batchScript,
+  wrapInSavepoint,
+  type CellValue,
+  type EditableTable,
+  type PendingRow,
+  type PendingInsert,
+  type RowVersion,
+  validRowVersion,
+} from "./tableEdits";
+
+export interface TableEditsDeps {
+  canEdit?(id: string): boolean;
+  relation(profileId: string, nodeId: string): Promise<RelationInfo>;
+  copyRange(
+    resultId: string,
+    set: number,
+    rowStart: number,
+    rowEnd: number,
+    columnStart: number,
+    columnEnd: number,
+  ): Promise<CopyCell[][]>;
+  run(id: string, sql: string): Promise<QueryOutcome | undefined>;
+  session(id: string): {
+    outcome: QueryOutcome | null;
+    snapshot: SessionSnapshot | null;
+    error?: string;
+  };
+  reloadPage(id: string): Promise<void>;
+  readVersion(
+    tabId: string,
+    resultId: string,
+    nodeId: string,
+    row: number,
+  ): Promise<RowVersion | null>;
+  currentResult?(id: string): string | null;
+}
+export interface TabEdits {
+  state: "loading" | "editable" | "readonly";
+  reason: string;
+  table: EditableTable | null;
+  info: RelationInfo | null;
+  rows: Record<number, PendingRow>;
+  elsewhere: PendingRow[];
+  deletes: Record<number, PendingRow>;
+  deletedElsewhere: PendingRow[];
+  newRows: PendingInsert[];
+  error: string;
+  submitting: boolean;
+  relocationToken: number;
+  relocating: boolean;
+  /**
+   * The result `rows` and `deletes` are indexed into. A row number means
+   * nothing on another page, so a pending row is only ever found by its
+   * number on the result it was read from.
+   */
+  resultId: string | null;
+  nodeId: string;
+}
+/** What the active table grid and its toolbar need of the tab state. */
+export interface GridEdits {
+  state: TabEdits["state"];
+  reason: string;
+  error: string;
+  submitting: boolean;
+  count: number;
+  summary: string;
+  info: RelationInfo | null;
+  inserts: PendingInsert[];
+  deleted(row: number): boolean;
+  addRow(): number;
+  duplicate(row: number): Promise<number | null>;
+  deleteRows(rows: number[]): Promise<void>;
+  restoreRow(row: number): void;
+  setNew(insertId: number, column: string, value: CellValue | undefined): void;
+  removeInsert(insertId: number): void;
+  editable(column: string): boolean;
+  value(row: number, column: string): CellValue | undefined;
+  begin(row: number, column: string): Promise<string | null | undefined>;
+  /** Null when ready, otherwise the reason the exact row could not be read. */
+  prepareRow(row: number, columns: string[]): Promise<string | null>;
+  /** Forget a row an editor was opened on and closed without a change. */
+  release(row: number): void;
+  set(row: number, column: string, value: CellValue): void;
+  revertCell(row: number, column: string): void;
+  revertAll(): void;
+  submit(): Promise<boolean>;
+  script(): string;
+}
+const empty = (): TabEdits => ({
+  state: "loading",
+  reason: "",
+  table: null,
+  info: null,
+  rows: {},
+  elsewhere: [],
+  deletes: {},
+  deletedElsewhere: [],
+  newRows: [],
+  error: "",
+  submitting: false,
+  relocationToken: 0,
+  relocating: false,
+  resultId: null,
+  nodeId: "",
+});
+const changed = (row: PendingRow) => Object.keys(row.changes).length > 0;
+const keyId = (key: string[]) => JSON.stringify(key);
+const cell = (value: CopyCell): string | null =>
+  value.isNull ? null : value.data;
+
+export function useTableEdits(deps: TableEditsDeps) {
+  const tabs = reactive<Record<string, TabEdits>>({});
+  let nextInsertId = 1;
+  async function load(
+    id: string,
+    profileId: string,
+    nodeId: string,
+    from: string,
+  ) {
+    const tab = empty();
+    tab.nodeId = nodeId;
+    tabs[id] = tab;
+    const current = tabs[id]!;
+    try {
+      const info = await deps.relation(profileId, nodeId);
+      if (tabs[id] !== current) return;
+      current.info = info;
+      const result = editability(from, info);
+      current.state = result.editable ? "editable" : "readonly";
+      current.table = result.editable ? result.table : null;
+      current.reason = result.editable ? "" : result.reason;
+    } catch (error) {
+      if (tabs[id] !== current) return;
+      current.state = "readonly";
+      current.reason = `Could not read the table's keys: ${errorText(error)}`;
+    }
+  }
+  function readonly(id: string, reason: string) {
+    tabs[id] = { ...empty(), state: "readonly", reason };
+  }
+  function editable(id: string, column: string) {
+    const tab = tabs[id];
+    return tab?.state === "editable" && !!tab.table?.editable.has(column);
+  }
+  function value(
+    id: string,
+    row: number,
+    column: string,
+  ): CellValue | undefined {
+    return tabs[id]?.relocating
+      ? undefined
+      : tabs[id]?.rows[row]?.changes[column];
+  }
+  /**
+   * Rows indexed into another result are carried by key alone: those with a
+   * change wait in `elsewhere` for a relocation to place them again, and
+   * those without one are dropped, so no later edit can reach them by number.
+   */
+  function adopt(tab: TabEdits, resultId: string) {
+    if (tab.resultId === resultId) return;
+    if (tab.resultId !== null) {
+      tab.elsewhere.push(...Object.values(tab.rows).filter(changed));
+      tab.deletedElsewhere.push(...Object.values(tab.deletes));
+      tab.rows = {};
+      tab.deletes = {};
+    }
+    tab.resultId = resultId;
+  }
+  /**
+   * Exact values of the named cells of one row, read cell by cell: a copy is
+   * bounded at 1 MiB, and a large value in a column nobody is editing must
+   * not stop the row from being edited.
+   */
+  async function readCells(
+    resultId: string,
+    row: number,
+    columns: string[],
+    names: string[],
+  ): Promise<Record<string, string | null>> {
+    const read = await Promise.all(
+      names.map(async (name) => {
+        const index = columns.indexOf(name);
+        if (index < 0) throw new Error(`${name} is not in this result.`);
+        const copied = (
+          await deps.copyRange(resultId, 0, row, row + 1, index, index + 1)
+        )[0]?.[0];
+        if (!copied) throw new Error("The row is no longer in this result.");
+        return [name, cell(copied)] as const;
+      }),
+    );
+    return Object.fromEntries(read);
+  }
+  /**
+   * The pending row an edit of `row` belongs to, reading the key and the
+   * `wanted` columns' exact values that are not known yet. Null when the tab
+   * cannot edit, or the row cannot be read — which the tab then says.
+   */
+  async function begin(
+    id: string,
+    resultId: string,
+    row: number,
+    columns: string[],
+    wanted: string[] = columns,
+  ): Promise<PendingRow | null> {
+    const tab = tabs[id];
+    if (!tab?.table || tab.state !== "editable") return null;
+    if (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+      return null;
+    adopt(tab, resultId);
+    const table = tab.table;
+    const known = tab.rows[row]?.original ?? {};
+    const names = [
+      ...new Set([...(tab.rows[row] ? [] : table.key), ...wanted]),
+    ].filter((name) => !(name in known));
+    let read: Record<string, string | null>;
+    try {
+      read = await readCells(resultId, row, columns, names);
+    } catch (error) {
+      if (tabs[id] === tab)
+        tab.error = `Could not read this row: ${errorText(error)}`;
+      return null;
+    }
+    if (
+      tabs[id] !== tab ||
+      tab.resultId !== resultId ||
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+    )
+      return null;
+    let pending = tab.rows[row];
+    if (!pending) {
+      const key = table.key.map((name) => read[name]);
+      if (key.some((part) => part === null || part === undefined)) return null;
+      // A change made to this row while another page was on screen.
+      const earlier = tab.elsewhere.findIndex(
+        (item) => keyId(item.key) === keyId(key as string[]),
+      );
+      if (earlier >= 0) pending = tab.elsewhere.splice(earlier, 1)[0]!;
+      else {
+        let version: RowVersion | null;
+        try {
+          version = await deps.readVersion(id, resultId, tab.nodeId, row);
+        } catch (error) {
+          if (tabs[id] === tab)
+            tab.error = `Could not read this row's version: ${errorText(error)}`;
+          return null;
+        }
+        if (
+          tabs[id] !== tab ||
+          tab.resultId !== resultId ||
+          (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+        )
+          return null;
+        // Another edit start may have created and changed this draft while
+        // the version IPC was pending. Keep its original version and changes.
+        pending = tab.rows[row];
+        if (!pending) {
+          if (!validRowVersion(version)) {
+            tab.error =
+              "This row has no reliable version. Reload the page before editing.";
+            return null;
+          }
+          pending = {
+            key: key as string[],
+            original: {},
+            changes: {},
+            version,
+          };
+        }
+      }
+      tab.rows[row] = pending;
+    }
+    for (const [name, value] of Object.entries(read))
+      if (!(name in pending.original)) pending.original[name] = value;
+    return pending;
+  }
+  function release(id: string, row: number) {
+    const pending = tabs[id]?.rows[row];
+    if (pending && !changed(pending)) delete tabs[id]!.rows[row];
+  }
+  function set(id: string, row: number, column: string, value: CellValue) {
+    const pending = tabs[id]?.rows[row];
+    if (!pending || !editable(id, column)) return;
+    const original = pending.original[column];
+    if (original === (value === null ? null : value.text))
+      delete pending.changes[column];
+    else pending.changes[column] = value;
+    if (!Object.keys(pending.changes).length) delete tabs[id]!.rows[row];
+  }
+  function revertCell(id: string, row: number, column: string) {
+    const pending = tabs[id]?.rows[row];
+    if (!pending) return;
+    delete pending.changes[column];
+    if (!Object.keys(pending.changes).length) delete tabs[id]!.rows[row];
+  }
+  function revertAll(id: string) {
+    const tab = tabs[id];
+    if (!tab) return;
+    tab.rows = {};
+    tab.elsewhere = [];
+    tab.deletes = {};
+    tab.deletedElsewhere = [];
+    tab.newRows = [];
+    tab.error = "";
+  }
+  function allRows(id: string): PendingRow[] {
+    const tab = tabs[id];
+    return tab
+      ? [...Object.values(tab.rows), ...tab.elsewhere].filter(changed)
+      : [];
+  }
+  function count(id: string) {
+    const tab = tabs[id];
+    return (
+      allRows(id).reduce(
+        (total, row) => total + Object.keys(row.changes).length,
+        0,
+      ) +
+      (tab?.newRows.length ?? 0) +
+      Object.keys(tab?.deletes ?? {}).length +
+      (tab?.deletedElsewhere.length ?? 0)
+    );
+  }
+  function summary(id: string) {
+    const tab = tabs[id];
+    if (!tab) return "";
+    const parts = [
+      [allRows(id).length, "update"],
+      [tab.newRows.length, "insert"],
+      [Object.keys(tab.deletes).length + tab.deletedElsewhere.length, "delete"],
+    ] as const;
+    return parts
+      .filter(([amount]) => amount > 0)
+      .map(([amount, label]) => `${amount} ${label}${amount === 1 ? "" : "s"}`)
+      .join(" · ");
+  }
+  function addRow(id: string) {
+    const insertId = nextInsertId++;
+    if (tabs[id]?.table) tabs[id]!.newRows.push({ id: insertId, values: {} });
+    return insertId;
+  }
+  function inserts(id: string): PendingInsert[] {
+    return tabs[id]?.newRows ?? [];
+  }
+  function removeInsert(id: string, insertId: number) {
+    const tab = tabs[id];
+    if (tab) tab.newRows = tab.newRows.filter((item) => item.id !== insertId);
+  }
+  function setNew(
+    id: string,
+    insertId: number,
+    column: string,
+    value: CellValue | undefined,
+  ) {
+    const tab = tabs[id];
+    const insert = tab?.newRows.find((item) => item.id === insertId);
+    if (!insert || !editable(id, column)) return;
+    if (value === undefined) delete insert.values[column];
+    else insert.values[column] = value;
+  }
+  async function duplicateRow(
+    id: string,
+    resultId: string,
+    row: number,
+    columns: string[],
+  ): Promise<number | null> {
+    const tab = tabs[id];
+    if (!tab?.table) return null;
+    const had = !!tab.rows[row];
+    const original = await begin(
+      id,
+      resultId,
+      row,
+      columns,
+      [...tab.table.editable].filter((name) => columns.includes(name)),
+    );
+    if (!original) return null;
+    if (!had) release(id, row);
+    const insertId = addRow(id);
+    for (const column of tab.info?.columns ?? []) {
+      if (
+        !tab.table.editable.has(column.name) ||
+        (tab.table.key.includes(column.name) && column.hasDefault)
+      )
+        continue;
+      const value = original.original[column.name];
+      if (value !== undefined)
+        setNew(
+          id,
+          insertId,
+          column.name,
+          value === null ? null : { text: value },
+        );
+    }
+    return insertId;
+  }
+  async function deleteRows(
+    id: string,
+    resultId: string,
+    rows: number[],
+    columns: string[],
+  ) {
+    const tab = tabs[id];
+    if (!tab?.table) return;
+    for (const row of rows) {
+      if (tab.deletes[row]) continue;
+      const pending = await begin(id, resultId, row, columns, []);
+      if (!pending || tab.resultId !== resultId) continue;
+      tab.deletes[row] = pending;
+      delete tab.rows[row];
+    }
+  }
+  function deleted(id: string, row: number) {
+    return !!tabs[id]?.deletes[row];
+  }
+  function restoreRow(id: string, row: number) {
+    const tab = tabs[id];
+    const pending = tab?.deletes[row];
+    if (!tab || !pending) return;
+    delete tab.deletes[row];
+    if (Object.keys(pending.changes).length) tab.rows[row] = pending;
+  }
+  function script(id: string) {
+    const tab = tabs[id];
+    if (!tab?.table) return "";
+    const sql = batchScript(tab.table, {
+      updates: allRows(id),
+      deletes: [...Object.values(tab.deletes), ...tab.deletedElsewhere],
+      inserts: tab.newRows,
+    });
+    return sql && deps.session(id).snapshot?.transaction === "active"
+      ? wrapInSavepoint(sql)
+      : sql;
+  }
+  async function submit(id: string): Promise<boolean> {
+    const tab = tabs[id];
+    if (!tab || !count(id)) return true;
+    if (deps.canEdit && !deps.canEdit(id)) {
+      tab.error = "This connection is read-only. Revert the pending changes.";
+      return false;
+    }
+    if (tab.submitting) return false;
+    if (deps.session(id).snapshot?.transaction === "failed") {
+      tab.error =
+        "This session's transaction has failed. Roll it back before submitting changes.";
+      return false;
+    }
+    let sql: string;
+    try {
+      sql = script(id);
+    } catch (error) {
+      tab.error = errorText(error);
+      return false;
+    }
+    const wrapped = sql.startsWith("SAVEPOINT ");
+    tab.submitting = true;
+    const refresh = async () => {
+      try {
+        await deps.reloadPage(id);
+      } catch (error) {
+        tab.error += ` Could not refresh the page: ${errorText(error)}`;
+      }
+    };
+    const recover = async () => {
+      if (!wrapped) return;
+      try {
+        const outcome = await deps.run(id, RECOVER_SAVEPOINT);
+        const state = deps.session(id);
+        if (
+          outcome?.status !== "completed" ||
+          state.snapshot?.transaction !== "active"
+        )
+          tab.error +=
+            " Savepoint recovery was not confirmed; check this transaction before continuing.";
+      } catch (error) {
+        tab.error += ` Savepoint recovery failed: ${errorText(error)}`;
+      }
+    };
+    try {
+      const outcome = await deps.run(id, sql);
+      if (!outcome) {
+        tab.error =
+          deps.session(id).error ||
+          "The changes were not submitted. Try again.";
+        return false;
+      }
+      if (outcome?.status === "completed") {
+        revertAll(id);
+        await refresh();
+        return true;
+      }
+      const message = outcome?.messages.find(
+        (message) => message.kind === "error",
+      );
+      tab.error =
+        message?.text || outcome?.message || "The changes could not be saved.";
+      if (message?.sqlState === "SDB01")
+        tab.error +=
+          " This row changed or is no longer available. None of this submission's changes were saved. Review the refreshed data, then discard and reapply your edits.";
+      await recover();
+      await refresh();
+      return false;
+    } catch (error) {
+      tab.error = errorText(error);
+      await recover();
+      await refresh();
+      return false;
+    } finally {
+      tab.submitting = false;
+    }
+  }
+  async function relocate(
+    id: string,
+    resultId: string,
+    rowCount: number,
+    columns: string[],
+  ) {
+    const tab = tabs[id];
+    if (!tab?.table || !count(id)) return;
+    const token = ++tab.relocationToken;
+    tab.relocating = true;
+    try {
+      const indexes = tab.table.key.map((name) => columns.indexOf(name));
+      const next: Record<number, PendingRow> = {};
+      const nextDeletes: Record<number, PendingRow> = {};
+      const found = new Set<string>();
+      const foundDeletes = new Set<string>();
+      if (indexes.every((index) => index >= 0) && rowCount > 0) {
+        const parts = await Promise.all(
+          indexes.map((index) =>
+            deps.copyRange(resultId, 0, 0, rowCount, index, index + 1),
+          ),
+        );
+        if (tabs[id] !== tab || tab.relocationToken !== token) return;
+        const pending = allRows(id);
+        const pendingDeletes = [
+          ...Object.values(tab.deletes),
+          ...tab.deletedElsewhere,
+        ];
+        for (let row = 0; row < rowCount; row++) {
+          const key = parts.map((cells) => cell(cells[row]![0]!));
+          if (key.some((part) => part === null)) continue;
+          const match = pending.find(
+            (item) => keyId(item.key) === keyId(key as string[]),
+          );
+          if (match) {
+            next[row] = match;
+            found.add(keyId(match.key));
+          }
+          const deletedMatch = pendingDeletes.find(
+            (item) => keyId(item.key) === keyId(key as string[]),
+          );
+          if (deletedMatch) {
+            nextDeletes[row] = deletedMatch;
+            foundDeletes.add(keyId(deletedMatch.key));
+          }
+        }
+        tab.rows = next;
+        tab.resultId = resultId;
+        tab.elsewhere = pending.filter((row) => !found.has(keyId(row.key)));
+        tab.deletes = nextDeletes;
+        tab.deletedElsewhere = pendingDeletes.filter(
+          (row) => !foundDeletes.has(keyId(row.key)),
+        );
+        return;
+      }
+      if (tabs[id] !== tab || tab.relocationToken !== token) return;
+      tab.resultId = resultId;
+      tab.elsewhere = [...allRows(id)];
+      tab.deletedElsewhere = [
+        ...Object.values(tab.deletes),
+        ...tab.deletedElsewhere,
+      ];
+      tab.rows = {};
+      tab.deletes = {};
+    } catch (error) {
+      if (tabs[id] === tab && tab.relocationToken === token) {
+        tab.resultId = resultId;
+        tab.elsewhere = [...allRows(id)];
+        tab.deletedElsewhere = [
+          ...Object.values(tab.deletes),
+          ...tab.deletedElsewhere,
+        ];
+        tab.rows = {};
+        tab.deletes = {};
+        const relocationError = `Could not match pending rows to this page: ${errorText(error)}`;
+        tab.error = tab.error
+          ? `${tab.error} ${relocationError}`
+          : relocationError;
+      }
+    } finally {
+      if (tabs[id] === tab && tab.relocationToken === token)
+        tab.relocating = false;
+    }
+  }
+  function forget(id: string) {
+    delete tabs[id];
+  }
+  return {
+    tabs,
+    load,
+    readonly,
+    editable,
+    value,
+    begin,
+    release,
+    set,
+    revertCell,
+    revertAll,
+    count,
+    summary,
+    script,
+    submit,
+    relocate,
+    forget,
+    addRow,
+    inserts,
+    removeInsert,
+    setNew,
+    duplicateRow,
+    deleteRows,
+    deleted,
+    restoreRow,
+  };
+}
