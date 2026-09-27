@@ -7,7 +7,7 @@
 
 A read-only SQL client can easily consume gigabytes of RAM if many open tabs retain large result sets.
 
-NimbleDB v1 must bound memory without introducing disk-backed result persistence before it is proven necessary.
+SonicDB v1 must bound memory without introducing disk-backed result persistence before it is proven necessary.
 
 ## Decision
 
@@ -45,7 +45,7 @@ Closing the owning tab releases the result.
 
 ## Memory Budget
 
-NimbleDB uses a global result-memory budget.
+SonicDB uses a global result-memory budget.
 
 When the budget is exceeded, old inactive results may be evicted using an LRU-style policy.
 

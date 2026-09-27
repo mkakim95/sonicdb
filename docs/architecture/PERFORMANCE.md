@@ -1,4 +1,4 @@
-# NimbleDB Performance Contract
+# SonicDB Performance Contract
 
 This document defines measurable engineering targets. Values may be revised when real hardware benchmarks show that an initial target is unrealistic.
 
@@ -50,9 +50,9 @@ Initial engineering targets, measured as **summed physical footprint** across th
 
 These targets were originally written against summed RSS. Measurement on real hardware showed that metric does not describe the application, so it was revised on 2026-09-11 under the revision clause above. The decision and its evidence are recorded in [the macOS reference](../benchmarks/2026-09-11-macos.md).
 
-A WebView application runs as several processes. Summing their RSS counts every page each one maps, so the shared dyld cache and the WebKit and AppKit framework text are counted once per process even though all of them map the same physical pages — pages that are already resident because the rest of the system uses them. On the macOS reference that accounting inflated the total by about 65 MiB, roughly 37%, none of which the machine actually pays for NimbleDB.
+A WebView application runs as several processes. Summing their RSS counts every page each one maps, so the shared dyld cache and the WebKit and AppKit framework text are counted once per process even though all of them map the same physical pages — pages that are already resident because the rest of the system uses them. On the macOS reference that accounting inflated the total by about 65 MiB, roughly 37%, none of which the machine actually pays for SonicDB.
 
-Physical footprint is the per-process metric Activity Monitor reports. It counts private dirty and compressed memory and excludes shared clean pages, so summing it across the process group does not double count. It is also the closer of the two to ground truth: measured end to end, launching NimbleDB costs the machine about 133 MiB and quitting reclaims about 125 MiB, against 109 MiB summed footprint and 175 MiB summed RSS.
+Physical footprint is the per-process metric Activity Monitor reports. It counts private dirty and compressed memory and excludes shared clean pages, so summing it across the process group does not double count. It is also the closer of the two to ground truth: measured end to end, launching SonicDB costs the machine about 133 MiB and quitting reclaims about 125 MiB, against 109 MiB summed footprint and 175 MiB summed RSS.
 
 This revision changes the metric, not the threshold. It is not a licence to ignore RSS:
 

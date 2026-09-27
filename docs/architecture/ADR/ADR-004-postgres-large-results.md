@@ -35,11 +35,11 @@ Cons:
 
 - the physical PostgreSQL session remains occupied while the user keeps the result open.
 
-For the initial version, NimbleDB must not pretend that arbitrary results can be paused and resumed for free.
+For the initial version, SonicDB must not pretend that arbitrary results can be paused and resumed for free.
 
 ## Decision
 
-NimbleDB v1 uses bounded automatic fetch.
+SonicDB v1 uses bounded automatic fetch.
 
 The query is consumed until one of the configured safety thresholds is reached.
 
@@ -81,7 +81,7 @@ The initial version does **not** provide a generic `Fetch more` button after the
 
 Re-running the query is semantically different because data may have changed.
 
-NimbleDB must not present rerun as continuation.
+SonicDB must not present rerun as continuation.
 
 ## Fetch All to File
 

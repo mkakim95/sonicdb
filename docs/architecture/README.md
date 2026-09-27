@@ -1,4 +1,4 @@
-# NimbleDB Documentation
+# SonicDB Documentation
 
 ## Architecture Decision Records
 
@@ -9,12 +9,13 @@
 - [ADR-005 Session Model](ADR/ADR-005-session-model.md)
 - [ADR-006 ClickHouse Transport](ADR/ADR-006-clickhouse-transport.md)
 - [ADR-007 SQL Editor](ADR/ADR-007-editor.md)
+- [ADR-008 Data Editing](ADR/ADR-008-data-editing.md)
 
 ## Living Documents
 
 - [DESIGN.md](DESIGN.md)
 - [PERFORMANCE.md](PERFORMANCE.md)
-- [ROADMAP.md](ROADMAP.md)
+- [ROADMAP.md](../../ROADMAP.md)
 
 
 ## v2-minimal note

@@ -7,7 +7,7 @@
 
 ClickHouse is commonly accessed over HTTP and naturally supports streaming-oriented result formats.
 
-NimbleDB requires:
+SonicDB requires:
 
 - bounded memory;
 - explicit `query_id`;
@@ -83,13 +83,13 @@ The frontend does not assume that ClickHouse session behavior matches PostgreSQL
 
 ## Transactions
 
-NimbleDB v1 exposes ClickHouse as non-transactional for manual editor transactions.
+SonicDB v1 exposes ClickHouse as non-transactional for manual editor transactions.
 
 Experimental transaction support is outside the initial scope.
 
 ## Server Safety Limits and Timeouts
 
-For production safety, the adapter supports server-side execution/result guards in addition to NimbleDB's client-side result budget.
+For production safety, the adapter supports server-side execution/result guards in addition to SonicDB's client-side result budget.
 
 Relevant ClickHouse controls include:
 
@@ -99,7 +99,7 @@ max_result_rows
 max_result_bytes
 ```
 
-Server-side result limits are a secondary safety barrier. NimbleDB's client-side decoded-result threshold remains the product-level rule for `TRUNCATED`.
+Server-side result limits are a secondary safety barrier. SonicDB's client-side decoded-result threshold remains the product-level rule for `TRUNCATED`.
 
 ## Type Decoding
 

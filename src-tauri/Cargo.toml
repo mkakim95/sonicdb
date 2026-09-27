@@ -1,8 +1,7 @@
 [package]
 name = "sonicdb"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Desktop SQL workbench for PostgreSQL and ClickHouse"
 edition = "2021"
 # The crate also builds the benchmark launcher, so the application binary must
 # be named explicitly: otherwise `cargo run` is ambiguous and `tauri build`

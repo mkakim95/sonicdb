@@ -1,10 +1,10 @@
-# NimbleDB Design
+# SonicDB Design
 
 This document describes the current implementation design. Unlike ADRs, this file is expected to change frequently.
 
 ## 1. Product Scope
 
-NimbleDB is a focused desktop SQL workbench for:
+SonicDB is a focused desktop SQL workbench for:
 
 - PostgreSQL;
 - ClickHouse.
@@ -232,7 +232,7 @@ Cache invalidation sources:
 
 - manual refresh;
 - TTL expiration;
-- successful DDL through NimbleDB;
+- successful DDL through SonicDB;
 - connection config changes;
 - a cache file written by an older layout.
 

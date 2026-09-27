@@ -43,7 +43,7 @@ A query result must preserve exact values in the Rust backend without silently c
 
 ## Decision
 
-NimbleDB separates:
+SonicDB separates:
 
 1. **native database type**
 2. **physical internal representation**
@@ -93,7 +93,7 @@ Arrow is a **physical representation**, not the source of truth for database sem
 
 The original native type is always retained.
 
-If a value cannot be represented losslessly in Arrow, NimbleDB falls back to an exact canonical text or binary representation rather than coercing the value.
+If a value cannot be represented losslessly in Arrow, SonicDB falls back to an exact canonical text or binary representation rather than coercing the value.
 
 Important fallbacks include:
 
@@ -106,11 +106,11 @@ ClickHouse Int256 / UInt256 when no exact Arrow representation is available
 engine-specific or extension-defined types
 ```
 
-For `timestamptz`, the stored value and display timezone are separate concerns. By default NimbleDB renders using the PostgreSQL session `TimeZone`; UTC/local/custom display modes may be added as settings.
+For `timestamptz`, the stored value and display timezone are separate concerns. By default SonicDB renders using the PostgreSQL session `TimeZone`; UTC/local/custom display modes may be added as settings.
 
 ## Unsupported / Engine-Specific Types
 
-If a database type cannot be represented semantically without loss, NimbleDB must preserve it as one of:
+If a database type cannot be represented semantically without loss, SonicDB must preserve it as one of:
 
 - binary;
 - UTF-8 canonical text;

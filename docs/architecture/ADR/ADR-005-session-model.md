@@ -11,7 +11,7 @@ A single generic "connection per tab" implementation would hide important differ
 
 ## Decision
 
-NimbleDB exposes a common session abstraction backed by engine-specific implementations.
+SonicDB exposes a common session abstraction backed by engine-specific implementations.
 
 ```text
 SessionManager
@@ -106,7 +106,7 @@ Example:
 PROD | TRANSACTION OPEN | 07:32
 ```
 
-After a configurable threshold, NimbleDB shows a warning.
+After a configurable threshold, SonicDB shows a warning.
 
 Automatic rollback is disabled by default.
 
@@ -136,7 +136,7 @@ The adapter owns:
 
 ## ClickHouse Transactions
 
-Manual transaction mode is disabled for ClickHouse in NimbleDB v1.
+Manual transaction mode is disabled for ClickHouse in SonicDB v1.
 
 The UI must expose this through adapter capabilities rather than presenting controls that fail at runtime.
 

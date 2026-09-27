@@ -5,13 +5,13 @@
 
 ## Context
 
-The SQL editor is a core interaction surface, but NimbleDB is not an IDE.
+The SQL editor is a core interaction surface, but SonicDB is not an IDE.
 
 A heavyweight editor stack would work against the product's startup and memory goals.
 
 ## Decision
 
-NimbleDB v1 uses CodeMirror 6.
+SonicDB v1 uses CodeMirror 6.
 
 Required capabilities:
 
@@ -141,7 +141,7 @@ For v1:
 
 The tokenizer must not be treated as a full SQL resolver.
 
-For v1, successful DDL executed through NimbleDB invalidates metadata conservatively.
+For v1, successful DDL executed through SonicDB invalidates metadata conservatively.
 
 Preferred behavior:
 

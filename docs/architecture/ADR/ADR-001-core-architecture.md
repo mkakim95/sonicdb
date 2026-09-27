@@ -5,7 +5,7 @@
 
 ## Context
 
-NimbleDB is a focused desktop SQL client for PostgreSQL and ClickHouse.
+SonicDB is a focused desktop SQL client for PostgreSQL and ClickHouse.
 
 The product goal is not to replicate DataGrip. The goal is to remain responsive on large databases by doing less work by default:
 
@@ -18,7 +18,7 @@ The product goal is not to replicate DataGrip. The goal is to remain responsive 
 
 ## Decision
 
-NimbleDB will use:
+SonicDB will use:
 
 ```text
 Frontend
