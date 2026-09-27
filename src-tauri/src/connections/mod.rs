@@ -82,19 +82,18 @@ pub async fn save_connection<R: tauri::Runtime>(
     // The saved target may authenticate as a different role, so the metadata
     // connection opened for the old configuration must not be reused.
     if let Some(id) = edited {
-        if previous_read_only.is_some_and(|previous| previous != saved.profile.draft.read_only) {
-            if app
+        if previous_read_only.is_some_and(|previous| previous != saved.profile.draft.read_only)
+            && app
                 .state::<crate::queries::SessionManager>()
                 .close_profile(&id)
                 .await
                 .is_err()
-            {
-                let message = "The mode was saved, but an open session could not be closed. Disconnect it before running more SQL.";
-                saved.warning = Some(match saved.warning.take() {
-                    Some(existing) => format!("{existing} {message}"),
-                    None => message.into(),
-                });
-            }
+        {
+            let message = "The mode was saved, but an open session could not be closed. Disconnect it before running more SQL.";
+            saved.warning = Some(match saved.warning.take() {
+                Some(existing) => format!("{existing} {message}"),
+                None => message.into(),
+            });
         }
         app.state::<crate::metadata::MetadataManager>().forget(&id);
         // The saved profile may reach a different bastion, or reach the same

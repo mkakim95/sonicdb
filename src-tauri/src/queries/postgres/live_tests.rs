@@ -377,23 +377,24 @@ async fn live_postgres_edit_conflict_user_column_named_like_hidden_alias_sorts_n
     );
     let outcome = a.execute(&sql, control.clone()).await;
     assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
-    let mut results = control.results.lock().unwrap();
-    results.finish("test", "completed");
-    let descriptor = results.descriptor("test").unwrap();
-    assert_eq!(
-        descriptor.sets[0]
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["id", "__sonicdb_xmin"]
-    );
-    assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "a");
-    assert!(results
-        .row_version("test", "test", &node_id, 0)
-        .unwrap()
-        .is_some());
-    drop(results);
+    {
+        let mut results = control.results.lock().unwrap();
+        results.finish("test", "completed");
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(
+            descriptor.sets[0]
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "__sonicdb_xmin"]
+        );
+        assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "a");
+        assert!(results
+            .row_version("test", "test", &node_id, 0)
+            .unwrap()
+            .is_some());
+    }
     succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
 }
 
@@ -422,20 +423,21 @@ async fn live_postgres_edit_conflict_view_and_plain_sql_keep_user_columns() {
         a.execute(&sql, read_control.clone()).await.status,
         QueryStatus::Completed
     );
-    let mut results = read_control.results.lock().unwrap();
-    results.finish("test", "completed");
-    let descriptor = results.descriptor("test").unwrap();
-    assert_eq!(
-        descriptor.sets[0]
-            .columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["id", "__sonicdb_xmin"]
-    );
-    assert!(!descriptor.sets[0].row_versions);
-    assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "visible");
-    drop(results);
+    {
+        let mut results = read_control.results.lock().unwrap();
+        results.finish("test", "completed");
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(
+            descriptor.sets[0]
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "__sonicdb_xmin"]
+        );
+        assert!(!descriptor.sets[0].row_versions);
+        assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "visible");
+    }
     let plain = control();
     assert_eq!(
         a.execute(
@@ -446,11 +448,12 @@ async fn live_postgres_edit_conflict_view_and_plain_sql_keep_user_columns() {
         .status,
         QueryStatus::Completed
     );
-    let results = plain.results.lock().unwrap();
-    let descriptor = results.descriptor("test").unwrap();
-    assert_eq!(descriptor.sets[0].columns[1].name, "__sonicdb_xmin");
-    assert!(!descriptor.sets[0].row_versions);
-    drop(results);
+    {
+        let results = plain.results.lock().unwrap();
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(descriptor.sets[0].columns[1].name, "__sonicdb_xmin");
+        assert!(!descriptor.sets[0].row_versions);
+    }
     succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
 }
 fn draft() -> ConnectionDraft {
@@ -496,7 +499,7 @@ async fn live_postgres_explain_returns_json_and_cannot_write() {
         .await
         .unwrap();
     let plan_in_path = other
-        .explain_json_in_path("SELECT count(*) FROM probe", &[schema.clone()])
+        .explain_json_in_path("SELECT count(*) FROM probe", std::slice::from_ref(&schema))
         .await
         .unwrap();
     assert_eq!(plan_in_path[0]["Plan"]["Node Type"], "Aggregate");

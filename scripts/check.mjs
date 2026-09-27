@@ -1,12 +1,26 @@
 import { spawnSync } from "node:child_process";
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 for (const [file, args] of [
+  [npm, ["run", "format:check"]],
   [npm, ["run", "check"]],
   [
     "cargo",
     ["fmt", "--manifest-path", "src-tauri/Cargo.toml", "--all", "--check"],
   ],
   ["cargo", ["test", "--manifest-path", "src-tauri/Cargo.toml", "--locked"]],
+  [
+    "cargo",
+    [
+      "clippy",
+      "--manifest-path",
+      "src-tauri/Cargo.toml",
+      "--all-targets",
+      "--locked",
+      "--",
+      "-D",
+      "warnings",
+    ],
+  ],
   [npm, ["run", "test:ui"]],
 ]) {
   const result = spawnSync(file, args, {

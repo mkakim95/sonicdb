@@ -29,6 +29,7 @@ pub async fn query_safety<R: tauri::Runtime>(
     super::safety::warnings(&sql, &engine)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn execute_query<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

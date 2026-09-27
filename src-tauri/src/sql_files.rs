@@ -638,7 +638,8 @@ mod tests {
         fs::write(&path, b"SELECT 1").unwrap();
         let original = read_sql_document(&path).unwrap();
         fs::write(&path, b"\xff").unwrap();
-        let result = open_selected_sql_file(&path, &[original.file.path.clone()]).unwrap();
+        let result =
+            open_selected_sql_file(&path, std::slice::from_ref(&original.file.path)).unwrap();
         assert!(
             matches!(result, OpenOutcome::AlreadyOpen { path: reopened } if reopened == original.file.path)
         );

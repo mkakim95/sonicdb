@@ -34,6 +34,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 /// What a session needs before it can connect: the profile, its secret, and the
 /// tunnel to open when the profile is reached through a bastion.
 type Credentials = (ConnectionDraft, String, Option<crate::ssh::TunnelRequest>);
+/// What a PostgreSQL analysis reruns: the profile, where the statement ran,
+/// the statement itself and the search path the session had confirmed.
+type PostgresAnalysisTarget = (String, ConnectionDraft, String, Option<Vec<String>>);
 
 enum Adapter {
     Postgres(Box<postgres::PostgresSession>),
@@ -286,7 +289,7 @@ impl SessionManager {
         &self,
         tab: &str,
         query: &str,
-    ) -> Result<(String, ConnectionDraft, String, Option<Vec<String>>), String> {
+    ) -> Result<PostgresAnalysisTarget, String> {
         validate_id(query)?;
         let slot = self
             .sessions
@@ -653,9 +656,8 @@ impl SessionManager {
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|(tab, slot)| {
-                (slot.state.lock().unwrap().profile_id == profile).then(|| tab.clone())
-            })
+            .filter(|(_, slot)| slot.state.lock().unwrap().profile_id == profile)
+            .map(|(tab, _)| tab.clone())
             .collect();
         for tab in tabs {
             self.close_with_results(&tab, true).await?;

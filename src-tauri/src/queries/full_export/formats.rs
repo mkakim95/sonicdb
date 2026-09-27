@@ -507,7 +507,7 @@ impl ExportSink for FormatSink {
     fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
         for byte in bytes {
             if self.progress.is_cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Other, "Export cancelled."));
+                return Err(io::Error::other("Export cancelled."));
             }
             if let Some(fields) = (if self.engine == Engine::ClickHouse {
                 self.tsv.feed(*byte)
@@ -563,7 +563,7 @@ struct ProgressFile {
 impl Write for ProgressFile {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.progress.is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Other, "Export cancelled."));
+            return Err(io::Error::other("Export cancelled."));
         }
         let n = self.file.write(bytes)?;
         self.progress.bytes.fetch_add(n as u64, Ordering::SeqCst);
@@ -608,15 +608,11 @@ impl TsvParser {
 }
 
 fn compound_type(mut name: &str) -> bool {
-    loop {
-        if let Some(inner) = name
-            .strip_prefix("Nullable(")
-            .or_else(|| name.strip_prefix("LowCardinality("))
-        {
-            name = inner;
-        } else {
-            break;
-        }
+    while let Some(inner) = name
+        .strip_prefix("Nullable(")
+        .or_else(|| name.strip_prefix("LowCardinality("))
+    {
+        name = inner;
     }
     ["Array(", "Tuple(", "Map(", "Nested("]
         .iter()

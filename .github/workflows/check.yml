@@ -19,14 +19,19 @@ jobs:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: npm ci
+      - run: npm run format:check
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - run: npm run check
       - run: npx playwright install webkit
       - run: npm run test:ui
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
       - run: python3 scripts/sample-app-memory.py --self-check
       - uses: actions/upload-artifact@v4
         if: always()

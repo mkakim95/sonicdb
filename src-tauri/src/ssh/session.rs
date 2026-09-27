@@ -114,7 +114,7 @@ fn refusal(settings: &SshSettings, offered: &[&str]) -> String {
     } else {
         "publickey"
     };
-    if offered.iter().any(|method| *method == tried) || offered.is_empty() {
+    if offered.contains(&tried) || offered.is_empty() {
         return if settings.uses_password() {
             format!(
                 "The SSH host {} refused the password for user {}.",

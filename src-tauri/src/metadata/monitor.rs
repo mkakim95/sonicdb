@@ -39,6 +39,7 @@ pub async fn list(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn cancel(
     draft: &ConnectionDraft,
     password: &str,
@@ -89,6 +90,7 @@ pub async fn list_active_queries<R: tauri::Runtime>(
     list(&draft, &password, tunnel).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn cancel_active_query<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,

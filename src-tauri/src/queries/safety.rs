@@ -102,7 +102,7 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 command = inner;
             }
             if tokens[command].is_word("WITH") {
-                if let Some(inner) = after_ctes(&tokens, &top, command) {
+                if let Some(inner) = after_ctes(tokens, &top, command) {
                     command = inner;
                 }
             }

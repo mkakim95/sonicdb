@@ -431,11 +431,13 @@ mod tests {
             identifies_rows: true,
         };
         assert_eq!(
-            row_key(&keys, &[index.clone()]).unwrap().columns,
+            row_key(&keys, std::slice::from_ref(&index))
+                .unwrap()
+                .columns,
             vec!["id"]
         );
         assert_eq!(
-            row_key(&[], &[index.clone()]).unwrap().columns,
+            row_key(&[], std::slice::from_ref(&index)).unwrap().columns,
             vec!["email"]
         );
         assert!(row_key(

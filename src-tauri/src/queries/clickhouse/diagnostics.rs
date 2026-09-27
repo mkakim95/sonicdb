@@ -141,7 +141,7 @@ impl DiagnosticTransport {
         started_at_s: u64,
     ) -> ClickHouseAnalysis {
         let from = started_at_s.saturating_sub(1_000);
-        let until = started_at_s.saturating_add(self.draft.query_timeout_seconds as u64 + 1_000);
+        let until = started_at_s.saturating_add(self.draft.query_timeout_seconds + 1_000);
         let metrics_sql = format!(
             "SELECT concat(toString(query_duration_ms), '\\t', toString(read_rows), '\\t', toString(read_bytes), '\\t', toString(memory_usage)) FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish' AND event_date >= toDate(toDateTime({from})) AND event_date <= toDate(toDateTime({until})) AND event_time >= toDateTime({from}) AND event_time <= toDateTime({until}) ORDER BY event_time_microseconds DESC LIMIT 1"
         );

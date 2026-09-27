@@ -110,6 +110,9 @@ impl std::ops::Deref for SlotLease {
 /// generation it began under, and a write is only kept while that generation
 /// still stands.
 type Generations = Arc<Mutex<HashMap<String, u64>>>;
+/// In-flight reads by key: a token held while the read runs, and the signal
+/// that cancels it.
+type Requests = Arc<Mutex<HashMap<String, (Arc<()>, tokio::sync::watch::Sender<bool>)>>>;
 
 #[derive(Default, Clone)]
 pub struct MetadataManager {
@@ -123,7 +126,7 @@ pub struct MetadataManager {
     // Entries are never removed: a profile whose counter went back to zero
     // would let a read from before its last discard look current again.
     generations: Generations,
-    requests: Arc<Mutex<HashMap<String, (Arc<()>, tokio::sync::watch::Sender<bool>)>>>,
+    requests: Requests,
 }
 
 fn generation(counters: &Generations, profile: &str) -> u64 {
