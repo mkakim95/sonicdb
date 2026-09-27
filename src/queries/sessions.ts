@@ -2,7 +2,7 @@ import type { ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
 import type { ResultDescriptor, ResultProgress } from "./results";
 import type { EditorState } from "@codemirror/state";
-import { statementAt } from "./statement";
+import { splitSqlStatements, statementAt } from "./statement";
 import type { QueryExportSource } from "./fullExport";
 export interface SessionSnapshot {
   profileId: string;
@@ -56,6 +56,8 @@ export interface ResultTab {
   setIndex: number;
   ordinal: number;
   pinned: boolean;
+  sql: string;
+  startedAt: number;
 }
 export interface QueryApi {
   execute(
@@ -131,6 +133,7 @@ export class QuerySessions {
     {
       queryId: string;
       startedAt: number;
+      sql: string;
       published: boolean;
       selectedElsewhere: boolean;
     }
@@ -393,11 +396,13 @@ export class QuerySessions {
     s.cancelling = false;
     s.error = "";
     const queryId = this.uuid();
+    const startedAt = Date.now();
     s.queryId = queryId;
     if (display)
       this.previews.set(id, {
         queryId,
-        startedAt: Date.now(),
+        startedAt,
+        sql,
         published: false,
         selectedElsewhere: false,
       });
@@ -446,6 +451,12 @@ export class QuerySessions {
               outcome.result?.sets?.length ??
               (outcome.result?.resultId ? 1 : 0);
             if (count) {
+              const statements = splitSqlStatements(
+                sql,
+                outcome.session.engine,
+              );
+              const resultSql = (setIndex: number) =>
+                statements.length === count ? statements[setIndex]! : sql;
               const previous = new Set(
                 s.results.map((tab) => tab.outcome.result.resultId),
               );
@@ -468,6 +479,8 @@ export class QuerySessions {
                     setIndex,
                     ordinal: prior?.ordinal ?? s.nextResultOrdinal++,
                     pinned: prior?.pinned ?? false,
+                    sql: resultSql(setIndex),
+                    startedAt: prior?.startedAt ?? startedAt,
                   };
                 }),
               ];
@@ -632,6 +645,11 @@ export class QuerySessions {
         messages: [],
         messagesTruncated: false,
       };
+      const statements = splitSqlStatements(preview.sql, snapshot.engine);
+      const resultSql = (setIndex: number) =>
+        statements.length === descriptor.sets.length
+          ? statements[setIndex]!
+          : preview.sql;
       if (!prior) {
         const previous = new Set(
           s.results.map((tab) => tab.outcome.result.resultId),
@@ -643,6 +661,8 @@ export class QuerySessions {
             setIndex,
             ordinal: s.nextResultOrdinal++,
             pinned: false,
+            sql: resultSql(setIndex),
+            startedAt: preview.startedAt,
           })),
         ];
         preview.published = true;
@@ -669,7 +689,9 @@ export class QuerySessions {
         );
         s.results = [
           ...s.results.map((tab) =>
-            tab.outcome.queryId === queryId ? { ...tab, outcome } : tab,
+            tab.outcome.queryId === queryId
+              ? { ...tab, outcome, sql: resultSql(tab.setIndex) }
+              : tab,
           ),
           ...descriptor.sets.flatMap((_, setIndex) =>
             knownSets.has(setIndex)
@@ -680,6 +702,8 @@ export class QuerySessions {
                     setIndex,
                     ordinal: s.nextResultOrdinal++,
                     pinned: false,
+                    sql: resultSql(setIndex),
+                    startedAt: preview.startedAt,
                   },
                 ],
           ),

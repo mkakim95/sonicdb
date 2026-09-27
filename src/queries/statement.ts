@@ -8,16 +8,7 @@ export interface SqlRange {
 }
 
 /** Split only at SQL terminators outside quoted text and comments. */
-export function statementAt(
-  state: EditorState,
-  engine: Engine = "postgresql",
-  ignoreSelection = false,
-): SqlRange {
-  const { from, to, head } = state.selection.main;
-  if (from !== to && !ignoreSelection)
-    return { from, to, sql: state.sliceDoc(from, to) };
-
-  const doc = state.doc.toString();
+function statementRanges(doc: string, engine: Engine) {
   const statements: { from: number; to: number }[] = [];
   let start = -1;
   let i = 0;
@@ -84,6 +75,29 @@ export function statementAt(
     i++;
   }
   if (start >= 0) statements.push({ from: start, to: doc.length });
+  return statements;
+}
+
+export function splitSqlStatements(
+  sql: string,
+  engine: Engine = "postgresql",
+): string[] {
+  return statementRanges(sql, engine).map(({ from, to }) =>
+    sql.slice(from, to),
+  );
+}
+
+export function statementAt(
+  state: EditorState,
+  engine: Engine = "postgresql",
+  ignoreSelection = false,
+): SqlRange {
+  const { from, to, head } = state.selection.main;
+  if (from !== to && !ignoreSelection)
+    return { from, to, sql: state.sliceDoc(from, to) };
+
+  const doc = state.doc.toString();
+  const statements = statementRanges(doc, engine);
   const chosen =
     statements.find((span) => span.from <= head && head <= span.to) ??
     [...statements].reverse().find((span) => span.to < head);

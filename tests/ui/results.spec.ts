@@ -328,6 +328,34 @@ async function run(page: Page, sql = "select synthetic_results") {
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
 }
+
+test("result tabs show a recognizable query, per-set rows, duration, and partial state", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill(
+    "SELECT * FROM users; SELECT * FROM orders; SELECT * FROM invoices",
+  );
+  await editor.press("Meta+Shift+Enter");
+  const tabs = page.getByRole("tablist", { name: "Query result tabs" });
+  const first = tabs.getByRole("tab").first();
+  await expect(first).toContainText("users #1");
+  await expect(first).toContainText("100 000 rows");
+  await expect(first).toContainText("7 ms");
+  await expect(first).toHaveAttribute("title", "SELECT * FROM users;");
+  await expect(tabs.getByRole("tab").nth(1)).toContainText("orders #2");
+  await expect(tabs.getByRole("tab").nth(1)).toContainText("0 rows");
+  await expect(tabs.getByRole("tab").nth(2)).toHaveAttribute(
+    "title",
+    "SELECT * FROM invoices",
+  );
+  await run(page, "SELECT * FROM limited_result");
+  const limited = tabs.getByRole("tab").first();
+  await expect(limited).toContainText("limited_result #1");
+  await expect(limited).toContainText("Partial");
+});
+
 test("full query export writes separately from the retained result and can be cancelled", async ({
   page,
 }) => {
@@ -409,7 +437,8 @@ test("pinned limited result exports its own query after a later run", async ({
   await run(page, "select a_different_query");
   await page
     .getByRole("tablist", { name: "Query result tabs" })
-    .getByRole("tab", { name: "Result 1" })
+    .getByRole("tab")
+    .first()
     .click();
   await page
     .locator(".result-summary")
@@ -491,7 +520,8 @@ test("keeps one compact result status and copies the chosen set from Export", as
   ).toBeVisible();
   await page
     .getByRole("tablist", { name: "Query result tabs" })
-    .getByRole("tab", { name: "Result 3" })
+    .getByRole("tab")
+    .nth(2)
     .click();
   await page
     .getByRole("button", { name: "Export loaded rows", exact: true })
@@ -597,7 +627,8 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
   ).toEqual(["export_result_csv", "export_result_json"]);
   await page
     .getByRole("tablist", { name: "Query result tabs" })
-    .getByRole("tab", { name: "Result 2" })
+    .getByRole("tab")
+    .nth(1)
     .click();
   await expect(page.getByText("No rows returned")).toBeVisible();
   await grid.focus();

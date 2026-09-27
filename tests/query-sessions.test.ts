@@ -753,6 +753,10 @@ describe("result visibility", () => {
     expect(sessions.get("a").results.map((tab) => tab.setIndex)).toEqual([
       0, 1,
     ]);
+    const firstRun = sessions.get("a").results;
+    expect(firstRun.map((tab) => tab.sql)).toEqual(["select 1;", "select 2"]);
+    expect(firstRun[0]?.startedAt).toEqual(expect.any(Number));
+    expect(firstRun[1]?.startedAt).toBe(firstRun[0]?.startedAt);
     sessions.selectResult("a", "query-1", 1);
     sessions.toggleResultPin("a", "query-1", 1);
     await sessions.run("a", "select 3");
@@ -771,6 +775,10 @@ describe("result visibility", () => {
     expect(api.setResultActive).not.toHaveBeenCalledWith("query-1", false);
     expect(sessions.get("a").database).toBe("reporting");
     expect(sessions.get("a").results).toHaveLength(2);
+    expect(sessions.get("a").results[0]?.sql).toBe("select 2");
+    expect(sessions.get("a").results[0]?.startedAt).toBe(
+      firstRun[0]?.startedAt,
+    );
     sessions.selectResult("a", "query-1", 1);
     expect(sessions.get("a").outcome?.queryId).toBe("query-1");
   });

@@ -437,7 +437,7 @@ test("a pinned result remains selectable after switching databases and running a
   await run(page, "SELECT 2");
   const tabs = page.getByRole("tablist", { name: "Query result tabs" });
   await expect(tabs.getByRole("tab")).toHaveCount(2);
-  await tabs.getByRole("tab", { name: /📌 Result 1/ }).click();
+  await tabs.getByRole("tab").first().click();
   await expect(
     page.getByRole("button", { name: "Unpin result" }),
   ).toBeVisible();

@@ -8,6 +8,7 @@ import {
   watch,
 } from "vue";
 import type { QueryOutcome, ResultTab } from "../queries/sessions";
+import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
@@ -396,6 +397,9 @@ const selectedTab = computed(() =>
       tab.setIndex === setIndex.value,
   ),
 );
+const tabItems = computed(() =>
+  props.tabs.map((tab) => ({ tab, view: resultTabPresentation(tab) })),
+);
 const hasData = computed(
   () =>
     !!result.value &&
@@ -557,20 +561,37 @@ async function copyResult() {
       <div v-if="tabs.length" class="result-tabs-row">
         <div class="result-tabs" role="tablist" aria-label="Query result tabs">
           <button
-            v-for="tab in tabs"
-            :key="`${tab.outcome.queryId}:${tab.setIndex}`"
+            v-for="item in tabItems"
+            :key="`${item.tab.outcome.queryId}:${item.tab.setIndex}`"
             role="tab"
             class="result-tab"
+            :title="item.view.title"
             :aria-selected="
-              tab.outcome.queryId === outcome?.queryId &&
-              tab.setIndex === setIndex
+              item.tab.outcome.queryId === outcome?.queryId &&
+              item.tab.setIndex === setIndex
             "
             @click="
               panel = 'results';
-              emit('selectTab', tab.outcome.result.resultId, tab.setIndex);
+              emit(
+                'selectTab',
+                item.tab.outcome.result.resultId,
+                item.tab.setIndex,
+              );
             "
           >
-            {{ tab.pinned ? "📌 " : "" }}Result {{ tab.ordinal }}
+            <span class="result-tab-heading">
+              <span v-if="item.tab.pinned" aria-label="Pinned">📌</span>
+              <span class="result-tab-name">{{ item.view.name }}</span>
+              <span class="result-tab-time">{{ item.view.time }}</span>
+            </span>
+            <span class="result-tab-detail">
+              {{ item.view.rows }} · {{ item.view.duration }}
+              <span v-if="item.view.partial" class="result-tab-partial"
+                >Partial</span
+              >
+              <span v-else-if="item.view.running">Running</span>
+              <span v-else-if="item.view.cleared">Cleared</span>
+            </span>
           </button>
         </div>
         <button

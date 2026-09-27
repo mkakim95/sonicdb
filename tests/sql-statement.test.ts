@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { captureExecution } from "../src/queries/errors";
+import { splitSqlStatements } from "../src/queries/statement";
 
 function at(
   doc: string,
@@ -14,6 +15,13 @@ function at(
 }
 
 describe("statement at cursor", () => {
+  it("splits result SQL only at statement terminators outside literals and comments", () => {
+    expect(
+      splitSqlStatements(
+        "SELECT ';' FROM users; /* ; */ SELECT * FROM orders;",
+      ),
+    ).toEqual(["SELECT ';' FROM users;", "SELECT * FROM orders;"]);
+  });
   it("keeps semicolons inside strings, identifiers, comments and dollar quotes", () => {
     const sql =
       "SELECT ';', \"a;b\", $$x;y$$, $tag$z;w$tag$ /* ; */;\nDELETE FROM items;";
