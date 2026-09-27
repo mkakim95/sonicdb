@@ -1,0 +1,30 @@
+.query-controls select {
+  max-width: 220px;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  padding: 5px;
+}
+.transaction-warning,
+.query-error {
+  color: var(--syntax-number);
+}
+.query-error,
+.query-notice {
+  margin: 4px 14px;
+}
+/* Not an error: nothing failed, the tab is only waiting to be pointed at a
+   connection. */
+.query-notice {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.query-summary {
+  padding: 16px 24px;
+  font-size: 13px;
+}
+.query-summary h2 {
+  font-size: 16px;
+  text-transform: capitalize;
+}

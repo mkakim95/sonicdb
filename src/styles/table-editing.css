@@ -1,0 +1,42 @@
+.cell-changed {
+  background: var(--cell-changed) !important;
+}
+.row-new {
+  background: var(--row-new);
+}
+.row-deleted {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.cell-editor {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  padding: 0 8px;
+  background: var(--editor);
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+.edit-readonly {
+  margin: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.edit-bar p {
+  margin: 0 0 0 8px;
+  color: var(--danger);
+}
+.value-inspector textarea {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  resize: vertical;
+}

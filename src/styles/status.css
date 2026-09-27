@@ -1,0 +1,83 @@
+.status-bar {
+  height: 29px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  padding: 0 15px;
+  color: var(--secondary);
+  font-size: 10px;
+}
+.status-bar > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.settings-toggle {
+  font-size: 10px;
+  color: var(--secondary);
+  padding: 3px 7px;
+  border-radius: 3px;
+}
+.settings-toggle:hover {
+  color: var(--text);
+}
+.status-divider {
+  color: var(--border);
+  margin: 0 3px;
+}
+.diagnostics-toggle {
+  font-size: 10px;
+  color: var(--accent);
+  padding: 3px 7px;
+  border-radius: 3px;
+  margin-right: 8px;
+}
+.diagnostics {
+  position: absolute;
+  right: 16px;
+  bottom: 41px;
+  z-index: 10;
+  width: 355px;
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.diagnostics strong {
+  font-size: 12px;
+}
+.diagnostics dl {
+  margin: 15px 0;
+}
+.diagnostics dl > div {
+  display: flex;
+  justify-content: space-between;
+  margin: 8px 0;
+  font-size: 11px;
+}
+.diagnostics dt {
+  color: var(--secondary);
+}
+.diagnostics dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.diagnostics .helpers {
+  list-style: none;
+  margin: 0;
+  padding: 9px 0 0;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.diagnostics .helpers li {
+  margin: 4px 0;
+}
+.diagnostics p {
+  font-size: 10px;
+  margin-top: 9px;
+}

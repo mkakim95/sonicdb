@@ -1,0 +1,173 @@
+.result-region {
+  height: var(--results-height);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.output-header {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 17px;
+  border-bottom: 1px solid var(--border);
+}
+.output-header > [role="tablist"] {
+  display: flex;
+  height: 100%;
+  gap: 22px;
+}
+.output-header > [role="tablist"] > [role="tab"] {
+  padding: 0 1px;
+  position: relative;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.output-header > [role="tablist"] > [aria-selected="true"] {
+  color: var(--text);
+}
+.output-header > [role="tablist"] > [aria-selected="true"]:after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+}
+.output-status {
+  font-size: 10px;
+  color: var(--muted);
+}
+.analysis-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 18px 20px;
+  font-size: 12px;
+}
+.analysis-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.analysis-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+.analysis-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.analysis-metrics span,
+.analysis-source,
+.analysis-note {
+  color: var(--secondary);
+}
+.analysis-metrics strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.analysis-source {
+  font-size: 11px;
+}
+.analysis-plan {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.analysis-plan summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.analysis-plan pre {
+  overflow: auto;
+  max-height: 300px;
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.postgres-plan {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.postgres-plan-node {
+  padding-block: 8px;
+  padding-inline-end: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.postgres-plan-node:last-child {
+  border-bottom: 0;
+}
+.postgres-plan-node.is-slowest {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.postgres-plan-node-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.postgres-slowest {
+  color: var(--accent);
+  font-weight: 600;
+}
+.postgres-plan-node-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 3px;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.output-empty {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 15px;
+  text-align: center;
+}
+.output-empty svg {
+  stroke: var(--muted);
+  opacity: 0.65;
+  stroke-width: 1.1;
+  margin-bottom: 14px;
+}
+.output-empty h2 {
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.output-empty p {
+  font-size: 11px;
+  color: var(--muted);
+}
+.unloaded-table {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.unloaded-table .output-empty {
+  gap: 8px;
+  padding-bottom: 48px;
+}
+.message-icon {
+  font-size: 30px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}

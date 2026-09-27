@@ -1,0 +1,295 @@
+.connection-manager {
+  display: flex;
+  /* The sidebar is one column now: heading, then the tree that fills it. */
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+/* A connection is a root row of the tree, the way DataGrip's Database
+   Explorer holds a data source: its databases hang under it rather than in a
+   panel of their own. What it can do is in its right-click menu. */
+.connection-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.connection-item:hover,
+.connection-item:focus-within {
+  background: var(--accent-soft);
+}
+.connection-node {
+  /* Indented by the tree like any other node, and sized by the row rather
+     than by `.explorer-node`'s full width, which the actions share. */
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  padding-right: 0;
+}
+.connection-item-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.connection-item-main strong,
+.connection-item-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-item-main strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.connection-item-main small {
+  color: var(--secondary);
+  font-size: 10px;
+}
+.connection-sidebar-error,
+.connection-notice {
+  margin: 4px 12px;
+  padding: 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.connection-sidebar-error {
+  border: 1px solid var(--danger-border);
+}
+.connection-notice {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.connection-dialog,
+.connection-delete-dialog {
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(90vh, 850px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px;
+  background: var(--editor);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.connection-dialog::backdrop,
+.connection-delete-dialog::backdrop {
+  background: var(--backdrop);
+}
+.connection-dialog h2,
+.connection-delete-dialog h2 {
+  font-size: 17px;
+  margin: 0 0 8px;
+}
+.connection-dialog p,
+.connection-delete-dialog p {
+  margin-bottom: 16px;
+}
+.connection-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.connection-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.connection-url-import {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.connection-url-import label,
+.connection-url-import textarea {
+  width: 100%;
+}
+.connection-url-import p {
+  margin: 0;
+}
+.connection-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.connection-fields input,
+.connection-fields select,
+.connection-fields textarea {
+  width: 100%;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 9px;
+  font: inherit;
+  font-size: 12px;
+}
+.connection-fields textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+/* A checkbox is not one of the grid's fields: it keeps its own size and sits
+   beside its words instead of under them. */
+.connection-fields input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+.connection-fields label.connection-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.connection-inline-input {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.connection-inline-input input {
+  flex: 1;
+  min-width: 0;
+}
+.connection-inline-input .secondary-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.connection-transport-note {
+  margin: -4px 0 0 !important;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.connection-fields input:focus,
+.connection-fields select:focus,
+.connection-fields textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.connection-wide {
+  grid-column: 1 / -1;
+}
+/* A row that keeps a wide field and a narrow one on the same line, the way
+   every other client prints host and port. */
+.connection-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+.connection-grow {
+  flex: 1;
+  min-width: 0;
+}
+.connection-port {
+  flex: 0 0 96px;
+}
+.connection-row-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: 33px;
+}
+/* Fields that only exist because a box above them is ticked are drawn as
+   belonging to it. */
+.connection-nested {
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+/* A server's databases are a list to scan, so it scrolls inside the dialog
+   rather than pushing Save out of reach. The height is definite, because a
+   percentage basis against an auto-height dialog collapses on WebKit. */
+.connection-database-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.connection-database-list label.connection-checkbox {
+  gap: 8px;
+  font-size: 12px;
+}
+.connection-database-note {
+  color: var(--secondary);
+  font-size: 11px;
+}
+.connection-advanced > summary {
+  cursor: pointer;
+  color: var(--secondary);
+  font-size: 11px;
+  padding: 2px 0;
+  list-style-position: inside;
+}
+.connection-advanced > summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.connection-advanced-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 12px 0 2px;
+}
+.connection-summary {
+  margin: 14px 0 0 !important;
+  color: var(--secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.connection-actions {
+  justify-content: flex-start;
+}
+.connection-actions-gap {
+  flex: 1;
+}
+.connection-form-error,
+.connection-desktop-note {
+  color: var(--error-text) !important;
+}
+.connection-test-result,
+.connection-help {
+  color: var(--accent) !important;
+}
+.connection-form-error,
+.connection-test-result,
+.connection-help {
+  margin: 12px 0 0 !important;
+}
+.connection-dialog .dialog-actions,
+.connection-delete-dialog .dialog-actions {
+  margin-top: 20px;
+  justify-content: flex-end;
+}
+.primary-button {
+  background: var(--accent);
+  color: var(--editor);
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.primary-button:hover:not(:disabled) {
+  filter: brightness(0.9);
+  background: var(--accent);
+}
+.primary-button:disabled {
+  opacity: 0.5;
+}
+@media (max-width: 540px) {
+  .connection-fields,
+  .connection-advanced-fields {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,287 @@
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--surface);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+  --surface: #161b1d;
+  --editor: #1b2224;
+  --panel: #141a1c;
+  --border: #2a3335;
+  --text: #d8e3dd;
+  --secondary: #99aaa2;
+  --muted: #687d72;
+  --accent: #78caaa;
+  --accent-soft: #233f34;
+  --active-line: #202a2a;
+  --selection: #334e46;
+  --editor-active-line: #202a2a40;
+  --editor-selection: #273d59;
+  --syntax-keyword: #c9a4ed;
+  --syntax-string: #8dcfa5;
+  --syntax-number: #e2b085;
+  --shadow: 0 18px 64px #0007;
+  --danger: #e08a8a;
+  /* Borders of the fields a user types into or chooses from. */
+  --control-border: #2a3335;
+  --menu-shadow: 0 8px 24px #0005;
+  --backdrop: #07171491;
+  --backdrop-soft: #0d191977;
+  --danger-strong: #a13f3f;
+  --danger-strong-hover: #883535;
+  --on-danger: #fff;
+  --danger-border: #b45151;
+  --error-text: #b45151;
+  --error-mark: #d16b6b;
+  --match: #d6a34580;
+  --cell-changed: #2a4a7a55;
+  --row-new: #274c3955;
+}
+/* The light palette. Every token above has a value here, so a rule written
+   against the tokens reads in both themes; text keeps 4.5:1 against the
+   surfaces it sits on and control borders 3:1. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface: #f6f8f7;
+  --editor: #ffffff;
+  --panel: #eceff0;
+  --border: #d3dad7;
+  --text: #1d2a26;
+  --secondary: #4c5d56;
+  --muted: #5f6f68;
+  --accent: #17775a;
+  --accent-soft: #d7ece3;
+  --active-line: #e6ecea;
+  --selection: #c5e3d6;
+  --editor-active-line: #e9f0ed80;
+  --editor-selection: #cfe0f6;
+  --syntax-keyword: #6f35a3;
+  --syntax-string: #1a6a3c;
+  --syntax-number: #8a4f0e;
+  --shadow: 0 18px 64px #1d2a2633;
+  --danger: #b3261e;
+  --control-border: #7c8a84;
+  --menu-shadow: 0 8px 24px #1d2a2626;
+  --backdrop: #1d2a2659;
+  --backdrop-soft: #1d2a2633;
+  --danger-strong: #b3261e;
+  --danger-strong-hover: #8f1f19;
+  --on-danger: #fff;
+  --danger-border: #c4453d;
+  --error-text: #b3261e;
+  --error-mark: #c0392b;
+  --match: #f2c14e99;
+  --cell-changed: #3e7bd633;
+  --row-new: #2f9e6a2b;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+body {
+  font-size: 13px;
+}
+button,
+input {
+  font: inherit;
+}
+button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+button:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+button:not(:disabled):hover {
+  background: var(--accent-soft);
+}
+.workbench {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+/* Colour repeats what the label beside it already says; it never states
+   anything on its own. */
+.status-dot[data-state="connected"] {
+  background: var(--accent);
+  opacity: 1;
+}
+.status-dot[data-state="busy"] {
+  background: var(--syntax-keyword);
+  opacity: 1;
+}
+.status-dot[data-state="connecting"] {
+  background: var(--syntax-number);
+  opacity: 1;
+}
+.status-dot[data-state="lost"] {
+  background: var(--danger);
+  opacity: 1;
+}
+.workspace-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.sidebar {
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 17px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--secondary);
+}
+.icon-button {
+  width: 27px;
+  height: 27px;
+  border-radius: 5px;
+  font-size: 22px;
+  font-weight: 300;
+  line-height: 1;
+  color: var(--secondary);
+}
+.icon-button:disabled {
+  opacity: 0.4;
+}
+/* The New menu, the one behind DataGrip's `+`. It is drawn over the tree
+   rather than pushing it down, and it is positioned against the heading's
+   own button so it stays under the `+` at every sidebar width. */
+.add-menu {
+  position: relative;
+  display: flex;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--editor);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+/* A folder's own menu opens where the pointer is, fixed to the viewport so
+   the scrolling tree it belongs to cannot clip it. */
+.menu-at-pointer {
+  position: fixed;
+}
+/* Beside its parent item, the way a submenu opens in the reference. The
+   sidebar does not clip it: it is drawn over the workbench beside it. */
+.submenu {
+  top: -5px;
+  left: calc(100% - 2px);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: left;
+  color: var(--text);
+}
+.menu-item[aria-expanded="true"] {
+  background: var(--accent-soft);
+}
+.menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-arrow {
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--muted);
+}
+/* A glyph standing in for a mark, so an item without an icon still lines its
+   label up with the ones that have one. */
+.menu-glyph {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.connection-empty {
+  margin: 48px 22px 0;
+  text-align: center;
+}
+.database-icon {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  margin-bottom: 14px;
+  opacity: 0.6;
+}
+h2 {
+  font-size: 13px;
+  font-weight: 550;
+  margin: 0 0 8px;
+}
+p {
+  font-size: 12px;
+  color: var(--secondary);
+  line-height: 1.7;
+  margin: 0;
+}
+.coming-label {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 9px;
+  margin-top: 18px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.small-dot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}

@@ -4,8 +4,6 @@ import {
   computed,
   defineAsyncComponent,
   inject,
-  nextTick,
-  onBeforeUnmount,
   ref,
   useTemplateRef,
   watch,
@@ -26,13 +24,7 @@ import { relationId } from "./metadata/tree";
 import type { RowTarget } from "./queries/references";
 import { resultApi } from "./queries/results";
 import QueryExportDialog from "./components/QueryExportDialog.vue";
-import {
-  fullExportApi,
-  exportFormatLabels,
-  type ExportOptions,
-  type FullExportProgress,
-} from "./queries/fullExport";
-import { resultErrorText } from "./queries/resultError";
+import { useQueryExport } from "./queries/useQueryExport";
 import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
@@ -49,17 +41,13 @@ import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState, type EditorAppearance } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
-import {
-  createSqlFormatter,
-  sameFormatTarget,
-  type FormatTarget,
-} from "./editor/formatClient";
+import { useSqlFormatting } from "./editor/useSqlFormatting";
 import { useSqlFiles } from "./editor/useSqlFiles";
 import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
 import { formatCount, formatRows } from "./formatCount";
 import type { SelectionSummary } from "./queries/selectionSummary";
-import { useMenu } from "./components/useMenu";
+import WorkspaceTabs from "./components/WorkspaceTabs.vue";
 import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import SettingsDialog from "./components/SettingsDialog.vue";
@@ -119,7 +107,6 @@ const { colorOf } = useConnectionColors();
 const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
   useWorkbenchLayout();
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
-const tabStrip = useTemplateRef<HTMLElement>("tabStrip");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const pendingDialog = useTemplateRef<HTMLDialogElement>("pendingDialog");
 let pendingAction: (() => void | Promise<void>) | null = null;
@@ -444,29 +431,14 @@ function openConsole(request: ConsoleRequest) {
   );
 }
 
-/** Double-clicking a tab names it; Enter keeps the name, Escape does not. */
-const renaming = ref("");
-const renameInput = useTemplateRef<HTMLInputElement[]>("renameInput");
-async function startRename(id: string) {
-  renaming.value = id;
-  await nextTick();
-  renameInput.value?.[0]?.focus();
-  renameInput.value?.[0]?.select();
-}
-function finishRename(event: Event, keep = true) {
-  const id = renaming.value;
-  if (!id) return;
-  renaming.value = "";
-  if (keep) {
-    const state = sessions.states[id];
-    const profile = profiles.value.find(({ id }) => id === state?.profileId);
-    rename(
-      id,
-      (event.target as HTMLInputElement).value,
-      profile ? consoleTitle(profile, state!.database) : untitled(id),
-    );
-  }
-  editor.value?.focus();
+function renameTab(id: string, title: string) {
+  const state = sessions.states[id];
+  const profile = profiles.value.find(({ id }) => id === state?.profileId);
+  rename(
+    id,
+    title,
+    profile ? consoleTitle(profile, state!.database) : untitled(id),
+  );
 }
 /** The colour of the connection a tab runs on, if it was given one. */
 const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
@@ -487,48 +459,15 @@ const connectionManager =
   useTemplateRef<InstanceType<typeof ConnectionManager>>("connectionManager");
 const resultOutput =
   useTemplateRef<InstanceType<typeof ResultOutput>>("resultOutput");
-const formatter = createSqlFormatter();
-const formatting = ref(false);
-let formatTarget: FormatTarget | null = null;
-function currentFormatTarget(): FormatTarget {
-  return {
+const { formatting, formatActive, cancelFormatting } = useSqlFormatting({
+  target: () => ({
     tabId: activeId.value,
     state: activeTab.value.state,
     engine: activeEngine.value,
-  };
-}
-function cancelFormatting() {
-  formatTarget = null;
-  formatting.value = false;
-  formatter.cancel();
-}
-/** ⌥⌘L parses in a lazy worker; only an unchanged target receives its edit. */
-async function formatActive() {
-  if (formatTarget) cancelFormatting();
-  const target = currentFormatTarget();
-  formatTarget = target;
-  formatting.value = true;
-  const outcome = await formatter.format(target.state, target.engine);
-  if (formatTarget !== target) return;
-  formatTarget = null;
-  formatting.value = false;
-  if (!sameFormatTarget(target, currentFormatTarget()) || !outcome) return;
-  if ("error" in outcome) sessions.note(target.tabId, outcome.error);
-  else {
-    sessions.note(target.tabId, "");
-    editor.value?.dispatch(outcome.change);
-  }
-}
-// Synchronous invalidation also catches changing away and back before a reply.
-watch(
-  currentFormatTarget,
-  (target) => {
-    if (formatTarget && !sameFormatTarget(formatTarget, target))
-      cancelFormatting();
-  },
-  { flush: "sync" },
-);
-onBeforeUnmount(cancelFormatting);
+  }),
+  note: (id, message) => sessions.note(id, message),
+  dispatch: (change) => editor.value?.dispatch(change),
+});
 
 function cancelActive() {
   if (session.value.busy && !session.value.cancelling)
@@ -569,102 +508,18 @@ function runFromKeyboard(fullDocument = false) {
     void guarded(() => doRunFromKeyboard(fullDocument));
   else doRunFromKeyboard(fullDocument);
 }
-type QueryExportState = FullExportProgress & {
-  id: string;
-  formatLabel: string;
-  busy: boolean;
-  message: string;
-};
-const queryExport = ref<QueryExportState | null>(null);
-const exportDialogOpen = ref(false);
-const queryExportLabel = computed(() => {
-  const current = queryExport.value;
-  if (!current) return "";
-  if (!current.busy) return current.message;
-  if (current.message) return current.message;
-  if (current.cancelling)
-    return `Cancelling export… ${formatRows(current.rows)} written.`;
-  if (current.stage === "choosing")
-    return `Choose a ${current.formatLabel} destination…`;
-  if (current.stage === "connecting") return "Connecting for full export…";
-  if (current.stage === "finishing")
-    return `Finishing ${current.formatLabel}… ${formatRows(current.rows)} written.`;
-  return `${formatRows(current.rows)} written · ${formatCount(current.bytes)} bytes`;
+const {
+  queryExport,
+  exportDialogOpen,
+  queryExportLabel,
+  startQueryExport,
+  cancelQueryExport,
+} = useQueryExport({
+  session,
+  state: () => activeTab.value.state,
+  engine: () => activeEngine.value,
+  desktop,
 });
-async function startQueryExport(options: ExportOptions) {
-  exportDialogOpen.value = false;
-  if (queryExport.value?.busy) return;
-  const current = session.value;
-  const sql = captureExecution(activeTab.value.state, activeEngine.value).sql;
-  if (!current.profileId || !canRunQuery(current, desktop, !!sql.trim()))
-    return;
-  const database =
-    current.snapshot?.connected && current.snapshot.engine === "clickhouse"
-      ? current.snapshot.currentDatabase || current.database
-      : current.database;
-  const id = crypto.randomUUID();
-  queryExport.value = {
-    id,
-    busy: true,
-    formatLabel: exportFormatLabels[options.format],
-    stage: "choosing",
-    rows: 0,
-    bytes: 0,
-    cancelling: false,
-    message: "",
-  };
-  const refresh = async () => {
-    try {
-      const progress = await fullExportApi.progress(id);
-      if (progress && queryExport.value?.id === id && queryExport.value.busy)
-        Object.assign(queryExport.value, progress);
-    } catch {
-      // The command's final response supplies the actionable error.
-    }
-  };
-  const poll = setInterval(() => void refresh(), 250);
-  try {
-    const outcome = await fullExportApi.start(
-      id,
-      current.profileId,
-      database,
-      sql,
-      options,
-    );
-    if (queryExport.value?.id === id)
-      queryExport.value.message =
-        outcome.status === "saved"
-          ? `Exported ${formatRows(outcome.rowsExported)} to ${exportFormatLabels[options.format]}.`
-          : "Export cancelled.";
-  } catch (error) {
-    if (queryExport.value?.id === id)
-      queryExport.value.message = resultErrorText(
-        error,
-        "Could not export this query.",
-      );
-  } finally {
-    clearInterval(poll);
-    if (queryExport.value?.id === id) queryExport.value.busy = false;
-  }
-}
-async function cancelQueryExport() {
-  const current = queryExport.value;
-  if (!current?.busy || current.stage === "choosing" || current.cancelling)
-    return;
-  current.message = "";
-  current.cancelling = true;
-  try {
-    await fullExportApi.cancel(current.id);
-  } catch (error) {
-    if (queryExport.value?.id === current.id) {
-      current.cancelling = false;
-      queryExport.value.message = resultErrorText(
-        error,
-        "Could not cancel export.",
-      );
-    }
-  }
-}
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
@@ -1022,47 +877,6 @@ function restoreTab() {
       "The saved connection route changed or was removed. Choose a connection before running this SQL.",
     );
 }
-const tabMenuId = ref("");
-const tabMenuPoint = ref({ x: 0, y: 0 });
-const {
-  root: tabMenuRoot,
-  menu: tabMenuItems,
-  open: tabMenuOpen,
-  openMenu: showTabMenu,
-  closeMenu: hideTabMenu,
-  move: moveTabMenu,
-  onEscape: escapeTabMenu,
-  onFocusOut: tabMenuFocusOut,
-} = useMenu(() =>
-  tabStrip.value?.querySelector<HTMLElement>(
-    `.tab-item[data-tab-id="${tabMenuId.value}"] [role="tab"]`,
-  ),
-);
-void tabMenuRoot;
-void tabMenuItems;
-function openTabMenu(event: MouseEvent, id: string) {
-  tabMenuId.value = id;
-  tabMenuPoint.value = {
-    x: Math.min(event.clientX, window.innerWidth - 180),
-    y: Math.min(event.clientY, window.innerHeight - 245),
-  };
-  void showTabMenu();
-}
-function closeOnAuxClick(event: MouseEvent, id: string) {
-  if (event.button === 1) requestTabClose(id);
-}
-let draggedTab = "";
-function startTabDrag(event: DragEvent, id: string) {
-  draggedTab = id;
-  event.dataTransfer?.setData("text/plain", id);
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-}
-function dropTab(event: DragEvent, target: string) {
-  if (!draggedTab || draggedTab === target) return;
-  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  move(draggedTab, target, event.clientX > (box.left + box.right) / 2);
-  draggedTab = "";
-}
 const selectionSummary = ref<SelectionSummary | null>(null);
 const executionStatus = computed(() => {
   if (session.value.busy) return "Running query…";
@@ -1139,60 +953,6 @@ const {
   saveSqlFile: () => void saveSqlFile(),
   saveSqlFileAs: () => void saveSqlFileAs(),
 });
-function fileTabMenu(action: "open" | "save" | "saveAs") {
-  const id = tabMenuId.value;
-  hideTabMenu(false);
-  if (action === "open") void openSqlFile();
-  else if (action === "save") void saveSqlFile(id);
-  else void saveSqlFileAs(id);
-}
-function closeTabMenu(action: "one" | "others" | "all" | "right") {
-  const id = tabMenuId.value;
-  const index = tabs.value.findIndex((tab) => tab.id === id);
-  hideTabMenu(false);
-  if (index < 0) return;
-  const ids =
-    action === "one"
-      ? [id]
-      : action === "others"
-        ? tabs.value.filter((tab) => tab.id !== id).map((tab) => tab.id)
-        : action === "right"
-          ? tabs.value.slice(index + 1).map((tab) => tab.id)
-          : tabs.value.map((tab) => tab.id);
-  requestTabsClose(ids);
-}
-/**
- * Keep the active tab inside the visible strip. Tabs do not shrink, so once
- * they overflow a newly opened one sits past the right edge with nothing to
- * show the user where it went. Only the strip's own scroll position is
- * touched, never an ancestor's.
- */
-function revealActiveTab() {
-  const strip = tabStrip.value;
-  const active = strip?.querySelector<HTMLElement>(".tab-item.active");
-  if (!strip || !active) return;
-  const stripBox = strip.getBoundingClientRect();
-  const tabBox = active.getBoundingClientRect();
-  if (tabBox.left < stripBox.left)
-    strip.scrollLeft -= stripBox.left - tabBox.left;
-  else if (tabBox.right > stripBox.right)
-    strip.scrollLeft += tabBox.right - stripBox.right;
-}
-
-// Opening, switching and closing all move the active tab, and the strip also
-// narrows when the window or the sidebar is resized.
-watch(
-  () => [
-    activeId.value,
-    tabs.value.length,
-    windowWidth.value,
-    sidebarWidth.value,
-  ],
-  async () => {
-    await nextTick();
-    revealActiveTab();
-  },
-);
 </script>
 
 <template>
@@ -1225,83 +985,24 @@ watch(
         @change="sidebarWidth = $event"
       />
       <section class="query-workspace" aria-label="SQL workspace">
-        <div class="tab-bar">
-          <div
-            ref="tabStrip"
-            class="sql-tabs"
-            role="tablist"
-            aria-label="SQL tabs"
-          >
-            <div
-              v-for="tab in tabs"
-              :key="tab.id"
-              :data-tab-id="tab.id"
-              draggable="true"
-              :class="[
-                'tab-item',
-                { active: tab.id === activeId, colored: !!tabColor(tab.id) },
-              ]"
-              :style="
-                tabColor(tab.id)
-                  ? { '--connection-color': tabColor(tab.id) }
-                  : undefined
-              "
-              @contextmenu.prevent="openTabMenu($event, tab.id)"
-              @auxclick="closeOnAuxClick($event, tab.id)"
-              @dragstart="startTabDrag($event, tab.id)"
-              @dragend="draggedTab = ''"
-              @dragover.prevent
-              @drop.prevent="dropTab($event, tab.id)"
-            >
-              <input
-                v-if="renaming === tab.id"
-                ref="renameInput"
-                class="tab-rename"
-                aria-label="Tab name"
-                :value="tab.title"
-                maxlength="200"
-                spellcheck="false"
-                @keydown.enter.prevent="finishRename($event)"
-                @keydown.esc.prevent="finishRename($event, false)"
-                @blur="finishRename($event)"
-              />
-              <button
-                v-else
-                role="tab"
-                :aria-selected="tab.id === activeId"
-                :aria-label="tab.title"
-                :title="`${tabDetail(tab.id)} — double-click to rename`"
-                @click="activateTab(tab.id)"
-                @dblclick="startRename(tab.id)"
-              >
-                <span class="sql-glyph" aria-hidden="true">SQL</span
-                >{{ tab.title
-                }}<span
-                  v-if="tab.fileDirty"
-                  class="file-dirty"
-                  aria-label="Unsaved file changes"
-                  title="Unsaved file changes"
-                  >•</span
-                >
-              </button>
-              <button
-                class="tab-close"
-                :aria-label="`Close ${tab.title}`"
-                @click="requestTabClose(tab.id)"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-          <button
-            class="new-tab icon-button"
-            aria-label="New SQL tab"
-            title="New SQL tab (⌘/Ctrl+T)"
-            @click="addTab"
-          >
-            +
-          </button>
-        </div>
+        <WorkspaceTabs
+          :tabs="tabs"
+          :active-id="activeId"
+          :tab-color="tabColor"
+          :tab-detail="tabDetail"
+          :window-width="windowWidth"
+          :sidebar-width="sidebarWidth"
+          @activate="activateTab"
+          @add="addTab"
+          @close="requestTabClose"
+          @close-many="requestTabsClose"
+          @move="move"
+          @rename="renameTab"
+          @focus-editor="editor?.focus()"
+          @open-file="openSqlFile()"
+          @save-file="saveSqlFile($event)"
+          @save-file-as="saveSqlFileAs($event)"
+        />
         <QueryControls
           :session="session"
           :color="colorOf(session.profileId)"
@@ -1437,37 +1138,6 @@ watch(
           "
         />
       </section>
-    </div>
-    <div
-      v-if="tabMenuOpen"
-      ref="tabMenuRoot"
-      class="tab-context-menu"
-      :style="{ left: `${tabMenuPoint.x}px`, top: `${tabMenuPoint.y}px` }"
-      @keydown.esc.stop.prevent="escapeTabMenu()"
-      @keydown.down.stop.prevent="moveTabMenu(1)"
-      @keydown.up.stop.prevent="moveTabMenu(-1)"
-      @focusout="tabMenuFocusOut"
-    >
-      <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
-        <button role="menuitem" @click="fileTabMenu('open')">
-          Open SQL File…
-        </button>
-        <button role="menuitem" @click="fileTabMenu('save')">
-          Save SQL File
-        </button>
-        <button role="menuitem" @click="fileTabMenu('saveAs')">
-          Save SQL File As…
-        </button>
-        <hr />
-        <button role="menuitem" @click="closeTabMenu('one')">Close</button>
-        <button role="menuitem" @click="closeTabMenu('others')">
-          Close Others
-        </button>
-        <button role="menuitem" @click="closeTabMenu('right')">
-          Close to the Right
-        </button>
-        <button role="menuitem" @click="closeTabMenu('all')">Close All</button>
-      </div>
     </div>
     <footer class="status-bar">
       <div>

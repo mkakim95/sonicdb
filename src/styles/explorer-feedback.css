@@ -1,0 +1,38 @@
+.explorer-spinner {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: explorer-pulse 1s ease-in-out infinite;
+}
+@keyframes explorer-pulse {
+  50% {
+    opacity: 0.2;
+  }
+}
+.explorer-marker {
+  padding: 4px 10px 6px;
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.explorer-error {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 10px;
+  padding: 7px 8px;
+  border: 1px solid var(--danger-border);
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.explorer-error button {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--accent);
+}
