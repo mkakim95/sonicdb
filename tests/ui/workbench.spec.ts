@@ -195,6 +195,69 @@ test("panels resize by keyboard without overflowing the window", async ({
     ),
   ).toBe(true);
 });
+test("hiding the tree restores its width and survives a reload", async ({
+  page,
+}) => {
+  const sidebar = page.getByRole("complementary", {
+    name: "Database explorer",
+  });
+  const handle = page.getByRole("separator", { name: "Resize sidebar" });
+  await handle.press("ArrowRight");
+  const width = await sidebar.evaluate(
+    (element) => element.getBoundingClientRect().width,
+  );
+
+  await page.getByRole("button", { name: "Hide tree" }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(handle).toBeHidden();
+  await page.reload();
+  await expect(sidebar).toBeHidden();
+
+  await page.getByRole("button", { name: "Show tree" }).click();
+  await expect(sidebar).toBeVisible();
+  expect(
+    await sidebar.evaluate((element) => element.getBoundingClientRect().width),
+  ).toBe(width);
+});
+test("expanded results and editor restore the prior split after reload", async ({
+  page,
+}) => {
+  const results = page.getByRole("region", { name: "Query output" });
+  const queryEditor = page.getByRole("region", { name: "Query editor" });
+  const handle = page.getByRole("separator", { name: "Resize results" });
+  await editor(page).fill("SELECT 42;");
+  await handle.press("ArrowUp");
+  const height = await results.evaluate(
+    (element) => element.getBoundingClientRect().height,
+  );
+
+  await page.getByRole("button", { name: "Expand results" }).click();
+  await expect(queryEditor).toBeHidden();
+  await expect(handle).toBeHidden();
+  expect(
+    await results.evaluate((element) => element.getBoundingClientRect().height),
+  ).toBeGreaterThan(height);
+  await page.reload();
+  await expect(queryEditor).toBeHidden();
+  await page.getByRole("button", { name: "Restore results" }).click();
+  await expect(queryEditor).toBeVisible();
+  expect(
+    await results.evaluate((element) => element.getBoundingClientRect().height),
+  ).toBe(height);
+  await expect(editor(page)).toHaveText("SELECT 42;");
+
+  await page.getByRole("button", { name: "Expand editor" }).click();
+  await expect(results).toBeHidden();
+  await expect(handle).toBeHidden();
+  await page.reload();
+  await expect(results).toBeHidden();
+  await page.getByRole("button", { name: "Restore editor" }).click();
+  await expect(results).toBeVisible();
+  expect(
+    await results.evaluate((element) => element.getBoundingClientRect().height),
+  ).toBe(height);
+  await expect(editor(page)).toHaveText("SELECT 42;");
+});
 for (const colorScheme of ["light", "dark"] as const) {
   test(`system ${colorScheme} theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });

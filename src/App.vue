@@ -104,8 +104,17 @@ const {
   notice: fileNotice,
 } = useSqlFiles(workspace);
 const { colorOf } = useConnectionColors();
-const { sidebarWidth, resultsHeight, windowWidth, sidebarMax, resultsMax } =
-  useWorkbenchLayout();
+const {
+  sidebarWidth,
+  resultsHeight,
+  sidebarHidden,
+  verticalMode,
+  windowWidth,
+  sidebarMax,
+  resultsMax,
+  toggleTree,
+  toggleVertical,
+} = useWorkbenchLayout();
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 const pendingDialog = useTemplateRef<HTMLDialogElement>("pendingDialog");
@@ -975,7 +984,11 @@ const {
     }"
   >
     <div class="workspace-body">
-      <aside class="sidebar" aria-label="Database explorer">
+      <aside
+        v-show="!sidebarHidden"
+        class="sidebar"
+        aria-label="Database explorer"
+      >
         <ConnectionManager
           ref="connectionManager"
           :states="connectionStates"
@@ -988,6 +1001,7 @@ const {
         />
       </aside>
       <ResizeHandle
+        v-show="!sidebarHidden"
         label="Resize sidebar"
         axis="x"
         :value="sidebarWidth"
@@ -995,14 +1009,21 @@ const {
         :max="sidebarMax"
         @change="sidebarWidth = $event"
       />
-      <section class="query-workspace" aria-label="SQL workspace">
+      <section
+        class="query-workspace"
+        :class="{
+          'results-expanded': verticalMode === 'results',
+          'editor-expanded': verticalMode === 'editor',
+        }"
+        aria-label="SQL workspace"
+      >
         <WorkspaceTabs
           :tabs="tabs"
           :active-id="activeId"
           :tab-color="tabColor"
           :tab-detail="tabDetail"
           :window-width="windowWidth"
-          :sidebar-width="sidebarWidth"
+          :sidebar-width="sidebarHidden ? 0 : sidebarWidth"
           @activate="activateTab"
           @add="addTab"
           @close="requestTabClose"
@@ -1085,7 +1106,11 @@ const {
             Cancel
           </button>
         </div>
-        <section class="editor-region" aria-label="Query editor">
+        <section
+          v-show="verticalMode !== 'results'"
+          class="editor-region"
+          aria-label="Query editor"
+        >
           <SqlEditor
             ref="editor"
             :tab="activeTab"
@@ -1103,6 +1128,7 @@ const {
           />
         </section>
         <ResizeHandle
+          v-show="verticalMode === 'split'"
           label="Resize results"
           axis="y"
           :value="resultsHeight"
@@ -1169,6 +1195,19 @@ const {
         >
       </div>
       <div>
+        <div class="panel-actions" role="group" aria-label="Workspace panels">
+          <button class="panel-action" @click="toggleTree">
+            {{ sidebarHidden ? "Show tree" : "Hide tree" }}
+          </button>
+          <button class="panel-action" @click="toggleVertical('results')">
+            {{
+              verticalMode === "results" ? "Restore results" : "Expand results"
+            }}
+          </button>
+          <button class="panel-action" @click="toggleVertical('editor')">
+            {{ verticalMode === "editor" ? "Restore editor" : "Expand editor" }}
+          </button>
+        </div>
         <button class="settings-toggle" @click="settingsDialog?.open()">
           Settings
         </button>

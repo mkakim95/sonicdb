@@ -14,13 +14,20 @@
   align-items: center;
   gap: 9px;
 }
-.settings-toggle {
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.settings-toggle,
+.panel-action {
   font-size: 12px;
   color: var(--secondary);
   padding: 3px 7px;
   border-radius: 3px;
 }
-.settings-toggle:hover {
+.settings-toggle:hover,
+.panel-action:hover {
   color: var(--text);
 }
 .status-divider {

@@ -5,6 +5,13 @@
   flex-direction: column;
   min-height: 0;
 }
+.results-expanded .result-region {
+  height: auto;
+  flex: 1 1 auto;
+}
+.editor-expanded .result-region {
+  display: none;
+}
 .output-header {
   height: 40px;
   flex-shrink: 0;
