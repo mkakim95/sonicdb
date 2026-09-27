@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { QuerySessions, selectedSql } from "../src/queries/sessions";
+import {
+  QuerySessions,
+  executionFailureMessage,
+  selectedSql,
+} from "../src/queries/sessions";
 const snapshot = {
   profileId: "p",
   engine: "postgresql",
@@ -889,4 +893,48 @@ it("refuses to re-point a bound tab at another database", async () => {
   await run;
   sessions.select("a", "p", "analytics");
   expect(sessions.get("a").database).toBe("reporting");
+});
+describe("execution refusals", () => {
+  const generic =
+    "Query execution failed. Use Reconnect if session state was lost.";
+  it("shows a backend refusal as it was written and keeps the generic advice for bridge failures", () => {
+    expect(
+      executionFailureMessage(
+        "At most 32 query sessions may be open. Disconnect an unused tab.",
+      ),
+    ).toBe("At most 32 query sessions may be open. Disconnect an unused tab.");
+    expect(executionFailureMessage("   ")).toBe(generic);
+    expect(executionFailureMessage(new Error("transport unavailable"))).toBe(
+      generic,
+    );
+    expect(
+      executionFailureMessage(
+        new Error(
+          "This connection is read-only. SQL writes and session-setting changes are disabled.",
+        ),
+      ),
+    ).toBe(
+      "This connection is read-only. SQL writes and session-setting changes are disabled.",
+    );
+    expect(executionFailureMessage(undefined)).toBe(generic);
+  });
+  it("tells the user what the backend refused instead of advising Reconnect", async () => {
+    const { sessions, api } = fixture();
+    api.execute.mockRejectedValueOnce(
+      "Global result budget cannot fit another result; release an existing result.",
+    );
+    sessions.select("a", "p");
+    await sessions.run("a", "select 1");
+    expect(sessions.get("a").error).toBe(
+      "Global result budget cannot fit another result; release an existing result.",
+    );
+    expect(sessions.get("a").busy).toBe(false);
+  });
+  it("keeps the generic advice when the bridge itself fails", async () => {
+    const { sessions, api } = fixture();
+    api.execute.mockRejectedValueOnce(new Error("IPC lost"));
+    sessions.select("a", "p");
+    await sessions.run("a", "select 1");
+    expect(sessions.get("a").error).toBe(generic);
+  });
 });

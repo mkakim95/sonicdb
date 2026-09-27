@@ -116,6 +116,27 @@ export interface QueryTab {
 export function selectedSql(state: EditorState): string {
   return statementAt(state).sql;
 }
+/** Refusals the frontend has always shown even when they arrive as an Error. */
+const SHOWN_REFUSALS = [
+  "This connection is read-only.",
+  "Dangerous SQL requires confirmation.",
+  "The connection mode changed.",
+];
+const EXECUTION_FAILED =
+  "Query execution failed. Use Reconnect if session state was lost.";
+/**
+ * What the toolbar says when `execute_query` itself rejects. The backend
+ * rejects with a sentence written for the user — a Rust `Err(String)` arrives
+ * here as a plain string — so it is shown as it is. Anything else is a failure
+ * of the bridge rather than a refusal, and gets the generic advice.
+ */
+export function executionFailureMessage(error: unknown): string {
+  if (typeof error === "string") return error.trim() || EXECUTION_FAILED;
+  const message = error instanceof Error ? error.message : "";
+  return SHOWN_REFUSALS.some((prefix) => message.startsWith(prefix))
+    ? message
+    : EXECUTION_FAILED;
+}
 export class QuerySessions {
   readonly states = reactive<Record<string, QueryTab>>({});
   private closing = new Map<string, Promise<void>>();
@@ -525,14 +546,7 @@ export class QuerySessions {
       .catch((error) => {
         if (!s.closing) {
           if (display) this.retirePreview(s, queryId);
-          const message =
-            error instanceof Error ? error.message : String(error);
-          s.error =
-            message.startsWith("This connection is read-only.") ||
-            message.startsWith("Dangerous SQL requires confirmation.") ||
-            message.startsWith("The connection mode changed.")
-              ? message
-              : "Query execution failed. Use Reconnect if session state was lost.";
+          s.error = executionFailureMessage(error);
         }
       })
       .finally(() => {
