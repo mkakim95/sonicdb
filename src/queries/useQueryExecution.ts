@@ -1,7 +1,11 @@
 import { computed, onBeforeUnmount, type Ref, watch } from "vue";
 import type { EditorState } from "@codemirror/state";
 import type { Engine } from "../connections/types";
-import { captureExecution, positionInEditor } from "./errors";
+import {
+  captureExecution,
+  positionInEditor,
+  type ExecutionOrigin,
+} from "./errors";
 import { QuerySessions, type TableReadContext } from "./sessions";
 import { queryApi, queriesAvailable } from "./api";
 import { checkQuerySafety, type QueryWarning } from "./safety";
@@ -88,15 +92,18 @@ export function useQueryExecution(options: {
     id: string,
     fullDocument = false,
     tableRead?: TableReadContext,
+    chosenOrigin?: ExecutionOrigin,
   ) {
     const state = options.getState(id);
     if (!desktop || !state) return;
-    const origin = fullDocument
-      ? { document: state.doc, sql: state.doc.toString(), from: 0 }
-      : captureExecution(
-          state,
-          options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine,
-        );
+    const origin =
+      chosenOrigin ??
+      (fullDocument
+        ? { document: state.doc, sql: state.doc.toString(), from: 0 }
+        : captureExecution(
+            state,
+            options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine,
+          ));
     await sessions.run(
       id,
       origin.sql,

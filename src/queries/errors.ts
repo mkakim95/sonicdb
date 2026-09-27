@@ -13,8 +13,9 @@ export interface ErrorRange {
 export function captureExecution(
   state: EditorState,
   engine?: Engine,
+  ignoreSelection = false,
 ): ExecutionOrigin {
-  const { from, sql } = statementAt(state, engine);
+  const { from, sql } = statementAt(state, engine, ignoreSelection);
   return {
     document: state.doc,
     from,

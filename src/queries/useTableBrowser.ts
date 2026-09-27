@@ -19,6 +19,7 @@ import {
 import { resultApi } from "./results";
 import { tableSnapshot, type TableTabSnapshot } from "./tableTabSnapshot";
 import type { QueryOutcome, TableReadContext } from "./sessions";
+import type { ExecutionOrigin } from "./errors";
 
 /**
  * What the pager needs of the session store, and no more: it binds the tab it
@@ -50,6 +51,7 @@ export interface TableBrowserOptions {
     id: string,
     fullDocument?: boolean,
     tableRead?: TableReadContext,
+    chosenOrigin?: ExecutionOrigin,
   ) => Promise<{ sql: string; outcome: QueryOutcome | null } | undefined>;
   /** The first cell of a result, which is how `count(*)` becomes a number. */
   readCell?: (resultId: string) => Promise<string | undefined>;
@@ -105,7 +107,11 @@ export function useTableBrowser(options: TableBrowserOptions) {
   });
 
   /** Both Run and pager actions reconcile the result with the SQL submitted. */
-  async function execute(id: string, fullDocument = false) {
+  async function execute(
+    id: string,
+    fullDocument = false,
+    chosenOrigin?: ExecutionOrigin,
+  ) {
     const page = pages[id];
     const sql = page?.sql;
     const tableRead =
@@ -118,7 +124,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
             offset: page.offset,
           }
         : undefined;
-    const result = await runQuery(id, fullDocument, tableRead);
+    const result = await runQuery(id, fullDocument, tableRead, chosenOrigin);
     if (!page || pages[id] !== page || page.sql !== sql || !result) return;
     displayedSql[id] = result.sql;
     if (result.sql !== sql || text(id) !== sql) return;
@@ -268,7 +274,8 @@ export function useTableBrowser(options: TableBrowserOptions) {
       const page = pages[id];
       return page ? runPage(id, page.size, page.offset) : Promise.resolve();
     },
-    runQuery: (fullDocument = false) => execute(activeId.value, fullDocument),
+    runQuery: (fullDocument = false, chosenOrigin?: ExecutionOrigin) =>
+      execute(activeId.value, fullDocument, chosenOrigin),
     goToPage: (offset: number) =>
       onActivePage((id, page) => runPage(id, page.size, Math.max(0, offset))),
     // Resizing keeps the first row of the page in view where it can: the row a

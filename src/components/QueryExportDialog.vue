@@ -26,15 +26,14 @@ function submit() {
   <dialog
     ref="dialog"
     class="discard-dialog query-export-dialog"
-    aria-label="Export query options"
+    aria-label="Execute query and export all rows"
     @close="emit('close')"
   >
     <form @submit.prevent="submit">
-      <h2>Export query</h2>
+      <h2>Execute query and export all rows</h2>
       <p>
-        Runs the selected query again on a separate read-only connection.
-        Includes all returned rows; temporary tables and uncommitted changes are
-        unavailable.
+        Runs this query again on a separate read-only connection. Includes all
+        returned rows; temporary tables and uncommitted changes are unavailable.
       </p>
       <label for="query-export-format">Format</label>
       <select id="query-export-format" v-model="format" autofocus>

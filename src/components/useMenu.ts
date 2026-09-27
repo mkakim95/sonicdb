@@ -25,7 +25,7 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
     return [
       ...(menu.value?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ??
         []),
-    ];
+    ].filter((item) => !item.matches(':disabled, [aria-disabled="true"]'));
   }
 
   function move(step: number) {

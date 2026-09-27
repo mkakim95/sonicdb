@@ -18,6 +18,7 @@ const props = defineProps<{
   profiles: ConnectionProfile[];
   desktop: boolean;
   hasSql: boolean;
+  hasSelection: boolean;
   exportingQuery: boolean;
   /** The databases of the chosen connection's server the tab could run in. */
   databases: string[];
@@ -47,6 +48,7 @@ const emit = defineEmits<{
   database: [name: string];
   loadDatabases: [];
   run: [];
+  runMode: [mode: "current" | "selection" | "all"];
   exportQuery: [];
   cancel: [];
   disconnect: [];
@@ -58,6 +60,19 @@ const emit = defineEmits<{
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
 const transactionTrigger = ref<HTMLButtonElement | null>(null);
+const runTrigger = ref<HTMLButtonElement | null>(null);
+const {
+  root: runRoot,
+  menu: runMenu,
+  open: runMenuOpen,
+  move: moveRunMenu,
+  openMenu: openRunMenu,
+  closeMenu: closeRunMenu,
+  onEscape: escapeRunMenu,
+  onFocusOut: runFocusOut,
+} = useMenu(() => runTrigger.value);
+void runRoot;
+void runMenu;
 const {
   root: transactionRoot,
   menu: transactionMenu,
@@ -114,6 +129,14 @@ const transactionName = computed(() =>
       : transaction.value.label,
 );
 const activity = computed(() => sessionState(props.session));
+function toggleRunMenu() {
+  if (runMenuOpen.value) closeRunMenu();
+  else void openRunMenu();
+}
+function chooseRunMode(mode: "current" | "selection" | "all") {
+  closeRunMenu();
+  emit("runMode", mode);
+}
 function toggleTransactionMenu() {
   if (transactionMenuOpen.value) closeTransactionMenu();
   else void openTransactionMenu();
@@ -204,25 +227,64 @@ const manualTransactions = computed(() =>
     :class="{ colored: !!color }"
     :style="color ? { '--connection-color': color } : undefined"
   >
-    <button
-      class="run-button"
-      aria-label="Run query"
-      title="Run statement (⌘/Ctrl+Enter); run all (⇧⌘/Ctrl+Enter)"
-      :disabled="!canRun"
-      @click="emit('run')"
+    <div
+      ref="runRoot"
+      class="run-group"
+      @keydown.esc.prevent="escapeRunMenu()"
+      @keydown.down.prevent="runMenuOpen ? moveRunMenu(1) : openRunMenu()"
+      @keydown.up.prevent="runMenuOpen ? moveRunMenu(-1) : openRunMenu()"
+      @focusout="runFocusOut"
     >
-      ▶ Run
-    </button>
-    <button
-      class="secondary-button query-export-button"
-      aria-label="Export query"
-      title="Run the selected statement again on a separate read-only connection and save all rows as CSV. Uncommitted changes, temporary tables and other session settings are not included."
-      :disabled="!canRun || exportingQuery"
-      @click="emit('exportQuery')"
-    >
-      <span class="query-export-label">Export query…</span>
-      <span class="query-export-compact" aria-hidden="true">⇩</span>
-    </button>
+      <button
+        class="run-button"
+        aria-label="Run query"
+        title="Run selection or current query (⌘/Ctrl+Enter)"
+        :disabled="!canRun"
+        @click="emit('run')"
+      >
+        ▶ Run
+      </button>
+      <button
+        ref="runTrigger"
+        class="run-options-button"
+        aria-label="Run options"
+        aria-haspopup="menu"
+        :aria-expanded="runMenuOpen"
+        :disabled="!canRun"
+        @click="toggleRunMenu"
+      >
+        ▾
+      </button>
+      <div
+        v-if="runMenuOpen"
+        ref="runMenu"
+        class="menu"
+        role="menu"
+        aria-label="Run options"
+      >
+        <button
+          class="menu-item"
+          role="menuitem"
+          @click="chooseRunMode('current')"
+        >
+          Current query
+          <span class="menu-hint">⌘/Ctrl+Enter · no selection</span>
+        </button>
+        <button
+          class="menu-item"
+          role="menuitem"
+          :disabled="!hasSelection"
+          @click="chooseRunMode('selection')"
+        >
+          Selection
+          <span class="menu-hint">⌘/Ctrl+Enter · with selection</span>
+        </button>
+        <button class="menu-item" role="menuitem" @click="chooseRunMode('all')">
+          Entire script <span class="menu-hint">⇧⌘/Ctrl+Enter</span>
+        </button>
+      </div>
+    </div>
+    <span class="toolbar-separator" aria-hidden="true"></span>
     <select
       v-if="mounted"
       aria-label="Query connection"
@@ -243,12 +305,6 @@ const manualTransactions = computed(() =>
         {{ profile.name }}
       </option>
     </select>
-    <span
-      v-if="readOnly"
-      class="read-only-label"
-      title="SQL writes and table editing are disabled for this connection"
-      >Read only</span
-    >
     <!-- The database is chosen beside the connection, as DataGrip's console
          toolbar does: a tab can run in any database of its server, and this
          is also what says which one it is in. -->
@@ -263,13 +319,6 @@ const manualTransactions = computed(() =>
       @load="emit('loadDatabases')"
       @choose="chooseDatabase"
     />
-    <span class="dialect-label">{{
-      engine === "postgresql"
-        ? "PostgreSQL"
-        : engine === "clickhouse"
-          ? "ClickHouse"
-          : "SQL"
-    }}</span>
     <div
       v-if="session.profileId && manualTransactions"
       ref="transactionRoot"
@@ -384,6 +433,19 @@ const manualTransactions = computed(() =>
         ↶
       </button>
     </div>
+    <span
+      v-if="readOnly"
+      class="read-only-label"
+      title="SQL writes and table editing are disabled for this connection"
+      >Read only</span
+    >
+    <span class="dialect-label">{{
+      engine === "postgresql"
+        ? "PostgreSQL"
+        : engine === "clickhouse"
+          ? "ClickHouse"
+          : "SQL"
+    }}</span>
     <span v-if="transaction.warn" class="sr-only" role="status"
       >Transaction open too long</span
     >
@@ -393,6 +455,15 @@ const manualTransactions = computed(() =>
       >{{ sessionLabel(activity) }}</span
     >
     <div class="toolbar-right">
+      <button
+        class="secondary-button query-export-button"
+        aria-label="Execute query and export all rows"
+        title="Run the selected statement again on a separate read-only connection and export all rows. Uncommitted changes, temporary tables and other session settings are not included."
+        :disabled="!canRun || exportingQuery"
+        @click="emit('exportQuery')"
+      >
+        Execute query and export all rows…
+      </button>
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
       >

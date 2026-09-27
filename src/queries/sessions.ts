@@ -3,6 +3,7 @@ import { reactive } from "vue";
 import type { ResultDescriptor, ResultProgress } from "./results";
 import type { EditorState } from "@codemirror/state";
 import { statementAt } from "./statement";
+import type { QueryExportSource } from "./fullExport";
 export interface SessionSnapshot {
   profileId: string;
   engine: "postgresql" | "clickhouse";
@@ -40,6 +41,8 @@ export interface QueryOutcome {
   analysisAvailable?: boolean;
   messages: QueryMessage[];
   messagesTruncated: boolean;
+  /** Local provenance for rerunning a retained result as a full export. */
+  exportSource?: QueryExportSource;
 }
 export interface TableReadContext {
   nodeId: string;
@@ -424,6 +427,14 @@ export class QuerySessions {
           accepted =
             outcome.status === "completed" || outcome.status === "truncated";
           if (display) {
+            outcome.exportSource = {
+              profileId: s.profileId,
+              database:
+                outcome.session.engine === "clickhouse"
+                  ? outcome.session.currentDatabase || s.database
+                  : s.database,
+              sql,
+            };
             s.latestExecution = outcome;
             const count =
               outcome.result?.sets?.length ??

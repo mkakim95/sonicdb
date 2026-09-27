@@ -51,6 +51,7 @@ import {
   postgresAnalysisApi,
   type PostgresPlan,
 } from "../queries/postgresAnalysis";
+import type { QueryExportSource } from "../queries/fullExport";
 const props = defineProps<{
   tabId: string;
   outcome: QueryOutcome | null;
@@ -87,8 +88,13 @@ const emit = defineEmits<{
   selectionSummary: [summary: SelectionSummary | null];
   load: [];
   imported: [];
+  exportQuery: [source: QueryExportSource];
 }>();
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
+function openFullExport() {
+  if (props.outcome?.exportSource)
+    emit("exportQuery", props.outcome.exportSource);
+}
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
  *  that clause is one plain column. */
 const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
@@ -592,8 +598,17 @@ async function copyResult() {
     >
       <span>{{ outcome.message }}</span>
       <span v-if="incomplete && result?.rowsRetained"
-        >Only {{ formatRows(result.rowsRetained) }} are available. Export
-        includes these rows only.</span
+        >Only {{ formatRows(result.rowsRetained) }} are available. Export loaded
+        rows saves only these rows.</span
+      >
+      <a
+        v-if="
+          outcome.exportSource &&
+          (outcome.status === 'truncated' || result?.limitReason)
+        "
+        href="#query-export"
+        @click.prevent="openFullExport"
+        >Execute query and export all rows</a
       >
       <span v-if="result?.limitReason">Try a narrower query to see more.</span>
     </div>
@@ -739,7 +754,7 @@ async function copyResult() {
                   ? "Copying…"
                   : busyAction
                     ? "Exporting…"
-                    : "Export"
+                    : "Export loaded rows"
               }}
               <span aria-hidden="true">▾</span>
             </button>

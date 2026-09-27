@@ -490,27 +490,37 @@ const activeSql = computed(() => activeTab.value.state.doc.toString());
  * runs the whole document explicitly; the highlight shows exactly what was
  * sent without replacing the editor selection the user was typing with.
  */
-function doRunFromKeyboard(fullDocument = false) {
+type RunMode = "default" | "current" | "selection" | "all";
+function doRun(mode: RunMode = "default") {
   const state = activeTab.value.state;
+  const fullDocument = mode === "all";
+  const selection = state.selection.main;
+  if (mode === "selection" && selection.empty) return;
   const range = fullDocument
-    ? { from: 0, sql: state.doc.toString() }
+    ? { document: state.doc, from: 0, sql: state.doc.toString() }
     : captureExecution(
         state,
         activeProfile.value?.engine ?? session.value.snapshot?.engine,
+        mode === "current",
       );
   if (canRunQuery(session.value, desktop, !!range.sql.trim())) {
     editor.value?.highlightExecution(range.from, range.from + range.sql.length);
-    void runQuery(fullDocument);
+    void runQuery(fullDocument, range);
   }
 }
 function runFromKeyboard(fullDocument = false) {
+  runWithMode(fullDocument ? "all" : "default");
+}
+function runWithMode(mode: RunMode) {
   if (activePage.value && edits.count(activeId.value))
-    void guarded(() => doRunFromKeyboard(fullDocument));
-  else doRunFromKeyboard(fullDocument);
+    void guarded(() => doRun(mode));
+  else doRun(mode);
 }
 const {
   queryExport,
   exportDialogOpen,
+  openQueryExport,
+  closeQueryExport,
   queryExportLabel,
   startQueryExport,
   cancelQueryExport,
@@ -1010,6 +1020,7 @@ const {
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="!!activeSql.trim()"
+          :has-selection="!activeTab.state.selection.main.empty"
           :exporting-query="!!queryExport?.busy"
           :databases="databases"
           :databases-loading="databasesLoading"
@@ -1023,7 +1034,8 @@ const {
           @database="chooseDatabase"
           @load-databases="loadDatabases"
           @run="runFromKeyboard()"
-          @export-query="exportDialogOpen = true"
+          @run-mode="runWithMode($event)"
+          @export-query="openQueryExport()"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @history="historyDialog?.open()"
@@ -1119,6 +1131,7 @@ const {
           :import-disabled-reason="csvImportDisabledReason"
           @imported="guarded(() => reloadPage(activeId))"
           @selection-summary="selectionSummary = $event"
+          @export-query="openQueryExport($event)"
           @navigate="navigateError"
           @goto="guarded(() => goToPage($event))"
           @resize="guarded(() => resizePage($event))"
@@ -1327,7 +1340,7 @@ const {
     </dialog>
     <QueryExportDialog
       v-if="exportDialogOpen"
-      @close="exportDialogOpen = false"
+      @close="closeQueryExport()"
       @export="startQueryExport"
     />
   </main>

@@ -11,9 +11,11 @@ export interface SqlRange {
 export function statementAt(
   state: EditorState,
   engine: Engine = "postgresql",
+  ignoreSelection = false,
 ): SqlRange {
   const { from, to, head } = state.selection.main;
-  if (from !== to) return { from, to, sql: state.sliceDoc(from, to) };
+  if (from !== to && !ignoreSelection)
+    return { from, to, sql: state.sliceDoc(from, to) };
 
   const doc = state.doc.toString();
   const statements: { from: number; to: number }[] = [];

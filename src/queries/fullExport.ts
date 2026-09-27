@@ -10,6 +10,12 @@ export interface FullExportOutcome {
   status: "saved" | "cancelled";
   rowsExported: number;
 }
+/** The route and SQL that produced a retained result. */
+export interface QueryExportSource {
+  profileId: string;
+  database: string;
+  sql: string;
+}
 
 export const fullExportApi = {
   start: (

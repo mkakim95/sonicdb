@@ -509,6 +509,20 @@ test("the indicators fit the widths the workbench supports", async ({
       }));
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
   }
+  for (const width of [1000, 1100, 1200, 1300]) {
+    await page.setViewportSize({ width, height: 720 });
+    const toolbar = await page
+      .locator(".query-controls")
+      .evaluate((element) => ({
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+      }));
+    expect(
+      toolbar.scrollWidth,
+      `toolbar overflow at ${width}px`,
+    ).toBeLessThanOrEqual(toolbar.clientWidth);
+  }
+  await page.setViewportSize({ width: 900, height: 720 });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -568,6 +582,9 @@ test("interface scaling keeps a connected toolbar usable in a 900 px window", as
     toolbar.getByRole("button", { name: "Run query" }),
     toolbar.getByLabel("Query connection"),
     toolbar.locator(".transaction-trigger"),
+    toolbar.getByRole("button", {
+      name: "Execute query and export all rows",
+    }),
     toolbar.getByRole("button", { name: "Disconnect" }),
   ]) {
     const box = (await control.boundingBox())!;

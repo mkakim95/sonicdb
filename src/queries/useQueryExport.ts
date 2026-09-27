@@ -9,6 +9,7 @@ import {
   exportFormatLabels,
   type ExportOptions,
   type FullExportProgress,
+  type QueryExportSource,
 } from "./fullExport";
 import { resultErrorText } from "./resultError";
 import { formatCount, formatRows } from "../formatCount";
@@ -28,6 +29,15 @@ export function useQueryExport(options: {
   };
   const queryExport = ref<QueryExportState | null>(null);
   const exportDialogOpen = ref(false);
+  const resultSource = ref<QueryExportSource | null>(null);
+  function openQueryExport(source?: QueryExportSource) {
+    resultSource.value = source ?? null;
+    exportDialogOpen.value = true;
+  }
+  function closeQueryExport() {
+    exportDialogOpen.value = false;
+    resultSource.value = null;
+  }
   const queryExportLabel = computed(() => {
     const current = queryExport.value;
     if (!current) return "";
@@ -43,19 +53,26 @@ export function useQueryExport(options: {
     return `${formatRows(current.rows)} written · ${formatCount(current.bytes)} bytes`;
   });
   async function startQueryExport(exportOptions: ExportOptions) {
-    exportDialogOpen.value = false;
+    const retainedSource = resultSource.value;
+    closeQueryExport();
     if (queryExport.value?.busy) return;
     const current = options.session.value;
-    const sql = captureExecution(options.state(), options.engine()).sql;
-    if (
+    const sql =
+      retainedSource?.sql ??
+      captureExecution(options.state(), options.engine()).sql;
+    if (retainedSource) {
+      if (!retainedSource.profileId || !sql.trim() || !options.desktop) return;
+    } else if (
       !current.profileId ||
       !canRunQuery(current, options.desktop, !!sql.trim())
     )
       return;
+    const profileId = retainedSource?.profileId ?? current.profileId;
     const database =
-      current.snapshot?.connected && current.snapshot.engine === "clickhouse"
+      retainedSource?.database ??
+      (current.snapshot?.connected && current.snapshot.engine === "clickhouse"
         ? current.snapshot.currentDatabase || current.database
-        : current.database;
+        : current.database);
     const id = crypto.randomUUID();
     queryExport.value = {
       id,
@@ -80,7 +97,7 @@ export function useQueryExport(options: {
     try {
       const outcome = await fullExportApi.start(
         id,
-        current.profileId,
+        profileId,
         database,
         sql,
         exportOptions,
@@ -122,6 +139,8 @@ export function useQueryExport(options: {
   return {
     queryExport,
     exportDialogOpen,
+    openQueryExport,
+    closeQueryExport,
     queryExportLabel,
     startQueryExport,
     cancelQueryExport,

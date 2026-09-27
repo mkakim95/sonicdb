@@ -59,12 +59,13 @@ async function fixture(page: Page) {
           if (command === "list_connections") return profiles;
           if (command === "execute_query") {
             const failed = args.sql.includes("bad_name");
+            const limited = args.sql.includes("limited_result");
             const result = {
               resultId: args.queryId,
-              status: failed ? "failed" : "completed",
+              status: failed ? "failed" : limited ? "truncated" : "completed",
               rowsRetained: 100000,
               retainedBytes: 1024,
-              limitReason: null,
+              limitReason: limited ? "row_limit" : null,
               sets: [
                 {
                   rowCount: 100000,
@@ -110,7 +111,7 @@ async function fixture(page: Page) {
               : null;
             return {
               queryId: args.queryId,
-              status: failed ? "failed" : "completed",
+              status: failed ? "failed" : limited ? "truncated" : "completed",
               elapsedMs: 7,
               rowsSeen: "100000",
               message: failed ? "Query failed." : "Query completed.",
@@ -332,7 +333,9 @@ test("full query export writes separately from the retained result and can be ca
 }) => {
   await fixture(page);
   await page.locator(".cm-content").fill("select * from million_rows;");
-  await page.getByRole("button", { name: "Export query" }).click();
+  await page
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
   await page.getByRole("button", { name: "Choose file…" }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "250 000 rows" }),
@@ -352,6 +355,77 @@ test("full query export writes separately from the retained result and can be ca
     page.getByRole("status").filter({ hasText: "Export cancelled." }),
   ).toBeVisible();
 });
+
+test("limited result links directly to full query export without starting it", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  const warning = page.locator(".result-summary");
+  await expect(warning).toContainText("Export loaded rows");
+  await warning
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Execute query and export all rows" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__resultCalls.some(
+        (call: any) => call.command === "export_query",
+      ),
+    ),
+  ).toBe(false);
+});
+
+test("limited result full export reruns the result query after the editor changes", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  await page.locator(".cm-content").fill("select a_different_query");
+  await page
+    .locator(".result-summary")
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select limited_result", profileId: "p" });
+});
+
+test("pinned limited result exports its own query after a later run", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  await page.getByRole("button", { name: "Pin result" }).click();
+  await run(page, "select a_different_query");
+  await page
+    .getByRole("tablist", { name: "Query result tabs" })
+    .getByRole("tab", { name: "Result 1" })
+    .click();
+  await page
+    .locator(".result-summary")
+    .getByRole("link", { name: "Execute query and export all rows" })
+    .click();
+  await page.getByRole("button", { name: "Choose file…" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "export_query",
+        ),
+      ),
+    )
+    .toMatchObject({ sql: "select limited_result", profileId: "p" });
+});
 test("full query export uses the cursor statement and reports the completed file", async ({
   page,
 }) => {
@@ -359,7 +433,9 @@ test("full query export uses the cursor statement and reports the completed file
   await page
     .locator(".cm-content")
     .fill("select 1;\nselect number from numbers(1000000);");
-  await page.getByRole("button", { name: "Export query" }).click();
+  await page
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
   await page.getByRole("button", { name: "Choose file…" }).click();
   await expect
     .poll(() =>
@@ -382,7 +458,7 @@ test("full query export uses the cursor statement and reports the completed file
       .filter({ hasText: "Exported 1 000 000 rows to CSV." }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Export query" }),
+    page.getByRole("button", { name: "Execute query and export all rows" }),
   ).toBeEnabled();
   expect(
     await page.evaluate(() =>
@@ -406,7 +482,9 @@ test("keeps one compact result status and copies the chosen set from Export", as
   await expect(
     page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
   ).toHaveCount(3);
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect(
     page.getByText("This result is too large to copy. Export as CSV or JSON."),
@@ -415,7 +493,9 @@ test("keeps one compact result status and copies the chosen set from Export", as
     .getByRole("tablist", { name: "Query result tabs" })
     .getByRole("tab", { name: "Result 3" })
     .click();
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__copiedText()))
@@ -492,12 +572,16 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     expect(c.columnCount).toBeLessThanOrEqual(64);
   }
   // The one menu chooses the action without a permanent format field.
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
   await page.getByRole("menuitem", { name: "CSV" }).click();
   await expect(page.getByText("Exported 100 000 rows.")).toBeVisible();
   // The same status line, and the renaming a JSON document had to do is
   // stated rather than left for the reader to discover in the file.
-  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
   await page.getByRole("menuitem", { name: "JSON" }).click();
   await expect(
     page.getByText(
@@ -947,8 +1031,12 @@ for (const format of ["xlsx", "markdown", "sql"]) {
   }) => {
     await fixture(page);
     await page.locator(".cm-content").fill("select 1;");
-    await page.getByRole("button", { name: "Export query" }).click();
-    const dialog = page.getByRole("dialog", { name: "Export query options" });
+    await page
+      .getByRole("button", { name: "Execute query and export all rows" })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Execute query and export all rows",
+    });
     await dialog.getByLabel("Format", { exact: true }).selectOption(format);
     if (format === "sql") {
       await expect(
@@ -990,9 +1078,11 @@ for (const format of ["xlsx", "markdown", "sql"]) {
 test("cancelling export options does not rerun the query", async ({ page }) => {
   await fixture(page);
   await page.locator(".cm-content").fill("select 1;");
-  await page.getByRole("button", { name: "Export query" }).click();
   await page
-    .getByRole("dialog", { name: "Export query options" })
+    .getByRole("button", { name: "Execute query and export all rows" })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Execute query and export all rows" })
     .getByRole("button", { name: "Cancel", exact: true })
     .click();
   expect(

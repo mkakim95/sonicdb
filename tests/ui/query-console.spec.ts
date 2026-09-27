@@ -298,6 +298,63 @@ async function run(page: Page, sql: string) {
   await page.getByRole("button", { name: "Run query" }).click();
 }
 
+test("Run menu submits the cursor statement, selection, and whole script explicitly", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption(profile.id);
+  const sql = editor(page);
+  await sql.fill("SELECT 1;\nSELECT 2;");
+  await sql.press("End");
+  await sql.press("ArrowLeft");
+  await sql.press("Shift+ArrowLeft");
+
+  const menuButton = page.getByRole("button", { name: "Run options" });
+  await menuButton.click();
+  const menu = page.getByRole("menu", { name: "Run options" });
+  await expect(
+    menu.getByRole("menuitem", { name: /Current query/ }),
+  ).toContainText("⌘/Ctrl+Enter");
+  await expect(menu.getByRole("menuitem", { name: /Selection/ })).toContainText(
+    "⌘/Ctrl+Enter",
+  );
+  await expect(
+    menu.getByRole("menuitem", { name: /Entire script/ }),
+  ).toContainText("⇧⌘/Ctrl+Enter");
+  await menu.getByRole("menuitem", { name: /Current query/ }).click();
+  await expect.poll(() => executed(page)).toEqual(["|SELECT 2;"]);
+
+  await menuButton.click();
+  await menu.getByRole("menuitem", { name: /Selection/ }).click();
+  await expect.poll(() => executed(page)).toEqual(["|SELECT 2;", "|2"]);
+
+  await menuButton.click();
+  await menu.getByRole("menuitem", { name: /Entire script/ }).click();
+  await expect
+    .poll(() => executed(page))
+    .toEqual(["|SELECT 2;", "|2", "|SELECT 1;\nSELECT 2;"]);
+});
+
+test("Run menu arrow navigation skips unavailable Selection", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByLabel("Query connection").selectOption(profile.id);
+  await editor(page).fill("SELECT 1;");
+  await page.getByRole("button", { name: "Run options" }).click();
+  const menu = page.getByRole("menu", { name: "Run options" });
+  await expect(
+    menu.getByRole("menuitem", { name: /Selection/ }),
+  ).toBeDisabled();
+  await expect(
+    menu.getByRole("menuitem", { name: /Current query/ }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    menu.getByRole("menuitem", { name: /Entire script/ }),
+  ).toBeFocused();
+});
+
 test("right-clicking a database opens a console bound to it", async ({
   page,
 }) => {

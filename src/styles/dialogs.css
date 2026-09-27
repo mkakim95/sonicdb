@@ -225,12 +225,6 @@
   .query-controls .secondary-button {
     padding: 6px 8px;
   }
-  .query-controls .query-export-label {
-    display: none;
-  }
-  .query-controls .query-export-compact {
-    display: inline;
-  }
   .transaction-warning-word {
     display: none;
   }

@@ -138,7 +138,10 @@ test("shows growing rows before completion and retains the viewport after a late
     page.getByRole("button", { name: "Find", exact: true }),
   ).toBeDisabled();
   await expect(
-    page.getByRole("button", { name: "Export", exact: true }),
+    page.getByRole("button", {
+      name: "Export loaded rows",
+      exact: true,
+    }),
   ).toBeDisabled();
   await page.evaluate(() => (window as any).__streamRows(20));
   await expect(page.locator(".grid-scroll")).toHaveAttribute(
