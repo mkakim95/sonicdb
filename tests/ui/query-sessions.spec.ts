@@ -314,6 +314,22 @@ async function workbench(page: import("@playwright/test").Page) {
           }
           if (command === "session_snapshot")
             return snapshots[args.tabId] ?? null;
+          if (command === "reconnect_session") {
+            if ((window as any).__failReconnectOnce) {
+              (window as any).__failReconnectOnce = false;
+              throw new Error("Connection timed out.");
+            }
+            const previous = snapshots[args.tabId];
+            snapshots[args.tabId] = {
+              ...previous,
+              connected: true,
+              transaction: "none",
+              transactionStartedAt: null,
+              affinity: "clean",
+              currentDatabase: null,
+            };
+            return snapshots[args.tabId];
+          }
           if (command === "cancel_query") pending[args.tabId]?.();
           if (command === "close_session") {
             pending[args.tabId]?.();
@@ -443,6 +459,56 @@ test("each connection shows its own session state without a redundant header", a
     .click();
   await expect(page.locator(".query-controls [role='status']")).toHaveCount(0);
   await expect(row(page, "Analytics")).toContainText("Lost");
+});
+
+test("Reconnect preserves SQL and waits for a manual Run after session loss", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p2", "select lose");
+  await expect(row(page, "Analytics")).toContainText("Lost");
+  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+  await expect(page.locator(".query-controls + .query-error")).toContainText(
+    "Session state was lost",
+  );
+
+  await page.getByRole("button", { name: "Reconnect" }).click();
+  await expect(row(page, "Analytics")).toContainText("Connected");
+  await expect(page.locator(".cm-content")).toHaveText("select lose");
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "select lose",
+  ]);
+  await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__statements))
+    .toEqual(["select lose", "select lose"]);
+});
+
+test("failed Reconnect keeps SQL and offers another attempt", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p2", "select lose");
+  await expect(row(page, "Analytics")).toContainText("Lost");
+  await page.evaluate(() => ((window as any).__failReconnectOnce = true));
+
+  await page.getByRole("button", { name: "Reconnect" }).click();
+  await expect(page.locator(".query-error").last()).toContainText(
+    "Connection timed out.",
+  );
+  await expect(page.locator(".cm-content")).toHaveText("select lose");
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "select lose",
+  ]);
+
+  await page.getByRole("button", { name: "Reconnect" }).click();
+  await expect(row(page, "Analytics")).toContainText("Connected");
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "select lose",
+  ]);
 });
 
 test("a running query shows as busy on its connection, not on the workspace only", async ({

@@ -785,6 +785,35 @@ async fn a_session_asks_once_how_this_server_lets_its_results_be_read() {
 }
 
 #[tokio::test]
+async fn reconnect_establishes_clickhouse_without_submitting_editor_sql() {
+    let (draft, server) = fixture_many(vec![response("", ""), response("", "")]).await;
+    let manager = crate::queries::SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let query = uuid::Uuid::new_v4().to_string();
+    let (slot, control, _) = manager
+        .reserve_connection("sql-1", &profile, "", &query)
+        .unwrap();
+    let outcome = manager
+        .run_connect(slot, control, query.clone(), async {
+            Ok((draft, String::new(), None))
+        })
+        .await;
+    assert_eq!(outcome.status, QueryStatus::Completed);
+    assert!(outcome.session.connected);
+    assert_eq!(outcome.session.transaction, Transaction::None);
+    assert!(manager
+        .result_store()
+        .lock()
+        .unwrap()
+        .descriptor(&query)
+        .is_err());
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("USE "));
+    assert!(requests[1].ends_with("SELECT 1"));
+}
+
+#[tokio::test]
 async fn an_untagged_server_is_read_by_having_it_finish_the_query_first() {
     // One UInt8 column `x` holding 7, and no exception tag anywhere.
     let body = "\u{1}\u{1}x\u{5}UInt8\u{7}";

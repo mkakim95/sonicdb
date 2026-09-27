@@ -117,6 +117,53 @@ pub async fn execute_query<R: tauri::Runtime>(
     .await;
     Ok(outcome)
 }
+
+#[tauri::command]
+pub async fn reconnect_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    profile_id: String,
+    database: String,
+) -> Result<SessionSnapshot, String> {
+    let previous = state
+        .snapshot(&tab_id)
+        .ok_or("This tab has no lost session to reconnect.")?;
+    if previous.connected || previous.profile_id != profile_id {
+        return Err("This tab has no lost session on the selected connection.".into());
+    }
+    close_session_inner(app.clone(), state.clone(), tab_id.clone(), true).await?;
+    let query_id = uuid::Uuid::new_v4().to_string();
+    // Reserve a worker and its cancellation control without a result slot or SQL.
+    let (slot, control, _) =
+        state.reserve_connection(&tab_id, &profile_id, &database, &query_id)?;
+    let manager = state.inner().clone();
+    let host = app.clone();
+    let connection = tauri::async_runtime::spawn(async move {
+        let credentials = async move {
+            let connection_state = app.state::<connections::ConnectionsState>();
+            let (mut draft, password, tunnel) =
+                connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
+                    .await?;
+            if !database.is_empty() {
+                draft.database = database;
+            }
+            Ok((draft, password, tunnel))
+        };
+        manager
+            .run_connect(slot, control, query_id, credentials)
+            .await
+    })
+    .await
+    .map_err(|_| "Reconnect worker could not complete.".to_string())?;
+    if !connection.session.connected {
+        let message = connection.message;
+        let _ = close_session_inner(host, state.clone(), tab_id, true).await;
+        return Err(message);
+    }
+    Ok(connection.session)
+}
+
 #[tauri::command]
 pub async fn cancel_query(
     state: tauri::State<'_, SessionManager>,

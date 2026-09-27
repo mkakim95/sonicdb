@@ -156,6 +156,7 @@ const {
   navigateError,
   runQuery: executeQuery,
   disconnect,
+  reconnect,
   switchDatabase,
   switchConnection,
 } = useQueryExecution({
@@ -1038,6 +1039,7 @@ const {
           @export-query="openQueryExport()"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
+          @reconnect="reconnect"
           @history="historyDialog?.open()"
           @settings="settingsDialog?.open()"
           @mode="sessions.setTransactionMode(activeId, $event)"

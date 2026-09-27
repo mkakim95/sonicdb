@@ -70,6 +70,11 @@ export interface QueryApi {
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
+  reconnect(
+    tabId: string,
+    profileId: string,
+    database: string,
+  ): Promise<SessionSnapshot>;
   close(tabId: string): Promise<void>;
   closeKeepingResults?(tabId: string): Promise<void>;
   closeAll(): Promise<void>;
@@ -381,6 +386,7 @@ export class QuerySessions {
       if (origin) this.origins.set(id, origin);
       else this.origins.delete(id);
       s.latestExecution = null;
+      s.notice = "";
     }
     s.busy = true;
     s.bound = true;
@@ -513,7 +519,7 @@ export class QuerySessions {
             message.startsWith("Dangerous SQL requires confirmation.") ||
             message.startsWith("The connection mode changed.")
               ? message
-              : "Query execution failed. Disconnect before retrying if session state was lost.";
+              : "Query execution failed. Use Reconnect if session state was lost.";
         }
       })
       .finally(() => {
@@ -727,6 +733,43 @@ export class QuerySessions {
     this.select(id, profileId, database);
     Object.assign(this.get(id), saved);
     await this.syncVisibility();
+  }
+  async reconnect(id: string): Promise<boolean> {
+    const s = this.get(id);
+    if (
+      !s.bound ||
+      s.snapshot?.connected !== false ||
+      s.busy ||
+      s.checking ||
+      s.closing ||
+      !s.profileId
+    )
+      return false;
+    s.checking = true;
+    s.error = "";
+    const work = this.api.reconnect(id, s.profileId, s.database);
+    const settled = work.then(
+      () => {},
+      () => {},
+    );
+    this.pending.set(id, settled);
+    try {
+      const snapshot = await work;
+      if (this.states[id] !== s || s.closing) return false;
+      if (!snapshot.connected || snapshot.profileId !== s.profileId)
+        throw new Error("The new session could not be confirmed.");
+      s.snapshot = snapshot;
+      s.notice =
+        "Reconnected. Previous session state is gone. Review your SQL, then run it manually.";
+      return true;
+    } catch (error) {
+      if (this.states[id] === s && !s.closing)
+        s.error = `Reconnect failed. ${error instanceof Error ? error.message : String(error)}`;
+      return false;
+    } finally {
+      s.checking = false;
+      if (this.pending.get(id) === settled) this.pending.delete(id);
+    }
   }
   close(id: string, keepResults = false): Promise<void> {
     const existing = this.closing.get(id);

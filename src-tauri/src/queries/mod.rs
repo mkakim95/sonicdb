@@ -110,6 +110,25 @@ impl SessionManager {
         query: &str,
         sql: &str,
     ) -> Result<(Arc<SessionSlot>, Arc<QueryControl>, bool), String> {
+        self.reserve_inner(tab, profile, database, query, Some(sql))
+    }
+    fn reserve_connection(
+        &self,
+        tab: &str,
+        profile: &str,
+        database: &str,
+        query: &str,
+    ) -> Result<(Arc<SessionSlot>, Arc<QueryControl>, bool), String> {
+        self.reserve_inner(tab, profile, database, query, None)
+    }
+    fn reserve_inner(
+        &self,
+        tab: &str,
+        profile: &str,
+        database: &str,
+        query: &str,
+        sql: Option<&str>,
+    ) -> Result<(Arc<SessionSlot>, Arc<QueryControl>, bool), String> {
         validate_id(profile)?;
         validate_id(query)?;
         // Empty is the profile's own database, which is the ordinary case and
@@ -125,7 +144,9 @@ impl SessionManager {
         {
             return Err("Invalid editor tab identifier.".into());
         }
-        if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
+        if sql.is_some_and(|sql| {
+            sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0')
+        }) {
             return Err(
                 "SQL must contain between 1 byte and 1 MiB, without NUL characters.".into(),
             );
@@ -181,14 +202,16 @@ impl SessionManager {
             return Err("Disconnect this tab before changing its database.".into());
         }
         if !new && !state.connected {
-            return Err("Session was lost. Disconnect explicitly before starting a new session; prior session state cannot be restored.".into());
+            return Err("Session was lost. Use Reconnect before starting a new session; prior session state cannot be restored.".into());
         }
-        if let Err(error) = self.results.lock().unwrap().begin(tab, query) {
-            drop(state);
-            if new {
-                sessions.remove(tab);
+        if sql.is_some() {
+            if let Err(error) = self.results.lock().unwrap().begin(tab, query) {
+                drop(state);
+                if new {
+                    sessions.remove(tab);
+                }
+                return Err(error);
             }
-            return Err(error);
         }
         state.activity = if new {
             Activity::Connecting
@@ -338,6 +361,34 @@ impl SessionManager {
     where
         F: std::future::Future<Output = Result<Credentials, String>>,
     {
+        self.run_internal(slot, control, query, sql, load, false)
+            .await
+    }
+    async fn run_connect<F>(
+        &self,
+        slot: Arc<SessionSlot>,
+        control: Arc<QueryControl>,
+        query: String,
+        load: F,
+    ) -> QueryOutcome
+    where
+        F: std::future::Future<Output = Result<Credentials, String>>,
+    {
+        self.run_internal(slot, control, query, String::new(), load, true)
+            .await
+    }
+    async fn run_internal<F>(
+        &self,
+        slot: Arc<SessionSlot>,
+        control: Arc<QueryControl>,
+        query: String,
+        sql: String,
+        load: F,
+        connect_only: bool,
+    ) -> QueryOutcome
+    where
+        F: std::future::Future<Output = Result<Credentials, String>>,
+    {
         let started = Instant::now();
         let started_at_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -418,6 +469,15 @@ impl SessionManager {
             if control.is_cancelled() {
                 return summary(QueryStatus::Cancelled, "Cancelled before execution.", true);
             }
+            if connect_only {
+                if let Some(Adapter::ClickHouse(ch)) = adapter.as_mut() {
+                    if let Err(outcome) = ch.establish(&control).await {
+                        return outcome;
+                    }
+                    slot.state.lock().unwrap().current_database = ch.current_database();
+                }
+                return summary(QueryStatus::Completed, "Connection restored.", true);
+            }
             if let Some(read) = control.table_read.lock().unwrap().as_ref() {
                 if slot.state.lock().unwrap().engine != Engine::PostgreSql
                     || slot.database.lock().unwrap().as_deref() != Some(read.database.as_str())
@@ -454,7 +514,7 @@ impl SessionManager {
             .unwrap_or_else(|_| {
                 summary(
                     QueryStatus::Failed,
-                    "Query session failed unexpectedly. Disconnect before retrying.",
+                    "Query session failed unexpectedly. Use Reconnect before retrying.",
                     false,
                 )
             });
@@ -465,7 +525,8 @@ impl SessionManager {
             let state = slot.state.lock().unwrap();
             (state.engine.clone(), state.search_path.clone())
         };
-        let analysis_available = result.reusable
+        let analysis_available = !connect_only
+            && result.reusable
             && matches!(
                 result.status,
                 QueryStatus::Completed | QueryStatus::Truncated
@@ -486,7 +547,17 @@ impl SessionManager {
                 prune_analysis_targets(&mut targets, &results);
             }
         }
-        let descriptor = {
+        let descriptor = if connect_only {
+            results::ResultDescriptor {
+                result_id: query.clone(),
+                status: result.status.name().into(),
+                sets: Vec::new(),
+                rows_retained: 0,
+                retained_bytes: 0,
+                limit_reason: None,
+                table_node_id: None,
+            }
+        } else {
             let mut results = self.results.lock().unwrap();
             results.finish(&query, result.status.name());
             results.descriptor(&query).unwrap()

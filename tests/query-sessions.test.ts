@@ -27,6 +27,10 @@ function fixture() {
     execute: vi.fn(() => execution.promise),
     cancel: vi.fn(async () => {}),
     snapshot: vi.fn(async () => snapshot),
+    reconnect: vi.fn(async () => ({
+      ...snapshot,
+      transaction: "none" as const,
+    })),
     close: vi.fn(async () => {}),
     closeAll: vi.fn(async () => {}),
     resultDescriptor: vi.fn(async (_id: string) => null as any),
@@ -164,6 +168,22 @@ describe("query session ownership", () => {
     cleanup.resolve();
     await Promise.all([first, second]);
     expect(api.close).toHaveBeenCalledTimes(1);
+  });
+  it("closing during a failed reconnect still completes cleanup", async () => {
+    const { sessions, api } = fixture();
+    const attempt = deferred<any>();
+    api.reconnect.mockReturnValue(attempt.promise);
+    sessions.select("a", "p");
+    Object.assign(sessions.get("a"), {
+      bound: true,
+      snapshot: { ...snapshot, connected: false },
+    });
+    const reconnect = sessions.reconnect("a");
+    const close = sessions.close("a");
+    attempt.reject(new Error("Connection timed out."));
+    expect(await reconnect).toBe(false);
+    await expect(close).resolves.toBeUndefined();
+    expect(sessions.states.a).toBeUndefined();
   });
   it("late cancellation failure cannot overwrite the next query", async () => {
     const { sessions, api, execution } = fixture();

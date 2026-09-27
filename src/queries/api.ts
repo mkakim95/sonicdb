@@ -28,6 +28,8 @@ export const queryApi: QueryApi = {
   releaseResult: resultApi.release,
   cancel: (tabId, queryId) => invoke("cancel_query", { tabId, queryId }),
   snapshot: (tabId) => invoke("session_snapshot", { tabId }),
+  reconnect: (tabId, profileId, database) =>
+    invoke("reconnect_session", { tabId, profileId, database }),
   close: async (tabId) => {
     if (isTauri()) await invoke("close_session", { tabId });
   },

@@ -739,7 +739,7 @@ impl PostgresSession {
             }
         } else {
             self.task.abort();
-            message.push_str(" Session state was lost; disconnect explicitly before reconnecting.");
+            message.push_str(" Session state was lost; use Reconnect before running again.");
         }
         // Read from the SQL connection itself: SET [LOCAL] search_path in this
         // tab may differ from the role's metadata connection. A failed block

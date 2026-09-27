@@ -52,6 +52,7 @@ const emit = defineEmits<{
   exportQuery: [];
   cancel: [];
   disconnect: [];
+  reconnect: [];
   history: [];
   settings: [];
   mode: [mode: "auto" | "manual"];
@@ -289,7 +290,7 @@ const manualTransactions = computed(() =>
       v-if="mounted"
       aria-label="Query connection"
       :value="session.profileId"
-      :disabled="!desktop || session.closing"
+      :disabled="!desktop || session.closing || session.checking"
       @change="changeConnection"
     >
       <option value="">Select connection</option>
@@ -314,7 +315,9 @@ const manualTransactions = computed(() =>
       :confirmed="confirmedDatabase"
       :databases="databases"
       :loading="databasesLoading"
-      :disabled="!desktop || session.busy || session.closing"
+      :disabled="
+        !desktop || session.busy || session.closing || session.checking
+      "
       :lock="databaseLock"
       @load="emit('loadDatabases')"
       @choose="chooseDatabase"
@@ -475,9 +478,17 @@ const manualTransactions = computed(() =>
         History
       </button>
       <button
+        v-if="session.bound && session.snapshot?.connected === false"
+        class="secondary-button"
+        :disabled="!desktop || session.checking || session.closing"
+        @click="emit('reconnect')"
+      >
+        Reconnect
+      </button>
+      <button
         v-if="session.bound"
         class="secondary-button"
-        :disabled="session.closing"
+        :disabled="session.closing || session.checking"
         @click="disconnectDialog?.showModal()"
       >
         Disconnect
@@ -500,7 +511,9 @@ const manualTransactions = computed(() =>
     class="query-error"
     role="alert"
   >
-    Session state was lost. Disconnect before running again.
+    Session state was lost, including open transactions, temporary tables, and
+    settings. Your SQL is preserved in this tab. Reconnect, then run it
+    manually.
   </p>
   <p v-if="session.notice" class="query-notice" role="status">
     {{ session.notice }}

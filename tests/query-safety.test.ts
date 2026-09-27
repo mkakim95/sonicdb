@@ -53,6 +53,9 @@ function fixture() {
     },
     cancel: async () => {},
     snapshot: async () => null,
+    reconnect: async () => {
+      throw new Error("No lost session");
+    },
     close: async () => {},
     closeAll: async () => {},
     resultDescriptor: async () => {

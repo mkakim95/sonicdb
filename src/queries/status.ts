@@ -68,6 +68,8 @@ export function canRunQuery(
 
 export function sessionState(tab: QueryTab): SessionState {
   if (tab.closing) return "disconnecting";
+  if (tab.checking && tab.bound && tab.snapshot?.connected === false)
+    return "connecting";
   if (tab.busy) {
     // A snapshot describes the query it names. Until the backend reports one
     // for this query, the session is still being established.

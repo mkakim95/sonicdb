@@ -340,7 +340,10 @@ impl ClickHouseSession {
 
     /// Open the profile's session once, returning the same user-visible
     /// outcomes the first submission would otherwise produce.
-    async fn establish(&mut self, control: &Arc<QueryControl>) -> Result<(), ExecutionSummary> {
+    pub(crate) async fn establish(
+        &mut self,
+        control: &Arc<QueryControl>,
+    ) -> Result<(), ExecutionSummary> {
         if self.established {
             return Ok(());
         }

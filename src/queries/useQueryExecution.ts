@@ -132,6 +132,10 @@ export function useQueryExecution(options: {
     }
   }
 
+  function reconnect() {
+    return sessions.reconnect(activeId.value);
+  }
+
   /**
    * Point the tab in front at another database of the same connection. A
    * PostgreSQL session cannot leave the database it connected to, so a bound
@@ -142,7 +146,13 @@ export function useQueryExecution(options: {
   async function switchDatabase(database: string, reconnect = false) {
     const id = activeId.value;
     const current = session.value;
-    if (current.busy || current.closing || !current.profileId) return;
+    if (
+      current.busy ||
+      current.checking ||
+      current.closing ||
+      !current.profileId
+    )
+      return;
     if (current.database === database && !reconnect) return;
     const profileId = current.profileId;
     try {
@@ -160,7 +170,7 @@ export function useQueryExecution(options: {
   async function switchConnection(profileId: string) {
     const id = activeId.value;
     const current = session.value;
-    if (current.closing) return false;
+    if (current.closing || current.checking) return false;
     if (current.profileId === profileId && !current.database) return true;
     try {
       await sessions.rebind(id, profileId);
@@ -184,6 +194,7 @@ export function useQueryExecution(options: {
     navigateError,
     runQuery,
     disconnect,
+    reconnect,
     switchDatabase,
     switchConnection,
   };
