@@ -20,6 +20,7 @@
   justify-content: space-between;
   padding: 0 17px;
   border-bottom: 1px solid var(--border);
+  background: var(--surface);
 }
 .output-header > [role="tablist"] {
   display: flex;

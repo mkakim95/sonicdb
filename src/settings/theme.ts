@@ -8,7 +8,7 @@ import {
 } from "vue";
 import type { ThemePreference } from "./preferences";
 
-export type ResolvedTheme = "dark" | "light";
+export type ResolvedTheme = "dark" | "light" | "umber";
 
 /** The two things the theme writes on the document's root element. */
 export interface ThemeRoot {
@@ -49,7 +49,7 @@ export function bindTheme(
   function show(theme: ResolvedTheme) {
     resolvedTheme.value = theme;
     root?.setAttribute("data-theme", theme);
-    if (root) root.style.colorScheme = theme;
+    if (root) root.style.colorScheme = theme === "light" ? "light" : "dark";
   }
 
   scope.run(() =>

@@ -4,7 +4,7 @@ import {
   warnAfterSeconds,
 } from "../queries/status";
 
-export type ThemePreference = "dark" | "light" | "system";
+export type ThemePreference = "dark" | "light" | "umber" | "system";
 
 /** Everything the Settings dialog holds, which is everything stored here. */
 export interface Preferences {
@@ -19,7 +19,12 @@ export interface Preferences {
 /** One key, one plain object, no version: there is one format. */
 export const PREFERENCES_KEY = "sonicdb.preferences";
 
-export const THEMES: readonly ThemePreference[] = ["dark", "light", "system"];
+export const THEMES: readonly ThemePreference[] = [
+  "dark",
+  "light",
+  "umber",
+  "system",
+];
 export const INTERFACE_SCALES: readonly number[] = [90, 100, 110, 125, 150];
 export const MIN_EDITOR_FONT_SIZE = 11;
 export const MAX_EDITOR_FONT_SIZE = 20;

@@ -68,7 +68,7 @@ import { applyIdentifier } from "./completionApply";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import { tags } from "@lezer/highlight";
 
-// Colours come from the page's tokens, so this one theme serves both palettes;
+// Colours come from the page's tokens, so this one theme serves all palettes;
 // what differs between them — the dark flag, the size, wrapping — is held in
 // `editorAppearance` below.
 const theme = EditorView.theme({
@@ -85,7 +85,7 @@ const theme = EditorView.theme({
   ".cm-content": { padding: "20px 0", caretColor: "var(--accent)" },
   ".cm-line": { padding: "0 20px 0 12px" },
   ".cm-gutters": {
-    backgroundColor: "var(--editor)",
+    backgroundColor: "var(--line-number-bg, var(--editor))",
     color: "var(--muted)",
     border: "none",
     padding: "0 6px 0 14px",
@@ -521,7 +521,7 @@ export function sqlLanguageFor(
 }
 
 export interface EditorAppearance {
-  resolvedTheme: "dark" | "light";
+  resolvedTheme: "dark" | "light" | "umber";
   /** Whole pixels, already validated by the preferences. */
   fontSize: number;
   lineWrapping: boolean;
@@ -550,7 +550,7 @@ export function editorAppearanceFor(appearance: EditorAppearance): Extension {
     extension = [
       EditorView.theme(
         { "&": { fontSize: `${fontSize}px` } },
-        { dark: resolvedTheme === "dark" },
+        { dark: resolvedTheme !== "light" },
       ),
       lineWrapping ? EditorView.lineWrapping : [],
     ];

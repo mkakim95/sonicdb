@@ -215,14 +215,14 @@
   top: 0;
   z-index: 3;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--grid-border, var(--border));
   font-size: 12px;
 }
 .grid-column {
   position: absolute;
   top: 0;
   height: 100%;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--grid-border, var(--border));
   overflow: hidden;
   white-space: nowrap;
 }
@@ -296,7 +296,7 @@ button.grid-column-label {
   padding: 0 8px;
   background: var(--surface);
   color: var(--muted);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--grid-border, var(--border));
   height: 100%;
 }
 .grid-corner {
@@ -311,15 +311,16 @@ button.grid-column-label {
   line-height: 28px;
 }
 .grid-row-number {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--grid-border, var(--border));
   font-variant-numeric: tabular-nums;
 }
 .grid-cell {
   position: absolute;
   top: 0;
   height: 28px;
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--grid-border, var(--border));
+  border-bottom: 1px solid var(--grid-border, var(--border));
+  background: var(--editor);
   padding: 0 9px;
   text-align: left;
   overflow: hidden;
@@ -330,7 +331,10 @@ button.grid-column-label {
   line-height: 27px;
 }
 .grid-row:nth-child(even) .grid-cell {
-  background: color-mix(in srgb, var(--surface) 40%, var(--editor));
+  background: var(
+    --grid-even-bg,
+    color-mix(in srgb, var(--surface) 40%, var(--editor))
+  );
 }
 .grid-cell:hover {
   background: var(--active-line);

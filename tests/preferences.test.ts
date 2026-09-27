@@ -32,8 +32,8 @@ describe("preference normalization", () => {
     expect(parsePreferences(JSON.stringify(stored))).toEqual(stored);
   });
 
-  it("accepts only the three themes", () => {
-    for (const theme of ["dark", "light", "system"])
+  it("accepts only the offered themes", () => {
+    for (const theme of ["dark", "light", "umber", "system"])
       expect(normalizePreferences({ theme }).theme).toBe(theme);
     for (const theme of ["Dark", "auto", "", 1, null, true])
       expect(normalizePreferences({ theme }).theme).toBe("dark");

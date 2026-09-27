@@ -76,6 +76,45 @@
   --cell-changed: #3e7bd633;
   --row-new: #2f9e6a2b;
 }
+/* Warm dark palette: deep explorer, quiet chrome and warm editor canvas. */
+:root[data-theme="umber"] {
+  color-scheme: dark;
+  --surface: #1b1918;
+  --editor: #1f1d1c;
+  --panel: #1b1918;
+  --sidebar: #161413;
+  --line-number-bg: #1b1918;
+  --border: #34302d;
+  --grid-border: #2a2725;
+  --grid-even-bg: #1f1d1c;
+  --text: #e8e0da;
+  --secondary: #c6b9ae;
+  --muted: #a99b90;
+  --accent: #e3ad79;
+  --accent-soft: #3c2d23;
+  --active-line: #302a26;
+  --selection: #584435;
+  --editor-active-line: #4a382a55;
+  --editor-selection: #654a37;
+  --syntax-keyword: #cdb0e7;
+  --syntax-string: #a9d0a0;
+  --syntax-number: #e7b785;
+  --shadow: 0 18px 64px #0009;
+  --danger: #e6948a;
+  --control-border: #71645a;
+  --menu-shadow: 0 8px 24px #0008;
+  --backdrop: #100c0a99;
+  --backdrop-soft: #100c0a77;
+  --danger-strong: #a13f3f;
+  --danger-strong-hover: #883535;
+  --on-danger: #fff;
+  --danger-border: #b45151;
+  --error-text: #e6948a;
+  --error-mark: #d7786f;
+  --match: #d6a34580;
+  --cell-changed: #72523966;
+  --row-new: #37594766;
+}
 * {
   box-sizing: border-box;
 }
@@ -154,7 +193,7 @@ button:not(:disabled):hover {
 .sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;
-  background: var(--panel);
+  background: var(--sidebar, var(--panel));
   display: flex;
   flex-direction: column;
   position: relative;

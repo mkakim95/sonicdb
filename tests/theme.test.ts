@@ -58,6 +58,23 @@ describe("theme binding", () => {
     theme.dispose();
   });
 
+  it("applies Umber as a dark color scheme without following the OS", () => {
+    const root = fakeRoot();
+    const media = fakeMedia(false);
+    const preference = ref<ThemePreference>("umber");
+    const theme = bindTheme(() => preference.value, {
+      root,
+      matchMedia: media.matchMedia,
+    });
+    expect(theme.resolvedTheme.value).toBe("umber");
+    expect(root.attributes["data-theme"]).toBe("umber");
+    expect(root.style.colorScheme).toBe("dark");
+    expect(media.listeners.size).toBe(0);
+    media.set(true);
+    expect(theme.resolvedTheme.value).toBe("umber");
+    theme.dispose();
+  });
+
   it("follows the OS only while System is chosen", () => {
     const root = fakeRoot();
     const media = fakeMedia(true);

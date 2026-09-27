@@ -21,6 +21,7 @@ const fontSizes = Array.from(
 const themes: { value: ThemePreference; label: string }[] = [
   { value: "dark", label: "Dark" },
   { value: "light", label: "Light" },
+  { value: "umber", label: "Umber" },
   { value: "system", label: "System" },
 ];
 

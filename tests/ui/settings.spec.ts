@@ -157,6 +157,50 @@ test("small labels are readable in the dark theme", async ({ page }) => {
   expect(contrast).toBeGreaterThanOrEqual(4.5);
 });
 
+test("Umber applies the warm palette and is restored from settings", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openFromFooter(page);
+  const theme = settings(page).getByLabel("Theme");
+  await expect(theme.getByRole("option", { name: "Umber" })).toHaveAttribute(
+    "value",
+    "umber",
+  );
+  await theme.selectOption("umber");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "umber");
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(page.locator(".sidebar")).toHaveCSS(
+    "background-color",
+    "rgb(22, 20, 19)",
+  );
+  for (const selector of [
+    ".tab-bar",
+    ".output-header",
+    ".status-bar",
+    ".cm-gutters",
+  ])
+    await expect(page.locator(selector)).toHaveCSS(
+      "background-color",
+      "rgb(27, 25, 24)",
+    );
+  for (const selector of [".editor-toolbar", ".cm-editor"])
+    await expect(page.locator(selector)).toHaveCSS(
+      "background-color",
+      "rgb(31, 29, 28)",
+    );
+  await expect(page.locator(".resize-handle.x")).toHaveCSS(
+    "background-color",
+    "rgb(52, 48, 45)",
+  );
+  expect((await stored(page)).theme).toBe("umber");
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "umber");
+  await openFromFooter(page);
+  await expect(settings(page).getByLabel("Theme")).toHaveValue("umber");
+});
+
 test("the Tx menu opens the same dialog, and Escape hands focus back to Tx", async ({
   page,
 }) => {

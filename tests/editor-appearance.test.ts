@@ -64,6 +64,15 @@ describe("editor appearance", () => {
     expect(wraps(state)).toBe(true);
   });
 
+  it("uses dark editor controls for Umber", () => {
+    const state = createSqlState("select 1;", {
+      resolvedTheme: "umber",
+      fontSize: 13,
+      lineWrapping: false,
+    });
+    expect(state.facet(EditorView.darkTheme)).toBe(true);
+  });
+
   it("changes theme and wrapping without touching the text, selection or undo", () => {
     const before = typedState();
     const spec = appearanceChange(before, light)!;

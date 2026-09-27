@@ -5,6 +5,7 @@
   align-items: center;
   justify-content: space-between;
   border-top: 1px solid var(--border);
+  background: var(--surface);
   padding: 0 15px;
   color: var(--secondary);
   font-size: 12px;

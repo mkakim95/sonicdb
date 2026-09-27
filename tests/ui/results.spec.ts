@@ -324,6 +324,39 @@ test("result cells, rows and columns can be selected and copied in multiple form
     }),
   ).toBeVisible();
 });
+
+test("Umber gives the grid warm headers, cells and separate grid lines", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByLabel("Theme")
+    .selectOption("umber");
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("button", { name: "Done" })
+    .click();
+  await run(page);
+  for (const selector of [".grid-header", ".grid-row-number"])
+    await expect(page.locator(selector).first()).toHaveCSS(
+      "background-color",
+      "rgb(27, 25, 24)",
+    );
+  await expect(page.locator(".grid-cell").first()).toHaveCSS(
+    "background-color",
+    "rgb(31, 29, 28)",
+  );
+  await expect(page.locator(".grid-cell").first()).toHaveCSS(
+    "border-right-color",
+    "rgb(42, 39, 37)",
+  );
+  await expect(page.locator(".grid-header")).toHaveCSS(
+    "border-bottom-color",
+    "rgb(42, 39, 37)",
+  );
+});
 async function run(page: Page, sql = "select synthetic_results") {
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
