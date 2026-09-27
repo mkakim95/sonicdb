@@ -207,6 +207,72 @@ async fn query(
 }
 
 impl PostgresCatalog {
+    /// The monitor uses its own catalog connection, so it can inspect a busy
+    /// editor tab without waiting for that tab's connection to become idle.
+    pub(super) async fn active_queries(
+        &mut self,
+    ) -> Result<Vec<super::monitor::ActiveQuery>, String> {
+        const SQL: &str = "SELECT pid, query_start::text, \
+COALESCE(usename::text,''), COALESCE(datname::text,''), \
+GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000)::bigint), \
+COALESCE(application_name,''), COALESCE(client_addr::text,''), \
+COALESCE(left(query,4096),''), COALESCE(client_port,0) \
+FROM pg_catalog.pg_stat_activity \
+WHERE state = 'active' AND backend_type = 'client backend' \
+AND query_start IS NOT NULL AND pid <> pg_catalog.pg_backend_pid() \
+ORDER BY query_start LIMIT 200";
+        let rows = query(self.client(None).await?, SQL, &[]).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| super::monitor::ActiveQuery {
+                id: row.get::<_, i32>(0).to_string(),
+                started_at: row.get(1),
+                user: row.get(2),
+                database: row.get(3),
+                elapsed_ms: row.get::<_, i64>(4).max(0) as u64,
+                application: row.get(5),
+                client: row.get(6),
+                client_port: row.get::<_, i32>(8).clamp(0, u16::MAX as i32) as u16,
+                query: row.get(7),
+            })
+            .collect())
+    }
+
+    pub(super) async fn cancel_active_query(
+        &mut self,
+        id: &str,
+        started_at: &str,
+        user: &str,
+    ) -> Result<bool, String> {
+        let pid = id
+            .parse::<i32>()
+            .ok()
+            .filter(|pid| *pid > 0)
+            .ok_or("Invalid PostgreSQL process ID.")?;
+        // A backend can run another statement after the listed one finishes.
+        // The start time and role must still match before a signal is sent.
+        let sql = "SELECT pg_catalog.pg_cancel_backend(pid) \
+FROM pg_catalog.pg_stat_activity \
+WHERE pid = $1 AND query_start::text = $2 AND usename::text = $3 \
+AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
+        let row = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.client(None)
+                .await?
+                .query_opt(sql, &[&pid, &started_at, &user]),
+        )
+        .await
+        .map_err(|_| "Cancelling the PostgreSQL query timed out.")?
+        .map_err(|error| {
+            if error.code().is_some_and(|code| code.code() == "42501") {
+                "This account cannot cancel that PostgreSQL query.".to_string()
+            } else {
+                catalog_error(error)
+            }
+        })?;
+        Ok(row.map(|row| row.get(0)).unwrap_or(false))
+    }
+
     /// PostgreSQL resolves `$user` and drops inaccessible or absent schemas.
     pub async fn search_path(&mut self, database: &str) -> Result<Vec<String>, String> {
         let client = self.client(Some(database)).await?;

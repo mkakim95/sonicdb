@@ -36,6 +36,7 @@ import {
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
+import SessionMonitor from "./components/SessionMonitor.vue";
 import RecentTabs from "./components/RecentTabs.vue";
 import type { ConsoleRequest } from "./components/SchemaExplorer.vue";
 import { useConnectionColors } from "./connections/colors";
@@ -144,6 +145,8 @@ async function resolvePending(choice: "submit" | "discard" | "cancel") {
 }
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
+const sessionMonitor =
+  useTemplateRef<InstanceType<typeof SessionMonitor>>("sessionMonitor");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
 const settingsDialog =
   useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
@@ -1198,6 +1201,7 @@ watch(
           @profiles="profiles = $event"
           @open="openTableRows"
           @console="openConsole"
+          @monitor="sessionMonitor?.open($event)"
         />
       </aside>
       <ResizeHandle
@@ -1509,6 +1513,7 @@ watch(
       :profile-id="session.profileId"
       @recall="recallIntoNewTab"
     />
+    <SessionMonitor ref="sessionMonitor" />
     <dialog
       ref="discardDialog"
       class="discard-dialog"

@@ -50,6 +50,7 @@ const emit = defineEmits<{
   edit: [profile: ConnectionProfile];
   remove: [profile: ConnectionProfile];
   duplicate: [profile: ConnectionProfile];
+  monitor: [profile: ConnectionProfile];
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
   /** A new data source, filed into the folder its menu was opened on. */
@@ -175,6 +176,9 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   const current = colors.value[profile.id];
   return [
     { id: "console", label: "New Query Console", glyph: "›_" },
+    ...(desktop
+      ? [{ id: "monitor", label: "Active queries…", glyph: "◷" }]
+      : []),
     ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
     { id: "edit", label: "Edit…", glyph: "✎", separated: true },
     { id: "duplicate", label: "Duplicate", glyph: "⧉" },
@@ -302,6 +306,7 @@ function chooseFromMenu(id: string) {
   if (target.kind === "connection") {
     if (id === "console")
       emit("console", { profile, database: profile.database });
+    else if (id === "monitor") emit("monitor", profile);
     else if (id === "refresh") refresh(profile);
     else if (id === "edit") emit("edit", profile);
     else if (id === "duplicate") emit("duplicate", profile);

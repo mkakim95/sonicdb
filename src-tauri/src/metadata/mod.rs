@@ -2,6 +2,9 @@ mod cache;
 mod clickhouse;
 mod ddl;
 pub(crate) mod model;
+pub mod monitor;
+#[cfg(test)]
+mod monitor_tests;
 mod postgres;
 pub mod relation;
 #[cfg(test)]

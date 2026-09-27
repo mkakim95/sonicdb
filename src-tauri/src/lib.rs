@@ -217,6 +217,8 @@ pub fn run_with_native_main_start(
             queries::close_session_keep_results,
             queries::close_all_sessions,
             metadata::metadata_children,
+            metadata::monitor::list_active_queries,
+            metadata::monitor::cancel_active_query,
             metadata::metadata_refresh,
             metadata::metadata_search,
             metadata::metadata_search_path,

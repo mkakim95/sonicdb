@@ -44,6 +44,7 @@ const emit = defineEmits<{
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
   /** Forwarded from the tree: a query console on one of a server's databases. */
   console: [request: ConsoleRequest];
+  monitor: [profile: ConnectionProfile];
 }>();
 const explorer =
   useTemplateRef<InstanceType<typeof SchemaExplorer>>("explorer");
@@ -189,6 +190,7 @@ onMounted(load);
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
       @console="emit('console', $event)"
+      @monitor="emit('monitor', $event)"
     />
   </div>
   <ConnectionForm

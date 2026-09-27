@@ -139,12 +139,13 @@ impl ClickHouseCatalog {
         self.chosen.clear();
     }
 
-    fn url(&self, params: &[(&str, &str)], limit: usize) -> Result<reqwest::Url, String> {
-        let mut url = clickhouse_url(
-            &self.draft,
-            &self.draft.database,
-            &uuid::Uuid::new_v4().to_string(),
-        )?;
+    fn url(
+        &self,
+        params: &[(&str, &str)],
+        limit: usize,
+        query_id: &str,
+    ) -> Result<reqwest::Url, String> {
+        let mut url = clickhouse_url(&self.draft, &self.draft.database, query_id)?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs
@@ -168,9 +169,28 @@ impl ClickHouseCatalog {
         params: &[(&str, &str)],
         limit: usize,
     ) -> Result<Vec<Vec<serde_json::Value>>, String> {
+        self.rows_with_id(
+            sql,
+            params,
+            limit,
+            &uuid::Uuid::new_v4().to_string(),
+            "object metadata",
+        )
+        .await
+    }
+
+    async fn rows_with_id(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        limit: usize,
+        query_id: &str,
+        purpose: &str,
+    ) -> Result<Vec<Vec<serde_json::Value>>, String> {
+        let metadata = purpose == "object metadata";
         let request = self
             .client
-            .post(self.url(params, limit)?)
+            .post(self.url(params, limit, query_id)?)
             .header("X-ClickHouse-User", &self.draft.username)
             .header("X-ClickHouse-Key", &self.password)
             .body(sql.to_string());
@@ -194,17 +214,28 @@ impl ClickHouseCatalog {
                 return Err("ClickHouse returned a redirect. Enter the final server address; redirects are not followed.".into());
             }
             if !status.is_success() {
-                return Err(format!(
-                    "ClickHouse could not read object metadata (HTTP {}).",
-                    status.as_u16()
-                ));
+                return Err(if metadata {
+                    format!(
+                        "ClickHouse could not read object metadata (HTTP {}).",
+                        status.as_u16()
+                    )
+                } else {
+                    format!(
+                        "ClickHouse could not process {purpose} (HTTP {}).",
+                        status.as_u16()
+                    )
+                });
             }
             if response
                 .headers()
                 .get("X-ClickHouse-Exception-Code")
                 .is_some_and(|value| value != "0")
             {
-                return Err("ClickHouse reported an exception while reading metadata.".into());
+                return Err(if metadata {
+                    "ClickHouse reported an exception while reading metadata.".into()
+                } else {
+                    format!("ClickHouse reported an exception while processing {purpose}.")
+                });
             }
             let mut body = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| {
@@ -214,19 +245,31 @@ impl ClickHouseCatalog {
                     .map_or_else(|| http_error(error), Into::into)
             })? {
                 if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(
-                        "ClickHouse returned more metadata than SonicDB reads at once.".into(),
-                    );
+                    return Err(if metadata {
+                        "ClickHouse returned more metadata than SonicDB reads at once.".into()
+                    } else {
+                        format!("ClickHouse returned too much {purpose} at once.")
+                    });
                 }
                 body.extend_from_slice(&chunk);
             }
-            let text =
-                String::from_utf8(body).map_err(|_| "ClickHouse metadata was not valid UTF-8.")?;
+            let text = String::from_utf8(body).map_err(|_| {
+                if metadata {
+                    "ClickHouse metadata was not valid UTF-8.".into()
+                } else {
+                    format!("ClickHouse {purpose} was not valid UTF-8.")
+                }
+            })?;
             text.lines()
                 .filter(|line| !line.trim().is_empty())
                 .map(|line| {
-                    serde_json::from_str::<Vec<serde_json::Value>>(line)
-                        .map_err(|_| "ClickHouse returned an unexpected catalog response.".into())
+                    serde_json::from_str::<Vec<serde_json::Value>>(line).map_err(|_| {
+                        if metadata {
+                            "ClickHouse returned an unexpected catalog response.".into()
+                        } else {
+                            format!("ClickHouse returned an unexpected {purpose} response.")
+                        }
+                    })
                 })
                 .collect()
         };
@@ -235,7 +278,123 @@ impl ClickHouseCatalog {
             operation,
         )
         .await
-        .map_err(|_| "Reading object metadata from ClickHouse timed out.")?
+        .map_err(|_| {
+            if metadata {
+                "Reading object metadata from ClickHouse timed out.".into()
+            } else {
+                format!("Reading {purpose} from ClickHouse timed out.")
+            }
+        })?
+    }
+
+    pub(super) async fn active_queries(&self) -> Result<Vec<super::monitor::ActiveQuery>, String> {
+        let query_id = uuid::Uuid::new_v4().to_string();
+        let sql = "SELECT query_id, user, current_database, \
+toUInt64(greatest(0., elapsed) * 1000), toString(address), left(query, 4096), \
+toString(toUnixTimestamp64Milli(now64(3)) - toInt64(elapsed * 1000)), port \
+FROM system.processes WHERE is_initial_query = 1 \
+AND query_id != {monitor_id:String} ORDER BY elapsed DESC \
+LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+        let rows = self
+            .rows_with_id(
+                sql,
+                &[("monitor_id", &query_id)],
+                200,
+                &query_id,
+                "active queries",
+            )
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                let value = |index: usize| {
+                    row.get(index)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            "ClickHouse returned an unexpected active query response.".to_string()
+                        })
+                };
+                // Older ClickHouse versions quote 64-bit integers in JSON
+                // formats; newer versions can return them as JSON numbers.
+                let elapsed = row
+                    .get(3)
+                    .and_then(|value| {
+                        value
+                            .as_u64()
+                            .or_else(|| value.as_str()?.parse::<u64>().ok())
+                    })
+                    .ok_or("ClickHouse returned an unexpected active query duration.")?;
+                Ok(super::monitor::ActiveQuery {
+                    id: value(0)?,
+                    started_at: value(6)?,
+                    user: value(1)?,
+                    database: value(2)?,
+                    elapsed_ms: elapsed,
+                    application: String::new(),
+                    client: value(4)?,
+                    client_port: row
+                        .get(7)
+                        .and_then(|value| {
+                            value
+                                .as_u64()
+                                .or_else(|| value.as_str()?.parse::<u64>().ok())
+                        })
+                        .and_then(|value| u16::try_from(value).ok())
+                        .ok_or("ClickHouse returned an unexpected active query port.")?,
+                    query: value(5)?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn cancel_active_query(
+        &self,
+        id: &str,
+        started_at: &str,
+        user: &str,
+        client: &str,
+        client_port: u16,
+    ) -> Result<bool, String> {
+        let start_ms = started_at
+            .parse::<i64>()
+            .map_err(|_| "Invalid ClickHouse query start time.")?;
+        let start_ms = start_ms.to_string();
+        let port = client_port.to_string();
+        // system.processes has elapsed but no start-time column. Reconstruct
+        // a server-local start estimate and compare it again at cancellation.
+        // This prevents a reused query_id from cancelling a later execution.
+        let sql = "KILL QUERY WHERE query_id = {id:String} \
+AND user = {user:String} AND is_initial_query = 1 \
+AND toString(address) = {address:String} AND port = {port:UInt16} \
+AND abs((toUnixTimestamp64Milli(now64(3)) - toInt64(elapsed * 1000)) \
+- {start_ms:Int64}) <= 500 \
+SYNC FORMAT JSONCompactEachRow";
+        let rows = self
+            .rows_with_id(
+                sql,
+                &[
+                    ("id", id),
+                    ("user", user),
+                    ("address", client),
+                    ("port", &port),
+                    ("start_ms", &start_ms),
+                ],
+                200,
+                &uuid::Uuid::new_v4().to_string(),
+                "query cancellation",
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let status = rows[0]
+            .first()
+            .and_then(serde_json::Value::as_str)
+            .ok_or("ClickHouse returned an unexpected cancellation response.")?;
+        match status {
+            "finished" | "waiting" => Ok(true),
+            _ => Err("ClickHouse could not cancel this query. Check the account's rights.".into()),
+        }
     }
 
     pub async fn children(
