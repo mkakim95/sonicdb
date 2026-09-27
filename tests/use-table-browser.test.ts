@@ -32,6 +32,8 @@ const profile = (
   historyEnabled: true,
   databases: [],
   hasPassword: true,
+  readOnly: false,
+  folder: "",
 });
 
 const orders = node(relationId("analytics", "public", "orders"));

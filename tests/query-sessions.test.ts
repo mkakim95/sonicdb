@@ -4,6 +4,7 @@ import {
   QuerySessions,
   executionFailureMessage,
   selectedSql,
+  type QueryApi,
 } from "../src/queries/sessions";
 const snapshot = {
   profileId: "p",
@@ -25,10 +26,12 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+/** The real arguments; outcomes stay partial, as each test builds only what it reads. */
+type Execute = (...args: Parameters<QueryApi["execute"]>) => Promise<any>;
 function fixture() {
   const execution = deferred<any>();
   const api = {
-    execute: vi.fn(() => execution.promise),
+    execute: vi.fn<Execute>(() => execution.promise),
     cancel: vi.fn(async () => {}),
     snapshot: vi.fn(async () => snapshot),
     reconnect: vi.fn(async () => ({

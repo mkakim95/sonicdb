@@ -30,14 +30,23 @@ function snapshot(over: Partial<SessionSnapshot> = {}): SessionSnapshot {
 function tab(over: Partial<QueryTab> = {}): QueryTab {
   return {
     profileId: "p",
+    database: "",
     bound: false,
     busy: false,
+    checking: false,
     closing: false,
     cancelling: false,
     queryId: null,
     snapshot: null,
     outcome: null,
+    latestExecution: null,
+    results: [],
+    nextResultOrdinal: 1,
+    selectedSetIndex: 0,
+    latestResultId: null,
+    transactionMode: "auto",
     error: "",
+    notice: "",
     ...over,
   };
 }

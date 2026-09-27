@@ -70,7 +70,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             });
             if (state.pendingSave)
               await new Promise((resolve) => setTimeout(resolve, 500));
-            const draft = args.draft as typeof profile;
+            const draft = args.draft as typeof profile & { ssh?: unknown };
             const password = args.password as { action: string };
             const sshPassphrase = args.sshPassphrase as
               { action: string } | undefined;

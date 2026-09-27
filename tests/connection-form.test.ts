@@ -101,6 +101,13 @@ describe("connection form rules", () => {
   });
 
   it("requires passphrase action when SSH settings are disabled or changed", () => {
+    const tunnel = {
+      host: "bastion.example.com",
+      port: 22,
+      username: "tunnel",
+      auth: "privateKey" as const,
+      privateKeyPath: "/Users/me/.ssh/id_ed25519",
+    };
     const withPassphrase: ConnectionProfile = {
       ...emptyDraft("postgresql"),
       id: "profile-3",
@@ -111,13 +118,7 @@ describe("connection form rules", () => {
       port: 5432,
       hasPassword: false,
       hasSshPassphrase: true,
-      ssh: {
-        host: "bastion.example.com",
-        port: 22,
-        username: "tunnel",
-        auth: "privateKey",
-        privateKeyPath: "/Users/me/.ssh/id_ed25519",
-      },
+      ssh: tunnel,
     };
 
     const disabled = {
@@ -143,7 +144,7 @@ describe("connection form rules", () => {
     const changed = {
       ...draftFromProfile(withPassphrase),
       ssh: {
-        ...withPassphrase.ssh,
+        ...tunnel,
         host: "other-bastion.example.com",
       },
     };

@@ -38,6 +38,7 @@ const children = (
 });
 function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
   return {
+    searchPath: vi.fn(async () => []),
     children: vi.fn(async () => children([])),
     search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
     ddl: vi.fn(async () => ""),
@@ -352,9 +353,9 @@ describe("schema tree model", () => {
     const load = schema();
     const tree = new SchemaTree(
       stub({
-        children: async (profileId, parentId, refresh) => {
+        children: async (profileId, parentId) => {
           if (fail) throw "Could not reach the metadata server.";
-          return load(profileId, parentId, refresh);
+          return load(profileId, parentId);
         },
       }),
     );
@@ -397,10 +398,10 @@ describe("schema tree model", () => {
     let dropped = false;
     const load = schema();
     const api = stub({
-      children: async (profileId, parentId, refresh) =>
+      children: async (profileId, parentId) =>
         dropped && parentId === publicNs
           ? children([])
-          : load(profileId, parentId, refresh),
+          : load(profileId, parentId),
     });
     const tree = new SchemaTree(api);
     await openDatabase(tree);

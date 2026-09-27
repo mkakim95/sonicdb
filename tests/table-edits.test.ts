@@ -8,6 +8,7 @@ import {
   wrapInSavepoint,
   batchScript,
   type EditableTable,
+  type PendingRow,
   type RowVersion,
 } from "../src/queries/tableEdits";
 import type { RelationInfo } from "../src/metadata/types";
@@ -82,7 +83,7 @@ describe("literal", () => {
 
 describe("updateScript", () => {
   const table = (editability(FROM, accounts) as { table: EditableTable }).table;
-  const rows = [
+  const rows: PendingRow[] = [
     {
       key: ["9007199254740993"],
       original: { id: "9007199254740993", name: "x", note: "y" },

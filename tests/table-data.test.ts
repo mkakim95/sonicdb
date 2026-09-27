@@ -35,6 +35,8 @@ const profile = (
   historyEnabled: true,
   databases: [],
   hasPassword: true,
+  readOnly: false,
+  folder: "",
 });
 
 describe("relation node ids", () => {

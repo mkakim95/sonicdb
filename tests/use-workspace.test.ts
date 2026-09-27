@@ -70,7 +70,8 @@ describe("workspace presentation state", () => {
       ],
     });
     const ws = useWorkspace((doc = "") => EditorState.create({ doc }), {
-      getItem: (key) => (key === "sonicdb.sql-workspace.v3" ? raw : null),
+      getItem: (key: string) =>
+        key === "sonicdb.sql-workspace.v3" ? raw : null,
       setItem: () => {},
     } as unknown as Storage);
     await ws.checkFileBaselines();

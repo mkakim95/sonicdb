@@ -20,6 +20,7 @@ const profile = (name: string, folder = ""): ConnectionProfile => ({
   historyEnabled: true,
   databases: [],
   hasPassword: true,
+  readOnly: false,
   folder,
 });
 
@@ -65,7 +66,9 @@ describe("the sidebar's top level", () => {
       drawn.map((row) =>
         row.kind === "folder"
           ? [row.kind, row.name, row.held]
-          : [row.kind, row.profile.name, row.depth],
+          : row.kind === "connection"
+            ? [row.kind, row.profile.name, row.depth]
+            : [row.kind],
       ),
     ).toEqual([
       ["folder", "empty", 0],
@@ -99,7 +102,7 @@ describe("the sidebar's top level", () => {
 describe("objects under their connection", () => {
   it("draws each connection's rows one level in from it, keyed by profile", () => {
     const drawn = rows([profile("alpha"), profile("beta", "prod")], {
-      openRows: (profileId, depth) => [objectRow("public", depth)],
+      openRows: (_profileId, depth) => [objectRow("public", depth)],
     });
     expect(
       drawn.map((row) => [

@@ -175,7 +175,7 @@ export class QuerySessions {
   }
   constructor(
     private api: QueryApi,
-    private uuid = () => crypto.randomUUID(),
+    private uuid: () => string = () => crypto.randomUUID(),
     private authorize?: (
       id: string,
       sql: string,

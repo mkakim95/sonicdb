@@ -33,9 +33,12 @@ function typedState() {
 }
 
 const wraps = (state: ReturnType<typeof createSqlState>) =>
-  state
-    .facet(EditorView.contentAttributes)
-    .some((attrs) => /\bcm-lineWrapping\b/.test(String(attrs.class ?? "")));
+  state.facet(EditorView.contentAttributes).some((attrs) =>
+    // A computed source has no class of its own until a view exists.
+    typeof attrs === "function"
+      ? false
+      : /\bcm-lineWrapping\b/.test(String(attrs.class ?? "")),
+  );
 
 describe("editor appearance", () => {
   it("is one extension per appearance, so an unchanged one is recognised", () => {

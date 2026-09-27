@@ -55,6 +55,7 @@ function explorer(over: Partial<ExplorerInput> = {}) {
     ...over,
   });
   const api: MetadataApi = {
+    searchPath: vi.fn(async () => []),
     children: vi.fn(async () => ({
       nodes: [database("analytics")],
       truncated: false,
@@ -71,8 +72,8 @@ function explorer(over: Partial<ExplorerInput> = {}) {
     disconnect: vi.fn(async () => {}),
   };
   const fire = {
-    disconnected: (profileId: string) => {},
-    invalidated: (profileId: string) => {},
+    disconnected: (_profileId: string) => {},
+    invalidated: (_profileId: string) => {},
   };
   const stopped = { disconnected: vi.fn(), invalidated: vi.fn() };
   const scrollToSelected = vi.fn();

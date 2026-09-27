@@ -20,8 +20,10 @@ import {
   type PageState,
 } from "../src/queries/paging";
 import type { TableSource } from "../src/metadata/tableData";
+import { relationId } from "../src/metadata/tree";
 
 const orders: TableSource = {
+  nodeId: relationId(null, "public", "orders"),
   from: `"public"."orders"`,
   engine: "postgresql",
   title: "public.orders",
