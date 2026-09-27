@@ -151,6 +151,72 @@ async function addDataSource(page: Page, engine = "PostgreSQL") {
   await page.getByRole("menuitem", { name: engine }).click();
 }
 
+test("connection actions stay visible while only the fields scroll at 1280×720", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await native(page);
+  await addDataSource(page);
+  const dialog = page.locator(".connection-dialog");
+  const title = dialog.getByRole("heading", {
+    name: "Add PostgreSQL connection",
+  });
+  const actions = dialog.locator(".connection-actions");
+  for (const name of ["Test connection", "Save connection"])
+    await expect(actions.getByRole("button", { name })).toBeInViewport();
+
+  await dialog.getByLabel("Use SSH tunnel").check();
+  await dialog.getByLabel("Use SSL").check();
+  await dialog.getByText("Additional settings", { exact: true }).click();
+  const before = {
+    title: (await title.boundingBox())!.y,
+    actions: (await actions.boundingBox())!.y,
+  };
+  const body = dialog.locator(".connection-form-body");
+  const scroll = await body.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return {
+      top: element.scrollTop,
+      height: element.clientHeight,
+      content: element.scrollHeight,
+    };
+  });
+  expect(scroll.content).toBeGreaterThan(scroll.height);
+  expect(scroll.top).toBeGreaterThan(0);
+  expect((await title.boundingBox())!.y).toBeCloseTo(before.title, 0);
+  expect((await actions.boundingBox())!.y).toBeCloseTo(before.actions, 0);
+  expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0);
+  for (const name of ["Test connection", "Save connection"])
+    await expect(actions.getByRole("button", { name })).toBeInViewport();
+  await actions.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    dialog.locator(".connection-form-footer [role='alert']"),
+  ).toBeInViewport();
+});
+
+test("connection, SSH and TLS, and additional settings are distinct groups", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  const dialog = page.locator(".connection-dialog");
+  await expect(
+    dialog.getByRole("heading", { name: "Connection", level: 3 }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("heading", { name: "SSH and TLS", level: 3 }),
+  ).toBeVisible();
+  const additional = dialog.locator(".connection-advanced");
+  await expect(additional).toContainText("Additional settings");
+  await expect(
+    dialog.getByRole("combobox", { name: "Folder", exact: true }),
+  ).toBeHidden();
+  await additional.getByText("Additional settings", { exact: true }).click();
+  await expect(
+    dialog.getByRole("combobox", { name: "Folder", exact: true }),
+  ).toBeVisible();
+});
+
 test("PostgreSQL URL import fills an editable form and sends its secret only as a credential action", async ({
   page,
 }) => {
@@ -826,7 +892,7 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("textbox", { name: "Username", exact: true })
     .fill("default");
-  await page.getByText("Advanced", { exact: true }).click();
+  await page.getByText("Additional settings", { exact: true }).click();
   await page
     .getByRole("spinbutton", { name: "Connect timeout (seconds)" })
     .fill("121");
@@ -840,9 +906,9 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("spinbutton", { name: "Query timeout (seconds)" })
     .fill("3601");
-  // A complaint about a field that lives behind Advanced has to open the place
+  // A complaint about a field in Additional settings has to open the place
   // the field is set, or it points at a section the user cannot see.
-  await page.getByText("Advanced", { exact: true }).click();
+  await page.getByText("Additional settings", { exact: true }).click();
   await expect(
     page.getByRole("spinbutton", { name: "Query timeout (seconds)" }),
   ).toBeHidden();
@@ -1039,6 +1105,7 @@ test("folders group connections in the tree, and the form files one into them", 
   // Filing a connection is one field in the form, offering the folders that
   // already exist rather than asking the user to remember them.
   await connectionAction(page, "@172.17.10.31", "Edit…");
+  await page.getByText("Additional settings", { exact: true }).click();
   const field = page.getByRole("combobox", { name: "Folder", exact: true });
   await expect(
     page.locator("#connection-folders option[value='mock-server']"),
@@ -1188,6 +1255,7 @@ test("a folder can be made empty, filed into, and deleted while empty", async ({
   await expect(
     page.locator("#connection-folders option[value='staging']"),
   ).toHaveCount(1);
+  await page.getByText("Additional settings", { exact: true }).click();
   await page
     .getByRole("combobox", { name: "Folder", exact: true })
     .fill("staging");
