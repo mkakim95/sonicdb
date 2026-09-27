@@ -174,7 +174,9 @@ onMounted(load);
         />
       </svg>
       <h2>No connections yet</h2>
-      <p>Add a PostgreSQL or ClickHouse profile to get started.</p>
+      <button class="primary-button" :disabled="busy" @click="openForm()">
+        Add connection
+      </button>
     </div>
     <SchemaExplorer
       ref="explorer"

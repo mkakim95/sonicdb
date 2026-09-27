@@ -151,6 +151,25 @@ async function addDataSource(page: Page, engine = "PostgreSQL") {
   await page.getByRole("menuitem", { name: engine }).click();
 }
 
+test("an empty sidebar opens the connection form directly", async ({
+  page,
+}) => {
+  await native(page);
+  const empty = page.locator(".connection-empty");
+  await expect(
+    empty.getByRole("heading", { name: "No connections yet" }),
+  ).toBeVisible();
+  await empty.getByRole("button", { name: "Add connection" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Add PostgreSQL connection" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Engine")).toHaveValue("postgresql");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(
+    empty.getByRole("button", { name: "Add connection" }),
+  ).toBeVisible();
+});
+
 test("connection actions stay visible while only the fields scroll at 1280×720", async ({
   page,
 }) => {
