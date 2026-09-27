@@ -30,6 +30,7 @@ jobs:
       - run: npm run check
       - run: npx playwright install webkit
       - run: npm run test:ui
+      - run: npm run test:csp
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
       - run: python3 scripts/sample-app-memory.py --self-check

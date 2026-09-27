@@ -22,6 +22,7 @@ for (const [file, args] of [
     ],
   ],
   [npm, ["run", "test:ui"]],
+  [npm, ["run", "test:csp"]],
 ]) {
   const result = spawnSync(file, args, {
     stdio: "inherit",

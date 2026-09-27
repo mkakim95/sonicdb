@@ -40,7 +40,7 @@ npm run test:ui
 npm run build:desktop
 ```
 
-`npm run check:all` runs these checks in order: Prettier formatting (`npm run format:check`), frontend tests, the type-check of the test suites and the build, Rust formatting (`cargo fmt --check`), Rust tests, clippy with warnings denied, then the WebKit UI tests. The UI tests need an environment that can run a graphical WebKit. `.github/workflows/check.yml` defines the same checks for GitHub Actions. It also defines a job that runs result acceptance against disposable PostgreSQL and ClickHouse containers.
+`npm run check:all` runs these checks in order: Prettier formatting (`npm run format:check`), frontend tests, the type-check of the test suites and the build, Rust formatting (`cargo fmt --check`), Rust tests, clippy with warnings denied, the WebKit UI tests, then `npm run test:csp`, which loads the production build under the Content Security Policy from `src-tauri/tauri.conf.json` and fails on any violation. The UI tests need an environment that can run a graphical WebKit. `.github/workflows/check.yml` defines the same checks for GitHub Actions. It also defines a job that runs result acceptance against disposable PostgreSQL and ClickHouse containers.
 
 `npm run format` and `npm run format:check` run Prettier. Two benchmarks are available: `npm run bench:startup` measures startup and `npm run bench:completion` measures completion latency.
 

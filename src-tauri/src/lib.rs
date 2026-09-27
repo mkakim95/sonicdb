@@ -173,8 +173,7 @@ pub fn run_with_native_main_start(
         .manage(metadata::MetadataManager::default())
         .manage(history::HistoryState::default())
         .manage(ssh::SshManager::default())
-        .manage(sql_files::SqlFileState::default())
-        .plugin(tauri_plugin_opener::init());
+        .manage(sql_files::SqlFileState::default());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
     let app = builder
