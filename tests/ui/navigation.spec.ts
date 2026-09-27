@@ -82,15 +82,47 @@ async function native(page: Page, engine = "postgresql") {
           return Object.keys(server).map((name) =>
             node(id("d", name), "database", name),
           );
-        const [tag, database, namespace] = parent.split(unit);
+        const [tag, database, namespace, relation] = parent.split(unit);
         if (tag === "d")
           return Object.keys(server[database!] ?? {}).map((name) =>
             node(id("n", database!, name), "namespace", name),
           );
         if (tag === "n")
           return (server[database!]?.[namespace!] ?? []).map((name) =>
-            node(id("t", database!, namespace!, name), "table", name),
+            node(
+              id("t", database!, namespace!, name),
+              name === "order_totals" ? "view" : "table",
+              name,
+            ),
           );
+        if (
+          tag === "t" &&
+          database === "analytics" &&
+          namespace === "public" &&
+          relation === "orders"
+        )
+          return [
+            {
+              ...node(
+                id("c", database, namespace, relation, "id"),
+                "column",
+                "id",
+              ),
+              detail: "bigint",
+              expandable: false,
+              primaryKey: true,
+            },
+            {
+              ...node(
+                id("c", database, namespace, relation, "customer_id"),
+                "column",
+                "customer_id",
+              ),
+              detail: "bigint",
+              expandable: false,
+              primaryKey: false,
+            },
+          ];
         return [];
       };
       let clipboard = "";
@@ -302,6 +334,40 @@ async function expand(page: Page, ...names: string[]) {
       await connection(page, name).click();
     else await tree(page).getByRole("treeitem", { name, exact: true }).click();
 }
+
+test("schema tree shows object icons without changing row labels", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "analytics", "public");
+  const item = (name: string) =>
+    tree(page).getByRole("treeitem", { name, exact: true });
+
+  await expect(
+    item("analytics").locator('[data-tree-icon="database"]'),
+  ).toBeVisible();
+  await expect(
+    item("public").locator('[data-tree-icon="namespace"]'),
+  ).toBeVisible();
+  await expect(
+    item("orders").locator('[data-tree-icon="table"]'),
+  ).toBeVisible();
+  await expect(
+    item("order_totals").locator('[data-tree-icon="view"]'),
+  ).toBeVisible();
+
+  await item("orders").click();
+  await expect(
+    tree(page)
+      .getByRole("treeitem", { name: "Primary key id" })
+      .locator('[data-tree-icon="primaryKey"]'),
+  ).toBeVisible();
+  await expect(
+    tree(page)
+      .getByRole("treeitem", { name: "customer_id" })
+      .locator('[data-tree-icon="column"]'),
+  ).toBeVisible();
+});
 
 test("a connection's actions are in its menu, not on the row", async ({
   page,

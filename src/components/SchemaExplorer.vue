@@ -14,6 +14,7 @@ import type { ConnectionProfile, Engine } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
 import { formatCount } from "../formatCount";
 import TreeIcon from "./TreeIcon.vue";
+import MetadataIcon from "./MetadataIcon.vue";
 import FolderMenu from "./FolderMenu.vue";
 import TreeMenu, { type TreeMenuItem } from "./TreeMenu.vue";
 import GoToTable, { type GoToSource } from "./GoToTable.vue";
@@ -573,14 +574,13 @@ const opensRows = (node: MetadataNode) =>
                   : "▶"
                 : ""
             }}</span>
-            <span
-              v-if="row.row.node.primaryKey"
-              class="explorer-key"
-              role="img"
-              aria-label="Primary key"
-              title="Primary key"
-              >⚿</span
-            >
+            <MetadataIcon
+              :kind="
+                row.row.node.kind === 'column' && row.row.node.primaryKey
+                  ? 'primaryKey'
+                  : row.row.node.kind
+              "
+            />
             <span class="explorer-name">{{ row.row.node.name }}</span>
             <span v-if="row.row.node.detail" class="explorer-detail">{{
               row.row.node.detail
