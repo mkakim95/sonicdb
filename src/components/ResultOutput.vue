@@ -11,6 +11,7 @@ import type { QueryOutcome, ResultTab } from "../queries/sessions";
 import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
+import { writeClipboardText } from "../platform/clipboard";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
 import { formatGridCopy } from "../queries/gridCopy";
 import {
@@ -503,15 +504,7 @@ async function copyResult() {
         engine,
       ),
     );
-    if (typeof ClipboardItem !== "undefined")
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": content.then(
-            (value) => new Blob([value], { type: "text/plain" }),
-          ),
-        }),
-      ]);
-    else await navigator.clipboard.writeText(await content);
+    await writeClipboardText(content);
     if (token === generation)
       exportMessage.value = `Copied ${formatRows(selected.rowCount)}.`;
   } catch (error) {

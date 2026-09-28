@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
 } from "../queries/history";
 import { errorText } from "../connections/errors";
+import { writeClipboardText } from "../platform/clipboard";
 import { formatRows } from "../formatCount";
 import type { ConnectionProfile } from "../connections/types";
 
@@ -77,18 +78,8 @@ async function copy(entry: HistoryEntry) {
   busy.value = true;
   notice.value = "";
   try {
-    // Started inside the click handler, as the value inspector does: WebKit
-    // keeps the gesture's clipboard authorization while the text resolves.
     const text = history.sql(entry.id);
-    if (typeof ClipboardItem !== "undefined")
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": text.then(
-            (value) => new Blob([value], { type: "text/plain" }),
-          ),
-        }),
-      ]);
-    else await navigator.clipboard.writeText(await text);
+    await writeClipboardText(text);
     notice.value = "Statement copied.";
   } catch (error) {
     notice.value = errorText(error);

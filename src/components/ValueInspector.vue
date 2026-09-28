@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
 import { resultApi, type ExactCellChunk } from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
+import { writeClipboardText } from "../platform/clipboard";
 import { formatCount } from "../formatCount";
 import type { CellValue } from "../queries/tableEdits";
 import { parseJsonDocument } from "../queries/jsonDocument";
@@ -215,8 +216,6 @@ async function copy() {
   error.value = "";
   copied.value = "";
   try {
-    // Start the clipboard operation in the click handler; WebKit keeps gesture
-    // authorization while the exact Rust value resolves asynchronously.
     const exact = resultApi.copyCell(
       props.resultId,
       props.setIndex,
@@ -224,15 +223,7 @@ async function copy() {
       props.column,
     );
     const text = exact.then((cell) => (cell.isNull ? "NULL" : cell.data));
-    if (typeof ClipboardItem !== "undefined")
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": text.then(
-            (value) => new Blob([value], { type: "text/plain" }),
-          ),
-        }),
-      ]);
-    else await navigator.clipboard.writeText(await text);
+    await writeClipboardText(text);
     if (token === generation) copied.value = "Exact value copied.";
   } catch (e) {
     if (token === generation) error.value = copyErrorText(e, "value");

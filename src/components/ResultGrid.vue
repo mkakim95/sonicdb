@@ -11,6 +11,7 @@ import {
 } from "vue";
 import { resultApi, type ResultDescriptor } from "../queries/results";
 import { copyErrorText } from "../queries/resultError";
+import { writeClipboardText } from "../platform/clipboard";
 import { formatCount } from "../formatCount";
 import {
   formatGridCopy,
@@ -335,15 +336,7 @@ async function copy(format: CopyFormat) {
     const content = exact.then((rows) =>
       formatGridCopy(format, headers, rows, props.engine, props.tableName),
     );
-    if (typeof ClipboardItem !== "undefined")
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": content.then(
-            (value) => new Blob([value], { type: "text/plain" }),
-          ),
-        }),
-      ]);
-    else await navigator.clipboard.writeText(await content);
+    await writeClipboardText(content);
     copied.value = `${format === "tsv" ? "Cells" : format.toUpperCase()} copied.`;
   } catch (error) {
     // WebKit turns a rejected ClipboardItem promise into a generic abort.
