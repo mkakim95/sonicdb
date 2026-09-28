@@ -232,7 +232,10 @@ fn eviction_retires_an_inflight_snapshot_and_keeps_storage_bounded() {
                 let mut guard = store.lock().unwrap();
                 guard.begin("other-tab", "other").unwrap();
                 assert!(guard.total_bytes() <= bytes + 512);
-                assert_eq!(guard.descriptor("q").unwrap().status, "evicted");
+                assert_eq!(
+                    guard.descriptor("q").unwrap().status,
+                    super::ResultStatus::Evicted
+                );
             }
         },
     );

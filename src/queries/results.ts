@@ -73,6 +73,11 @@ export interface CopyCell {
   isNull: boolean;
   encoding: "utf8" | "hex";
 }
+export interface EditRow {
+  row: number;
+  cells: CopyCell[];
+  version: RowVersion;
+}
 // Read requests are bounded and validated in Rust. No automatic full-result
 // download or cache is created here; M1.4 owns the viewport cache and grid.
 export interface ExportOutcome {
@@ -92,6 +97,20 @@ export interface FoundCell {
   matches: number;
 }
 export const resultApi = {
+  editRows: (
+    tabId: string,
+    resultId: string,
+    nodeId: string,
+    rows: number[],
+    columns: number[],
+  ) =>
+    invoke<EditRow[]>("result_edit_rows", {
+      tabId,
+      resultId,
+      nodeId,
+      rows,
+      columns,
+    }),
   rowVersion: (tabId: string, resultId: string, nodeId: string, row: number) =>
     invoke<RowVersion | null>("result_row_version", {
       tabId,

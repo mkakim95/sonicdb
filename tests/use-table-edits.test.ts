@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { watch } from "vue";
 import {
   useTableEdits,
   type TableEditsDeps,
 } from "../src/queries/useTableEdits";
 import type { RelationInfo } from "../src/metadata/types";
+import type { EditRow } from "../src/queries/results";
 
 const info: RelationInfo = {
   view: false,
@@ -23,6 +25,292 @@ const info: RelationInfo = {
 };
 const COLUMNS = ["id", "name", "note"];
 const version = { tableOid: "16384", xmin: "8", ctid: "(0,1)" };
+
+function bulkHarness(size: number) {
+  const page = Array.from({ length: size }, (_, row) => [
+    String(row + 1),
+    `Name ${row + 1}`,
+    "<huge>",
+  ]);
+  const h = harness(page);
+  const reads: { rows: number[]; columns: number[] }[] = [];
+  Object.assign(h.deps, {
+    readRows: async (
+      _tab: string,
+      _result: string,
+      _node: string,
+      rows: number[],
+      columns: number[],
+    ) => {
+      reads.push({ rows, columns });
+      return rows.map((row) => ({
+        row,
+        cells: columns.map((column) => {
+          const data = page[row]![column]!;
+          if (data === "<huge>")
+            throw new Error("Unused huge column was read.");
+          return { data, isNull: false, encoding: "utf8" as const };
+        }),
+        version: { ...version, xmin: String(row + 8), ctid: `(0,${row + 1})` },
+      }));
+    },
+  });
+  return { ...h, reads };
+}
+
+describe("bulk edit preparation", () => {
+  it("preserves an existing draft's original version and edits while reading another column", async () => {
+    const h = bulkHarness(2);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "Pending" });
+    const original = h.deps.readRows;
+    h.deps.readRows = async (...args) =>
+      (await original(...args)).map((item) => ({
+        ...item,
+        version: { ...item.version, xmin: "99" },
+      }));
+    expect(await h.edits.prepareRows("t", "r", [0, 1], COLUMNS, ["name"])).toBe(
+      true,
+    );
+    expect(h.reads).toEqual([{ rows: [1], columns: [0, 1] }]);
+    expect(h.edits.tabs.t!.rows[0]!.version).toEqual(version);
+    expect(h.edits.tabs.t!.rows[0]!.original.name).toBe("Name 1");
+    expect(h.edits.value("t", 0, "name")).toEqual({ text: "Pending" });
+  });
+  it("prepares deletion of 500 rows in two bounded reads before generating guarded SQL", async () => {
+    const h = bulkHarness(500);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.deleteRows(
+      "t",
+      "r",
+      Array.from({ length: 500 }, (_, row) => row),
+      COLUMNS,
+    );
+    expect(h.edits.count("t")).toBe(500);
+    expect(h.reads.map((read) => read.rows.length)).toEqual([256, 244]);
+    expect(h.reads.map((read) => read.columns)).toEqual([[0], [0]]);
+    expect(h.edits.script("t")).toContain(`"id" = E'500'`);
+    expect(h.edits.script("t")).toContain(`E'(0,500)'`);
+  });
+  it("prepares 5,000 paste destinations without reading unrelated huge values", async () => {
+    const h = bulkHarness(5_000);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const rows = Array.from({ length: 5_000 }, (_, row) => row);
+    expect(await h.edits.prepareRows("t", "r", rows, COLUMNS, ["name"])).toBe(
+      true,
+    );
+    expect(h.reads).toHaveLength(20);
+    expect(
+      h.reads.every(
+        (read) => read.rows.length <= 256 && read.columns.join() === "0,1",
+      ),
+    ).toBe(true);
+    h.edits.set("t", 0, "name", { text: "First" });
+    h.edits.set("t", 4_999, "name", { text: "Last" });
+    expect(h.edits.count("t")).toBe(2);
+    expect(h.edits.script("t")).toContain(`"id" = E'5000'`);
+    expect(h.edits.tabs.t!.rows[4_999]!.version).toEqual({
+      tableOid: "16384",
+      xmin: "5007",
+      ctid: "(0,5000)",
+    });
+  });
+  it("leaves all rows unprepared when a later read fails", async () => {
+    const h = bulkHarness(500);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    let read = 0;
+    const deps = h.deps;
+    const original = deps.readRows;
+    deps.readRows = async (...args) => {
+      if (++read === 2) throw new Error("Read failed.");
+      return original(...args);
+    };
+    expect(
+      await h.edits.prepareRows(
+        "t",
+        "r",
+        Array.from({ length: 500 }, (_, row) => row),
+        COLUMNS,
+        ["name"],
+      ),
+    ).toBe(false);
+    expect(h.edits.tabs.t!.rows).toEqual({});
+    expect(h.edits.count("t")).toBe(0);
+    expect(h.edits.tabs.t!.error).toContain("Read failed.");
+  });
+  it("discards preparation when the current result changes during a read", async () => {
+    const h = bulkHarness(1);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    let currentResult = "r";
+    h.deps.currentResult = () => currentResult;
+    let finish!: (rows: EditRow[]) => void;
+    h.deps.readRows = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const pending = h.edits.prepareRows("t", "r", [0], COLUMNS, ["name"]);
+    currentResult = "new-result";
+    finish([
+      {
+        row: 0,
+        cells: [
+          { data: "1", isNull: false, encoding: "utf8" },
+          { data: "Name 1", isNull: false, encoding: "utf8" },
+        ],
+        version,
+      },
+    ]);
+    expect(await pending).toBe(false);
+    expect(h.edits.tabs.t!.rows).toEqual({});
+  });
+  it("does not stage rows when the connection becomes read-only during preparation", async () => {
+    const h = bulkHarness(1);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    let writable = true;
+    h.deps.canEdit = () => writable;
+    const original = h.deps.readRows;
+    h.deps.readRows = async (...args) => {
+      const reply = await original(...args);
+      writable = false;
+      return reply;
+    };
+    expect(await h.edits.prepareRows("t", "r", [0], COLUMNS, ["name"])).toBe(
+      false,
+    );
+    expect(h.edits.tabs.t!.rows).toEqual({});
+  });
+  it("refuses a paste selection if a cached destination is deleted while another row is being read", async () => {
+    const h = bulkHarness(2);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    let finish!: (rows: EditRow[]) => void;
+    const original = h.deps.readRows;
+    const reply = await original("t", "r", "node", [1], [0, 1]);
+    h.deps.readRows = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const preparing = h.edits.prepareRows("t", "r", [0, 1], COLUMNS, ["name"]);
+    await h.edits.deleteRows("t", "r", [0], COLUMNS);
+    finish(reply);
+    expect(await preparing).toBe(false);
+    expect(h.edits.deleted("t", 0)).toBe(true);
+    expect(h.edits.tabs.t!.rows[1]).toBeUndefined();
+  });
+  it("rechecks the current result after preparation before marking rows for deletion", async () => {
+    const h = bulkHarness(1);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    h.setCurrentResult("r");
+    const stop = watch(
+      () => Object.keys(h.edits.tabs.t!.rows).length,
+      () => {
+        queueMicrotask(() => h.setCurrentResult("next-page"));
+      },
+      { flush: "sync" },
+    );
+    await h.edits.deleteRows("t", "r", [0], COLUMNS);
+    stop();
+    expect(h.edits.count("t")).toBe(0);
+    expect(h.edits.deleted("t", 0)).toBe(false);
+  });
+  it.each(["missing version", "wrong row", "missing cell"])(
+    "refuses a malformed %s without staging a partial selection",
+    async (kind) => {
+      const h = bulkHarness(2);
+      await h.edits.load("t", "p", "node", `"public"."accounts"`);
+      const original = h.deps.readRows;
+      h.deps.readRows = async (...args) => {
+        const reply = await original(...args);
+        if (kind === "missing version")
+          reply[1]!.version = null as unknown as EditRow["version"];
+        else if (kind === "wrong row") reply[1]!.row = 0;
+        else reply[1]!.cells.pop();
+        return reply;
+      };
+      await h.edits.deleteRows("t", "r", [0, 1], COLUMNS);
+      expect(h.edits.count("t")).toBe(0);
+      expect(h.edits.tabs.t!.rows).toEqual({});
+      expect(h.edits.tabs.t!.error).toContain("reliable");
+    },
+  );
+  it("splits over-budget batches by rows and then columns without rejecting individually readable cells", async () => {
+    const h = harness(
+      Array.from({ length: 2 }, () => [
+        "1",
+        "a".repeat(600_000),
+        "b".repeat(600_000),
+      ]),
+    );
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const original = h.deps.readRows;
+    const reads: { rows: number[]; columns: number[] }[] = [];
+    h.deps.readRows = async (...args) => {
+      const rows = args[3],
+        columns = args[4];
+      reads.push({ rows, columns });
+      const reply = await original(...args);
+      if (
+        reply.reduce(
+          (sum, row) =>
+            sum + row.cells.reduce((sum, cell) => sum + cell.data.length, 0),
+          0,
+        ) >
+        1024 * 1024
+      )
+        throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
+      return reply;
+    };
+    expect(
+      await h.edits.prepareRows("t", "r", [0, 1], COLUMNS, ["name", "note"]),
+    ).toBe(true);
+    expect(reads).toHaveLength(7);
+    expect(h.edits.tabs.t!.rows[1]!.original.note).toHaveLength(600_000);
+    h.edits.set("t", 1, "note", { text: "Changed" });
+    expect(h.edits.count("t")).toBe(1);
+  });
+  it("stops after an individually unreadable cell and preserves earlier pending changes", async () => {
+    const h = bulkHarness(2);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "Pending" });
+    expect(await h.edits.prepareRows("t", "r", [0, 1], COLUMNS, ["note"])).toBe(
+      false,
+    );
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.edits.value("t", 0, "name")).toEqual({ text: "Pending" });
+    expect(h.edits.tabs.t!.rows[1]).toBeUndefined();
+  });
+  it("bounds wide requests by the 10,000-cell limit as well as the row limit", async () => {
+    const columns = [
+      "id",
+      ...Array.from({ length: 40 }, (_, column) => `c${column}`),
+    ];
+    const h = harness(
+      Array.from({ length: 300 }, (_, row) => [
+        String(row + 1),
+        ...Array(40).fill("value"),
+      ]),
+    );
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const sizes: number[] = [];
+    const original = h.deps.readRows;
+    h.deps.readRows = (...args) => {
+      sizes.push(args[3].length);
+      return original(...args);
+    };
+    expect(
+      await h.edits.prepareRows(
+        "t",
+        "r",
+        Array.from({ length: 300 }, (_, row) => row),
+        columns,
+        columns,
+      ),
+    ).toBe(true);
+    expect(sizes).toEqual([243, 57]);
+  });
+});
 
 function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
   const ran: string[] = [];
@@ -81,6 +369,20 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
       versionReads.push(`${tabId}:${resultId}:${nodeId}:${row}`);
       return version;
     },
+    readRows: async (tabId, resultId, nodeId, rows, columns) =>
+      Promise.all(
+        rows.map(async (row) => ({
+          row,
+          cells: (
+            await Promise.all(
+              columns.map((column) =>
+                deps.copyRange(resultId, 0, row, row + 1, column, column + 1),
+              ),
+            )
+          ).map((cells) => cells[0]![0]!),
+          version: (await deps.readVersion(tabId, resultId, nodeId, row))!,
+        })),
+      ),
   };
   const edits = useTableEdits(deps);
   return {
@@ -510,6 +812,20 @@ function paged(pages: Record<string, (string | null)[][]>) {
     session: () => ({ outcome: null, snapshot: null }),
     reloadPage: async () => {},
     readVersion: async () => version,
+    readRows: async (_tab, resultId, _node, rows, columns) =>
+      Promise.all(
+        rows.map(async (row) => ({
+          row,
+          cells: (
+            await Promise.all(
+              columns.map((column) =>
+                deps.copyRange(resultId, 0, row, row + 1, column, column + 1),
+              ),
+            )
+          ).map((cells) => cells[0]![0]!),
+          version,
+        })),
+      ),
   };
   return { edits: useTableEdits(deps), reads };
 }

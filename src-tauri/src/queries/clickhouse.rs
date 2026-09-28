@@ -360,7 +360,7 @@ impl ClickHouseSession {
                 // first large result silently arrive all at once.
                 if streaming == Streaming::Buffered {
                     control.messages.lock().unwrap().push(QueryMessage {
-                        kind: "notice",
+                        kind: crate::queries::model::MessageKind::Notice,
                         text: "This ClickHouse server does not tag streamed exceptions. Each result is completed by the server before it is sent, so rows arrive at once rather than progressively.".into(),
                         sql_state: None,
                         position: None,

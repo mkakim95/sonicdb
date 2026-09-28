@@ -553,7 +553,7 @@ impl SessionManager {
         let descriptor = if connect_only {
             results::ResultDescriptor {
                 result_id: query.clone(),
-                status: result.status.name().into(),
+                status: result.status.into(),
                 sets: Vec::new(),
                 rows_retained: 0,
                 retained_bytes: 0,

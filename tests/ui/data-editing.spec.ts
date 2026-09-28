@@ -36,6 +36,7 @@ async function native(
       imports: [] as any[],
       importFailure: "",
       failVersionRow: -1,
+      editReads: [] as { rows: number[]; columns: number[] }[],
       transaction: "none" as "none" | "active" | "failed",
       results: {} as Record<
         string,
@@ -347,6 +348,30 @@ async function native(
           return command === "result_viewport"
             ? { rowStart: start, columnStart, rows }
             : rows;
+        }
+        if (command === "result_edit_rows") {
+          const rows = args.rows as number[];
+          const columns = args.columns as number[];
+          state.editReads.push({ rows, columns });
+          const result = state.results[String(args.resultId)];
+          return rows.map((row) => {
+            if (row === state.failVersionRow || !result?.rows[row])
+              throw "This row has no reliable version. Reload the page before editing.";
+            return {
+              row,
+              cells: columns.map((column) => {
+                const data = result.rows[row]![column] ?? null;
+                if (data === "<huge>")
+                  throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
+                return {
+                  data: data ?? "",
+                  isNull: data === null,
+                  encoding: "utf8",
+                };
+              }),
+              version: { tableOid: "16384", xmin: "8", ctid: `(0,${row + 1})` },
+            };
+          });
         }
         if (command === "result_row_version") {
           if (Number(args.row) === state.failVersionRow) return null;
@@ -968,6 +993,36 @@ test("Excel range paste stages a rectangle and leaves saving to Submit", async (
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
   ).toContainText("2 updates");
+  expect(
+    await page.evaluate(() => (window as any).__editTest.editReads),
+  ).toEqual([{ rows: [0, 1], columns: [0, 1, 2] }]);
+  expect(
+    (await sql(page)).filter((statement) => statement.startsWith("DO ")),
+  ).toHaveLength(0);
+});
+
+test("deleting a row selection prepares it in one exact-value read", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.getByRole("rowheader", { name: "Row 1", exact: true }).click();
+  await page
+    .getByRole("rowheader", { name: "Row 2", exact: true })
+    .click({ modifiers: ["Shift"] });
+  await page
+    .getByRole("grid", { name: "Query results" })
+    .press("Meta+Backspace");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toContainText("2 deletes");
+  expect(
+    await page.evaluate(() => (window as any).__editTest.editReads),
+  ).toEqual([{ rows: [0, 1], columns: [0] }]);
+  await page.getByRole("button", { name: "Preview SQL" }).click();
+  const preview = page.getByRole("dialog", { name: "Pending changes as SQL" });
+  await expect(preview).toContainText(`ctid = E'(0,1)'`);
+  await expect(preview).toContainText(`ctid = E'(0,2)'`);
   expect(
     (await sql(page)).filter((statement) => statement.startsWith("DO ")),
   ).toHaveLength(0);

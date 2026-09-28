@@ -405,18 +405,17 @@ async function pasteRange(event: ClipboardEvent) {
       );
     // Read every original and version before changing a cell. A failed read
     // cannot leave a half-pasted rectangle in the pending changes.
+    const targets: number[] = [];
     for (let row = start.rowStart; row < Math.min(end, rowCount.value); row++) {
       if (edits.deleted(row))
         throw new Error(`Row ${row + 1} is marked for deletion.`);
-      const problem = await edits.prepareRow(row, names);
-      if (problem) throw new Error(problem);
-      preparedRows.push(row);
-      if (
-        props.result.resultId !== resultId ||
-        props.edits?.state !== "editable"
-      )
-        return;
+      targets.push(row);
     }
+    const problem = await edits.prepareRows(targets, names);
+    if (problem) throw new Error(problem);
+    preparedRows.push(...targets);
+    if (props.result.resultId !== resultId || props.edits?.state !== "editable")
+      return;
     if (start.rowStart >= rowCount.value) {
       while (rowCount.value + newRows.value.length < end) edits.addRow();
     }
@@ -609,10 +608,12 @@ async function deleteSelected() {
     .filter((row) => row >= rowCount.value)
     .map((row) => newRows.value[row - rowCount.value]?.id)
     .filter((id): id is number => id !== undefined);
-  for (const row of targets.filter((row) => row < rowCount.value)) {
+  const existing = targets.filter((row) => row < rowCount.value);
+  const toDelete = existing.filter((row) => !props.edits!.deleted(row));
+  for (const row of existing) {
     if (props.edits.deleted(row)) props.edits.restoreRow(row);
-    else await props.edits.deleteRows([row]);
   }
+  if (toDelete.length) await props.edits.deleteRows(toDelete);
   for (const id of insertIds) props.edits.removeInsert(id);
 }
 function move(event: KeyboardEvent) {

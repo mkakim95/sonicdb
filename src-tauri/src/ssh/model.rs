@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// one way at a time, and the way it logs in is part of its identity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum SshAuth {
     /// A key on disk, unlocked by the credential when it is encrypted.
     #[default]
@@ -18,6 +19,7 @@ pub enum SshAuth {
 /// in the credential store like the database's own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SshSettings {
     pub host: String,
     pub port: u16,

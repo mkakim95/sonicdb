@@ -61,6 +61,7 @@ pub struct SessionSnapshot {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum QueryStatus {
     Completed,
     Cancelled,
@@ -92,11 +93,14 @@ pub struct ExecutionSummary {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct QueryOutcome {
     pub messages: Vec<QueryMessage>,
     pub messages_truncated: bool,
     pub query_id: String,
     pub status: QueryStatus,
+    // Query durations are JSON numbers, well below the 2^53 exact-integer limit.
+    #[cfg_attr(test, ts(type = "number"))]
     pub elapsed_ms: u64,
     pub rows_seen: String,
     pub message: String,
@@ -243,10 +247,20 @@ impl QueryControl {
 }
 
 // Server content remains in memory, bounded independently of row retention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum MessageKind {
+    Notice,
+    Error,
+    Command,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct QueryMessage {
-    pub kind: &'static str,
+    pub kind: MessageKind,
     pub text: String,
     pub sql_state: Option<String>,
     pub position: Option<u32>,
@@ -261,7 +275,7 @@ pub struct MessageLog {
 impl MessageLog {
     pub fn push(&mut self, mut message: QueryMessage) {
         // Keep the terminal server error navigable even after a notice flood.
-        if message.kind == "error" {
+        if message.kind == crate::queries::model::MessageKind::Error {
             while self.items.len() >= 128
                 || 65536usize.saturating_sub(self.bytes) < message.text.len().min(8192)
             {
@@ -299,7 +313,7 @@ mod message_bound_tests {
         let mut log = MessageLog::default();
         for _ in 0..200 {
             log.push(QueryMessage {
-                kind: "notice",
+                kind: crate::queries::model::MessageKind::Notice,
                 text: "n".repeat(8192),
                 sql_state: None,
                 position: None,
@@ -307,14 +321,14 @@ mod message_bound_tests {
             });
         }
         log.push(QueryMessage {
-            kind: "error",
+            kind: crate::queries::model::MessageKind::Error,
             text: "syntax error".into(),
             sql_state: Some("42601".into()),
             position: Some(12),
             truncated: false,
         });
         let last = log.items.last().unwrap();
-        assert_eq!(last.kind, "error");
+        assert_eq!(last.kind, MessageKind::Error);
         assert_eq!(last.position, Some(12));
         assert!(log.items.iter().map(|m| m.text.len()).sum::<usize>() <= 65536);
     }

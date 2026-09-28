@@ -193,6 +193,16 @@ function fixture(
           xmin: "8",
           ctid: "(0,1)",
         }),
+        readRows: async (_tab, _result, _node, rows, columns) =>
+          rows.map((row) => ({
+            row,
+            cells: columns.map((column) => ({
+              data: ["1", "Original"][column]!,
+              isNull: false,
+              encoding: "utf8" as const,
+            })),
+            version: { tableOid: "16384", xmin: "8", ctid: "(0,1)" },
+          })),
       },
     });
     return {

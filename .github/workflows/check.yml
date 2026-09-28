@@ -66,6 +66,8 @@ jobs:
       # This runner creates only ephemeral local containers and executes result
       # acceptance tests. The macOS Keychain live runner is intentionally separate.
       - run: bash scripts/test-results-live.sh
+      - name: Completion SQL executes on both engines
+        run: bash scripts/test-completion-live.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

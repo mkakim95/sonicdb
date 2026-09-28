@@ -1,6 +1,13 @@
 # IPC Contract Check
 
-Status: spike, 2026-09-27. One response type is covered: `SessionSnapshot`.
+Status: incremental coverage, 2026-09-28. The checked responses are
+`SessionSnapshot`, `QueryOutcome`, `ConnectionProfile`, `ResultDescriptor`,
+`Viewport`, and `EditRow`, including their nested types.
+
+`ConnectionProfile` is checked against `ConnectionProfilePayload`, the wire
+shape before validation. Rust flattens `ConnectionDraft`, whose identifier can
+be null. The frontend's connection API rejects a missing or empty saved-profile
+identifier before returning the stricter `ConnectionProfile` to its callers.
 
 ## 1. How it works
 
@@ -51,7 +58,7 @@ npm run typecheck:tests                                                   # chec
 
 ## 4. Rollout estimate
 
-The 53 commands in `src-tauri/src/lib.rs` return 8 unit results, a handful of
+The initial 53-command inventory in `src-tauri/src/lib.rs` returned 8 unit results, a handful of
 primitives (`String`, `bool`, `usize`, `Vec<String>`) and about **28
 structured response types**:
 
@@ -73,11 +80,10 @@ fields and the exact-value strings. **Estimate: 2–3 days** for full response
 coverage, done type by type so that each mismatch is reviewed rather than
 papered over.
 
-The next three types, by how often the frontend reads them:
-1. `QueryOutcome`, returned by every run.
-2. `ConnectionProfile`, which drives the sidebar, the form and route checks.
-   It also exercises `flatten`.
-3. `ResultDescriptor` and `Viewport`, which the grid reads on every scroll.
+The first expansion covers query outcomes, saved connection profiles, result
+descriptors, and viewports. The new bulk-edit response `EditRow` also exports
+and checks `CopyCell` and `RowVersion`. Remaining candidates include
+`ResultProgress`, `ExactCell`, and the connection save/test result wrappers.
 
 ## 5. Findings
 
@@ -88,6 +94,13 @@ The next three types, by how often the frontend reads them:
   `SessionSnapshot` and `src/queries/sessions.ts`. The TS type is looser
   (`searchPath?` and `currentDatabase?` are optional there, but always
   present from Rust), which the one-directional check accepts.
+- The expanded checks exposed broad wire strings for result status, message
+  kind, and cell encoding. Serialized Rust enums now constrain these fields to
+  the frontend's accepted values. Unknown stored result statuses are rejected
+  by descriptor and progress reads.
+- Query elapsed milliseconds and validated connection/query timeouts are JSON
+  numbers. Their generated declarations explicitly use `number`; timeout
+  validation caps them at 3,600 seconds.
 - `.cargo/config.toml` is only discovered from the working directory upwards.
   A copy under `src-tauri/.cargo/` is ignored when cargo runs from the
   repository root, and ts-rs then falls back to `src-tauri/bindings/`. The

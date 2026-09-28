@@ -268,15 +268,28 @@ async fn acceptance(engine: Engine, name: &str) {
     assert_eq!(warmup.status, QueryStatus::Completed);
     release(&manager, &warmup.result, baseline);
     let cancellation = cancellation(&manager, &draft).await;
-    // Rerun must replace its owner's handle without requiring an explicit release.
-    let replaced = execute(&manager, &draft, "SELECT 1").await;
-    assert_eq!(replaced.status, QueryStatus::Completed);
+    // Keep the previous handle until the frontend adopts the new result, then
+    // release it explicitly. Pinned result tabs may still need the old handle.
+    let previous = execute(&manager, &draft, "SELECT 1").await;
+    assert_eq!(previous.status, QueryStatus::Completed);
     assert!(manager.results.lock().unwrap().total_bytes() > baseline);
     let retained = execute(&manager, &draft, "SELECT 2").await;
     assert_eq!(retained.status, QueryStatus::Completed);
+    {
+        let store = manager.results.lock().unwrap();
+        assert_eq!(
+            store.descriptor(&previous.query_id).unwrap().sets[0].row_count,
+            1
+        );
+        assert_eq!(
+            store.total_bytes(),
+            previous.result.retained_bytes + retained.result.retained_bytes
+        );
+    }
+    release(&manager, &previous.result, retained.result.retained_bytes);
     let retained_before_close = {
         let store = manager.results.lock().unwrap();
-        assert!(store.descriptor(&replaced.query_id).is_err());
+        assert!(store.descriptor(&previous.query_id).is_err());
         assert_eq!(store.total_bytes(), retained.result.retained_bytes);
         assert!(store.total_bytes() > baseline);
         store.total_bytes()
@@ -313,7 +326,7 @@ async fn acceptance(engine: Engine, name: &str) {
         "cancellation":cancellation,
         "closeSessionMs":close_ms,
         "retainedBytesBeforeClose":retained_before_close,
-        "ownerReplacementReleasedPrevious":true,
+        "previousResultRetainedUntilRelease":true,
         "retainedBytesAfterClose":baseline,
         "sessionsAfterClose":0
     });

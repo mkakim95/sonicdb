@@ -10,6 +10,7 @@ pub enum Engine {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum TlsMode {
     VerifyFull,
     Disable,
@@ -17,6 +18,7 @@ pub enum TlsMode {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ConnectionDraft {
     pub id: Option<String>,
     pub name: String,
@@ -27,7 +29,11 @@ pub struct ConnectionDraft {
     pub username: String,
     pub tls_mode: TlsMode,
     pub ca_certificate_pem: Option<String>,
+    // Validated timeouts are at most 3,600 seconds and serialize as JSON numbers.
+    #[cfg_attr(test, ts(type = "number"))]
     pub connect_timeout_seconds: u64,
+    // Validated timeouts are at most 3,600 seconds and serialize as JSON numbers.
+    #[cfg_attr(test, ts(type = "number"))]
     pub query_timeout_seconds: u64,
     /// Absent in every profile stored before M2.2, which is a direct connection.
     #[serde(default)]
@@ -215,6 +221,7 @@ pub fn validate_id(id: &str) -> Result<(), String> {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ConnectionProfile {
     pub target_key: String,
     #[serde(flatten)]

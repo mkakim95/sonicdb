@@ -889,11 +889,15 @@ async fn live_postgres_messages_positions_and_retained_csv() {
         assert!(messages
             .items
             .iter()
-            .any(|m| m.kind == "notice" && m.text.contains("hello 🙂")));
-        assert!(messages
-            .items
-            .iter()
-            .any(|m| m.kind == "command" && m.text == "SELECT 1"));
+            .any(|m| m.kind == crate::queries::model::MessageKind::Notice
+                && m.text.contains("hello 🙂")));
+        assert!(
+            messages
+                .items
+                .iter()
+                .any(|m| m.kind == crate::queries::model::MessageKind::Command
+                    && m.text == "SELECT 1")
+        );
     }
     c.results.lock().unwrap().finish(&c.result_id, "completed");
     let plan = crate::queries::export::ExportPlan::new(&c.results, &c.result_id, 0).unwrap();
@@ -911,7 +915,11 @@ async fn live_postgres_messages_positions_and_retained_csv() {
     assert_eq!(summary.status, QueryStatus::Failed);
     assert!(summary.reusable);
     let messages = c.messages.lock().unwrap();
-    let error = messages.items.iter().find(|m| m.kind == "error").unwrap();
+    let error = messages
+        .items
+        .iter()
+        .find(|m| m.kind == crate::queries::model::MessageKind::Error)
+        .unwrap();
     assert_eq!(error.sql_state.as_deref(), Some("42703"));
     assert_eq!(error.position, Some(expected));
 }
@@ -1416,7 +1424,7 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
             .items
             .iter()
             .any(|message| {
-                message.kind == "error"
+                message.kind == crate::queries::model::MessageKind::Error
                     && message
                         .text
                         .contains("The row with id = 2 matched 0 rows, so nothing was saved.")
@@ -1493,7 +1501,8 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
         .items
         .iter()
         .any(|message| {
-            message.kind == "error" && message.text.contains("The row with id = 2 matched 0 rows")
+            message.kind == crate::queries::model::MessageKind::Error
+                && message.text.contains("The row with id = 2 matched 0 rows")
         }));
     succeeds(&mut session, "DO $$ BEGIN IF (SELECT count(*) FROM edit_live.accounts WHERE id = 3) <> 1 THEN RAISE EXCEPTION 'duplicate insert'; END IF; END $$").await;
 

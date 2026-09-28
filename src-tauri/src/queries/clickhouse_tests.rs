@@ -1169,13 +1169,10 @@ async fn live_clickhouse_reads_whole_results_from_a_server_that_tags_nothing() {
         "a whole result leaves the session usable: {result:?}"
     );
     assert_eq!(result.rows_seen, 3);
-    let told = c
-        .messages
-        .lock()
-        .unwrap()
-        .items
-        .iter()
-        .any(|m| m.kind == "notice" && m.text.contains("does not tag streamed exceptions"));
+    let told = c.messages.lock().unwrap().items.iter().any(|m| {
+        m.kind == crate::queries::model::MessageKind::Notice
+            && m.text.contains("does not tag streamed exceptions")
+    });
     assert_eq!(
         session.streaming == Some(Streaming::Buffered),
         told,
@@ -1233,7 +1230,10 @@ async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
         assert!(v.rows[0][3]
             .text
             .ends_with(".123456789 seconds since Unix epoch"));
-        assert_eq!(v.rows[0][4].encoding, "hex");
+        assert_eq!(
+            v.rows[0][4].encoding,
+            crate::queries::results::CellEncoding::Hex
+        );
         assert_eq!(v.rows[0][4].text, "02ffffffffffffffff0200000000000000");
         assert_eq!(v.rows[0][6].text, "1");
     }

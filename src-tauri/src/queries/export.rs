@@ -31,8 +31,9 @@ impl ExportPlan {
             set,
             headers: selected.columns.iter().map(|c| c.name.clone()).collect(),
             rows: selected.row_count,
-            incomplete: descriptor.status != "completed" || descriptor.limit_reason.is_some(),
-            result_status: descriptor.status,
+            incomplete: descriptor.status != super::results::ResultStatus::Completed
+                || descriptor.limit_reason.is_some(),
+            result_status: descriptor.status.as_str().into(),
         })
     }
     pub fn outcome(&self, saved: bool, renamed_keys: usize) -> ExportOutcome {
@@ -133,7 +134,7 @@ fn stream_csv(
                 }
                 if cell.offset == 0 {
                     writer.write_all(b"\"").map_err(io_error)?;
-                    if cell.encoding == "hex" {
+                    if cell.encoding == super::results::CellEncoding::Hex {
                         writer.write_all(b"\\x").map_err(io_error)?;
                     }
                 }
@@ -291,7 +292,7 @@ fn stream_json(
                     writer.write_all(b"\"").map_err(io_error)?;
                     // The CSV export's convention, escaped for JSON: the value
                     // a reader gets back is \x followed by hex.
-                    if cell.encoding == "hex" {
+                    if cell.encoding == super::results::CellEncoding::Hex {
                         writer.write_all(b"\\\\x").map_err(io_error)?;
                     }
                 }

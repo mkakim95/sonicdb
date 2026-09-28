@@ -44,12 +44,17 @@ export interface ConnectionDraft {
   folder: string;
 }
 
-export interface ConnectionProfile extends ConnectionDraft {
-  id: string;
+/** Rust flattens a draft, whose identifier may still be null on the wire. */
+export interface ConnectionProfilePayload extends ConnectionDraft {
   /** Non-secret identity of the full database route, computed by Rust. */
   targetKey?: string;
   hasPassword: boolean;
   hasSshPassphrase?: boolean;
+}
+
+/** The desktop boundary validates the identifier before exposing a saved profile. */
+export interface ConnectionProfile extends ConnectionProfilePayload {
+  id: string;
 }
 
 export type PasswordChange =

@@ -3,6 +3,8 @@ import { errorText } from "../connections/errors";
 import type { RelationInfo } from "../metadata/types";
 import type { CopyCell } from "./results";
 import type { QueryOutcome, SessionSnapshot } from "./sessions";
+import type { EditRow } from "./results";
+import { readEditRows } from "./tableEditReads";
 import {
   editability,
   RECOVER_SAVEPOINT,
@@ -40,6 +42,13 @@ export interface TableEditsDeps {
     nodeId: string,
     row: number,
   ): Promise<RowVersion | null>;
+  readRows(
+    tabId: string,
+    resultId: string,
+    nodeId: string,
+    rows: number[],
+    columns: number[],
+  ): Promise<EditRow[]>;
   currentResult?(id: string): string | null;
 }
 export interface TabEdits {
@@ -84,8 +93,8 @@ export interface GridEdits {
   editable(column: string): boolean;
   value(row: number, column: string): CellValue | undefined;
   begin(row: number, column: string): Promise<string | null | undefined>;
-  /** Null when ready, otherwise the reason the exact row could not be read. */
-  prepareRow(row: number, columns: string[]): Promise<string | null>;
+  /** Null when all rows are ready, otherwise the reason preparation failed. */
+  prepareRows(rows: number[], columns: string[]): Promise<string | null>;
   /** Forget a row an editor was opened on and closed without a change. */
   release(row: number): void;
   set(row: number, column: string, value: CellValue): void;
@@ -281,6 +290,128 @@ export function useTableEdits(deps: TableEditsDeps) {
       if (!(name in pending.original)) pending.original[name] = value;
     return pending;
   }
+  /** Stage all exact reads before installing any drafts for a bulk action. */
+  async function prepareRows(
+    id: string,
+    resultId: string,
+    rows: number[],
+    columns: string[],
+    wanted: string[],
+  ): Promise<boolean> {
+    const tab = tabs[id];
+    if (!tab?.table || tab.state !== "editable") return false;
+    const table = tab.table;
+    const current = () =>
+      tabs[id] === tab &&
+      tab.table === table &&
+      tab.state === "editable" &&
+      tab.resultId === resultId &&
+      !tab.relocating &&
+      (!deps.canEdit || deps.canEdit(id)) &&
+      (!deps.currentResult?.(id) || deps.currentResult(id) === resultId);
+    if (
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId) ||
+      (deps.canEdit && !deps.canEdit(id))
+    )
+      return false;
+    adopt(tab, resultId);
+    if (!current()) return false;
+    const groups = new Map<string, { names: string[]; rows: number[] }>();
+    const staged = new Map<
+      number,
+      { original: Record<string, string | null>; version: RowVersion }
+    >();
+    const targets = [...new Set(rows)];
+    try {
+      for (const row of targets) {
+        if (!Number.isSafeInteger(row) || row < 0 || tab.deletes[row])
+          throw new Error("A selected row is no longer editable.");
+        const pending = tab.rows[row];
+        const names = [
+          ...new Set([...(pending ? [] : table.key), ...wanted]),
+        ].filter((name) => !(name in (pending?.original ?? {})));
+        if (!names.length) continue;
+        const key = JSON.stringify(names);
+        if (!groups.has(key)) groups.set(key, { names, rows: [] });
+        groups.get(key)!.rows.push(row);
+      }
+      for (const group of groups.values()) {
+        const indexes = group.names.map((name) => {
+          const index = columns.indexOf(name);
+          if (index < 0) throw new Error(`${name} is not in this result.`);
+          return index;
+        });
+        const size = Math.min(256, Math.floor(10_000 / indexes.length));
+        if (!size)
+          throw new Error("Read at most 10,000 exact cells per edit request.");
+        for (let start = 0; start < group.rows.length; start += size) {
+          const reply = await readEditRows(
+            (batch, fields) =>
+              deps.readRows(id, resultId, tab.nodeId, batch, fields),
+            group.rows.slice(start, start + size),
+            indexes,
+            current,
+          );
+          for (const item of reply)
+            staged.set(item.row, {
+              original: Object.fromEntries(
+                group.names.map((name, index) => [
+                  name,
+                  cell(item.cells[index]!),
+                ]),
+              ),
+              version: item.version,
+            });
+        }
+      }
+      if (!current()) return false;
+      // Recheck cached destinations too: another action may have removed them.
+      for (const row of targets) {
+        if (tab.deletes[row])
+          throw new Error(
+            "A selected row was marked for deletion while preparing edits.",
+          );
+        if (
+          !tab.rows[row] &&
+          table.key.some((name) => staged.get(row)?.original[name] == null)
+        )
+          throw new Error(
+            "A selected row has no reliable key. Reload the page before editing.",
+          );
+        const known = tab.rows[row]?.original ?? {};
+        if (
+          wanted.some(
+            (name) =>
+              !(name in known) && !(name in (staged.get(row)?.original ?? {})),
+          )
+        )
+          throw new Error(
+            "A selected row's draft changed while preparing edits. Try again.",
+          );
+      }
+      for (const [row, read] of staged) {
+        let pending = tab.rows[row];
+        if (!pending) {
+          const key = table.key.map((name) => read.original[name]!) as string[];
+          const earlier = tab.elsewhere.findIndex(
+            (item) => keyId(item.key) === keyId(key),
+          );
+          pending =
+            earlier >= 0
+              ? tab.elsewhere.splice(earlier, 1)[0]!
+              : { key, original: {}, changes: {}, version: read.version };
+          tab.rows[row] = pending;
+        }
+        for (const [name, value] of Object.entries(read.original))
+          if (!(name in pending.original)) pending.original[name] = value;
+      }
+      return true;
+    } catch (error) {
+      if (current())
+        tab.error = `Could not prepare the selected rows: ${errorText(error)}`;
+      return false;
+    }
+  }
   function release(id: string, row: number) {
     const pending = tabs[id]?.rows[row];
     if (pending && !changed(pending)) delete tabs[id]!.rows[row];
@@ -409,10 +540,21 @@ export function useTableEdits(deps: TableEditsDeps) {
   ) {
     const tab = tabs[id];
     if (!tab?.table) return;
-    for (const row of rows) {
-      if (tab.deletes[row]) continue;
-      const pending = await begin(id, resultId, row, columns, []);
-      if (!pending || tab.resultId !== resultId) continue;
+    const targets = [...new Set(rows)].filter((row) => !tab.deletes[row]);
+    if (!(await prepareRows(id, resultId, targets, columns, []))) return;
+    if (
+      tabs[id] !== tab ||
+      tab.resultId !== resultId ||
+      tab.state !== "editable" ||
+      tab.relocating ||
+      (deps.canEdit && !deps.canEdit(id)) ||
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId) ||
+      targets.some((row) => !tab.rows[row] || tab.deletes[row])
+    )
+      return;
+    for (const row of targets) {
+      const pending = tab.rows[row];
+      if (!pending) continue;
       tab.deletes[row] = pending;
       delete tab.rows[row];
     }
@@ -610,6 +752,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     editable,
     value,
     begin,
+    prepareRows,
     release,
     set,
     revertCell,

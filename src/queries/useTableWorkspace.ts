@@ -40,7 +40,10 @@ export interface TableWorkspaceOptions {
   openTab: TableBrowserOptions["openTab"];
   runQuery: TableBrowserOptions["runQuery"];
   defaultPageSize?: TableBrowserOptions["defaultPageSize"];
-  editsApi?: Pick<TableEditsDeps, "relation" | "copyRange" | "readVersion">;
+  editsApi?: Pick<
+    TableEditsDeps,
+    "relation" | "copyRange" | "readVersion" | "readRows"
+  >;
 }
 
 /** Coordinates table pages, row edits, restored tabs and import eligibility. */
@@ -144,6 +147,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       relation: metadataApi.relation,
       copyRange: resultApi.copyRange,
       readVersion: resultApi.rowVersion,
+      readRows: resultApi.editRows,
     }),
     currentResult: (id) => {
       const state = sessions.get(id);
@@ -274,23 +278,23 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         );
         return pending?.original[column];
       },
-      prepareRow: async (row, wanted) => {
+      prepareRows: async (rows, wanted) => {
         if (!versioned || readOnly)
           return "This result is no longer editable. Reload the table.";
         const result = sessions.get(id).outcome?.result;
         if (!result?.resultId)
           return "The table result is no longer available.";
-        const pending = await edits.begin(
+        const ready = await edits.prepareRows(
           id,
           result.resultId,
-          row,
+          rows,
           result.sets[0]?.columns.map((item) => item.name) ?? [],
           wanted,
         );
-        return pending
+        return ready
           ? null
           : edits.tabs[id]?.error ||
-              `Could not prepare row ${row + 1} for editing.`;
+              "Could not prepare the selected rows for editing.";
       },
       release: (row) => edits.release(id, row),
       set: (row, column, value) => edits.set(id, row, column, value),

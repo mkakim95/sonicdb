@@ -472,7 +472,7 @@ fn parse_message(kind: u8, payload: &[u8], truncated: bool) -> super::super::mod
     use super::super::model::QueryMessage;
     if kind == b'C' {
         return QueryMessage {
-            kind: "command",
+            kind: crate::queries::model::MessageKind::Command,
             text: String::from_utf8_lossy(payload.strip_suffix(&[0]).unwrap_or(payload))
                 .into_owned(),
             sql_state: None,
@@ -497,7 +497,11 @@ fn parse_message(kind: u8, payload: &[u8], truncated: bool) -> super::super::mod
         }
     }
     QueryMessage {
-        kind: if kind == b'E' { "error" } else { "notice" },
+        kind: if kind == b'E' {
+            crate::queries::model::MessageKind::Error
+        } else {
+            crate::queries::model::MessageKind::Notice
+        },
         text: format!("{severity}: {text}"),
         sql_state,
         position,

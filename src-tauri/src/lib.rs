@@ -196,6 +196,7 @@ pub fn run_with_native_main_start(
             queries::result_descriptor,
             queries::result_progress,
             queries::result_row_version,
+            queries::result_edit_rows,
             queries::result_viewport,
             queries::result_cell,
             queries::result_copy_cell,

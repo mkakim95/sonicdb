@@ -7,9 +7,13 @@ use std::{
     },
 };
 
+mod edit_rows;
+pub use edit_rows::EditRow;
 mod search;
 pub use search::ResultSearch;
 
+#[cfg(test)]
+mod edit_rows_tests;
 #[cfg(test)]
 mod search_tests;
 
@@ -19,8 +23,73 @@ pub const MAX_ROWS: usize = 100_000;
 pub const MAX_COLUMNS: usize = 1024;
 pub const MAX_SETS: usize = 32;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum ResultStatus {
+    Running,
+    Cancelling,
+    Completed,
+    Cancelled,
+    TimedOut,
+    Failed,
+    Truncated,
+    Evicted,
+}
+impl ResultStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Cancelling => "cancelling",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timedOut",
+            Self::Failed => "failed",
+            Self::Truncated => "truncated",
+            Self::Evicted => "evicted",
+        }
+    }
+}
+impl TryFrom<&str> for ResultStatus {
+    type Error = String;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "running" => Ok(Self::Running),
+            "cancelling" => Ok(Self::Cancelling),
+            "completed" => Ok(Self::Completed),
+            "cancelled" => Ok(Self::Cancelled),
+            "timedOut" => Ok(Self::TimedOut),
+            "failed" => Ok(Self::Failed),
+            "truncated" => Ok(Self::Truncated),
+            "evicted" => Ok(Self::Evicted),
+            _ => Err("Invalid result status.".into()),
+        }
+    }
+}
+impl From<super::model::QueryStatus> for ResultStatus {
+    fn from(value: super::model::QueryStatus) -> Self {
+        use super::model::QueryStatus;
+        match value {
+            QueryStatus::Completed => Self::Completed,
+            QueryStatus::Cancelled => Self::Cancelled,
+            QueryStatus::TimedOut => Self::TimedOut,
+            QueryStatus::Truncated => Self::Truncated,
+            QueryStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum CellEncoding {
+    Utf8,
+    Hex,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ColumnDescriptor {
     pub name: String,
     pub native_type: String,
@@ -167,6 +236,7 @@ impl Row {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SetDescriptor {
     pub columns: Vec<ColumnDescriptor>,
     pub row_count: usize,
@@ -174,9 +244,10 @@ pub struct SetDescriptor {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ResultDescriptor {
     pub result_id: String,
-    pub status: String,
+    pub status: ResultStatus,
     pub sets: Vec<SetDescriptor>,
     pub rows_retained: usize,
     pub retained_bytes: usize,
@@ -188,7 +259,7 @@ pub struct ResultDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct ResultProgress {
     pub result_id: String,
-    pub status: String,
+    pub status: ResultStatus,
     pub row_counts: Vec<usize>,
     pub rows_retained: usize,
     pub retained_bytes: usize,
@@ -196,6 +267,7 @@ pub struct ResultProgress {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RowVersion {
     pub table_oid: String,
     pub xmin: String,
@@ -225,14 +297,16 @@ impl RowVersion {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ViewCell {
     pub text: String,
     pub is_null: bool,
     pub truncated: bool,
-    pub encoding: &'static str,
+    pub encoding: CellEncoding,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Viewport {
     pub row_start: usize,
     pub column_start: usize,
@@ -242,7 +316,7 @@ pub struct Viewport {
 #[serde(rename_all = "camelCase")]
 pub struct ExactCell {
     pub data: String,
-    pub encoding: &'static str,
+    pub encoding: CellEncoding,
     pub is_null: bool,
     pub offset: usize,
     pub next_offset: usize,
@@ -250,10 +324,11 @@ pub struct ExactCell {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CopyCell {
     pub data: String,
     pub is_null: bool,
-    pub encoding: &'static str,
+    pub encoding: CellEncoding,
 }
 /// A cell holding the text searched for, and where it stands among all of
 /// them: the grid's find bar says `3 of 17`.
@@ -677,7 +752,7 @@ impl ResultStore {
         let e = self.entries.get(id).ok_or("Result no longer exists.")?;
         Ok(ResultDescriptor {
             result_id: e.id.clone(),
-            status: e.status.clone(),
+            status: ResultStatus::try_from(e.status.as_str())?,
             sets: e
                 .sets
                 .iter()
@@ -699,7 +774,7 @@ impl ResultStore {
         let e = self.entries.get(id).ok_or("Result no longer exists.")?;
         Ok(ResultProgress {
             result_id: e.id.clone(),
-            status: e.status.clone(),
+            status: ResultStatus::try_from(e.status.as_str())?,
             row_counts: e.sets.iter().map(|set| set.rows.len()).collect(),
             rows_retained: e.rows,
             retained_bytes: e.bytes,
@@ -741,9 +816,9 @@ impl ResultStore {
             );
         }
         let (data, encoding) = match cell {
-            Value::Text(t) => (text(t), "utf8"),
-            Value::Binary(b) => (hex(b), "hex"),
-            Value::Null => (String::new(), "utf8"),
+            Value::Text(t) => (text(t), CellEncoding::Utf8),
+            Value::Binary(b) => (hex(b), CellEncoding::Hex),
+            Value::Null => (String::new(), CellEncoding::Utf8),
         };
         Ok(ExactCell {
             data,
@@ -786,33 +861,7 @@ impl ResultStore {
             let mut values = Vec::with_capacity(columns);
             for column in column_start..column_end {
                 let value = set.cell(row, column).ok_or("Invalid cell coordinates.")?;
-                let minimum_bytes = match value {
-                    Value::Binary(bytes) => bytes.len().saturating_mul(2),
-                    _ => value.raw().len(),
-                };
-                if minimum_bytes > (1024 * 1024usize).saturating_sub(total_bytes) {
-                    return Err(
-                        "Copy is limited to 1 MiB of exact values. Export this result instead."
-                            .into(),
-                    );
-                }
-                let (data, is_null, encoding) = match value {
-                    Value::Text(bytes) => (text(bytes), false, "utf8"),
-                    Value::Binary(bytes) => (hex(bytes), false, "hex"),
-                    Value::Null => (String::new(), true, "utf8"),
-                };
-                total_bytes = total_bytes.saturating_add(data.len());
-                if total_bytes > 1024 * 1024 {
-                    return Err(
-                        "Copy is limited to 1 MiB of exact values. Export this result instead."
-                            .into(),
-                    );
-                }
-                values.push(CopyCell {
-                    data,
-                    is_null,
-                    encoding,
-                });
+                values.push(copy_value(value, &mut total_bytes)?);
             }
             output.push(values);
         }
@@ -927,9 +976,14 @@ impl ResultStore {
                     .map(|cell| {
                         let limit = cell_limit;
                         let (preview, encoding) = match cell {
-                            Value::Null => (String::new(), "utf8"),
-                            Value::Text(s) => (text(&s[..utf8_end(s, limit.min(s.len()))]), "utf8"),
-                            Value::Binary(b) => (hex(&b[..(limit / 2).min(b.len())]), "hex"),
+                            Value::Null => (String::new(), CellEncoding::Utf8),
+                            Value::Text(s) => (
+                                text(&s[..utf8_end(s, limit.min(s.len()))]),
+                                CellEncoding::Utf8,
+                            ),
+                            Value::Binary(b) => {
+                                (hex(&b[..(limit / 2).min(b.len())]), CellEncoding::Hex)
+                            }
                         };
                         let truncated = match cell {
                             Value::Binary(b) => preview.len() / 2 < b.len(),
@@ -984,10 +1038,10 @@ impl ResultStore {
                 if end == offset && end < raw.len() {
                     return Err("Read size is smaller than the next UTF-8 character.".into());
                 }
-                (text(&s[offset..end]), "utf8")
+                (text(&s[offset..end]), CellEncoding::Utf8)
             }
-            Value::Binary(_) => (hex(&raw[offset..end]), "hex"),
-            Value::Null => (String::new(), "utf8"),
+            Value::Binary(_) => (hex(&raw[offset..end]), CellEncoding::Hex),
+            Value::Null => (String::new(), CellEncoding::Utf8),
         };
         Ok(ExactCell {
             data,
@@ -1008,6 +1062,31 @@ fn utf8_end(bytes: &[u8], mut end: usize) -> usize {
         end -= 1;
     }
     end
+}
+fn copy_value(value: Value<'_>, total_bytes: &mut usize) -> Result<CopyCell, String> {
+    const LIMIT: usize = 1024 * 1024;
+    const ERROR: &str = "Copy is limited to 1 MiB of exact values. Export this result instead.";
+    let minimum_bytes = match value {
+        Value::Binary(bytes) => bytes.len().saturating_mul(2),
+        _ => value.raw().len(),
+    };
+    if minimum_bytes > LIMIT.saturating_sub(*total_bytes) {
+        return Err(ERROR.into());
+    }
+    let (data, is_null, encoding) = match value {
+        Value::Text(bytes) => (text(bytes), false, CellEncoding::Utf8),
+        Value::Binary(bytes) => (hex(bytes), false, CellEncoding::Hex),
+        Value::Null => (String::new(), true, CellEncoding::Utf8),
+    };
+    *total_bytes = total_bytes.saturating_add(data.len());
+    if *total_bytes > LIMIT {
+        return Err(ERROR.into());
+    }
+    Ok(CopyCell {
+        data,
+        is_null,
+        encoding,
+    })
 }
 /// Stored text, cut only at character boundaries, is valid UTF-8, so this is
 /// a copy; a lossy conversion keeps a broken invariant from becoming a panic.
@@ -1039,7 +1118,7 @@ mod tests {
         assert!(store.columns("query", vec![named]));
         assert!(store.row("query", vec![Cell::Text("secret cell value".into())]));
         let progress = store.progress("query").unwrap();
-        assert_eq!(progress.status, "running");
+        assert_eq!(progress.status, ResultStatus::Running);
         assert_eq!(progress.row_counts, vec![1]);
         assert_eq!(progress.rows_retained, 1);
         let payload = serde_json::to_string(&progress).unwrap();
@@ -1047,7 +1126,18 @@ mod tests {
         assert!(!payload.contains("very_private_column_name"));
         assert!(!payload.contains("secret cell value"));
         store.finish("query", "failed");
-        assert_eq!(store.progress("query").unwrap().status, "failed");
+        assert_eq!(
+            store.progress("query").unwrap().status,
+            ResultStatus::Failed
+        );
+    }
+    #[test]
+    fn unknown_result_status_never_crosses_the_ipc_boundary() {
+        let mut store = ResultStore::default();
+        store.begin("tab", "result").unwrap();
+        store.finish("result", "unknown-status");
+        assert!(store.descriptor("result").is_err());
+        assert!(store.progress("result").is_err());
     }
     #[test]
     fn table_versions_are_bound_to_result_owner_source_and_lifetime() {
@@ -1138,7 +1228,7 @@ mod tests {
         assert!(store.columns("new", vec![column()]));
         assert!(store.row("new", vec![Cell::Text("y".repeat(1600))]));
         let old = store.descriptor("old").unwrap();
-        assert_eq!(old.status, "evicted");
+        assert_eq!(old.status, ResultStatus::Evicted);
         assert!(old.sets.is_empty());
         assert!(store.row_version("old", "one", node, 0).is_err());
         assert!(store.total_bytes() <= 4096);
@@ -1224,7 +1314,7 @@ mod tests {
         store.begin("two", "b").unwrap();
         store.columns("b", vec![column()]);
         assert!(store.row("b", vec![Cell::Text("y".repeat(1600))]));
-        assert_eq!(store.descriptor("a").unwrap().status, "evicted");
+        assert_eq!(store.descriptor("a").unwrap().status, ResultStatus::Evicted);
         assert!(store.total_bytes() <= 4096);
         store.begin("two", "c").unwrap();
         assert!(store.descriptor("b").is_ok());
@@ -1323,7 +1413,7 @@ mod boundary_tests {
         assert_eq!(cell.next_offset, 1600);
         assert!(store.cell("q", 0, 0, 999, 1, 8).is_err());
         let cell = store.cell("q", 0, 0, 998, 1, 2).unwrap();
-        assert_eq!(cell.encoding, "hex");
+        assert_eq!(cell.encoding, CellEncoding::Hex);
         assert_eq!(cell.data, "ff80");
         assert_eq!(cell.next_offset, 3);
     }
@@ -1342,7 +1432,10 @@ mod boundary_tests {
         store.begin("two", "b").unwrap();
         store.columns("b", vec![col()]);
         assert!(!store.row("b", vec![Cell::Text("y".repeat(1600))]));
-        assert_eq!(store.descriptor("a").unwrap().status, "completed");
+        assert_eq!(
+            store.descriptor("a").unwrap().status,
+            ResultStatus::Completed
+        );
         assert!(store
             .set_limits(ResultLimits {
                 max_rows: 0,
@@ -1399,7 +1492,7 @@ mod export_tests {
         assert!(rows[0][1].is_null);
         assert_eq!(
             (rows[0][2].data.as_str(), rows[0][2].encoding),
-            ("00ff", "hex")
+            ("00ff", CellEncoding::Hex)
         );
         assert!(store.copy_range("q", 0, 0, 2, 0, 3).is_err());
         assert!(store.copy_range("q", 0, 0, 0, 0, 3).is_err());
@@ -1533,13 +1626,13 @@ mod layout_tests {
         assert_eq!(
             seen,
             [
-                ("", true, "utf8"),
-                ("", false, "utf8"),
-                ("", false, "hex"),
-                ("🙂a", false, "utf8"),
-                ("", true, "utf8"),
-                ("00ff", false, "hex"),
-                ("last", false, "utf8"),
+                ("", true, CellEncoding::Utf8),
+                ("", false, CellEncoding::Utf8),
+                ("", false, CellEncoding::Hex),
+                ("🙂a", false, CellEncoding::Utf8),
+                ("", true, CellEncoding::Utf8),
+                ("00ff", false, CellEncoding::Hex),
+                ("last", false, CellEncoding::Utf8),
             ]
         );
         let exact = store.cell("q", 0, 1, 3, 4, 1).unwrap();

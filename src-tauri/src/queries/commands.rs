@@ -298,6 +298,21 @@ pub fn result_row_version(
         .row_version(&result_id, &tab_id, &node_id, row)
 }
 #[tauri::command]
+pub fn result_edit_rows(
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    result_id: String,
+    node_id: String,
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+) -> Result<Vec<results::EditRow>, String> {
+    state
+        .results
+        .lock()
+        .unwrap()
+        .edit_rows(&result_id, &tab_id, &node_id, &rows, &columns)
+}
+#[tauri::command]
 pub fn result_viewport(
     state: tauri::State<'_, SessionManager>,
     result_id: String,

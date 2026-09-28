@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   ConnectionDraft,
   ConnectionProfile,
+  ConnectionProfilePayload,
   ConnectionTestResult,
   DeleteConnectionResult,
   PasswordChange,
@@ -14,9 +15,25 @@ function desktopOnly(): never {
   throw new Error("Connections are available in the desktop app.");
 }
 
+function savedProfile(profile: ConnectionProfilePayload): ConnectionProfile {
+  if (typeof profile.id !== "string" || !profile.id)
+    throw new Error("The saved connection has no identifier.");
+  return { ...profile, id: profile.id };
+}
+
+function savedResult(
+  result: Omit<SaveConnectionResult, "profile"> & {
+    profile: ConnectionProfilePayload;
+  },
+): SaveConnectionResult {
+  return { ...result, profile: savedProfile(result.profile) };
+}
+
 export function listConnections(): Promise<ConnectionProfile[]> {
   if (!isTauri()) return desktopOnly();
-  return invoke("list_connections");
+  return invoke<ConnectionProfilePayload[]>("list_connections").then(
+    (profiles) => profiles.map(savedProfile),
+  );
 }
 export function saveConnection(
   draft: ConnectionDraft,
@@ -24,7 +41,11 @@ export function saveConnection(
   sshPassphrase?: PasswordChange,
 ): Promise<SaveConnectionResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke("save_connection", { draft, password, sshPassphrase });
+  return invoke<Parameters<typeof savedResult>[0]>("save_connection", {
+    draft,
+    password,
+    sshPassphrase,
+  }).then(savedResult);
 }
 export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
   if (!isTauri()) return desktopOnly();
@@ -33,7 +54,9 @@ export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
 /** A copy of a saved profile, its secrets copied in the Keychain. */
 export function duplicateConnection(id: string): Promise<SaveConnectionResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke("duplicate_connection", { id });
+  return invoke<Parameters<typeof savedResult>[0]>("duplicate_connection", {
+    id,
+  }).then(savedResult);
 }
 // The private key is named by its path, and only the native panel can report
 // one: a web file input hands over a name and bytes, never a location.
