@@ -161,6 +161,14 @@ A development build does not read Keychain for a password it already has. An ad-
 
 The connection timeout is 1–120 seconds and the query timeout is 1–3600 seconds. PostgreSQL applies them separately to connection establishment and to its test query. ClickHouse limits connection establishment and server execution separately, and the overall HTTP test deadline is their sum.
 
+### Amazon RDS for PostgreSQL
+
+Use a PostgreSQL profile with the RDS endpoint **hostname**, its port (normally **5432**), database name and database username/password. Enable **Use SSL**. In **CA certificate (PEM)**, paste the appropriate regional or global root bundle from the [official AWS RDS certificate bundle page](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html). PostgreSQL accepts a PEM certificate or bundle up to 256 KiB and trusts every certificate in it, while still verifying the server hostname. Leave this field empty only when the required CA is already trusted by the operating system. Do not replace the endpoint with its IP address or disable SSL to work around a certificate error.
+
+The computer must be able to reach the RDS endpoint through the instance's network/security-group rules, VPN or an existing SSH bastion. A URL with `sslmode=verify-full` can populate the profile, but a libpq `sslrootcert` file path is not imported: paste the PEM contents in the form instead. **Test connection** verifies the route with `SELECT 1`.
+
+CA-bundle regression tests cover local verified TLS, both certificate orderings, and rejection of wrong hostnames, untrusted roots and malformed bundles. They are not a live RDS deployment test.
+
 ### SSH tunnel
 
 A profile can reach a database that is only routable through a bastion. The SSH section of the connection form takes the bastion's host, port and user, and logs in either by password or by private key. A private key can be chosen in a native panel or typed as a full path, with an optional passphrase. The SSH password or key passphrase gets its own Keychain entry beside the database password.

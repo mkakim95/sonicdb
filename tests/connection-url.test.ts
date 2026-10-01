@@ -9,6 +9,20 @@ const stricterTls =
 describe("connection URL parser", () => {
   it.each([
     [
+      "postgresql://db_user:example@example.abcdefgh1234.eu-central-1.rds.amazonaws.com:5432/app?sslmode=verify-full",
+      {
+        engine: "postgresql",
+        host: "example.abcdefgh1234.eu-central-1.rds.amazonaws.com",
+        port: 5432,
+        database: "app",
+        username: "db_user",
+        password: "example",
+        tlsMode: "verify-full",
+        connectTimeoutSeconds: 10,
+        notices: [],
+      },
+    ],
+    [
       "postgres://alice:p%40ss%3Aword@db.example.test:5433/app?sslmode=verify-full",
       {
         engine: "postgresql",
