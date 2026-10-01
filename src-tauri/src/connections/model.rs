@@ -194,7 +194,11 @@ impl ConnectionDraft {
             if self.tls_mode == TlsMode::Disable {
                 return Err("A CA certificate requires verified TLS.".into());
             }
-            if pem.len() > 65536 || native_tls::Certificate::from_pem(pem.as_bytes()).is_err() {
+            if self.engine == Engine::PostgreSql {
+                super::postgres_tls::ca_certificates(pem)?;
+            } else if pem.len() > 65536
+                || native_tls::Certificate::from_pem(pem.as_bytes()).is_err()
+            {
                 return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
             }
         }
@@ -282,6 +286,33 @@ pub(crate) fn example() -> ConnectionDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postgresql_accepts_a_ca_bundle_larger_than_64_kib() {
+        let mut draft = example();
+        draft.ca_certificate_pem =
+            Some(include_str!("../../tests/fixtures/tls/localhost-cert.pem").repeat(64));
+        assert!(draft.ca_certificate_pem.as_ref().unwrap().len() > 65536);
+        assert!(draft.validate().is_ok());
+        draft.tls_mode = TlsMode::Disable;
+        assert_eq!(
+            draft.validate().unwrap_err(),
+            "A CA certificate requires verified TLS."
+        );
+    }
+
+    #[test]
+    fn postgresql_rejects_an_invalid_or_oversized_ca_bundle() {
+        let mut draft = example();
+        for pem in [
+            String::new(),
+            "not a certificate".into(),
+            " ".repeat(256 * 1024 + 1),
+        ] {
+            draft.ca_certificate_pem = Some(pem);
+            assert!(draft.validate().is_err());
+        }
+    }
 
     #[test]
     fn read_only_profile_round_trips_and_old_profile_remains_writable() {
