@@ -451,13 +451,20 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
 /// development build can still be in this same app's development file; a
 /// missing Keychain entry is the only reason to consult that file. This does
 /// not look at data from the old NimbleDB application.
-#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+/// The fake-store tests are platform-independent; real release use stays macOS-only.
+#[cfg(any(
+    all(test, debug_assertions),
+    all(target_os = "macos", not(debug_assertions))
+))]
 struct ReleaseCredentialStore {
     keychain: std::sync::Arc<dyn CredentialStore>,
     development_file: std::path::PathBuf,
 }
 
-#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+#[cfg(any(
+    all(test, debug_assertions),
+    all(target_os = "macos", not(debug_assertions))
+))]
 impl ReleaseCredentialStore {
     fn new(
         keychain: std::sync::Arc<dyn CredentialStore>,
@@ -519,7 +526,10 @@ impl ReleaseCredentialStore {
     }
 }
 
-#[cfg(all(target_os = "macos", any(test, not(debug_assertions))))]
+#[cfg(any(
+    all(test, debug_assertions),
+    all(target_os = "macos", not(debug_assertions))
+))]
 impl CredentialStore for ReleaseCredentialStore {
     fn get(&self, reference: &str) -> Result<String, String> {
         super::model::validate_id(reference)?;
