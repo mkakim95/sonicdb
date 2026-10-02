@@ -268,33 +268,68 @@ async fn acceptance(engine: Engine, name: &str) {
     assert_eq!(warmup.status, QueryStatus::Completed);
     release(&manager, &warmup.result, baseline);
     let cancellation = cancellation(&manager, &draft).await;
-    // Rerun must replace its owner's handle without requiring an explicit release.
-    let replaced = execute(&manager, &draft, "SELECT 1").await;
-    assert_eq!(replaced.status, QueryStatus::Completed);
-    assert!(manager.results.lock().unwrap().total_bytes() > baseline);
+    // The frontend chooses which results to keep (for example, pinned tabs).
+    // A new submission must preserve earlier handles until explicitly released.
+    let assert_retained =
+        |store: &mut results::ResultStore, outcome: &QueryOutcome, value: &str| {
+            let descriptor = store.descriptor(&outcome.result.result_id).unwrap();
+            assert_eq!(descriptor.rows_retained, 1);
+            assert_eq!(descriptor.retained_bytes, outcome.result.retained_bytes);
+            let view = store
+                .viewport(&outcome.result.result_id, 0, 0, 1, 0, 1)
+                .unwrap();
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.rows[0][0].text, value);
+        };
+    let previous = execute(&manager, &draft, "SELECT 1").await;
+    assert_eq!(previous.status, QueryStatus::Completed);
     let retained = execute(&manager, &draft, "SELECT 2").await;
     assert_eq!(retained.status, QueryStatus::Completed);
+    {
+        let mut store = manager.results.lock().unwrap();
+        assert_retained(&mut store, &previous, "1");
+        assert_retained(&mut store, &retained, "2");
+        assert_eq!(
+            store.total_bytes(),
+            baseline + previous.result.retained_bytes + retained.result.retained_bytes
+        );
+    }
+    // Releasing one handle must not discard another result from the same tab.
+    release(
+        &manager,
+        &previous.result,
+        baseline + retained.result.retained_bytes,
+    );
+    assert_retained(&mut manager.results.lock().unwrap(), &retained, "2");
+    let latest = execute(&manager, &draft, "SELECT 3").await;
+    assert_eq!(latest.status, QueryStatus::Completed);
     let retained_before_close = {
-        let store = manager.results.lock().unwrap();
-        assert!(store.descriptor(&replaced.query_id).is_err());
-        assert_eq!(store.total_bytes(), retained.result.retained_bytes);
+        let mut store = manager.results.lock().unwrap();
+        assert_retained(&mut store, &retained, "2");
+        assert_retained(&mut store, &latest, "3");
+        assert_eq!(
+            store.total_bytes(),
+            baseline + retained.result.retained_bytes + latest.result.retained_bytes
+        );
         assert!(store.total_bytes() > baseline);
         store.total_bytes()
     };
-    // Close a genuinely retained result, independently of the explicit-release path.
+    // Close every remaining result, independently of the explicit-release path.
     let close_started = Instant::now();
     manager.close_all().await.unwrap();
     let close_ms = close_started.elapsed().as_secs_f64() * 1000.0;
-    assert!(manager
-        .results
-        .lock()
-        .unwrap()
-        .descriptor(&retained.query_id)
-        .is_err());
+    for outcome in [&retained, &latest] {
+        assert!(manager
+            .results
+            .lock()
+            .unwrap()
+            .descriptor(&outcome.result.result_id)
+            .is_err());
+    }
     assert!(manager.sessions.lock().unwrap().is_empty());
     assert_eq!(manager.results.lock().unwrap().total_bytes(), baseline);
     let report = json!({
-        "schemaVersion":1,
+        "schemaVersion":2,
         "accepted":reuse_failures.is_empty(),
         "engine":name,
         "scope":"Rust test process; real DB adapters and SessionManager; excludes Tauri IPC, WebView and app footprint",
@@ -313,7 +348,9 @@ async fn acceptance(engine: Engine, name: &str) {
         "cancellation":cancellation,
         "closeSessionMs":close_ms,
         "retainedBytesBeforeClose":retained_before_close,
-        "ownerReplacementReleasedPrevious":true,
+        "previousResultRetainedUntilRelease":true,
+        "explicitReleasePreservedOtherResult":true,
+        "closeReleasedAllOwnerResults":true,
         "retainedBytesAfterClose":baseline,
         "sessionsAfterClose":0
     });
