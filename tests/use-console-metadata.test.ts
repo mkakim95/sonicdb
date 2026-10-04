@@ -108,6 +108,7 @@ function mount(
     profile?: Ref<ConnectionProfile | undefined>;
     database?: Ref<string>;
     searchPath?: Ref<string[] | null>;
+    searchPathUnknown?: Ref<boolean>;
     routeCurrent?: Ref<boolean>;
     sessionDatabase?: Ref<string | null | undefined>;
   } = {},
@@ -117,6 +118,7 @@ function mount(
     profile: refs.profile ?? ref<ConnectionProfile | undefined>(profile()),
     database: refs.database ?? ref("shop"),
     searchPath: refs.searchPath ?? ref<string[] | null>(null),
+    searchPathUnknown: refs.searchPathUnknown ?? ref(false),
     routeCurrent: refs.routeCurrent ?? ref(true),
     sessionDatabase:
       refs.sessionDatabase ?? ref<string | null | undefined>(undefined),
@@ -355,6 +357,30 @@ describe("invalidation and switching", () => {
     routeCurrent.value = true;
     expect(metadata.completion.value).not.toBeNull();
     expect(metadata.completionStatus.value).toBeNull();
+  });
+
+  it("does not borrow the default path while a session path read is deferred", async () => {
+    const { api } = server();
+    const unknown = ref(true);
+    const mounted = mount(api, { searchPathUnknown: unknown });
+    const deferred = mounted.metadata.completion.value!;
+    expect(
+      labels(await (await complete("SELECT * FROM ord|", deferred)).catalog),
+    ).not.toContain("orders");
+    expect(
+      labels(
+        await (
+          await complete("SELECT * FROM public.ord|", deferred)
+        ).catalog,
+      ),
+    ).toContain("orders");
+    mounted.searchPath.value = ["public"];
+    unknown.value = false;
+    const refreshed = mounted.metadata.completion.value!;
+    expect(refreshed).not.toBe(deferred);
+    expect(
+      labels(await (await complete("SELECT * FROM ord|", refreshed)).catalog),
+    ).toContain("orders");
   });
 
   it("shows one context's status only while that context is in front", async () => {

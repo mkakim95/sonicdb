@@ -73,7 +73,7 @@ Completion stays inside CodeMirror 6 and its compact popup. There is no language
   - **Invalidation:** bumps a per-profile generation, so a late answer lands nowhere, and gives the editor a new loader.
   - **Stale lists:** a list is dropped if the editor has moved to another configuration, or if the statement changed outside the typed name while it was read.
 - **Session context** comes from the server after each statement, never from the text.
-  - PostgreSQL re-reads `current_schemas(false)` on the tab's own connection.
+  - PostgreSQL re-reads `current_schemas(false)` on the tab's own connection while idle or after a user query. During an active transaction, SET/RESET, SHOW, savepoints and transaction-control commands defer that read so completion cannot acquire a snapshot before the user chooses the isolation level. Path or role changes invalidate the previous path; only qualified names are completed until the next user query confirms it.
   - ClickHouse reads `currentDatabase()` back after a statement that may contain `USE`, and reports it as the snapshot's `currentDatabase`. This is kept apart from where history says the statement ran.
   - While that database is unknown, unqualified names are not resolved.
 

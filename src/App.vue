@@ -279,6 +279,12 @@ const {
   profile: activeProfile,
   database: activeDatabase,
   searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
+  searchPathUnknown: computed(
+    () =>
+      session.value.snapshot?.engine === "postgresql" &&
+      session.value.snapshot.connected &&
+      session.value.snapshot.searchPath === null,
+  ),
   sessionDatabase,
   // A connected session keeps the route it opened on until it reconnects.
   routeCurrent: computed(() => {

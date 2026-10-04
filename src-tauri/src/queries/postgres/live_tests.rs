@@ -256,6 +256,61 @@ async fn live_postgres_select_invalid_order_positions_remain_errors() {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_open_data_order_positions_only_address_visible_columns() {
+    let schema = conflict_schema();
+    let mut session = session().await;
+    succeeds(&mut session, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (2, 'two'), (1, 'one')")).await;
+    for order in [
+        "1 DESC",
+        "2",
+        "3",
+        "((3)) DESC",
+        "0x3",
+        "0o3",
+        "0b11",
+        "0_3",
+    ] {
+        let sql = format!("SELECT * FROM \"{schema}\".\"accounts\" ORDER BY {order} LIMIT 100");
+        let direct = session.client.simple_query(&sql).await;
+        let ctl = control();
+        *ctl.table_read.lock().unwrap() = Some(
+            TableRead::validate(
+                TableReadRequest {
+                    node_id: format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}accounts"),
+                    filter: String::new(),
+                    order: order.into(),
+                    size: 100,
+                    offset: 0,
+                },
+                &sql,
+            )
+            .unwrap(),
+        );
+        let outcome = session.execute(&sql, ctl.clone()).await;
+        if direct.is_ok() {
+            assert_eq!(
+                outcome.status,
+                QueryStatus::Completed,
+                "{order}: {outcome:?}"
+            );
+            let mut results = ctl.results.lock().unwrap();
+            let descriptor = results.descriptor("test").unwrap();
+            assert!(descriptor.sets[0].row_versions, "{order}");
+            assert_eq!(descriptor.sets[0].columns.len(), 2);
+            assert_eq!(
+                results.copy_cell("test", 0, 0, 0).unwrap().data,
+                if order == "1 DESC" { "2" } else { "1" }
+            );
+        } else {
+            assert_eq!(outcome.status, QueryStatus::Failed, "{order}: {outcome:?}");
+            assert!(outcome.message.contains("42P10"), "{outcome:?}");
+        }
+    }
+    succeeds(&mut session, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_plain_select_keeps_column_only_grants_readable() {
     let schema = conflict_schema();
     let role = format!("sonicdb_select_{}", uuid::Uuid::new_v4().simple());
@@ -1584,6 +1639,120 @@ async fn live_postgres_transaction_setup_preserves_initial_search_path_without_a
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_transaction_settings_do_not_acquire_a_hidden_snapshot() {
+    let mut session = session().await;
+    for start in [
+        "BEGIN; SET LOCAL statement_timeout = '5s'",
+        "START TRANSACTION; SET SESSION statement_timeout TO DEFAULT",
+        "BEGIN; RESET statement_timeout",
+        "BEGIN; SET LOCAL search_path TO pg_catalog",
+        "BEGIN; SAVEPOINT kept; RELEASE SAVEPOINT kept",
+        "BEGIN; COMMIT AND CHAIN",
+        "BEGIN; ROLLBACK AND CHAIN",
+        "COMMIT; BEGIN",
+        "BEGIN; SELECT 1; COMMIT AND CHAIN",
+        "BEGIN; SELECT 1; ROLLBACK AND CHAIN",
+        "SELECT 1; COMMIT; BEGIN",
+        "BEGIN; LOCK TABLE pg_catalog.pg_class IN ACCESS SHARE MODE",
+        "BEGIN; LISTEN sonicdb_test; NOTIFY sonicdb_test; UNLISTEN *",
+    ] {
+        // Check that the same sequence succeeds without SonicDB's metadata reads.
+        session.client.batch_execute(&format!("{start}; SET LOCAL lock_timeout = '1s'; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; ROLLBACK")).await.unwrap();
+        let ctl = control();
+        let started = session.execute(start, ctl.clone()).await;
+        assert_eq!(
+            started.status,
+            QueryStatus::Completed,
+            "{start}: {started:?}"
+        );
+        for sql in [
+            "SET LOCAL lock_timeout = '1s'",
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        ] {
+            let outcome = session.execute(sql, ctl.clone()).await;
+            assert_eq!(
+                outcome.status,
+                QueryStatus::Completed,
+                "{start} -> {sql}: {outcome:?}"
+            );
+        }
+        succeeds(&mut session, "ROLLBACK").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_legacy_setup_strings_do_not_acquire_a_hidden_snapshot() {
+    let mut session = session().await;
+    succeeds(&mut session, "SET standard_conforming_strings = off").await;
+    for start in [
+        "BEGIN; SET LOCAL application_name = 'it\\'s setup'",
+        "BEGIN; SET LOCAL application_name = 'it\\'; SELECT 1; --'",
+    ] {
+        session.client.batch_execute(start).await.unwrap();
+        session
+            .client
+            .batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; ROLLBACK")
+            .await
+            .unwrap();
+        let ctl = control();
+        let started = session.execute(start, ctl.clone()).await;
+        assert_eq!(started.status, QueryStatus::Completed, "{started:?}");
+        assert_eq!(ctl.state.lock().unwrap().search_path, None);
+        let outcome = session
+            .execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", ctl)
+            .await;
+        assert_eq!(
+            outcome.status,
+            QueryStatus::Completed,
+            "{start}: {outcome:?}"
+        );
+        succeeds(&mut session, "ROLLBACK").await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_session_authorization_setting_defers_search_path() {
+    let role = conflict_schema();
+    let mut session = session().await;
+    succeeds(
+        &mut session,
+        &format!("CREATE ROLE \"{role}\"; CREATE SCHEMA \"{role}\" AUTHORIZATION \"{role}\""),
+    )
+    .await;
+    for setting in ["session_authorization", "\"session_authorization\""] {
+        let ctl = control();
+        let outcome = session
+            .execute(
+                &format!("BEGIN; SET LOCAL {setting} = '{role}'"),
+                ctl.clone(),
+            )
+            .await;
+        assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+        assert_eq!(ctl.state.lock().unwrap().search_path, None, "{setting}");
+        let outcome = session
+            .execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", ctl.clone())
+            .await;
+        assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+        let outcome = session.execute("SELECT 1", ctl.clone()).await;
+        assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+        assert_eq!(
+            ctl.state.lock().unwrap().search_path,
+            Some(vec![role.clone(), "public".into()])
+        );
+        succeeds(&mut session, "ROLLBACK").await;
+    }
+    succeeds(
+        &mut session,
+        &format!("DROP SCHEMA \"{role}\"; DROP ROLE \"{role}\""),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_review_external_cancellation_is_not_a_statement_timeout() {
     let mut running = session().await;
     let pid: i32 = running
@@ -1757,7 +1926,7 @@ async fn live_postgres_edit_scripts_save_exactly_or_nothing() {
 }
 
 /// Completion resolves unqualified names by the path this exact session has
-/// after each statement: SET, RESET, and a SET LOCAL a ROLLBACK undoes.
+/// after each query: transaction setup defers path reads until a user query.
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_search_path_follows_set_reset_and_local_rollback() {
@@ -1768,23 +1937,22 @@ async fn live_postgres_search_path_follows_set_reset_and_local_rollback() {
     for (sql, expected) in [
         (
             format!("CREATE SCHEMA {schema}"),
-            vec!["public".to_string()],
+            Some(vec!["public".to_string()]),
         ),
         (
             format!("SET search_path TO {schema}, public"),
-            vec![schema.clone(), "public".into()],
+            Some(vec![schema.clone(), "public".into()]),
         ),
-        ("RESET search_path".into(), vec!["public".into()]),
-        ("BEGIN".into(), vec!["public".into()]),
-        (
-            format!("SET LOCAL search_path TO {schema}"),
-            vec![schema.clone()],
-        ),
-        ("ROLLBACK".into(), vec!["public".into()]),
+        ("RESET search_path".into(), Some(vec!["public".into()])),
+        ("BEGIN".into(), Some(vec!["public".into()])),
+        (format!("SET LOCAL search_path TO {schema}"), None),
+        ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE".into(), None),
+        ("SELECT 1".into(), Some(vec![schema.clone()])),
+        ("ROLLBACK".into(), Some(vec!["public".into()])),
     ] {
         let result = first.execute(&sql, ctl.clone()).await;
         assert_eq!(result.status, QueryStatus::Completed, "{sql}: {result:?}");
-        assert_eq!(path(&ctl), Some(expected), "{sql}");
+        assert_eq!(path(&ctl), expected, "{sql}");
     }
     // Another session is untouched by this one's SET.
     let mut other = session().await;

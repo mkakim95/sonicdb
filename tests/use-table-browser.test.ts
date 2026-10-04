@@ -194,6 +194,49 @@ describe("opening a relation from the tree", () => {
     await ordering;
     expect(pager.text()).toBe("SELECT 42");
   });
+  it("keeps other tabs usable while one tab reads its row key", async () => {
+    let resolve!: (key: RowKey) => void;
+    const pager = browser({
+      readRowKey: () => new Promise((done) => (resolve = done)),
+    });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const first = pager.activeId.value;
+    const pending = pager.stabilizeOrder();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(pager.orderBusy.value).toBe(false);
+    await pager.goToPage(500);
+    expect(pager.activePage.value?.offset).toBe(500);
+    await pager.filterPage("id > 10");
+    expect(pager.activePage.value?.filter).toBe("id > 10");
+    resolve({ kind: "primary", name: "pk", columns: ["id"] });
+    await pending;
+    expect(pager.activePage.value?.verifiedOrder).toBeUndefined();
+    pager.activeId.value = first;
+    expect(pager.activePage.value?.verifiedOrder).toBe('"id" ASC');
+  });
+  it("tracks simultaneous key reads independently across tabs", async () => {
+    const pendingKeys = new Map<string, (key: RowKey) => void>();
+    const pager = browser({
+      readRowKey: (id) =>
+        new Promise((resolve) => pendingKeys.set(id, resolve)),
+    });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const first = pager.activeId.value;
+    const firstRead = pager.stabilizeOrder();
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const second = pager.activeId.value;
+    const secondRead = pager.stabilizeOrder();
+    expect(pager.orderBusy.value).toBe(true);
+    pendingKeys.get(first)!({ kind: "primary", name: "pk", columns: ["id"] });
+    await firstRead;
+    expect(pager.orderBusy.value).toBe(true);
+    await pager.goToPage(500);
+    expect(pager.activePage.value?.offset).toBe(0);
+    pendingKeys.get(second)!({ kind: "primary", name: "pk", columns: ["id"] });
+    await secondRead;
+    expect(pager.orderBusy.value).toBe(false);
+    expect(pager.activePage.value?.verifiedOrder).toBe('"id" ASC');
+  });
   it("restores a page without reading and loads its saved parameters only on demand", async () => {
     const pager = browser();
     const sql =

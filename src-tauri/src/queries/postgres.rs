@@ -23,32 +23,123 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
 
-fn transaction_setup_only(sql: &str) -> bool {
-    use super::sql_scan::{scan, Token};
-    let Ok(tokens) = scan(sql, &crate::connections::model::Engine::PostgreSql) else {
-        return false;
+fn unambiguous_setup_tokens(sql: &str) -> Option<Vec<super::sql_scan::Token<'_>>> {
+    use super::sql_scan::{scan, scan_with_string_mode, Token};
+    let engine = crate::connections::model::Engine::PostgreSql;
+    let tokens = scan(sql, &engine).ok()?;
+    let legacy = scan_with_string_mode(sql, &engine, true).ok()?;
+    (tokens.len() == legacy.len()
+        && tokens.iter().zip(&legacy).all(|(a, b)| match (a, b) {
+            (Token::Word(a), Token::Word(b))
+            | (Token::Identifier(a), Token::Identifier(b))
+            | (Token::Value(a), Token::Value(b)) => a == b,
+            (Token::Symbol(a), Token::Symbol(b)) => a == b,
+            _ => false,
+        }))
+    .then_some(tokens)
+}
+
+fn final_transaction_setup_only(sql: &str) -> bool {
+    use super::sql_scan::Token;
+    let Some(tokens) = unambiguous_setup_tokens(sql) else {
+        // An uncertain parse must not acquire a snapshot in an active transaction.
+        return true;
     };
     let mut found = false;
+    let mut queried = false;
     for statement in tokens.split(|token| matches!(token, Token::Symbol(b';'))) {
         if statement.is_empty() {
             continue;
         }
         found = true;
-        if statement[0].is_word("BEGIN")
-            || (statement[0].is_word("START")
+        // A query before a transaction boundary does not acquire a snapshot in
+        // the new transaction. ROLLBACK TO and PREPARED act on other state.
+        if (["COMMIT", "END", "ROLLBACK", "ABORT"]
+            .iter()
+            .any(|word| statement[0].is_word(word))
+            || (statement[0].is_word("PREPARE")
                 && statement
                     .get(1)
-                    .is_some_and(|token| token.is_word("TRANSACTION")))
-            || (statement[0].is_word("SET")
+                    .is_some_and(|token| token.is_word("TRANSACTION"))))
+            && !statement
+                .iter()
+                .skip(1)
+                .any(|token| token.is_word("TO") || token.is_word("PREPARED"))
+        {
+            queried = false;
+            continue;
+        }
+        // These utility commands do not freeze a snapshot, as classified by
+        // PostgreSQL's PlannedStmtRequiresSnapshot.
+        if [
+            "BEGIN",
+            "SET",
+            "RESET",
+            "SHOW",
+            "SAVEPOINT",
+            "RELEASE",
+            "LOCK",
+            "FETCH",
+            "MOVE",
+            "LISTEN",
+            "NOTIFY",
+            "UNLISTEN",
+            "CHECKPOINT",
+            "COMMIT",
+            "END",
+            "ROLLBACK",
+            "ABORT",
+        ]
+        .iter()
+        .any(|word| statement[0].is_word(word))
+            || (statement[0].is_word("START")
                 && statement
                     .get(1)
                     .is_some_and(|token| token.is_word("TRANSACTION")))
         {
             continue;
         }
-        return false;
+        queried = true;
     }
-    found
+    found && !queried
+}
+
+fn setup_changes_search_path(sql: &str) -> bool {
+    use super::sql_scan::Token;
+    let Some(tokens) = unambiguous_setup_tokens(sql) else {
+        return true;
+    };
+    tokens
+        .split(|token| matches!(token, Token::Symbol(b';')))
+        .any(|statement| {
+            let Some(first) = statement.first() else {
+                return false;
+            };
+            // Ending a transaction or rolling back to a savepoint can undo SET LOCAL.
+            if ["COMMIT", "END", "ROLLBACK", "ABORT"]
+                .iter()
+                .any(|word| first.is_word(word))
+                || (first.is_word("PREPARE")
+                    && statement.get(1).is_some_and(|token| token.is_word("TRANSACTION")))
+            {
+                return true;
+            }
+            if !first.is_word("SET") && !first.is_word("RESET") {
+                return false;
+            }
+            let index = if first.is_word("SET")
+                && statement
+                    .get(1)
+                    .is_some_and(|token| token.is_word("LOCAL") || token.is_word("SESSION"))
+            {
+                2
+            } else {
+                1
+            };
+            matches!(statement.get(index), Some(Token::Word(name) | Token::Identifier(name))
+            if ["search_path", "schema", "role", "authorization", "session_authorization", "session", "all"]
+                .iter().any(|setting| name.eq_ignore_ascii_case(setting)))
+        })
 }
 
 pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
@@ -587,7 +678,8 @@ impl PostgresSession {
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
         let mut table_read = control.table_read.lock().unwrap().clone();
-        let transaction_setup = transaction_setup_only(sql);
+        let select = super::simple_select::SimpleSelect::parse(sql);
+        let transaction_setup = final_transaction_setup_only(sql);
         let refresh_before_setup = transaction_setup
             && self
                 .observer
@@ -623,7 +715,7 @@ impl PostgresSession {
                 }
             }
             if table_read.is_none() {
-                if let Some(select) = super::simple_select::SimpleSelect::parse(sql) {
+                if let Some(select) = &select {
                     // Resolve unqualified names through this exact session's
                     // search_path. Column-only SELECT grants must still work
                     // when the role cannot read PostgreSQL's system columns.
@@ -632,8 +724,7 @@ impl PostgresSession {
                         &[&select.relation],
                     ).await {
                         let columns: Vec<String> = row.get(3);
-                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name)))
-                            && select.order_fits(select.columns.as_ref().map_or(columns.len(), Vec::len)) {
+                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name))) {
                             table_read = Some(super::table_read::TableRead::from_select(
                                 sql, select.from, row.get(0), row.get(1), row.get(2),
                             ));
@@ -646,10 +737,17 @@ impl PostgresSession {
             // but cannot publish a heap version for editing.
             let versioned = if let Some(read) = &table_read {
                 self.client.query_opt(
-                    "SELECT c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
+                    "SELECT c.relkind::text, (SELECT count(*)::integer FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
                     &[&read.namespace, &read.relation],
-                ).await.ok().flatten().and_then(|row| row.try_get::<_, String>(0).ok())
-                    .is_some_and(|kind| kind == "r" || kind == "p")
+                ).await.ok().flatten().is_some_and(|row| {
+                    let kind: String = row.get(0);
+                    let columns: i32 = row.get(1);
+                    // Validate both Open Data and hand-written SELECTs against
+                    // their visible projection before adding system columns.
+                    (kind == "r" || kind == "p") && select.as_ref().is_some_and(|select| {
+                        select.order_fits(select.columns.as_ref().map_or(columns as usize, Vec::len))
+                    })
+                })
             } else {
                 false
             };
@@ -810,12 +908,15 @@ impl PostgresSession {
         // Read from the SQL connection itself: SET [LOCAL] search_path in this
         // tab may differ from the role's metadata connection. A failed block
         // cannot answer until it is rolled back, so retain the last good path.
-        // A metadata SELECT after BEGIN or SET TRANSACTION would acquire a
-        // snapshot and prevent the next SET TRANSACTION ISOLATION LEVEL.
-        if reusable
-            && !transaction_setup
-            && control.state.lock().unwrap().transaction != Transaction::Failed
-        {
+        // Configuration and transaction-control commands must not acquire a
+        // hidden snapshot. Defer a changed path until the user's next query;
+        // otherwise completion could borrow this session's previous path.
+        let transaction = control.state.lock().unwrap().transaction;
+        if reusable && transaction == Transaction::Active && transaction_setup {
+            if setup_changes_search_path(sql) {
+                control.state.lock().unwrap().search_path = None;
+            }
+        } else if reusable && transaction != Transaction::Failed {
             if let Ok(Ok(row)) = tokio::time::timeout(
                 Duration::from_secs(3),
                 self.client
@@ -879,28 +980,54 @@ fn safe_error(error: tokio_postgres::Error) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn transaction_setup_defers_metadata_reads_without_hiding_search_path_changes() {
+    fn transaction_setup_defers_metadata_reads_until_the_user_queries() {
         for sql in [
             "BEGIN",
             "START TRANSACTION",
             "/* setup */ BEGIN WORK; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;",
             "-- setup\nSET TRANSACTION READ WRITE",
-        ] {
-            assert!(transaction_setup_only(sql), "{sql}");
-        }
-        for sql in [
+            "BEGIN; SET LOCAL statement_timeout = '5s'",
+            "SET SESSION statement_timeout TO DEFAULT",
+            "SET LOCAL \"statement_timeout\" = '5s'",
+            "RESET statement_timeout",
             "SET search_path TO public",
             "SET LOCAL search_path TO private",
             "RESET search_path",
-            "BEGIN; SELECT 1",
+            "SET ROLE other",
+            "SET SESSION AUTHORIZATION other",
+            "RESET ALL",
             "COMMIT; BEGIN",
+            "BEGIN; SELECT 1; COMMIT AND CHAIN",
+            "BEGIN; SELECT 1; ROLLBACK AND CHAIN",
+            "SELECT 1; COMMIT; BEGIN",
+            "COMMIT AND CHAIN",
+            "ROLLBACK AND CHAIN",
             "ROLLBACK TO SAVEPOINT kept",
+            "SAVEPOINT kept; RELEASE SAVEPOINT kept",
+            "SHOW statement_timeout",
+            "BEGIN; LOCK TABLE accounts IN ACCESS SHARE MODE",
+            "LISTEN changes; NOTIFY changes; UNLISTEN *",
+            "FETCH ALL FROM kept; MOVE BACKWARD ALL FROM kept",
+            "BEGIN; SELECT 1; PREPARE TRANSACTION 'kept'; BEGIN",
+            "/* unclosed",
+            "BEGIN; SET LOCAL application_name = 'it\\'; SELECT 1; --'",
+        ] {
+            assert!(final_transaction_setup_only(sql), "{sql}");
+        }
+        for sql in [
+            "BEGIN; SELECT 1",
+            "BEGIN; SELECT 1; BEGIN",
+            "BEGIN; SELECT 1; ROLLBACK TO SAVEPOINT kept",
+            "BEGIN; SELECT 1; COMMIT PREPARED 'other'",
+            "BEGIN; SELECT 1; COMMIT AND CHAIN; SELECT 2",
             "SELECT 'BEGIN; SET TRANSACTION'",
             "",
-            "/* unclosed",
         ] {
-            assert!(!transaction_setup_only(sql), "{sql}");
+            assert!(!final_transaction_setup_only(sql), "{sql}");
         }
+        assert!(setup_changes_search_path(
+            "SELECT 1; PREPARE TRANSACTION 'kept'; BEGIN"
+        ));
     }
     #[test]
     fn observer_fragmented_ready_statuses() {

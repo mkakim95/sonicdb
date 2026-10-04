@@ -53,6 +53,7 @@ const REASONS: Record<PartialReason, string> = {
   offline: "the catalog could not be read; Ctrl+Space tries again",
   stale: "names read over 15 minutes ago are shown while they are read again",
   statement: "the statement is too large or deeply nested to analyse",
+  path: "the session's search path changed; only qualified names are completed until the next query confirms it",
   database:
     "the session's current database could not be confirmed after USE, so only qualified names are completed",
 };
@@ -87,6 +88,8 @@ export function useConsoleMetadata(options: {
   profile: Ref<ConnectionProfile | undefined>;
   database: Ref<string>;
   searchPath?: Ref<string[] | null>;
+  /** A connected PostgreSQL session has deferred its path read during setup. */
+  searchPathUnknown?: Ref<boolean>;
   /**
    * False while the tab's open session still runs on the profile's previous
    * route: completing the new server's names for it would describe another
@@ -199,6 +202,7 @@ export function useConsoleMetadata(options: {
       profile.engine,
       schemaKey(profile, confirmed ?? database),
       path ? path.join(SEPARATOR) : "\u0000",
+      options.searchPathUnknown?.value ? "path?" : "",
       confirmed === null ? "?" : "",
       generation.value,
     ].join(SEPARATOR);
@@ -217,7 +221,10 @@ export function useConsoleMetadata(options: {
         confirmed ?? options.database.value,
         options.searchPath?.value ? [...options.searchPath.value] : null,
         key,
-        { databaseUnknown: confirmed === null },
+        {
+          databaseUnknown: confirmed === null,
+          pathUnknown: options.searchPathUnknown?.value,
+        },
       );
       loader = async () => config;
     }

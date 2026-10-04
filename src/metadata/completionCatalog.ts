@@ -40,6 +40,7 @@ export type PartialReason =
   | "offline"
   | "stale"
   | "statement"
+  | "path"
   | "database";
 
 /** One completion attempt's view of the catalog, bounded in time and reads. */
@@ -258,7 +259,7 @@ export class CompletionCatalog {
     database: string,
     sessionPath: string[] | null,
     statusKey = "",
-    options: { databaseUnknown?: boolean } = {},
+    options: { databaseUnknown?: boolean; pathUnknown?: boolean } = {},
   ): CompletionConfig {
     return {
       engine: profile.engine,
@@ -270,6 +271,7 @@ export class CompletionCatalog {
           explicit,
           statusKey,
           !!options.databaseUnknown,
+          !!options.pathUnknown,
         ),
     };
   }
@@ -281,6 +283,7 @@ export class CompletionCatalog {
     explicit: boolean,
     statusKey: string,
     databaseUnknown: boolean,
+    pathUnknown: boolean,
   ): CatalogRequest {
     const catalog = this;
     const clickhouse = profile.engine === "clickhouse";
@@ -387,6 +390,10 @@ export class CompletionCatalog {
      * which is unknowable when its schema list was cut short.
      */
     const lookupPath = async () => {
+      if (!clickhouse && pathUnknown) {
+        reasons.add("path");
+        return [];
+      }
       // Where a moved session now is could not be read back: an unqualified
       // name would be resolved in a database it may no longer be in.
       if (databaseUnknown) {

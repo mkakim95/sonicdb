@@ -1,4 +1,4 @@
-import { computed, reactive, ref, type Ref } from "vue";
+import { computed, reactive, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { MetadataNode, RowKey } from "../metadata/types";
 import { tableSource } from "../metadata/tableData";
@@ -97,9 +97,9 @@ export function useTableBrowser(options: TableBrowserOptions) {
   const pages = reactive<Record<string, PageState>>({});
   const displayedSql = reactive<Record<string, string>>({});
   const unloaded = new Set<string>();
-  const orderingId = ref("");
+  const ordering = reactive(new Map<string, symbol>());
   const orderErrors = reactive<Record<string, string>>({});
-  const orderBusy = computed(() => orderingId.value === activeId.value);
+  const orderBusy = computed(() => ordering.has(activeId.value));
   const orderError = computed(() => orderErrors[activeId.value] ?? "");
   /**
    * The pager is drawn only while the tab still holds the statement the pager
@@ -267,7 +267,10 @@ export function useTableBrowser(options: TableBrowserOptions) {
   ): Promise<void> {
     const page = activePage.value;
     const session = sessions.get(activeId.value);
-    return page && !session.busy && !session.closing && !orderingId.value
+    return page &&
+      !session.busy &&
+      !session.closing &&
+      !ordering.has(activeId.value)
       ? act(activeId.value, page)
       : Promise.resolve();
   }
@@ -280,18 +283,20 @@ export function useTableBrowser(options: TableBrowserOptions) {
       !page ||
       state.busy ||
       state.closing ||
-      orderingId.value ||
+      ordering.has(id) ||
       page.source.engine !== "postgresql"
     )
       return;
     const sql = page.sql;
+    const token = Symbol();
     const current = () =>
+      ordering.get(id) === token &&
       pages[id] === page &&
       page.sql === sql &&
       text(id) === sql &&
       !sessions.get(id).busy &&
       !sessions.get(id).closing;
-    orderingId.value = id;
+    ordering.set(id, token);
     delete orderErrors[id];
     try {
       const key = await options.readRowKey?.(id, page.source);
@@ -318,7 +323,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
             ? error.message
             : "Could not read the row key.";
     } finally {
-      if (orderingId.value === id) orderingId.value = "";
+      if (ordering.get(id) === token) ordering.delete(id);
     }
   }
 
@@ -403,6 +408,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
       delete displayedSql[id];
       unloaded.delete(id);
       delete orderErrors[id];
+      ordering.delete(id);
     },
   };
 }
