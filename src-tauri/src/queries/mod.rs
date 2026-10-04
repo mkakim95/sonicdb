@@ -14,6 +14,7 @@ mod postgres;
 mod read_only;
 pub mod results;
 mod safety;
+mod simple_select;
 mod sql_scan;
 mod table_read;
 #[cfg(test)]

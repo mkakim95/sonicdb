@@ -660,7 +660,7 @@ async function copyResult() {
           @filter="emit('filter', $event)"
           @order="emit('order', $event)"
         />
-        <EditBar v-if="page && edits && !previewing" :edits="edits" />
+        <EditBar v-if="edits && setIndex === 0 && !previewing" :edits="edits" />
         <div
           v-if="findOpen"
           class="result-find"
@@ -719,7 +719,7 @@ async function copyResult() {
             :sort="setIndex === 0 ? sort : null"
             :engine="outcome!.session.engine"
             :table-name="page && setIndex === 0 ? page.source.from : undefined"
-            :edits="page && setIndex === 0 ? edits : null"
+            :edits="setIndex === 0 ? edits : null"
             :find-term="findOpen ? findTerm : ''"
             @selection="selectedRange"
             @sort="emit('sort', $event)"

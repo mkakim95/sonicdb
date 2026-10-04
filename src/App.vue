@@ -458,8 +458,7 @@ function runFromKeyboard(fullDocument = false) {
   runWithMode(fullDocument ? "all" : "default");
 }
 function runWithMode(mode: RunMode) {
-  if (activePage.value && edits.count(activeId.value))
-    void guarded(() => doRun(mode));
+  if (edits.count(activeId.value)) void guarded(() => doRun(mode));
   else doRun(mode);
 }
 const {
@@ -994,7 +993,7 @@ const {
             type="button"
             @click="submitAndClose"
           >
-            Submit and close
+            Apply and close
           </button>
           <button
             ref="keepButton"
@@ -1028,7 +1027,7 @@ const {
         {{ pendingError }}
       </p>
       <div class="dialog-actions">
-        <button @click="resolvePending('submit')">Submit</button>
+        <button @click="resolvePending('submit')">Apply</button>
         <button class="danger-button" @click="resolvePending('discard')">
           Discard
         </button>

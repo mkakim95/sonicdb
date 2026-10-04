@@ -237,12 +237,14 @@ The native file picker requires macOS.
 
 Double-click a table in the tree, or choose **Open Data**, to open its rows in their own tab, in the database the table lives in. The tab has a pager (100, 500, 1,000 or 5,000 rows; 500 by default), **WHERE** and **ORDER BY** fields, and sortable column headers. The generated SQL stays visible and editable.
 
-PostgreSQL tables opened this way can be edited if they have a primary key, or a valid unique index that is not partial and has no expressions and whose key columns are all `NOT NULL`. Views, query results, generated columns and `GENERATED ALWAYS AS IDENTITY` columns are read-only, and so are ClickHouse grids and read-only connections.
+PostgreSQL tables opened this way can be edited if they have a primary key, or a valid unique index that is not partial and has no expressions and whose key columns are all `NOT NULL`. Views, generated columns and `GENERATED ALWAYS AS IDENTITY` columns are read-only, and so are ClickHouse grids and read-only connections.
 
-- **Changes stay pending until Submit** (⌘Enter in the grid). You can edit cells, **Set NULL**, **Add row**, **Delete Row(s)**, revert a cell or everything, and **Preview SQL**.
-- **Submit is atomic.** It sends one PL/pgSQL `DO` block through the tab's own session. Every changed row must affect exactly one row, or nothing is written.
+Ordinary SQL results also support cell updates for a plain **SELECT * FROM table** or **SELECT id, column FROM table**, with every row-key column included once. Double-click a cell, change its value, then choose **Apply**. Queries with WHERE, ORDER BY, LIMIT, OFFSET, JOIN, aggregates, expressions, aliases, CTEs or multiple statements remain read-only. Comments and quoted names are supported. Apply refreshes the exact executed SELECT and leaves the editor text intact. Adding, deleting and duplicating rows are Open Data actions.
+
+- **Changes stay pending until Apply** (⌘Enter in the grid). You can edit cells, **Set NULL**, **Add row**, **Delete Row(s)**, revert a cell or everything, and **Preview SQL**.
+- **Apply is atomic.** It sends one PL/pgSQL `DO` block through the tab's own session. Every changed row must affect exactly one row, or nothing is written.
 - **Conflicts are detected.** Updates and deletes check the row's original key plus `tableoid`, `xmin` and `ctid`, which were read with the page. A row that changed since then is reported by key and is not overwritten.
-- **Transactions.** Inside an open transaction, Submit uses a savepoint. A failed transaction refuses submission.
+- **Transactions.** Inside an open transaction, Apply uses a savepoint. A failed transaction refuses submission.
 - **Spreadsheet paste.** A range copied from Excel or Numbers pastes into the grid as pending changes. Paste new records into rows you have already added. For large ranges, use CSV import.
 - **CSV import.** **Import CSV** maps a UTF-8 file's columns to table columns and previews the first rows. It then streams the file with `COPY` in one transaction, so an error leaves the table unchanged. A record may be up to 1 MiB, and a file up to 1,024 columns.
 - **Foreign keys.** **Go to Referenced Row** (⌘B) opens the referenced row in a filtered tab. The tree lists each PostgreSQL table's keys, foreign keys and indexes.

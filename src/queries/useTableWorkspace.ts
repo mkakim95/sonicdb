@@ -1,9 +1,9 @@
-import { computed, watch, type Ref } from "vue";
+import { computed, reactive, watch, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { ConsoleBinding } from "../editor/workspace";
 import type { useWorkspace } from "../editor/useWorkspace";
 import { metadataApi } from "../metadata/api";
-import { parseRelationId } from "../metadata/tableData";
+import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
 import { relationId } from "../metadata/tree";
 import type { CsvImportTarget } from "./csvImport";
 import type { RowTarget } from "./references";
@@ -88,6 +88,45 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     openTableRows,
     closePage,
   } = browser;
+  const selectSources = reactive<
+    Record<
+      string,
+      {
+        nodeId: string;
+        engine: "postgresql";
+        from: string;
+        sql: string;
+        binding: ConsoleBinding;
+        projection: string[];
+      }
+    >
+  >({});
+  function editRouteCurrent(id: string) {
+    const state = sessions.get(id);
+    const profile = profiles.value.find((item) => item.id === state.profileId);
+    const source = selectSources[id] ?? getTable(id);
+    const binding = selectSources[id]?.binding ?? getBinding(id);
+    const result = state.outcome?.result;
+    return (
+      !!profile &&
+      !profile.readOnly &&
+      !state.busy &&
+      !state.checking &&
+      !state.closing &&
+      !!state.snapshot?.connected &&
+      !!source &&
+      !!binding &&
+      binding.profileId === state.profileId &&
+      tableRouteMatches(profile, binding, source) &&
+      parseRelationId(source.nodeId)?.database ===
+        (state.database || profile.database) &&
+      result?.tableNodeId === source.nodeId &&
+      result.resultId === state.latestResultId &&
+      result.status === "completed" &&
+      result.sets.length === 1 &&
+      result.sets[0]?.rowVersions === true
+    );
+  }
   for (const tab of tabs.value) restoreTable(tab.id);
   function restoreTable(id: string) {
     const table = getTable(id);
@@ -139,10 +178,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     return Promise.resolve();
   }
   const edits = useTableEdits({
-    canEdit: (id) =>
-      !profiles.value.find(
-        (profile) => profile.id === sessions.get(id).profileId,
-      )?.readOnly,
+    canEdit: editRouteCurrent,
     ...(options.editsApi ?? {
       relation: metadataApi.relation,
       copyRange: resultApi.copyRange,
@@ -161,15 +197,36 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       snapshot: sessions.get(id).snapshot,
       error: sessions.get(id).error,
     }),
-    reloadPage,
+    reloadPage: async (id) => {
+      const source = selectSources[id];
+      if (source) {
+        // Refresh what produced this result, including a selection inside a
+        // larger document. Applying edits never runs newly typed editor text.
+        const profile = profiles.value.find(
+          (item) => item.id === source.binding.profileId,
+        );
+        const state = sessions.get(id);
+        if (
+          !profile ||
+          state.profileId !== profile.id ||
+          (state.database || profile.database) !==
+            (source.binding.database || profile.database) ||
+          !tableRouteMatches(profile, source.binding, source)
+        )
+          return;
+        await sessions.run(id, source.sql);
+      } else await reloadPage(id);
+    },
   });
   watch(
     [
+      activeId,
       () => session.value.outcome?.result?.resultId,
       () => session.value.outcome?.status,
       () => session.value.outcome?.result?.status,
+      () => edits.tabs[activeId.value]?.submitting,
     ],
-    ([resultId, outcomeStatus, resultStatus]) => {
+    ([_activeId, resultId, outcomeStatus, resultStatus]) => {
       const id = activeId.value;
       const page = activePage.value;
       const result = session.value.outcome?.result;
@@ -177,11 +234,96 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         !resultId ||
         resultId !== session.value.latestResultId ||
         !result ||
-        !page ||
         outcomeStatus !== "completed" ||
         resultStatus !== "completed"
       )
         return;
+      if (edits.tabs[id]?.submitting) return;
+      if (!page) {
+        const profile = profiles.value.find(
+          (item) => item.id === sessions.get(id).profileId,
+        );
+        const binding = getBinding(id);
+        const ref = result.tableNodeId
+          ? parseRelationId(result.tableNodeId)
+          : null;
+        const sql = session.value.outcome?.exportSource?.sql;
+        const source =
+          ref && result.tableNodeId
+            ? {
+                nodeId: result.tableNodeId,
+                engine: "postgresql" as const,
+                from: `${quoteIdentifier("postgresql", ref.namespace)}.${quoteIdentifier("postgresql", ref.relation)}`,
+              }
+            : null;
+        const versioned =
+          result.sets.length === 1 && result.sets[0]?.rowVersions === true;
+        if (
+          !profile ||
+          !binding ||
+          !source ||
+          !sql ||
+          !versioned ||
+          profile.engine !== "postgresql" ||
+          binding.profileId !== profile.id ||
+          !tableRouteMatches(profile, binding, source)
+        ) {
+          if (!edits.count(id)) {
+            delete selectSources[id];
+            edits.readonly(
+              id,
+              profile?.readOnly
+                ? ""
+                : profile?.engine === "clickhouse"
+                  ? "ClickHouse query results are read-only."
+                  : "Editing requires a plain SELECT from one table, without WHERE or other clauses.",
+            );
+          }
+          return;
+        }
+        const projection = result.sets[0]!.columns.map((column) => column.name);
+        const previous = selectSources[id];
+        const sameSource =
+          previous?.nodeId === source.nodeId &&
+          previous.binding.profileId === binding.profileId &&
+          previous.binding.targetKey === binding.targetKey;
+        // A draft never changes table just because another result is shown.
+        if (edits.count(id) && !sameSource) return;
+        selectSources[id] = {
+          ...source,
+          sql,
+          binding: { ...binding },
+          projection,
+        };
+        if (edits.count(id)) {
+          void edits.relocate(
+            id,
+            resultId,
+            result.sets[0]!.rowCount,
+            projection,
+          );
+        } else if (
+          !sameSource ||
+          !edits.tabs[id] ||
+          JSON.stringify(previous.projection) !== JSON.stringify(projection) ||
+          edits.tabs[id]?.state === "readonly"
+        ) {
+          if (profile.readOnly) edits.readonly(id, "");
+          else
+            void edits.load(
+              id,
+              profile.id,
+              source.nodeId,
+              source.from,
+              projection,
+            );
+        }
+        return;
+      }
+      if (selectSources[id] && !edits.count(id)) {
+        delete selectSources[id];
+        edits.forget(id);
+      }
       if (edits.count(id) > 0) {
         void edits.relocate(
           id,
@@ -208,17 +350,23 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     },
   );
   const activeEdits = computed<GridEdits | null>(() => {
-    if (!activePage.value) return null;
     const id = activeId.value;
     const tab = edits.tabs[id];
     if (!tab) return null;
     const result = session.value.outcome?.result;
-    const versioned =
+    const source = activePage.value?.source ?? selectSources[id];
+    const canModifyRows = !!activePage.value;
+    const ownsResult =
+      !!source &&
       session.value.outcome?.status === "completed" &&
       result?.status === "completed" &&
       result.resultId === session.value.latestResultId &&
-      result.tableNodeId === activePage.value.source.nodeId &&
-      result.sets[0]?.rowVersions === true;
+      result.tableNodeId === source.nodeId &&
+      tab.nodeId === source.nodeId;
+    const ownsDrafts =
+      ownsResult &&
+      (tab.resultId === null || tab.resultId === result?.resultId);
+    const versioned = ownsResult && editRouteCurrent(id);
     const readOnly = !!activeProfile.value?.readOnly;
     const guardedState = versioned && !readOnly ? tab.state : "readonly";
     const guardedReason = readOnly
@@ -233,11 +381,13 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       submitting: tab.submitting,
       count: edits.count(id),
       summary: edits.summary(id),
-      info: tab.info,
-      inserts: edits.inserts(id),
-      deleted: (row) => edits.deleted(id, row),
-      addRow: () => edits.addRow(id),
+      info: ownsResult ? tab.info : null,
+      inserts: ownsResult ? edits.inserts(id) : [],
+      canModifyRows,
+      deleted: (row) => ownsDrafts && edits.deleted(id, row),
+      addRow: () => (canModifyRows ? edits.addRow(id) : -1),
       duplicate: async (row) => {
+        if (!canModifyRows) return null;
         const result = sessions.get(id).outcome?.result;
         return result?.resultId
           ? edits.duplicateRow(
@@ -249,6 +399,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
           : null;
       },
       deleteRows: async (rows) => {
+        if (!canModifyRows) return;
         const result = sessions.get(id).outcome?.result;
         if (result?.resultId)
           await edits.deleteRows(
@@ -264,7 +415,8 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       removeInsert: (insertId) => edits.removeInsert(id, insertId),
       editable: (column) =>
         versioned && !readOnly && !tab.relocating && edits.editable(id, column),
-      value: (row, column) => edits.value(id, row, column),
+      value: (row, column) =>
+        ownsDrafts ? edits.value(id, row, column) : undefined,
       begin: async (row, column) => {
         if (!versioned || readOnly) return undefined;
         const result = sessions.get(id).outcome?.result;
@@ -330,14 +482,22 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     if (session.value.snapshot?.transaction !== "none")
       return "Finish the current transaction before importing CSV.";
     if (activeEdits.value?.count)
-      return "Submit or revert pending changes before importing CSV.";
+      return "Apply or revert pending changes before importing CSV.";
     return "";
   });
   function openRelatedRow(target: RowTarget) {
-    const page = activePage.value;
+    const source = activePage.value?.source ?? selectSources[activeId.value];
     const profile = activeProfile.value;
-    if (!page || !profile) return;
-    const database = parseRelationId(page.source.nodeId)?.database ?? null;
+    const binding =
+      selectSources[activeId.value]?.binding ?? getBinding(activeId.value);
+    if (
+      !source ||
+      !profile ||
+      !binding ||
+      !tableRouteMatches(profile, binding, source)
+    )
+      return;
+    const database = parseRelationId(source.nodeId)?.database ?? null;
     void openTableRows(
       {
         profile,
@@ -418,10 +578,21 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       !profiles.value.find((profile) => profile.id === profileId)?.targetKey
     )
       setBinding(id, null);
+    const select = selectSources[id];
+    if (
+      select &&
+      (!chosen ||
+        chosen.id !== select.binding.profileId ||
+        !tableRouteMatches(chosen, select.binding, select))
+    ) {
+      delete selectSources[id];
+      edits.forget(id);
+    }
   }
 
   function closeTable(id: string) {
     closePage(id);
+    delete selectSources[id];
     edits.forget(id);
   }
   return {

@@ -57,7 +57,13 @@ const relation: RelationInfo = {
 };
 
 function fixture(
-  options: { restored?: boolean; profile?: ConnectionProfile } = {},
+  options: {
+    restored?: boolean;
+    profile?: ConnectionProfile;
+    bareSelect?: string;
+    columns?: string[];
+    applyFailureRows?: string[][];
+  } = {},
 ) {
   const scope = effectScope();
   scopes.push(scope);
@@ -79,6 +85,12 @@ function fixture(
     const descriptors = new Map<string, ResultDescriptor>();
     const submissions: string[] = [];
     const metadataReads: string[] = [];
+    let rows = options.applyFailureRows
+      ? [
+          ["1", "Original"],
+          ["2", "Second"],
+        ]
+      : [["1", "Original"]];
     const snapshot = (): SessionSnapshot => ({
       profileId: profile.id,
       engine: profile.engine,
@@ -93,18 +105,23 @@ function fixture(
     const api: QueryApi = {
       execute: async (_id, _profile, queryId, sql, _database, tableRead) => {
         submissions.push(sql);
+        const consoleTable = options.bareSelect === sql;
+        const columns = options.columns ?? ["id", "label"];
+        const failedApply =
+          !!options.applyFailureRows && /^(DO |SAVEPOINT )/.test(sql);
+        if (failedApply) rows = options.applyFailureRows!;
         const result: ResultDescriptor = {
           resultId: queryId,
           status: "completed",
           rowsRetained: 1,
           retainedBytes: 32,
           limitReason: null,
-          tableNodeId: tableRead?.nodeId,
+          tableNodeId: tableRead?.nodeId ?? (consoleTable ? node.id : null),
           sets: [
             {
-              rowCount: 1,
-              rowVersions: !!tableRead,
-              columns: ["id", "label"].map((name) => ({
+              rowCount: rows.length,
+              rowVersions: !!tableRead || consoleTable,
+              columns: columns.map((name) => ({
                 name,
                 nativeType: "text",
                 nativeTypeId: 25,
@@ -118,13 +135,23 @@ function fixture(
         descriptors.set(queryId, result);
         return {
           queryId,
-          status: "completed",
+          status: failedApply ? "failed" : "completed",
           elapsedMs: 1,
           rowsSeen: "1",
           message: "Done",
           session: snapshot(),
           result,
-          messages: [],
+          messages: failedApply
+            ? [
+                {
+                  kind: "error",
+                  text: "Row conflict",
+                  sqlState: "SDB01",
+                  position: null,
+                  truncated: false,
+                },
+              ]
+            : [],
           messagesTruncated: false,
         };
       },
@@ -181,12 +208,15 @@ function fixture(
           columnStart,
           columnEnd,
         ) =>
-          [["1", "Original"]].slice(rowStart, rowEnd).map((row) =>
-            row.slice(columnStart, columnEnd).map((data) => ({
-              data,
-              isNull: false,
-              encoding: "utf8" as const,
-            })),
+          rows.slice(rowStart, rowEnd).map((row) =>
+            (options.columns ?? ["id", "label"])
+              .map((name) => row[name === "id" ? 0 : 1]!)
+              .slice(columnStart, columnEnd)
+              .map((data) => ({
+                data,
+                isNull: false,
+                encoding: "utf8" as const,
+              })),
           ),
         readVersion: async () => ({
           tableOid: "16384",
@@ -345,6 +375,220 @@ describe("table workspace lifecycle", () => {
     f.tables.restoreTable(tab.id);
     expect(f.tables.activePage.value?.rows).toBe(-1);
     expect(f.tables.activeEdits.value).toBeNull();
+    expect(f.submissions).toHaveLength(1);
+  });
+});
+
+async function consoleResult(options: Parameters<typeof fixture>[0] = {}) {
+  const sql = options.bareSelect ?? "SELECT * FROM public.orders";
+  const f = fixture({ ...options, bareSelect: sql });
+  const id = f.workspace.activeId.value;
+  f.workspace.setText(id, sql);
+  f.workspace.setBinding(id, {
+    profileId: f.profile.id,
+    database: "",
+    targetKey: f.profile.targetKey!,
+  });
+  f.sessions.select(id, f.profile.id);
+  await f.tables.runQuery();
+  await nextTick();
+  await nextTick();
+  return f;
+}
+
+describe("plain SELECT result editing", () => {
+  it("edits a server-identified SELECT result without creating an Open Data page", async () => {
+    const f = await consoleResult();
+    expect(f.tables.activePage.value).toBeNull();
+    expect(f.tables.activeEdits.value?.state).toBe("editable");
+    expect(await f.tables.activeEdits.value!.begin(0, "label")).toBe(
+      "Original",
+    );
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+    expect(f.tables.activeEdits.value!.script()).toContain(
+      'UPDATE "public"."orders" SET "label" = E\'Changed\' WHERE "id" = E\'1\'',
+    );
+    expect(f.tables.activeCsvTarget.value).toBeNull();
+  });
+
+  it("restores cell updates after read-only mode is disabled and the SELECT reruns", async () => {
+    const f = await consoleResult();
+    const id = f.workspace.activeId.value;
+    expect(f.tables.activeEdits.value?.state).toBe("editable");
+
+    const writable = f.profiles.value;
+    f.profiles.value = [{ ...writable[0]!, readOnly: true }];
+    await f.tables.syncConnectionModes(f.profiles.value, writable);
+    await nextTick();
+    expect(f.tables.activeEdits.value?.editable("label")).toBe(false);
+
+    const readOnly = f.profiles.value;
+    f.profiles.value = [{ ...readOnly[0]!, readOnly: false }];
+    await f.tables.syncConnectionModes(f.profiles.value, readOnly);
+    await nextTick();
+    await f.tables.runQuery();
+    await nextTick();
+    await nextTick();
+
+    expect(f.tables.activeEdits.value?.state).toBe("editable");
+    expect(await f.tables.activeEdits.value!.begin(0, "label")).toBe(
+      "Original",
+    );
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+    expect(f.tables.edits.count(id)).toBe(1);
+    expect(await f.tables.activeEdits.value!.submit()).toBe(true);
+    expect(f.submissions[2]).toContain(
+      'UPDATE "public"."orders" SET "label" = E\'Changed\' WHERE "id" = E\'1\'',
+    );
+    expect(f.tables.edits.count(id)).toBe(0);
+  });
+
+  it("applies changes and refreshes the executed SELECT without replacing typed SQL", async () => {
+    const original = "SELECT id, label FROM public.orders;";
+    const f = await consoleResult({ bareSelect: original });
+    const id = f.workspace.activeId.value;
+    await f.tables.activeEdits.value!.begin(0, "label");
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+    const typed = "SELECT * FROM other_table WHERE id = 2";
+    f.workspace.setText(id, typed);
+    expect(await f.tables.activeEdits.value!.submit()).toBe(true);
+    expect(f.submissions).toHaveLength(3);
+    expect(f.submissions[1]).toContain("WHERE \"id\" = E'1' AND tableoid");
+    expect(f.submissions[2]).toBe(original);
+    expect(f.workspace.getState(id)!.doc.toString()).toBe(typed);
+    expect(f.tables.edits.count(id)).toBe(0);
+  });
+
+  it("requires all row-key columns in the projection", async () => {
+    const f = await consoleResult({
+      bareSelect: "SELECT label FROM public.orders",
+      columns: ["label"],
+    });
+    expect(f.tables.activeEdits.value?.state).toBe("readonly");
+    expect(f.tables.activeEdits.value?.editable("label")).toBe(false);
+    expect(await f.tables.activeEdits.value?.begin(0, "label")).toBeUndefined();
+    expect(f.submissions).toHaveLength(1);
+  });
+
+  it("disables editing for the next query when the server supplies no table versions", async () => {
+    const f = await consoleResult();
+    f.workspace.setText(
+      f.workspace.activeId.value,
+      "SELECT * FROM public.orders WHERE id = 1",
+    );
+    await f.tables.runQuery();
+    await nextTick();
+    expect(f.tables.activeEdits.value?.state).not.toBe("editable");
+    expect(await f.tables.activeEdits.value?.begin(0, "label")).toBeUndefined();
+  });
+
+  it("refuses an old SELECT result after the connection route changes", async () => {
+    const f = await consoleResult();
+    f.profiles.value[0]!.targetKey = "another-route";
+    expect(f.tables.activeEdits.value?.state).not.toBe("editable");
+    expect(await f.tables.activeEdits.value?.begin(0, "label")).toBeUndefined();
+  });
+
+  it("refuses editing a SELECT retained from another session database", async () => {
+    const f = await consoleResult();
+    f.session.value.database = "other_database";
+    expect(f.tables.activeEdits.value?.state).not.toBe("editable");
+    expect(await f.tables.activeEdits.value?.begin(0, "label")).toBeUndefined();
+  });
+
+  it("suspends editing while another query is running", async () => {
+    const f = await consoleResult();
+    f.session.value.busy = true;
+    expect(f.tables.activeEdits.value?.editable("label")).toBe(false);
+    expect(await f.tables.activeEdits.value?.begin(0, "label")).toBeUndefined();
+  });
+
+  it("opens a referenced row from a plain SELECT on the same connection", async () => {
+    const f = await consoleResult();
+    f.tables.openRelatedRow({
+      namespace: "public",
+      relation: "users",
+      filter: "\"id\" = E'42'",
+      label: "users 42",
+    });
+    await nextTick();
+    await nextTick();
+    expect(f.workspace.tabs.value).toHaveLength(2);
+    expect(f.tables.activePage.value?.source.nodeId).toBe(
+      relationId("analytics", "public", "users"),
+    );
+    expect(f.submissions[1]).toBe(
+      'SELECT * FROM "public"."users" WHERE "id" = E\'42\' LIMIT 500',
+    );
+  });
+
+  it("never permits row insertion through a retained SELECT edit handle", async () => {
+    const f = await consoleResult();
+    const id = f.workspace.activeId.value;
+    const selected = f.tables.activeEdits.value!;
+    await f.tables.openTableRows({ profile: f.profile, node: f.node });
+    expect(selected.addRow()).toBe(-1);
+    expect(f.tables.edits.count(id)).toBe(0);
+  });
+
+  it("keeps a failed Apply draft on its row key after the refresh changes row order", async () => {
+    const f = await consoleResult({
+      applyFailureRows: [
+        ["2", "Second"],
+        ["1", "Updated elsewhere"],
+      ],
+    });
+    const id = f.workspace.activeId.value;
+    await f.tables.activeEdits.value!.begin(0, "label");
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+    expect(await f.tables.edits.submit(id)).toBe(false);
+    await expect
+      .poll(() => f.tables.edits.value(id, 1, "label"))
+      .toEqual({ text: "Changed" });
+    expect(f.tables.edits.value(id, 0, "label")).toBeUndefined();
+    expect(f.tables.edits.count(id)).toBe(1);
+    expect(f.tables.edits.script(id)).toContain(
+      "WHERE \"id\" = E'1' AND tableoid",
+    );
+  });
+
+  it("shows pending cells only on the result they belong to when a previous result is pinned", async () => {
+    const f = await consoleResult();
+    const id = f.workspace.activeId.value;
+    const previous = f.session.value.latestResultId!;
+    f.sessions.toggleResultPin(id, previous, 0);
+    await f.sessions.run(id, f.workspace.getState(id)!.doc.toString());
+    await nextTick();
+    const latest = f.session.value.latestResultId!;
+    await f.tables.activeEdits.value!.begin(0, "label");
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+
+    f.sessions.selectResult(id, previous, 0);
+    await nextTick();
+    expect(f.tables.activeEdits.value?.state).toBe("readonly");
+    expect(f.tables.activeEdits.value?.value(0, "label")).toBeUndefined();
+    expect(f.tables.activeEdits.value?.info).toBeNull();
+    expect(f.tables.edits.count(id)).toBe(1);
+
+    f.sessions.selectResult(id, latest, 0);
+    await expect
+      .poll(() => f.tables.activeEdits.value?.value(0, "label"))
+      .toEqual({ text: "Changed" });
+    expect(f.tables.activeEdits.value?.state).toBe("editable");
+  });
+
+  it("preserves drafts but refuses Apply after the result changes to another table", async () => {
+    const f = await consoleResult();
+    const id = f.workspace.activeId.value;
+    await f.tables.activeEdits.value!.begin(0, "label");
+    f.tables.activeEdits.value!.set(0, "label", { text: "Changed" });
+    f.session.value.outcome!.result.tableNodeId = relationId(
+      "analytics",
+      "public",
+      "other",
+    );
+    expect(await f.tables.edits.submit(id)).toBe(false);
+    expect(f.tables.edits.count(id)).toBe(1);
     expect(f.submissions).toHaveLength(1);
   });
 });

@@ -558,7 +558,7 @@ impl PostgresSession {
         control.activity(Activity::Running);
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
-        let table_read = control.table_read.lock().unwrap().clone();
+        let mut table_read = control.table_read.lock().unwrap().clone();
         {
             let previous_start = control.state.lock().unwrap().transaction_started_at;
             let mut observer = self.observer.lock().unwrap();
@@ -574,6 +574,24 @@ impl PostgresSession {
             observer.committed = false;
         }
         let operation = async {
+            if table_read.is_none() {
+                if let Some(select) = super::simple_select::SimpleSelect::parse(sql) {
+                    // Resolve unqualified names through this exact session's
+                    // search_path. Column-only SELECT grants must still work
+                    // when the role cannot read PostgreSQL's system columns.
+                    if let Ok(Some(row)) = self.client.query_opt(
+                        "SELECT current_database(), n.nspname::text, c.relname::text, ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')",
+                        &[&select.relation],
+                    ).await {
+                        let columns: Vec<String> = row.get(3);
+                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name))) {
+                            table_read = Some(super::table_read::TableRead::from_select(
+                                sql, select.from, row.get(0), row.get(1), row.get(2),
+                            ));
+                        }
+                    }
+                }
+            }
             // The catalog check is part of this query's timeout and
             // cancellation window. A view or foreign table stays readable,
             // but cannot publish a heap version for editing.
@@ -586,7 +604,7 @@ impl PostgresSession {
             } else {
                 false
             };
-            if table_read.is_some() {
+            {
                 let mut observer = self.observer.lock().unwrap();
                 observer.descriptions.clear();
                 observer.messages = Default::default();
@@ -636,8 +654,7 @@ impl PostgresSession {
                             {
                                 return Err(PostgresFailure {
                                     status: QueryStatus::Failed,
-                                    message: "Open Data row version metadata was unavailable."
-                                        .into(),
+                                    message: "Result row version metadata was unavailable.".into(),
                                 });
                             }
                             columns.truncate(columns.len() - 3);

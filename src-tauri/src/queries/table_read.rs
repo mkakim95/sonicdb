@@ -66,18 +66,7 @@ impl TableRead {
         // Projection aliases must not shadow a legitimate user column in an
         // ORDER BY clause. A fresh suffix absent from the submitted SQL keeps
         // those names unambiguous; the positions remain the parsing contract.
-        let visible_lower = visible_sql.to_ascii_lowercase();
-        let version_columns = loop {
-            let suffix = uuid::Uuid::new_v4().simple().to_string();
-            let names = [
-                format!("__sonicdb_tableoid_{suffix}"),
-                format!("__sonicdb_xmin_{suffix}"),
-                format!("__sonicdb_ctid_{suffix}"),
-            ];
-            if names.iter().all(|name| !visible_lower.contains(name)) {
-                break names;
-            }
-        };
+        let version_columns = version_columns(visible_sql);
         Ok(Self {
             node_id: request.node_id,
             database,
@@ -86,6 +75,55 @@ impl TableRead {
             internal_sql: format!("SELECT *, tableoid::text AS {}, xmin::text AS {}, ctid::text AS {} FROM {from}{suffix}", version_columns[0], version_columns[1], version_columns[2]),
             version_columns,
         })
+    }
+
+    /// Keep the submitted projection, comments and table reference intact;
+    /// only append the heap version captured by that same SELECT snapshot.
+    pub fn from_select(
+        sql: &str,
+        from: usize,
+        database: String,
+        namespace: String,
+        relation: String,
+    ) -> Self {
+        let node_id = NodeId::Relation {
+            database: Some(database.clone()),
+            namespace: namespace.clone(),
+            relation: relation.clone(),
+        }
+        .encode();
+        let version_columns = version_columns(sql);
+        Self {
+            node_id,
+            database,
+            namespace,
+            relation,
+            // The newline keeps a preceding line comment from swallowing the
+            // appended fields. Preserve the original suffix byte for byte.
+            internal_sql: format!(
+                "{}\n, tableoid::text AS {}, xmin::text AS {}, ctid::text AS {} {}",
+                &sql[..from],
+                version_columns[0],
+                version_columns[1],
+                version_columns[2],
+                &sql[from..]
+            ),
+            version_columns,
+        }
+    }
+}
+fn version_columns(sql: &str) -> [String; 3] {
+    let lower = sql.to_ascii_lowercase();
+    loop {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let names = [
+            format!("__sonicdb_tableoid_{suffix}"),
+            format!("__sonicdb_xmin_{suffix}"),
+            format!("__sonicdb_ctid_{suffix}"),
+        ];
+        if names.iter().all(|name| !lower.contains(name)) {
+            return names;
+        }
     }
 }
 fn quote(name: &str) -> String {

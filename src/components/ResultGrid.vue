@@ -436,7 +436,7 @@ async function pasteRange(event: ClipboardEvent) {
       focus: { row: end - 1, column: start.columnStart + width - 1 },
       mode: "cells",
     };
-    pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Submit to save.`;
+    pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`;
   } catch (error) {
     pasteError.value =
       error instanceof Error ? error.message : "Could not paste the range.";
@@ -618,7 +618,11 @@ async function deleteSelected() {
 }
 function move(event: KeyboardEvent) {
   if (editing.value) return;
-  if (props.edits?.state === "editable" && (event.metaKey || event.ctrlKey)) {
+  if (
+    props.edits?.state === "editable" &&
+    props.edits.canModifyRows !== false &&
+    (event.metaKey || event.ctrlKey)
+  ) {
     const key = event.code || event.key;
     if (key === "KeyN" || key.toLowerCase() === "n") {
       event.preventDefault();
@@ -1053,7 +1057,11 @@ defineExpose({
       @keydown.up.stop.prevent="moveMenu(-1)"
     >
       <button
-        v-if="edits?.state === 'editable' && selection.mode === 'rows'"
+        v-if="
+          edits?.state === 'editable' &&
+          edits.canModifyRows !== false &&
+          selection.mode === 'rows'
+        "
         role="menuitem"
         class="menu-item"
         @click="addNewRow"
@@ -1063,6 +1071,7 @@ defineExpose({
       <button
         v-if="
           edits?.state === 'editable' &&
+          edits.canModifyRows !== false &&
           selection.mode === 'rows' &&
           selection.focus.row < rowCount
         "
@@ -1073,7 +1082,11 @@ defineExpose({
         Duplicate Row
       </button>
       <button
-        v-if="edits?.state === 'editable' && selection.mode === 'rows'"
+        v-if="
+          edits?.state === 'editable' &&
+          edits.canModifyRows !== false &&
+          selection.mode === 'rows'
+        "
         role="menuitem"
         class="menu-item"
         @click="deleteSelected"

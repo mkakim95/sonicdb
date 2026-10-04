@@ -21,10 +21,14 @@ async function copy() {
         role="group"
         aria-label="Pending changes"
       >
-        <span
-          >Pending changes cannot be saved on this read-only connection.</span
-        >
-        <button @click="edits.revertAll()">Revert</button>
+        <span>{{
+          edits.submitting
+            ? "Applying changes…"
+            : "Pending changes cannot be saved on this result."
+        }}</span>
+        <button :disabled="edits.submitting" @click="edits.revertAll()">
+          Revert
+        </button>
       </div>
       <p v-else-if="edits.reason" class="edit-readonly" role="note">
         {{ edits.reason }}
@@ -39,10 +43,10 @@ async function copy() {
       <span>{{ edits.summary || `${edits.count} changes` }}</span>
       <button
         :disabled="!edits.count || edits.submitting"
-        title="Submit changes (⌘Enter)"
+        title="Apply changes (⌘Enter)"
         @click="edits.submit()"
       >
-        Submit
+        Apply
       </button>
       <button
         :disabled="!edits.count || edits.submitting"

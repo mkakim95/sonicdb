@@ -412,6 +412,29 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
 }
 
 describe("useTableEdits", () => {
+  it("retains a draft when Revert is attempted during a failed Apply", async () => {
+    const h = harness([["2", "b", null]]);
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "B" });
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.deps.run = async () => {
+      await waiting;
+      return h.deps.session("t").outcome ?? undefined;
+    };
+    h.failConflict();
+    const pending = h.edits.submit("t");
+    expect(h.edits.tabs.t!.submitting).toBe(true);
+    h.edits.revertCell("t", 0, "name");
+    h.edits.revertAll("t");
+    release();
+    expect(await pending).toBe(false);
+    expect(h.edits.count("t")).toBe(1);
+    expect(h.edits.value("t", 0, "name")).toEqual({ text: "B" });
+  });
   it("refuses a staged table save after its connection becomes read-only", async () => {
     const h = harness([["2", "b", null]]);
     await h.edits.load("t", "p", "node", `"public"."accounts"`);

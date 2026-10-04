@@ -68,6 +68,152 @@ fn guarded_delete(schema: &str, id: i64, version: &RowVersion) -> String {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_plain_select_updates_only_its_original_row() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text, note text); INSERT INTO \"{schema}\".accounts VALUES (9007199254740993, 'old', NULL), (2, 'untouched', NULL)")).await;
+    let sql = format!("SELECT id, name FROM \"{schema}\".accounts;");
+    let read = control();
+    let outcome = a.execute(&sql, read.clone()).await;
+    assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+    let node_id = format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}accounts");
+    let version = {
+        let mut results = read.results.lock().unwrap();
+        results.finish("test", "completed");
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(descriptor.table_node_id.as_deref(), Some(node_id.as_str()));
+        assert!(descriptor.sets[0].row_versions);
+        assert_eq!(
+            descriptor.sets[0]
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id", "name"]
+        );
+        assert_eq!(
+            results.copy_cell("test", 0, 0, 0).unwrap().data,
+            "9007199254740993"
+        );
+        results
+            .row_version("test", "test", &node_id, 0)
+            .unwrap()
+            .unwrap()
+    };
+    succeeds(
+        &mut a,
+        &guarded_update(&schema, 9007199254740993, &version, "applied"),
+    )
+    .await;
+    succeeds(&mut a, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 9007199254740993) <> 'applied' OR (SELECT name FROM \"{schema}\".accounts WHERE id = 2) <> 'untouched' THEN RAISE EXCEPTION 'wrong row updated'; END IF; END $$")).await;
+    // Reusing the original result must detect its stale heap version.
+    assert_eq!(
+        a.execute(
+            &guarded_update(&schema, 9007199254740993, &version, "stale"),
+            control()
+        )
+        .await
+        .status,
+        QueryStatus::Failed
+    );
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_plain_select_uses_session_search_path_and_preserves_names() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".\"Odd Table\" (id integer PRIMARY KEY, \"where\" text); INSERT INTO \"{schema}\".\"Odd Table\" VALUES (1, 'original'); SET search_path TO \"{schema}\", public")).await;
+    let read = control();
+    assert_eq!(
+        a.execute(
+            "/* LIMIT */ SELECT id, \"where\" -- WHERE id = 1\nFROM \"Odd Table\";",
+            read.clone()
+        )
+        .await
+        .status,
+        QueryStatus::Completed
+    );
+    {
+        let results = read.results.lock().unwrap();
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(
+            descriptor.table_node_id,
+            Some(format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}Odd Table"))
+        );
+        assert_eq!(descriptor.sets[0].columns[1].name, "where");
+        assert!(descriptor.sets[0].row_versions);
+    }
+    succeeds(
+        &mut a,
+        &format!("RESET search_path; DROP SCHEMA \"{schema}\" CASCADE"),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_select_with_additional_clauses_and_views_stays_readonly() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'original'); CREATE VIEW \"{schema}\".account_view AS SELECT * FROM \"{schema}\".accounts")).await;
+    for sql in [
+        format!("SELECT * FROM \"{schema}\".accounts WHERE id = 1"),
+        format!("SELECT * FROM \"{schema}\".accounts ORDER BY id"),
+        format!("SELECT * FROM \"{schema}\".accounts LIMIT 10"),
+        format!("SELECT count(*) FROM \"{schema}\".accounts"),
+        format!("SELECT id AS other FROM \"{schema}\".accounts"),
+        format!("SELECT id, NULL FROM \"{schema}\".accounts"),
+        format!("SELECT id, accounts FROM \"{schema}\".accounts"),
+        format!("SELECT * FROM \"{schema}\".account_view"),
+        format!("SELECT * FROM \"{schema}\".accounts; SELECT * FROM \"{schema}\".accounts"),
+    ] {
+        let read = control();
+        assert_eq!(
+            a.execute(&sql, read.clone()).await.status,
+            QueryStatus::Completed,
+            "{sql}"
+        );
+        let results = read.results.lock().unwrap();
+        let descriptor = results.descriptor("test").unwrap();
+        assert!(descriptor.table_node_id.is_none(), "{sql}");
+        assert!(descriptor.sets.iter().all(|set| !set.row_versions), "{sql}");
+    }
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_plain_select_keeps_column_only_grants_readable() {
+    let schema = conflict_schema();
+    let role = format!("sonicdb_select_{}", uuid::Uuid::new_v4().simple());
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'original'); CREATE ROLE \"{role}\"; GRANT USAGE ON SCHEMA \"{schema}\" TO \"{role}\"; GRANT SELECT (id, name) ON \"{schema}\".accounts TO \"{role}\"; SET ROLE \"{role}\"")).await;
+    let read = control();
+    let sql = format!("SELECT id, name FROM \"{schema}\".accounts");
+    assert_eq!(
+        a.execute(&sql, read.clone()).await.status,
+        QueryStatus::Completed
+    );
+    {
+        let mut results = read.results.lock().unwrap();
+        let descriptor = results.descriptor("test").unwrap();
+        assert!(descriptor.table_node_id.is_none());
+        assert!(!descriptor.sets[0].row_versions);
+        assert_eq!(descriptor.sets[0].columns[0].name, "id");
+        assert_eq!(descriptor.sets[0].columns[1].name, "name");
+        assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "original");
+    }
+    succeeds(
+        &mut a,
+        &format!("RESET ROLE; DROP SCHEMA \"{schema}\" CASCADE; DROP ROLE \"{role}\""),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_postgres_edit_conflict_other_session_update_and_delete() {
     let schema = conflict_schema();
     let mut a = session().await;

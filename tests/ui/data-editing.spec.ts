@@ -30,6 +30,8 @@ async function native(
       relationCalls: [] as string[],
       groupReads: 0,
       failNext: false,
+      holdApply: false,
+      releaseApply: null as (() => void) | null,
       rowKey: true,
       cellDelayMs: 0,
       cellReadsCompleted: 0,
@@ -226,7 +228,12 @@ async function native(
         if (command === "execute_query") {
           const sql = String(args.sql ?? "");
           state.sql.push(sql);
+          const plainSelect = sql === 'SELECT * FROM "public"."accounts";';
           const edited = sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
+          if (edited && state.holdApply)
+            await new Promise<void>((resolve) => {
+              state.releaseApply = resolve;
+            });
           const failed = edited && state.failNext;
           if (failed) state.failNext = false;
           const name = /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ?? "accounts";
@@ -283,13 +290,15 @@ async function native(
                         representation: "text",
                       })),
                       rowCount: rows.length,
-                      rowVersions: !!args.tableRead && !count,
+                      rowVersions: (!!args.tableRead || plainSelect) && !count,
                     },
                   ],
               rowsRetained: rows.length,
               retainedBytes: rows.length * 8,
               limitReason: null,
-              tableNodeId: args.tableRead?.nodeId ?? null,
+              tableNodeId:
+                args.tableRead?.nodeId ??
+                (plainSelect ? relation("accounts") : null),
             },
             messages: failed
               ? [
@@ -423,6 +432,84 @@ const sql = (page: Page) =>
 const cell = (page: Page, row: number, column: string) =>
   page.getByRole("gridcell", { name: `Row ${row}, ${column}` });
 
+test("plain SELECT stages an update and Apply refreshes that SELECT", async ({
+  page,
+}) => {
+  await native(page);
+  const statement = 'SELECT * FROM "public"."accounts";';
+  const editor = page.locator(".cm-content");
+  await editor.fill(statement);
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(cell(page, 1, "name")).toBeVisible();
+  await cell(page, 1, "name").dblclick();
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await expect(input).toBeVisible();
+  await input.fill("Changed in SELECT");
+  await input.press("Enter");
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+  expect(await sql(page)).toEqual([statement]);
+  await expect(
+    page.getByRole("button", { name: "Add row", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+  const statements = await sql(page);
+  expect(statements).toHaveLength(3);
+  expect(statements[1]).toContain(
+    'UPDATE "public"."accounts" SET "name" = E\'Changed in SELECT\' WHERE "id" = E\'1\'',
+  );
+  expect(statements[2]).toBe(statement);
+  await expect(editor).toHaveText(statement);
+});
+
+test("SELECT with WHERE remains read-only after an editable plain SELECT", async ({
+  page,
+}) => {
+  await native(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill('SELECT * FROM "public"."accounts";');
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(cell(page, 1, "name")).toBeVisible();
+  await editor.fill('SELECT * FROM "public"."accounts" WHERE id = 1;');
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(
+    page.getByRole("note").filter({ hasText: "plain SELECT" }),
+  ).toBeVisible();
+  await cell(page, 1, "name").dblclick();
+  await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Apply", exact: true }),
+  ).toHaveCount(0);
+  expect(await sql(page)).toHaveLength(2);
+});
+
+test("an in-flight Apply disables Revert and retains the draft on failure", async ({
+  page,
+}) => {
+  await native(page);
+  await page.locator(".cm-content").fill('SELECT * FROM "public"."accounts";');
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await cell(page, 1, "name").dblclick();
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await input.fill("Pending");
+  await input.press("Enter");
+  await page.evaluate(() => {
+    const state = (window as any).__editTest;
+    state.holdApply = true;
+    state.failNext = true;
+  });
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const bar = page.getByRole("group", { name: "Pending changes" });
+  await expect(
+    bar.getByRole("button", { name: "Revert", exact: true }),
+  ).toBeDisabled();
+  await page.evaluate(() => (window as any).__editTest.releaseApply());
+  await expect(bar.getByRole("alert")).toBeVisible();
+  await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
+});
+
 test("editing and grid shortcut submit one checked block, then reload", async ({
   page,
 }) => {
@@ -552,7 +639,7 @@ test("a failed save keeps the tint and shows the server's row error", async ({
   await page.evaluate(() => ((window as any).__editTest.failNext = true));
   await page
     .getByRole("group", { name: "Pending changes" })
-    .getByRole("button", { name: "Submit" })
+    .getByRole("button", { name: "Apply" })
     .click();
   await expect(
     page.getByRole("group", { name: "Pending changes" }).getByRole("alert"),
@@ -589,7 +676,7 @@ test("paging asks before discarding pending edits", async ({ page }) => {
     .getByRole("button", { name: "Next page" })
     .click();
   const dialog = page.getByRole("dialog", { name: "Unsaved changes" });
-  await dialog.getByRole("button", { name: "Submit" }).click();
+  await dialog.getByRole("button", { name: "Apply" }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("alert")).toContainText(
     "id = 2 matched 0 rows",
@@ -635,7 +722,7 @@ test("the editor shortcut runs its SQL after the pending-change guard", async ({
   );
 });
 
-test("Submit and close keeps a tab with an open user transaction", async ({
+test("Apply and close keeps a tab with an open user transaction", async ({
   page,
 }) => {
   await native(page);
@@ -650,7 +737,7 @@ test("Submit and close keeps a tab with an open user transaction", async ({
   const dialog = page
     .getByRole("dialog")
     .filter({ hasText: "Close public.accounts?" });
-  await dialog.getByRole("button", { name: "Submit and close" }).click();
+  await dialog.getByRole("button", { name: "Apply and close" }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("alert")).toContainText("Commit or roll back");
   expect(await sql(page)).toHaveLength(1);
@@ -702,7 +789,7 @@ test("new and deleted rows submit together with defaults", async ({ page }) => {
   ).toContainText("1 insert · 1 delete");
   await page
     .getByRole("group", { name: "Pending changes" })
-    .getByRole("button", { name: "Submit" })
+    .getByRole("button", { name: "Apply" })
     .click();
   const statements = await sql(page);
   expect(statements).toHaveLength(3);
@@ -969,7 +1056,7 @@ test("CSV import reports the failing row and keeps the preview open", async ({
   );
 });
 
-test("Excel range paste stages a rectangle and leaves saving to Submit", async ({
+test("Excel range paste stages a rectangle and leaves saving to Apply", async ({
   page,
 }) => {
   await native(page);
@@ -1085,5 +1172,5 @@ test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
   ).toContainText("0 changes");
-  await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Apply" })).toBeDisabled();
 });

@@ -83,6 +83,8 @@ export interface GridEdits {
   summary: string;
   info: RelationInfo | null;
   inserts: PendingInsert[];
+  /** SQL result editing updates existing cells; Open Data also changes rows. */
+  canModifyRows?: boolean;
   deleted(row: number): boolean;
   addRow(): number;
   duplicate(row: number): Promise<number | null>;
@@ -133,6 +135,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     profileId: string,
     nodeId: string,
     from: string,
+    projection?: string[],
   ) {
     const tab = empty();
     tab.nodeId = nodeId;
@@ -143,8 +146,25 @@ export function useTableEdits(deps: TableEditsDeps) {
       if (tabs[id] !== current) return;
       current.info = info;
       const result = editability(from, info);
+      if (
+        result.editable &&
+        projection &&
+        (new Set(projection).size !== projection.length ||
+          result.table.key.some((column) => !projection.includes(column)))
+      ) {
+        current.state = "readonly";
+        current.reason =
+          "Include every primary key or unique key column once in the SELECT to edit rows.";
+        return;
+      }
       current.state = result.editable ? "editable" : "readonly";
       current.table = result.editable ? result.table : null;
+      if (current.table && projection)
+        current.table.editable = new Set(
+          [...current.table.editable].filter((column) =>
+            projection.includes(column),
+          ),
+        );
       current.reason = result.editable ? "" : result.reason;
     } catch (error) {
       if (tabs[id] !== current) return;
@@ -426,14 +446,19 @@ export function useTableEdits(deps: TableEditsDeps) {
     if (!Object.keys(pending.changes).length) delete tabs[id]!.rows[row];
   }
   function revertCell(id: string, row: number, column: string) {
-    const pending = tabs[id]?.rows[row];
+    const tab = tabs[id];
+    if (!tab || tab.submitting) return;
+    const pending = tab.rows[row];
     if (!pending) return;
     delete pending.changes[column];
-    if (!Object.keys(pending.changes).length) delete tabs[id]!.rows[row];
+    if (!Object.keys(pending.changes).length) delete tab.rows[row];
   }
   function revertAll(id: string) {
     const tab = tabs[id];
-    if (!tab) return;
+    if (!tab || tab.submitting) return;
+    clear(tab);
+  }
+  function clear(tab: TabEdits) {
     tab.rows = {};
     tab.elsewhere = [];
     tab.deletes = {};
@@ -585,7 +610,8 @@ export function useTableEdits(deps: TableEditsDeps) {
     const tab = tabs[id];
     if (!tab || !count(id)) return true;
     if (deps.canEdit && !deps.canEdit(id)) {
-      tab.error = "This connection is read-only. Revert the pending changes.";
+      tab.error =
+        "This connection is read-only or this result is no longer editable. Revert the pending changes or reload the original result.";
       return false;
     }
     if (tab.submitting) return false;
@@ -634,7 +660,7 @@ export function useTableEdits(deps: TableEditsDeps) {
         return false;
       }
       if (outcome?.status === "completed") {
-        revertAll(id);
+        clear(tab);
         await refresh();
         return true;
       }
