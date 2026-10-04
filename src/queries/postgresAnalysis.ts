@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 
 export interface PostgresPlanNode {
   path: string;
@@ -21,7 +21,7 @@ export interface PostgresPlan {
 
 export const postgresAnalysisApi = {
   run: (tabId: string, queryId: string) =>
-    invoke<unknown>("analyze_postgres_query", { tabId, queryId }),
+    invoke("analyze_postgres_query", { tabId, queryId }),
 };
 
 function record(value: unknown): Record<string, unknown> | null {

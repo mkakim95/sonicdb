@@ -444,7 +444,8 @@ describe("plain SELECT result editing", () => {
   });
 
   it("applies changes and refreshes the executed SELECT without replacing typed SQL", async () => {
-    const original = "SELECT id, label FROM public.orders;";
+    const original =
+      "SELECT id, label FROM public.orders WHERE id = 1 ORDER BY label LIMIT 1 OFFSET 0;";
     const f = await consoleResult({ bareSelect: original });
     const id = f.workspace.activeId.value;
     await f.tables.activeEdits.value!.begin(0, "label");

@@ -84,4 +84,5 @@ export const sqlFileApi: SqlFileApi = {
     });
   },
 };
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";

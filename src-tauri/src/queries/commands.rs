@@ -506,7 +506,7 @@ pub async fn export_query(
         export::choose_destination(&app, &format!("query.{}", options.format.extension())).await?
     else {
         return Ok(full_export::FullExportOutcome {
-            status: "cancelled",
+            status: export::ExportStatus::Cancelled,
             rows_exported: 0,
         });
     };
@@ -516,7 +516,7 @@ pub async fn export_query(
         let _registration = registration;
         if progress.is_cancelled() {
             return Ok(full_export::FullExportOutcome {
-                status: "cancelled",
+                status: export::ExportStatus::Cancelled,
                 rows_exported: 0,
             });
         }
@@ -527,7 +527,7 @@ pub async fn export_query(
                 .await
         };
         let (mut draft, password, tunnel) = tokio::select! {
-            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
             result = credentials => result?,
         };
         if !database.is_empty() {
@@ -537,7 +537,7 @@ pub async fn export_query(
         // query timeout remains unchanged. The user can stop an export at any time.
         draft.query_timeout_seconds = 3600;
         let tunnel = tokio::select! {
-            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+            _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
             result = async { match tunnel { Some(request) => request.open().await.map(Some), None => Ok(None) } } => result?,
         };
         let parent = path.parent().ok_or("Invalid export destination.")?;
@@ -563,18 +563,18 @@ pub async fn export_query(
         match draft.engine {
             Engine::PostgreSql => {
                 let session = tokio::select! {
-                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = super::postgres::PostgresSession::connect(&draft, &password, tunnel) => result?,
                 };
                 progress.stage(2);
                 tokio::select! {
-                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = session.export_csv(&sql, sink.as_mut()) => result?,
                 }
             }
             Engine::ClickHouse => {
                 let session = tokio::select! {
-                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: "cancelled", rows_exported: 0 }),
+                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = super::clickhouse::ClickHouseSession::connect_with_tunnel(&draft, &password, tunnel) => result?,
                 };
                 progress.stage(2);
@@ -587,7 +587,7 @@ pub async fn export_query(
                     _ => {
                         session.cancel_export(&export_id).await;
                         return Ok(full_export::FullExportOutcome {
-                            status: "cancelled",
+                            status: export::ExportStatus::Cancelled,
                             rows_exported: 0,
                         });
                     }
@@ -606,7 +606,7 @@ pub async fn export_query(
         .map_err(|_| "Full query export task could not finish.".to_string())?;
     match result {
         Err(_) if cancellation.is_cancelled() => Ok(full_export::FullExportOutcome {
-            status: "cancelled",
+            status: export::ExportStatus::Cancelled,
             rows_exported: 0,
         }),
         result => result,

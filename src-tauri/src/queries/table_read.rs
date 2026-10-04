@@ -2,12 +2,15 @@ use crate::metadata::model::NodeId;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TableReadRequest {
     pub node_id: String,
     pub filter: String,
     pub order: String,
     pub size: u32,
+    // Page offsets are validated below 2^53 and serialize as JSON numbers.
+    #[cfg_attr(test, ts(type = "number"))]
     pub offset: u64,
 }
 

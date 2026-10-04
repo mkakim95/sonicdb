@@ -1,4 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 import type {
   ConnectionDraft,
   ConnectionProfile,
@@ -31,8 +32,8 @@ function savedResult(
 
 export function listConnections(): Promise<ConnectionProfile[]> {
   if (!isTauri()) return desktopOnly();
-  return invoke<ConnectionProfilePayload[]>("list_connections").then(
-    (profiles) => profiles.map(savedProfile),
+  return invoke("list_connections").then((profiles) =>
+    profiles.map(savedProfile),
   );
 }
 export function saveConnection(
@@ -41,7 +42,7 @@ export function saveConnection(
   sshPassphrase?: PasswordChange,
 ): Promise<SaveConnectionResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke<Parameters<typeof savedResult>[0]>("save_connection", {
+  return invoke("save_connection", {
     draft,
     password,
     sshPassphrase,
@@ -54,7 +55,7 @@ export function deleteConnection(id: string): Promise<DeleteConnectionResult> {
 /** A copy of a saved profile, its secrets copied in the Keychain. */
 export function duplicateConnection(id: string): Promise<SaveConnectionResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke<Parameters<typeof savedResult>[0]>("duplicate_connection", {
+  return invoke("duplicate_connection", {
     id,
   }).then(savedResult);
 }

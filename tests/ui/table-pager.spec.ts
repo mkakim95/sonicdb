@@ -22,6 +22,7 @@ const profile = {
   historyEnabled: false,
   databases: [],
   hasPassword: true,
+  targetKey: "pager-test-route",
 };
 
 async function native(page: Page, rows: number) {
@@ -31,6 +32,8 @@ async function native(page: Page, rows: number) {
       const state = {
         sql: [] as string[],
         tabIds: [] as string[],
+        keyReads: 0,
+        hasKey: true,
         // Every result the mock has handed out, by id, so a viewport read can
         // answer for the page or the count it belongs to.
         results: {} as Record<
@@ -99,6 +102,29 @@ async function native(page: Page, rows: number) {
           }
           if (command === "metadata_search")
             return { hits: [], truncated: false, scope: [] };
+          if (command === "metadata_relation") {
+            state.keyReads++;
+            return {
+              view: false,
+              columns: [
+                {
+                  name: "id",
+                  dataType: "integer",
+                  notNull: true,
+                  hasDefault: false,
+                  generated: false,
+                  identityAlways: false,
+                },
+              ],
+              rowKey: state.hasKey
+                ? { kind: "primary", name: "orders_pkey", columns: ["id"] }
+                : null,
+              keys: [],
+              foreignKeys: [],
+              referencedBy: [],
+              indexes: [],
+            };
+          }
           if (command === "execute_query") {
             const sql = String(args.sql ?? "");
             state.sql.push(sql);
@@ -328,9 +354,9 @@ test("a relation shorter than one page is exact from the first read", async ({
 });
 
 /**
- * A header click is the only thing that makes paging mean anything:
- * `LIMIT`/`OFFSET` over an unordered relation may hand the same row to two
- * pages and no page to another.
+ * Header sorting changes visible SQL and row order. It does not by itself
+ * certify unique ordering; the pager retains its warning until a row-key
+ * suffix is explicitly added.
  */
 test("a column header sorts, reverses, and clears, starting from the first page", async ({
   page,
@@ -382,6 +408,47 @@ test("the pager says a relation is unsorted only while that can cost a row", asy
   await expect(pager(page).getByText("unsorted")).toBeVisible();
   await page.getByRole("button", { name: "Sort by id" }).click();
   await expect(pager(page).getByText("unsorted")).toBeHidden();
+  await expect(pager(page).getByText("order not verified")).toBeVisible();
+});
+
+test("row-key ordering keeps the chosen sort and shows the full SQL", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const order = page.getByLabel("ORDER BY clause");
+  await order.fill("id desc");
+  await order.press("Enter");
+  await expect(pager(page).getByText("order not verified")).toBeVisible();
+  await pager(page)
+    .getByRole("button", { name: "Add row key to order" })
+    .click();
+  await expect(order).toHaveValue('id desc, "id" ASC');
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    'ORDER BY id desc, "id" ASC LIMIT 500',
+  );
+  await expect(pager(page).getByText("order not verified")).toBeHidden();
+  await order.fill("id asc");
+  await order.press("Enter");
+  await expect(pager(page).getByText("order not verified")).toBeVisible();
+});
+
+test("missing row keys leave the SQL unchanged and explain the ordering limit", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await page.evaluate(() => {
+    (window as any).__pagerTest.hasKey = false;
+  });
+  const before = await statements(page);
+  await pager(page)
+    .getByRole("button", { name: "Add row key to order" })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "no key that guarantees unique ordering",
+  );
+  expect(await statements(page)).toEqual(before);
 });
 
 test("a relation of one page is never called unsorted, and never sorts a typed query", async ({
@@ -465,6 +532,60 @@ test("the WHERE and ORDER BY boxes over the grid run the relation again", async 
   await where.press("Enter");
   await expect(editor).not.toContainText("WHERE");
   await expect(pager(page)).toContainText("1-500 of 500+");
+});
+
+test("applying ORDER BY preserves an unapplied WHERE draft", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  const order = page.getByLabel("ORDER BY clause");
+  await where.fill("id > 700");
+  await order.fill("id desc");
+  await order.press("Enter");
+  await expect(page.getByLabel("SQL editor")).toContainText("ORDER BY id desc");
+  await expect(where).toHaveValue("id > 700");
+  await expect(where).toHaveClass(/clause-pending/);
+  await expect(page.getByLabel("SQL editor")).not.toContainText("WHERE");
+  await where.press("Enter");
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "WHERE id > 700 ORDER BY id desc",
+  );
+});
+
+test("applying WHERE preserves an unapplied ORDER BY draft", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  const order = page.getByLabel("ORDER BY clause");
+  await order.fill("id desc");
+  await where.fill("id > 700");
+  await where.press("Enter");
+  await expect(page.getByLabel("SQL editor")).toContainText("WHERE id > 700");
+  await expect(order).toHaveValue("id desc");
+  await expect(order).toHaveClass(/clause-pending/);
+  await order.press("Escape");
+  await expect(order).toHaveValue("");
+});
+
+test("switching tabs resets unapplied clause drafts to their owning page", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const tableTab = page.getByRole("tab", {
+    name: "public.orders",
+    exact: true,
+  });
+  await page.getByLabel("WHERE clause").fill("id > 700");
+  await page.getByLabel("ORDER BY clause").fill("id desc");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await tableTab.click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue("");
+  await expect(page.getByLabel("ORDER BY clause")).toHaveValue("");
 });
 
 test("the count counts the rows the filter selects, not the relation", async ({

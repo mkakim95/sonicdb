@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 
 export interface ClickHouseAnalysis {
   metrics: {
@@ -15,7 +15,7 @@ export interface ClickHouseAnalysis {
 
 export const analysisApi = {
   load: (tabId: string, queryId: string) =>
-    invoke<ClickHouseAnalysis>("analyze_clickhouse_query", { tabId, queryId }),
+    invoke("analyze_clickhouse_query", { tabId, queryId }),
 };
 
 export function formatByteCount(value: string): string {

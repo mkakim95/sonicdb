@@ -154,14 +154,11 @@ async fn live_postgres_plain_select_uses_session_search_path_and_preserves_names
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
-async fn live_postgres_select_with_additional_clauses_and_views_stays_readonly() {
+async fn live_postgres_unsupported_select_forms_and_views_stay_readonly() {
     let schema = conflict_schema();
     let mut a = session().await;
     succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'original'); CREATE VIEW \"{schema}\".account_view AS SELECT * FROM \"{schema}\".accounts")).await;
     for sql in [
-        format!("SELECT * FROM \"{schema}\".accounts WHERE id = 1"),
-        format!("SELECT * FROM \"{schema}\".accounts ORDER BY id"),
-        format!("SELECT * FROM \"{schema}\".accounts LIMIT 10"),
         format!("SELECT count(*) FROM \"{schema}\".accounts"),
         format!("SELECT id AS other FROM \"{schema}\".accounts"),
         format!("SELECT id, NULL FROM \"{schema}\".accounts"),
@@ -179,6 +176,80 @@ async fn live_postgres_select_with_additional_clauses_and_views_stays_readonly()
         let descriptor = results.descriptor("test").unwrap();
         assert!(descriptor.table_node_id.is_none(), "{sql}");
         assert!(descriptor.sets.iter().all(|set| !set.row_versions), "{sql}");
+    }
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_filtered_select_keeps_its_rows_and_original_versions() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    let mut b = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id bigint PRIMARY KEY, name text, note text); INSERT INTO \"{schema}\".accounts VALUES (1, 'first', NULL), (9007199254740993, 'second', NULL), (3, 'third', NULL)")).await;
+    let sql = format!(
+        "SELECT id, name FROM \"{schema}\".accounts WHERE id <> 3 ORDER BY name LIMIT 1 OFFSET 1;"
+    );
+    let read = control();
+    assert_eq!(
+        a.execute(&sql, read.clone()).await.status,
+        QueryStatus::Completed
+    );
+    let node_id = format!("t\u{1f}sonicdb\u{1f}{schema}\u{1f}accounts");
+    let version = {
+        let mut results = read.results.lock().unwrap();
+        results.finish("test", "completed");
+        let descriptor = results.descriptor("test").unwrap();
+        assert_eq!(descriptor.table_node_id.as_deref(), Some(node_id.as_str()));
+        assert!(descriptor.sets[0].row_versions);
+        assert_eq!(descriptor.sets[0].row_count, 1);
+        assert_eq!(descriptor.sets[0].columns.len(), 2);
+        assert_eq!(
+            results.copy_cell("test", 0, 0, 0).unwrap().data,
+            "9007199254740993"
+        );
+        assert_eq!(results.copy_cell("test", 0, 0, 1).unwrap().data, "second");
+        results
+            .row_version("test", "test", &node_id, 0)
+            .unwrap()
+            .unwrap()
+    };
+    succeeds(
+        &mut a,
+        &guarded_update(&schema, 9007199254740993, &version, "applied"),
+    )
+    .await;
+    succeeds(&mut b, &format!("DO $$ BEGIN IF (SELECT name FROM \"{schema}\".accounts WHERE id = 9007199254740993) <> 'applied' OR (SELECT name FROM \"{schema}\".accounts WHERE id = 1) <> 'first' OR (SELECT name FROM \"{schema}\".accounts WHERE id = 3) <> 'third' THEN RAISE EXCEPTION 'wrong row updated'; END IF; END $$")).await;
+    assert_eq!(
+        a.execute(
+            &guarded_update(&schema, 9007199254740993, &version, "stale"),
+            control()
+        )
+        .await
+        .status,
+        QueryStatus::Failed
+    );
+    succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_select_invalid_order_positions_remain_errors() {
+    let schema = conflict_schema();
+    let mut a = session().await;
+    succeeds(&mut a, &format!("CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".accounts (id integer PRIMARY KEY, name text); INSERT INTO \"{schema}\".accounts VALUES (1, 'one')")).await;
+    for sql in [
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY 2"),
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY ((2)) DESC"),
+        format!("SELECT * FROM \"{schema}\".accounts ORDER BY 3"),
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY 0x2"),
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY (0o2)"),
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY 0b10"),
+        format!("SELECT id FROM \"{schema}\".accounts ORDER BY 0_2"),
+    ] {
+        let outcome = a.execute(&sql, control()).await;
+        assert_eq!(outcome.status, QueryStatus::Failed, "{sql}");
+        assert!(outcome.message.contains("42P10"), "{outcome:?}");
     }
     succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
 }
@@ -598,7 +669,7 @@ async fn live_postgres_edit_conflict_view_and_plain_sql_keep_user_columns() {
         let results = plain.results.lock().unwrap();
         let descriptor = results.descriptor("test").unwrap();
         assert_eq!(descriptor.sets[0].columns[1].name, "__sonicdb_xmin");
-        assert!(!descriptor.sets[0].row_versions);
+        assert!(descriptor.sets[0].row_versions);
     }
     succeeds(&mut a, &format!("DROP SCHEMA \"{schema}\" CASCADE")).await;
 }
@@ -1443,14 +1514,14 @@ async fn live_review_transaction_boundaries_preserve_savepoints_and_reset_chains
         session.execute("BEGIN", ctl.clone()).await.status,
         QueryStatus::Completed
     );
-    // A hidden metadata SELECT would prevent this change of isolation level.
-    assert_eq!(
-        session
-            .execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", ctl.clone())
-            .await
-            .status,
-        QueryStatus::Completed
-    );
+    // Neither BEGIN nor the first SET may acquire a hidden query snapshot.
+    for sql in [
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+    ] {
+        let outcome = session.execute(sql, ctl.clone()).await;
+        assert_eq!(outcome.status, QueryStatus::Completed, "{sql}: {outcome:?}");
+    }
     let original = ctl.state.lock().unwrap().transaction_started_at;
     for sql in [
         "BEGIN",
@@ -1485,6 +1556,30 @@ async fn live_review_transaction_boundaries_preserve_savepoints_and_reset_chains
         QueryStatus::Completed
     );
     assert!(ctl.state.lock().unwrap().transaction_started_at.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_transaction_setup_preserves_initial_search_path_without_a_snapshot() {
+    let mut session = session().await;
+    for start in ["BEGIN", "START TRANSACTION"] {
+        let ctl = control();
+        let started = session.execute(start, ctl.clone()).await;
+        assert_eq!(started.status, QueryStatus::Completed, "{started:?}");
+        assert_eq!(
+            ctl.state.lock().unwrap().search_path,
+            Some(vec!["public".to_string()]),
+            "{start}"
+        );
+        for sql in [
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        ] {
+            let configured = session.execute(sql, ctl.clone()).await;
+            assert_eq!(configured.status, QueryStatus::Completed, "{configured:?}");
+        }
+        succeeds(&mut session, "ROLLBACK").await;
+    }
 }
 
 #[tokio::test]

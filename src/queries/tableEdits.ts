@@ -42,7 +42,7 @@ export type Editability =
 export const EDIT_SAVEPOINT = "sonicdb_edit";
 export const RECOVER_SAVEPOINT = `ROLLBACK TO SAVEPOINT ${EDIT_SAVEPOINT};\nRELEASE SAVEPOINT ${EDIT_SAVEPOINT};\n`;
 const NO_KEY =
-  "No primary key or unique NOT NULL index — rows cannot be identified, so editing is off.";
+  "No usable key uniquely identifies all selected rows, so editing is off.";
 const VIEW = "Views are read-only here.";
 
 export function editability(from: string, info: RelationInfo): Editability {

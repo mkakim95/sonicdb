@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 
 export type ResultStatus =
   | "running"
@@ -104,7 +104,7 @@ export const resultApi = {
     rows: number[],
     columns: number[],
   ) =>
-    invoke<EditRow[]>("result_edit_rows", {
+    invoke("result_edit_rows", {
       tabId,
       resultId,
       nodeId,
@@ -112,7 +112,7 @@ export const resultApi = {
       columns,
     }),
   rowVersion: (tabId: string, resultId: string, nodeId: string, row: number) =>
-    invoke<RowVersion | null>("result_row_version", {
+    invoke("result_row_version", {
       tabId,
       resultId,
       nodeId,
@@ -129,7 +129,7 @@ export const resultApi = {
     start: number,
     backward: boolean,
   ) =>
-    invoke<FoundCell | null>("result_find", {
+    invoke("result_find", {
       resultId,
       set,
       term,
@@ -137,11 +137,11 @@ export const resultApi = {
       backward,
     }),
   exportCsv: (resultId: string, set: number) =>
-    invoke<ExportOutcome>("export_result_csv", { resultId, set }),
+    invoke("export_result_csv", { resultId, set }),
   exportJson: (resultId: string, set: number) =>
-    invoke<ExportOutcome>("export_result_json", { resultId, set }),
+    invoke("export_result_json", { resultId, set }),
   copyCell: (resultId: string, set: number, row: number, column: number) =>
-    invoke<ExactCellChunk>("result_copy_cell", { resultId, set, row, column }),
+    invoke("result_copy_cell", { resultId, set, row, column }),
   copyRange: (
     resultId: string,
     set: number,
@@ -150,7 +150,7 @@ export const resultApi = {
     columnStart: number,
     columnEnd: number,
   ) =>
-    invoke<CopyCell[][]>("result_copy_range", {
+    invoke("result_copy_range", {
       resultId,
       set,
       rowStart,
@@ -158,12 +158,9 @@ export const resultApi = {
       columnStart,
       columnEnd,
     }),
-  setLimits: (limits: ResultLimits) =>
-    invoke<void>("set_result_limits", { limits }),
-  descriptor: (resultId: string) =>
-    invoke<ResultDescriptor>("result_descriptor", { resultId }),
-  progress: (resultId: string) =>
-    invoke<ResultProgress>("result_progress", { resultId }),
+  setLimits: (limits: ResultLimits) => invoke("set_result_limits", { limits }),
+  descriptor: (resultId: string) => invoke("result_descriptor", { resultId }),
+  progress: (resultId: string) => invoke("result_progress", { resultId }),
   viewport: (
     resultId: string,
     setIndex: number,
@@ -172,7 +169,7 @@ export const resultApi = {
     columnStart: number,
     columnCount: number,
   ) =>
-    invoke<ResultViewport>("result_viewport", {
+    invoke("result_viewport", {
       resultId,
       setIndex,
       rowStart,
@@ -188,7 +185,7 @@ export const resultApi = {
     offset: number,
     maxBytes: number,
   ) =>
-    invoke<ExactCellChunk>("result_cell", {
+    invoke("result_cell", {
       resultId,
       setIndex,
       rowIndex,
@@ -196,5 +193,5 @@ export const resultApi = {
       offset,
       maxBytes,
     }),
-  release: (resultId: string) => invoke<void>("release_result", { resultId }),
+  release: (resultId: string) => invoke("release_result", { resultId }),
 };

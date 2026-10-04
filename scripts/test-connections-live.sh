@@ -1,7 +1,33 @@
 #!/usr/bin/env bash
-# Disposable local services only. No existing databases or credentials are read.
+# Disposable databases and bastion; full mode also tests temporary Keychain entries.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mode=all
+case "${1:-}" in
+  --server) mode=server; shift ;;
+  --all) shift ;;
+  --keychain)
+    if [ "$#" -ne 1 ]; then
+      echo "Usage: bash scripts/test-connections-live.sh --keychain" >&2
+      exit 2
+    fi
+    exec bash scripts/test-keychain-live.sh
+    ;;
+  --help)
+    echo "Usage: bash scripts/test-connections-live.sh [--server|--all] [filter]"
+    echo "       bash scripts/test-connections-live.sh --keychain"
+    exit 0
+    ;;
+  -*)
+    echo "Unknown live-runner option: $1" >&2
+    exit 2
+    ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo "Usage: bash scripts/test-connections-live.sh [--server|--all] [filter]" >&2
+  exit 2
+fi
+filter=${1:-live_}
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/sonicdb-connections.XXXXXX")
 pg_id=""
 ch_id=""
@@ -37,7 +63,7 @@ ch_id=$(docker run -d --rm --label sonicdb.test=connections \
 
 ready=false
 for ((attempt=0; attempt<60; attempt++)); do
-  if docker exec "$pg_id" pg_isready -U sonicdb >/dev/null 2>&1 \
+  if docker exec "$pg_id" psql -U sonicdb -d sonicdb -Atc 'SELECT 1' >/dev/null 2>&1 \
     && docker exec "$ch_id" clickhouse-client --user sonicdb \
       --password sonicdb-test-only --query 'SELECT 1' >/dev/null 2>&1; then
     ready=true
@@ -54,8 +80,9 @@ fi
 # host cannot resolve. A tunnelled test that connects to `pg` has therefore
 # proved it went through the bastion; there is no other route to that name.
 for octet in 77 78 79 80 81 82; do
+  net_name="sonicdb-test-$$-$octet"
   if net_id=$(docker network create --subnet "10.199.$octet.0/24" \
-    "sonicdb-test-$$-$octet" 2>/dev/null); then break; fi
+    "$net_name" 2>/dev/null); then break; fi
   net_id=""
 done
 if [ -z "$net_id" ]; then
@@ -65,7 +92,7 @@ fi
 docker network connect "$net_id" "$pg_id" --alias pg
 docker network connect "$net_id" "$ch_id" --alias ch
 export SONICDB_TEST_CH_IP
-SONICDB_TEST_CH_IP=$(docker inspect "$ch_id" --format '{{range .NetworkSettings.Networks}}{{if .Aliases}}{{.IPAddress}}{{end}}{{end}}')
+SONICDB_TEST_CH_IP=$(docker inspect "$ch_id" --format "{{(index .NetworkSettings.Networks \"$net_name\").IPAddress}}")
 # HTTPS is only reachable through the bastion. The certificate names ch, not
 # the loopback hop or the IP, so tests prove end-to-end hostname verification.
 docker cp "$task_dir/server.crt" "$ch_id:/tmp/server.crt"
@@ -181,5 +208,4 @@ if [ -n "${SONICDB_LIVE_HOLD:-}" ]; then
   while :; do sleep 5; done
 fi
 
-# macOS Keychain check creates/reads/deletes one random SonicDB entry.
-cargo test --manifest-path src-tauri/Cargo.toml --locked "${1:-live_}" -- --ignored --test-threads=1
+bash scripts/run-live-tests.sh "$mode" "$filter"

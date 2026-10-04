@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
+import { installNativeMock, type NativeMockHandlers } from "./nativeMock";
+import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
 
-const profile = {
+const profile: ConnectionProfile & { id: string } = {
   id: "profile-1",
   name: "Warehouse",
   engine: "postgresql",
@@ -16,9 +18,14 @@ const profile = {
   hasPassword: true,
   hasSshPassphrase: false,
   folder: "",
+  ssh: null,
+  targetKey: "original-target",
+  readOnly: false,
+  historyEnabled: true,
+  databases: [],
 };
 
-const tunnelProfile = {
+const tunnelProfile: ConnectionProfile & { id: string } = {
   id: "profile-ssh",
   name: "SSH Profile",
   engine: "postgresql",
@@ -33,6 +40,10 @@ const tunnelProfile = {
   hasPassword: true,
   hasSshPassphrase: true,
   folder: "",
+  targetKey: "original-target",
+  readOnly: false,
+  historyEnabled: true,
+  databases: [],
   ssh: {
     host: "bastion.example.test",
     port: 22,
@@ -43,6 +54,7 @@ const tunnelProfile = {
 };
 
 async function native(page: Page, initial: (typeof profile)[] = []) {
+  await installNativeMock(page);
   await page.addInitScript((profiles) => {
     const state = {
       profiles,
@@ -58,84 +70,73 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
     };
     Object.assign(window, { __connectionTest: state });
     Object.assign(window, { isTauri: true });
-    Object.assign(window, {
-      __TAURI_INTERNALS__: {
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "list_connections") return state.profiles;
-          if (command === "save_connection") {
-            state.calls.push({
-              command,
-              draft: args.draft,
-              password: args.password,
-            });
-            if (state.pendingSave)
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            const draft = args.draft as typeof profile & { ssh?: unknown };
-            const password = args.password as { action: string };
-            const sshPassphrase = args.sshPassphrase as
-              { action: string } | undefined;
-            const oldProfile = state.profiles.find(
-              (item) => item.id === draft.id,
-            );
-            const saved = {
-              ...draft,
-              id: draft.id ?? `profile-${state.profiles.length + 1}`,
-              hasPassword:
-                password.action === "replace" ||
-                (password.action === "keep" &&
-                  state.profiles.some(
-                    (item) => item.id === draft.id && item.hasPassword,
-                  )),
-              hasSshPassphrase:
-                sshPassphrase?.action === "replace"
-                  ? true
-                  : sshPassphrase?.action === "forget"
-                    ? false
-                    : Boolean(
-                        oldProfile?.hasSshPassphrase && Boolean(draft.ssh),
-                      ),
-            };
-            state.profiles = [
-              ...state.profiles.filter((item) => item.id !== saved.id),
-              saved,
-            ];
-            return { profile: saved, warning: null };
-          }
-          if (command === "delete_connection") {
-            state.profiles = state.profiles.filter(
-              (item) => item.id !== args.id,
-            );
-            return { warning: null };
-          }
-          if (command === "choose_ssh_private_key") {
-            if (state.keyPickerFailure) throw state.keyPickerFailure;
-            return state.chosenKeyPath;
-          }
-          if (command === "list_databases") {
-            const draft = args.draft as typeof profile & {
-              databases?: string[];
-            };
-            state.databaseCalls.push({
-              password: (args.password as { action: string }).action,
-              databases: draft.databases ?? [],
-            });
-            if (state.databasesFailure) throw state.databasesFailure;
-            return state.databases;
-          }
-          if (command === "test_connection") {
-            state.calls.push({
-              command,
-              draft: args.draft,
-              password: args.password,
-            });
-            if (state.pendingTest)
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            if (state.testFailure) throw state.testFailure;
-            return { elapsedMs: 12, message: "SELECT 1 completed" };
-          }
-          return null;
-        },
+    const handlers: NativeMockHandlers = {
+      list_connections: () => state.profiles,
+      save_connection: async ({ draft, password, sshPassphrase }) => {
+        state.calls.push({ command: "save_connection", draft, password });
+        if (state.pendingSave)
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        const oldProfile = state.profiles.find((item) => item.id === draft.id);
+        const saved: ConnectionProfile & { id: string } = {
+          ...draft,
+          id: draft.id ?? `profile-${state.profiles.length + 1}`,
+          targetKey: "original-target",
+          hasPassword:
+            password.action === "replace" ||
+            (password.action === "keep" && Boolean(oldProfile?.hasPassword)),
+          hasSshPassphrase:
+            sshPassphrase?.action === "replace"
+              ? true
+              : sshPassphrase?.action === "forget"
+                ? false
+                : Boolean(oldProfile?.hasSshPassphrase && draft.ssh),
+        };
+        state.profiles = [
+          ...state.profiles.filter((item) => item.id !== saved.id),
+          saved,
+        ];
+        return { profile: saved, warning: null };
       },
+      delete_connection: ({ id }) => {
+        state.profiles = state.profiles.filter((item) => item.id !== id);
+        return { warning: null };
+      },
+      choose_ssh_private_key: () => {
+        if (state.keyPickerFailure) throw state.keyPickerFailure;
+        return state.chosenKeyPath;
+      },
+      list_databases: ({ draft, password }) => {
+        state.databaseCalls.push({
+          password: password.action,
+          databases: draft.databases,
+        });
+        if (state.databasesFailure) throw state.databasesFailure;
+        return state.databases;
+      },
+      test_connection: async ({ draft, password }) => {
+        state.calls.push({ command: "test_connection", draft, password });
+        if (state.pendingTest)
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        if (state.testFailure) throw state.testFailure;
+        return { elapsedMs: 12, message: "SELECT 1 completed" };
+      },
+      session_snapshot: () => null,
+      close_session: () => {},
+      close_session_keep_results: () => {},
+      close_all_sessions: () => {},
+      metadata_disconnect: () => {},
+      metadata_refresh: () => {},
+      metadata_search_path: () => [],
+      metadata_children: () => ({
+        nodes: [],
+        truncated: false,
+        source: "server",
+        loadedAtMs: 0,
+        warning: null,
+      }),
+    };
+    Object.assign(window, {
+      __TAURI_INTERNALS__: { invoke: window.__createNativeInvoke(handlers) },
     });
   }, initial);
   await page.goto("/");

@@ -14,6 +14,7 @@ pub const SEPARATOR: char = '\u{1f}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum MetadataKind {
     Database,
     Namespace,
@@ -195,6 +196,7 @@ impl Expansion {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MetadataNode {
     pub id: String,
     pub kind: MetadataKind,
@@ -206,10 +208,13 @@ pub struct MetadataNode {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MetadataChildren {
     pub nodes: Vec<MetadataNode>,
     pub truncated: bool,
-    pub source: &'static str,
+    pub source: MetadataSource,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub loaded_at_ms: u64,
     /// Set when the cache could not be used and the tree fell back to the
     /// server. The tree still works; the reader should know it is slower.
@@ -217,7 +222,16 @@ pub struct MetadataChildren {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum MetadataSource {
+    Cache,
+    Server,
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MetadataSearchHit {
     /// The database the hit was found in, or None on an engine whose databases
     /// are themselves the `namespace` below.
@@ -296,6 +310,7 @@ impl MetadataSearchHit {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MetadataSearchResult {
     pub hits: Vec<MetadataSearchHit>,
     pub truncated: bool,
@@ -527,6 +542,17 @@ pub fn like_pattern(term: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipc_wire_metadata_source_retains_cache_and_server_strings() {
+        assert_eq!(
+            serde_json::to_value(super::MetadataSource::Cache).unwrap(),
+            "cache"
+        );
+        assert_eq!(
+            serde_json::to_value(super::MetadataSource::Server).unwrap(),
+            "server"
+        );
+    }
     use super::*;
 
     #[test]

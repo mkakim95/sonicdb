@@ -15,6 +15,7 @@ import {
   pageLabel,
   pagesMayShift,
   pageSql,
+  rowKeyOrder,
   readCount,
   totalAfterPage,
   type PageState,
@@ -186,11 +187,23 @@ describe("what a header click does", () => {
     expect(pagesMayShift(page({ offset: 500, rows: 3 }))).toBe(true);
     expect(
       pagesMayShift(page({ offset: 500, rows: 3, order: `"id" ASC` })),
-    ).toBe(false);
-    // A hand-written order is an order: the pages are stable under it too.
+    ).toBe(true);
+    // Arbitrary ordering does not prove uniqueness.
     expect(
       pagesMayShift(page({ offset: 500, rows: 3, order: "id, ts desc" })),
+    ).toBe(true);
+    expect(
+      pagesMayShift(page({ order: "status", verifiedOrder: "status" })),
     ).toBe(false);
+    expect(
+      pagesMayShift(page({ order: "status DESC", verifiedOrder: "status" })),
+    ).toBe(true);
+  });
+  it("appends exact quoted row keys to the chosen order", () => {
+    expect(rowKeyOrder(orders, "status DESC", ["tenant", 'odd"id'])).toBe(
+      'status DESC, "tenant" ASC, "odd""id" ASC',
+    );
+    expect(rowKeyOrder(orders, "", ["id"])).toBe('"id" ASC');
   });
 });
 

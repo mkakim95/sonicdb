@@ -236,7 +236,7 @@ fn finalization_keeps_existing_file_on_failure_or_cancel_and_replaces_on_success
         if mode == "truncated" {
             assert!(outcome.is_err());
         } else {
-            assert_eq!(outcome.unwrap().status, mode);
+            assert_eq!(serde_json::to_value(outcome.unwrap().status).unwrap(), mode);
         }
         assert_eq!(
             std::fs::read(&path).unwrap(),

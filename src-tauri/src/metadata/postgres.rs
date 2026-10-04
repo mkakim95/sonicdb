@@ -1567,6 +1567,60 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+    async fn live_relation_keys_cover_partitioned_rows_but_not_ordinary_inheritance() {
+        let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
+            .await
+            .unwrap();
+        let schema = format!("meta_inherits_{}", uuid::Uuid::new_v4().simple());
+        catalog.client(None).await.unwrap().batch_execute(&format!(
+            "CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".parent (id integer PRIMARY KEY); \
+             CREATE TABLE \"{schema}\".child () INHERITS (\"{schema}\".parent); \
+             INSERT INTO \"{schema}\".parent VALUES (1); INSERT INTO \"{schema}\".child VALUES (1), (1); \
+             CREATE TABLE \"{schema}\".partitioned (id integer PRIMARY KEY) PARTITION BY RANGE (id); \
+             CREATE TABLE \"{schema}\".part PARTITION OF \"{schema}\".partitioned FOR VALUES FROM (0) TO (10); \
+             CREATE TABLE \"{schema}\".deferred (id integer PRIMARY KEY DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TABLE \"{schema}\".deferred_unique (id integer NOT NULL UNIQUE DEFERRABLE INITIALLY DEFERRED);"
+        )).await.unwrap();
+        let id = |relation: &str| NodeId::Relation {
+            database: None,
+            namespace: schema.clone(),
+            relation: relation.into(),
+        };
+        let inherited = catalog.relation(&id("parent")).await.unwrap();
+        assert!(!inherited.keys.is_empty());
+        assert!(
+            inherited.row_key.is_none(),
+            "A parent key does not constrain inherited rows"
+        );
+        assert!(catalog
+            .relation(&id("partitioned"))
+            .await
+            .unwrap()
+            .row_key
+            .is_some());
+        assert!(catalog
+            .relation(&id("deferred"))
+            .await
+            .unwrap()
+            .row_key
+            .is_none());
+        assert!(catalog
+            .relation(&id("deferred_unique"))
+            .await
+            .unwrap()
+            .row_key
+            .is_none());
+        catalog
+            .client(None)
+            .await
+            .unwrap()
+            .batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_relation_reads_keys_foreign_keys_indexes_and_references() {
         use crate::metadata::relation;
         let draft = live_draft();

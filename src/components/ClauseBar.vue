@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
-const props = defineProps<{
+defineProps<{
   /** The clauses in effect — what the statement in the tab actually holds. */
   filter: string;
   order: string;
@@ -12,11 +11,9 @@ const emit = defineEmits<{ filter: [string]; order: [string] }>();
  * are the props: text that has not been submitted is not running, Enter is
  * what makes it run, and Escape puts the box back to what is.
  */
-const draft = ref({ filter: props.filter, order: props.order });
-watch(
-  () => [props.filter, props.order],
-  () => (draft.value = { filter: props.filter, order: props.order }),
-);
+const draft = defineModel<{ filter: string; order: string }>("draft", {
+  required: true,
+});
 </script>
 <template>
   <div class="clause-bar" role="group" aria-label="Filter and order">

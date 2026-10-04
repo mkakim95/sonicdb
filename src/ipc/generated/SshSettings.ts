@@ -6,12 +6,12 @@ import type { SshAuth } from "./SshAuth";
  * a key is named by its path and read at connect time, and a password lives
  * in the credential store like the database's own.
  */
-export type SshSettings = { host: string, port: number, username: string, 
+export type SshSettings = { host: string, port: number, username: string,
 /**
  * Absent in every profile stored before password logins existed, and
  * every one of those was configured with a key.
  */
-auth: SshAuth, 
+auth: SshAuth,
 /**
  * Empty for a password login. Kept as a plain field rather than folded
  * into `auth` so that a profile written before `auth` existed still

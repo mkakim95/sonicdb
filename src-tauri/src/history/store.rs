@@ -53,14 +53,21 @@ pub struct NewEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct HistoryEntry {
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
     pub profile_id: String,
     pub database: String,
     pub target_key: Option<String>,
     pub sql_preview: String,
     pub sql_truncated: bool,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub started_at_ms: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub duration_ms: u64,
     pub status: String,
     // Decimal text, as `QueryOutcome` already sends it: a row count must not
@@ -71,9 +78,12 @@ pub struct HistoryEntry {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct HistoryPage {
     pub entries: Vec<HistoryEntry>,
     /// Pass back as `before`. `None` when the end has been reached.
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub next_cursor: Option<i64>,
 }
 

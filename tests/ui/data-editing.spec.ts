@@ -228,7 +228,10 @@ async function native(
         if (command === "execute_query") {
           const sql = String(args.sql ?? "");
           state.sql.push(sql);
-          const plainSelect = sql === 'SELECT * FROM "public"."accounts";';
+          const plainSelect =
+            /^SELECT \* FROM "public"\."accounts"(?: WHERE id = 1)?(?: ORDER BY id)?(?: LIMIT 1)?(?: OFFSET 0)?;?$/.test(
+              sql,
+            );
           const edited = sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
           if (edited && state.holdApply)
             await new Promise<void>((resolve) => {
@@ -464,7 +467,7 @@ test("plain SELECT stages an update and Apply refreshes that SELECT", async ({
   await expect(editor).toHaveText(statement);
 });
 
-test("SELECT with WHERE remains read-only after an editable plain SELECT", async ({
+test("SELECT with a JOIN remains read-only after an editable single-table SELECT", async ({
   page,
 }) => {
   await native(page);
@@ -472,10 +475,12 @@ test("SELECT with WHERE remains read-only after an editable plain SELECT", async
   await editor.fill('SELECT * FROM "public"."accounts";');
   await page.getByRole("button", { name: "Run query", exact: true }).click();
   await expect(cell(page, 1, "name")).toBeVisible();
-  await editor.fill('SELECT * FROM "public"."accounts" WHERE id = 1;');
+  await editor.fill(
+    'SELECT * FROM "public"."accounts" JOIN "public"."users" USING (id);',
+  );
   await page.getByRole("button", { name: "Run query", exact: true }).click();
   await expect(
-    page.getByRole("note").filter({ hasText: "plain SELECT" }),
+    page.getByRole("note").filter({ hasText: "single-table SELECT" }),
   ).toBeVisible();
   await cell(page, 1, "name").dblclick();
   await expect(page.getByRole("textbox", { name: "Edit name" })).toHaveCount(0);
@@ -483,6 +488,32 @@ test("SELECT with WHERE remains read-only after an editable plain SELECT", async
     page.getByRole("button", { name: "Apply", exact: true }),
   ).toHaveCount(0);
   expect(await sql(page)).toHaveLength(2);
+});
+
+test("a filtered SELECT applies by row key and refreshes its original clauses", async ({
+  page,
+}) => {
+  await native(page);
+  const editor = page.locator(".cm-content");
+  const original =
+    'SELECT * FROM "public"."accounts" WHERE id = 1 ORDER BY id LIMIT 1 OFFSET 0;';
+  await editor.fill(original);
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await cell(page, 1, "name").dblclick();
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await input.fill("Filtered change");
+  await input.press("Enter");
+  const typed = 'SELECT * FROM "public"."users";';
+  await editor.fill(typed);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Apply", exact: true }),
+  ).toHaveCount(0);
+  const statements = await sql(page);
+  expect(statements).toHaveLength(3);
+  expect(statements[1]).toContain("WHERE \"id\" = E'1' AND tableoid");
+  expect(statements[2]).toBe(original);
+  await expect(editor).toHaveText(typed);
 });
 
 test("an in-flight Apply disables Revert and retains the draft on failure", async ({
@@ -690,7 +721,7 @@ test("a relation without a row key explains why its cells are read-only", async 
   await page.evaluate(() => ((window as any).__editTest.rowKey = false));
   await openTable(page, "accounts");
   await expect(page.getByRole("note")).toContainText(
-    "No primary key or unique NOT NULL index",
+    "No usable key uniquely identifies all selected rows",
   );
   await expect(page.getByRole("button", { name: "Import CSV" })).toBeVisible();
   await page.locator("main").evaluate((main) => {

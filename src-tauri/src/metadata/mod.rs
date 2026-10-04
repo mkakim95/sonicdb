@@ -324,7 +324,7 @@ impl MetadataManager {
                 return Ok(MetadataChildren {
                     nodes: scope.nodes,
                     truncated: scope.truncated,
-                    source: "cache",
+                    source: model::MetadataSource::Cache,
                     loaded_at_ms: scope.loaded_at_ms,
                     warning: None,
                 });
@@ -368,7 +368,7 @@ impl MetadataManager {
         Ok(MetadataChildren {
             nodes,
             truncated,
-            source: "server",
+            source: model::MetadataSource::Server,
             loaded_at_ms,
             warning,
         })

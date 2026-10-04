@@ -1,4 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 
@@ -47,7 +48,15 @@ function desktopOnly(): never {
 export const historyApi: HistoryApi = {
   page(profileId, filter, before) {
     if (!isTauri()) desktopOnly();
-    return invoke("query_history_page", { profileId, filter, before });
+    return invoke("query_history_page", { profileId, filter, before }).then(
+      (page) => ({
+        ...page,
+        entries: page.entries.map((entry) => ({
+          ...entry,
+          status: historyStatus(entry.status),
+        })),
+      }),
+    );
   },
   sql(id) {
     if (!isTauri()) desktopOnly();
@@ -58,6 +67,21 @@ export const historyApi: HistoryApi = {
     return invoke("query_history_clear", { profileId });
   },
 };
+
+// SQLite stores status as text. Narrow it explicitly so a corrupt/unsupported
+// stored value cannot silently widen the UI's accepted status domain.
+function historyStatus(status: string): HistoryStatus {
+  switch (status) {
+    case "completed":
+    case "cancelled":
+    case "timedOut":
+    case "truncated":
+    case "failed":
+      return status;
+    default:
+      throw new Error("Query history returned an invalid status.");
+  }
+}
 
 /** Whether one connection has anything recorded, for the form's clear offer. */
 export async function profileHasHistory(

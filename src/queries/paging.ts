@@ -32,6 +32,8 @@ export interface PageState {
    * grid and the arrows in it can never disagree about what is in effect.
    */
   order: string;
+  /** Exact order whose row-key suffix was explicitly read from metadata. */
+  verifiedOrder?: string;
   /** Rows the page on screen returned, -1 until one has landed. */
   rows: number;
   /** Only a fully read page can establish the end of the relation. */
@@ -135,10 +137,26 @@ export function nextSort(
 /**
  * Whether the pages on either side of this one can be trusted to be different
  * rows. An unordered relation is free to return a row on two pages and on
- * none, so the first page is the only one that means anything on its own.
+ * none. A nonunique order still leaves ties; only the explicitly discovered
+ * row-key suffix establishes a unique order, not a snapshot of changing data.
  */
 export const pagesMayShift = (page: PageState) =>
-  !page.order && (page.offset > 0 || canNext(page));
+  (!page.order || page.order !== page.verifiedOrder) &&
+  (page.offset > 0 || canNext(page));
+
+/** Keep the chosen order and add every key column as a visible tie-breaker. */
+export function rowKeyOrder(
+  source: TableSource,
+  order: string,
+  columns: string[],
+): string {
+  return [
+    order,
+    ...columns.map((column) => `${quoteIdentifier(source.engine, column)} ASC`),
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
 
 /** The count counts what the page is paging through, filter included: a total
  *  that ignored the `WHERE` would be a number about another relation. */

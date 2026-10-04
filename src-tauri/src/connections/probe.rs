@@ -7,7 +7,10 @@ use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ConnectionTestResult {
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub elapsed_ms: u64,
     pub message: String,
 }

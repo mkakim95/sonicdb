@@ -12,6 +12,7 @@ const MAX_SQL_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum LineEnding {
     Lf,
     Crlf,
@@ -19,6 +20,7 @@ pub enum LineEnding {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SqlFileBinding {
     path: String,
     disk_revision: String,
@@ -36,6 +38,7 @@ struct OpenedSqlFile {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum ConflictReason {
     Changed,
     Missing,
@@ -304,6 +307,7 @@ impl SqlFileState {
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum OpenOutcome {
     Opened {
         text: String,
@@ -319,6 +323,7 @@ pub enum OpenOutcome {
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum SaveOutcome {
     Saved { file: SqlFileBinding },
     Cancelled,

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 
 export interface FullExportProgress {
   stage: "choosing" | "connecting" | "writing" | "finishing";
@@ -25,17 +25,15 @@ export const fullExportApi = {
     sql: string,
     options: ExportOptions,
   ) =>
-    invoke<FullExportOutcome>("export_query", {
+    invoke("export_query", {
       exportId,
       profileId,
       database,
       sql,
       options,
     }),
-  progress: (exportId: string) =>
-    invoke<FullExportProgress | null>("query_export_progress", { exportId }),
-  cancel: (exportId: string) =>
-    invoke<void>("cancel_query_export", { exportId }),
+  progress: (exportId: string) => invoke("query_export_progress", { exportId }),
+  cancel: (exportId: string) => invoke("cancel_query_export", { exportId }),
 };
 
 export type ExportFormat = "csv" | "xlsx" | "markdown" | "sql";

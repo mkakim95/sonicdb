@@ -9,6 +9,7 @@ const SCAN_ERROR: &str =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum Warning {
     DeleteWithoutWhere,
     UpdateWithoutWhere,

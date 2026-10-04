@@ -5,7 +5,8 @@ use super::model::{KeyGroup, MetadataNode, NodeId};
 use serde::Serialize;
 
 /// Finds the relation by name, with the same visibility rule as the tree.
-pub const RELATION_SQL: &str = "SELECT c.oid, c.relkind::text \
+pub const RELATION_SQL: &str = "SELECT c.oid, c.relkind::text, \
+(c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhparent = c.oid)) \
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relname = $2 \
 AND c.relkind IN ('r','p','v','m','f') \
@@ -39,7 +40,7 @@ FROM pg_catalog.unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, ord) \
 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum \
 WHERE u.ord <= i.indnkeyatts ORDER BY u.ord), \
 i.indisunique, i.indisprimary, am.amname::text, pg_catalog.pg_get_indexdef(i.indexrelid), \
-(i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL AND NOT EXISTS (\
+(i.indisunique AND i.indimmediate AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL AND NOT EXISTS (\
 SELECT 1 FROM pg_catalog.unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, ord) \
 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum \
 WHERE u.ord <= i.indnkeyatts AND (a.attnum IS NULL OR NOT a.attnotnull))) \
@@ -63,6 +64,7 @@ ORDER BY sn.nspname, sc.relname, k.conname LIMIT 200";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum RowKeyKind {
     Primary,
     Unique,
@@ -70,6 +72,7 @@ pub enum RowKeyKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RelationColumn {
     pub name: String,
     /// `format_type` output, e.g. `character varying(20)`.
@@ -83,6 +86,7 @@ pub struct RelationColumn {
 /// A primary-key or unique constraint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Key {
     pub name: String,
     pub kind: RowKeyKind,
@@ -92,6 +96,7 @@ pub struct Key {
 /// What identifies one row for an edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RowKey {
     pub kind: RowKeyKind,
     pub name: String,
@@ -100,6 +105,7 @@ pub struct RowKey {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ForeignKey {
     pub name: String,
     pub columns: Vec<String>,
@@ -112,6 +118,7 @@ pub struct ForeignKey {
 /// A foreign key on another relation that points at this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Reference {
     pub name: String,
     pub source_namespace: String,
@@ -124,6 +131,7 @@ pub struct Reference {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Index {
     pub name: String,
     pub columns: Vec<String>,
@@ -137,6 +145,7 @@ pub struct Index {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RelationInfo {
     pub view: bool,
     pub columns: Vec<RelationColumn>,
@@ -149,7 +158,12 @@ pub struct RelationInfo {
 
 /// The primary key, else the first index that can stand in for one.
 pub fn row_key(keys: &[Key], indexes: &[Index]) -> Option<RowKey> {
-    if let Some(primary) = keys.iter().find(|key| key.kind == RowKeyKind::Primary) {
+    if let Some(primary) = keys.iter().find(|key| {
+        key.kind == RowKeyKind::Primary
+            && indexes
+                .iter()
+                .any(|index| index.primary && index.identifies_rows && index.columns == key.columns)
+    }) {
         return Some(RowKey {
             kind: RowKeyKind::Primary,
             name: primary.name.clone(),
@@ -266,6 +280,7 @@ pub async fn read_relation(
         .ok_or("The object no longer exists or cannot be read.")?;
     let oid: u32 = row.try_get(0).map_err(pg_error)?;
     let relkind: String = row.try_get(1).map_err(pg_error)?;
+    let inherited_rows: bool = row.try_get(2).map_err(pg_error)?;
 
     let mut columns = Vec::new();
     for row in rows(client, COLUMN_INFO_SQL, &[&oid]).await? {
@@ -338,7 +353,13 @@ pub async fn read_relation(
     let view = matches!(relkind.as_str(), "v" | "m");
     Ok(RelationInfo {
         view,
-        row_key: if view { None } else { row_key(&keys, &indexes) },
+        // Ordinary inheritance does not extend a parent's unique constraints
+        // to descendant rows included by SELECT. Partitioned keys do.
+        row_key: if view || inherited_rows {
+            None
+        } else {
+            row_key(&keys, &indexes)
+        },
         columns,
         keys,
         foreign_keys,
@@ -430,11 +451,32 @@ mod tests {
             method: "btree".into(),
             identifies_rows: true,
         };
+        let primary = Index {
+            name: "accounts_pkey".into(),
+            columns: vec!["id".into()],
+            primary: true,
+            ..index.clone()
+        };
         assert_eq!(
-            row_key(&keys, std::slice::from_ref(&index))
+            row_key(&keys, &[primary.clone(), index.clone()])
                 .unwrap()
                 .columns,
             vec!["id"]
+        );
+        assert_eq!(
+            row_key(
+                &keys,
+                &[
+                    Index {
+                        identifies_rows: false,
+                        ..primary
+                    },
+                    index.clone()
+                ]
+            )
+            .unwrap()
+            .columns,
+            vec!["email"]
         );
         assert_eq!(
             row_key(&[], std::slice::from_ref(&index)).unwrap().columns,

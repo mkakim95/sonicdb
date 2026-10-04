@@ -1,4 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 import { resultApi } from "./results";
 import type { QueryApi } from "./sessions";
 export const queriesAvailable = isTauri;

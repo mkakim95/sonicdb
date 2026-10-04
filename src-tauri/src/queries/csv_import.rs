@@ -191,14 +191,24 @@ fn field(raw: &[u8], quoted: bool, line: u64) -> Result<Field, String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CsvPreview {
-    status: &'static str,
+    status: CsvPreviewStatus,
     path: String,
     name: String,
     fingerprint: String,
     headers: Vec<String>,
     sample: Vec<Vec<Option<String>>>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     rows: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum CsvPreviewStatus {
+    Selected,
 }
 
 fn fingerprint(path: &Path) -> Result<String, String> {
@@ -265,7 +275,7 @@ fn inspect(path: &Path) -> Result<CsvPreview, String> {
         }
     }
     Ok(CsvPreview {
-        status: "selected",
+        status: CsvPreviewStatus::Selected,
         path: canonical.to_string_lossy().into_owned(),
         name,
         fingerprint: digest,
@@ -353,7 +363,10 @@ pub(super) fn copy_error(error: tokio_postgres::Error) -> String {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CsvImportResult {
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     rows_imported: u64,
 }
 
@@ -421,6 +434,21 @@ pub async fn import_csv(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipc_wire_csv_preview_retains_selected_status_and_nullable_cells() {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"id,name\n1,\\N\n2,\"\"\n").unwrap();
+        let preview = inspect(file.path()).unwrap();
+        let payload = serde_json::to_value(preview).unwrap();
+        assert_eq!(payload["status"], "selected");
+        assert_eq!(payload["rows"], 2);
+        assert_eq!(
+            payload["sample"],
+            serde_json::json!([["1", null], ["2", ""]])
+        );
+    }
+
     use super::*;
 
     #[test]

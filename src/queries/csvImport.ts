@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 import type { RelationColumn } from "../metadata/types";
 
 export interface CsvPreview {
@@ -17,13 +17,13 @@ export interface CsvImportTarget {
 }
 
 export const csvImportApi = {
-  prepare: () => invoke<CsvPreview | null>("prepare_csv_import"),
+  prepare: () => invoke("prepare_csv_import"),
   import: (
     target: CsvImportTarget,
     preview: CsvPreview,
     mapping: (string | null)[],
   ) =>
-    invoke<{ rowsImported: number }>("import_csv", {
+    invoke("import_csv", {
       ...target,
       path: preview.path,
       expectedFingerprint: preview.fingerprint,

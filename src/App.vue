@@ -501,6 +501,9 @@ const {
   sortPage,
   filterPage,
   orderPage,
+  stabilizeOrder,
+  orderBusy,
+  orderError,
   countPage,
   runQuery,
   edits,
@@ -798,11 +801,12 @@ const {
           ref="resultOutput"
           :key="activeId"
           :tab-id="activeId"
+          :order-error="orderError"
           :outcome="session.outcome"
           :latest-execution="session.latestExecution"
           :tabs="session.results"
           :selected-set-index="session.selectedSetIndex"
-          :busy="session.busy"
+          :busy="session.busy || orderBusy"
           :can-navigate="canNavigate"
           :page="
             !session.outcome ||
@@ -824,6 +828,7 @@ const {
           @sort="guarded(() => sortPage($event))"
           @filter="guarded(() => filterPage($event))"
           @order="guarded(() => orderPage($event))"
+          @stabilize-order="guarded(stabilizeOrder)"
           @load="guarded(loadRestoredPage)"
           @open-row="openRelatedRow"
           @select-tab="

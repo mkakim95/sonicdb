@@ -62,7 +62,7 @@ describe("editability", () => {
     expect(editability(FROM, { ...accounts, rowKey: null })).toEqual({
       editable: false,
       reason:
-        "No primary key or unique NOT NULL index — rows cannot be identified, so editing is off.",
+        "No usable key uniquely identifies all selected rows, so editing is off.",
     });
     expect(editability(FROM, { ...accounts, view: true })).toEqual({
       editable: false,

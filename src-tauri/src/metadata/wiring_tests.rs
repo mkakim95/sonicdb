@@ -85,7 +85,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     let degraded = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
         .await
         .unwrap();
-    assert_eq!(degraded.source, "server");
+    assert_eq!(serde_json::to_value(degraded.source).unwrap(), "server");
     assert!(
         degraded.warning.is_some(),
         "a fallback to the server must be visible to the reader"
@@ -122,7 +122,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     )
     .await
     .unwrap();
-    assert_eq!(first.source, "server");
+    assert_eq!(serde_json::to_value(first.source).unwrap(), "server");
     assert!(first.warning.is_none());
     let second = super::metadata_children(
         app.clone(),
@@ -133,7 +133,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     )
     .await
     .unwrap();
-    assert_eq!(second.source, "cache");
+    assert_eq!(serde_json::to_value(second.source).unwrap(), "cache");
     assert_eq!(second.loaded_at_ms, first.loaded_at_ms);
     assert_eq!(
         second.nodes.len(),
@@ -151,7 +151,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     )
     .await
     .unwrap();
-    assert_eq!(refreshed.source, "server");
+    assert_eq!(serde_json::to_value(refreshed.source).unwrap(), "server");
 
     // Prime the level the new table will appear in.
     crate::queries::execute_query(
@@ -186,7 +186,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     )
     .await
     .unwrap();
-    assert_eq!(cached.source, "cache");
+    assert_eq!(serde_json::to_value(cached.source).unwrap(), "cache");
     invalidated.lock().unwrap().clear();
 
     // The editor changes the schema. Nothing else is asked of the tree.
@@ -226,7 +226,8 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
     .await
     .unwrap();
     assert_eq!(
-        after.source, "server",
+        serde_json::to_value(after.source).unwrap(),
+        "server",
         "the discarded tree must be read again rather than served stale"
     );
     assert!(
@@ -318,7 +319,7 @@ async fn ssh_wiring(engine: Engine) {
     let listed = super::metadata_children(app.clone(), app.state(), profile.clone(), None, true)
         .await
         .unwrap();
-    assert_eq!(listed.source, "server");
+    assert_eq!(serde_json::to_value(listed.source).unwrap(), "server");
     assert!(!listed.nodes.is_empty());
     // A replaced passphrase must not be bypassed by the SSH login already
     // cached by Test or metadata. The persisted passphrase stays untouched.

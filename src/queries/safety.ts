@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeCommand as invoke } from "../ipc/commands";
 
 export const warningText = {
   deleteWithoutWhere: "DELETE without WHERE can delete every row in the table.",
@@ -18,7 +18,7 @@ export async function checkQuerySafety(
   profileId: string,
   sql: string,
 ): Promise<QueryWarning[]> {
-  const warnings = await invoke<unknown>("query_safety", { profileId, sql });
+  const warnings = await invoke("query_safety", { profileId, sql });
   if (
     !Array.isArray(warnings) ||
     !warnings.every(

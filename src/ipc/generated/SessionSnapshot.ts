@@ -4,11 +4,11 @@ import type { Affinity } from "./Affinity";
 import type { Engine } from "./Engine";
 import type { Transaction } from "./Transaction";
 
-export type SessionSnapshot = { profileId: string, engine: Engine, activity: Activity, transaction: Transaction, affinity: Affinity, connected: boolean, queryId: string | null, transactionStartedAt: number | null, capabilities: Array<string>, 
+export type SessionSnapshot = { profileId: string, engine: Engine, activity: Activity, transaction: Transaction, affinity: Affinity, connected: boolean, queryId: string | null, transactionStartedAt: number | null, capabilities: Array<string>,
 /**
- * Effective PostgreSQL lookup path on this exact SQL session. 
+ * Effective PostgreSQL lookup path on this exact SQL session.
  */
-searchPath: Array<string> | null, 
+searchPath: Array<string> | null,
 /**
  * The ClickHouse session's current database as the server last
  * confirmed it: where the session opened, or where a `USE` moved it,

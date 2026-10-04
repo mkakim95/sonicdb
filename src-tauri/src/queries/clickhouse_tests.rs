@@ -369,7 +369,7 @@ async fn live_diagnostics_read_the_original_query_log_and_explain_plan() {
     draft.engine = crate::connections::model::Engine::ClickHouse;
     draft.host = "127.0.0.1".into();
     draft.port = port;
-    draft.database = "analytics".into();
+    draft.database = "default".into();
     draft.username = "sonicdb".into();
     draft.tls_mode = TlsMode::Disable;
     let session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
@@ -392,10 +392,23 @@ async fn live_diagnostics_read_the_original_query_log_and_explain_plan() {
         .await
         .unwrap();
     let analysis = session
-        .diagnostics(&query_id, sql, "analytics", started_at_s)
+        .diagnostics(&query_id, sql, &draft.database, started_at_s)
         .await;
-    assert_eq!(analysis.metrics.unwrap().read_rows, "1000");
-    assert!(analysis.plan.unwrap().contains("Expression"));
+    assert_eq!(
+        analysis
+            .metrics
+            .as_ref()
+            .map(|metrics| metrics.read_rows.as_str()),
+        Some("1000"),
+        "{analysis:?}"
+    );
+    assert!(
+        analysis
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.contains("Expression")),
+        "{analysis:?}"
+    );
 }
 #[tokio::test]
 async fn query_transport_is_bounded_authenticated_and_session_checked() {

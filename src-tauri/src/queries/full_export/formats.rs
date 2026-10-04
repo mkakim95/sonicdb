@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) enum ExportFormat {
     Csv,
     Markdown,
@@ -31,14 +32,18 @@ impl ExportFormat {
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) struct Target {
+    #[cfg_attr(test, ts(optional = nullable))]
     pub namespace: Option<String>,
     pub table: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) struct ExportOptions {
     pub format: ExportFormat,
+    #[cfg_attr(test, ts(optional = nullable))]
     pub target: Option<Target>,
 }
 impl ExportOptions {

@@ -23,6 +23,34 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
 
+fn transaction_setup_only(sql: &str) -> bool {
+    use super::sql_scan::{scan, Token};
+    let Ok(tokens) = scan(sql, &crate::connections::model::Engine::PostgreSql) else {
+        return false;
+    };
+    let mut found = false;
+    for statement in tokens.split(|token| matches!(token, Token::Symbol(b';'))) {
+        if statement.is_empty() {
+            continue;
+        }
+        found = true;
+        if statement[0].is_word("BEGIN")
+            || (statement[0].is_word("START")
+                && statement
+                    .get(1)
+                    .is_some_and(|token| token.is_word("TRANSACTION")))
+            || (statement[0].is_word("SET")
+                && statement
+                    .get(1)
+                    .is_some_and(|token| token.is_word("TRANSACTION")))
+        {
+            continue;
+        }
+        return false;
+    }
+    found
+}
+
 pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
     let statement = sql.trim().trim_end_matches(';').trim_end();
     if !super::read_only::allows_sql(statement) || !single_explainable_statement(statement) {
@@ -559,6 +587,15 @@ impl PostgresSession {
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
         let mut table_read = control.table_read.lock().unwrap().clone();
+        let transaction_setup = transaction_setup_only(sql);
+        let refresh_before_setup = transaction_setup
+            && self
+                .observer
+                .lock()
+                .unwrap()
+                .transaction
+                .unwrap_or(Transaction::None)
+                == Transaction::None;
         {
             let previous_start = control.state.lock().unwrap().transaction_started_at;
             let mut observer = self.observer.lock().unwrap();
@@ -574,6 +611,17 @@ impl PostgresSession {
             observer.committed = false;
         }
         let operation = async {
+            // Read completion context while idle, before BEGIN can open a
+            // transaction whose isolation level the user still needs to set.
+            if refresh_before_setup {
+                if let Ok(row) = self
+                    .client
+                    .query_one("SELECT pg_catalog.current_schemas(false)", &[])
+                    .await
+                {
+                    control.state.lock().unwrap().search_path = Some(row.get(0));
+                }
+            }
             if table_read.is_none() {
                 if let Some(select) = super::simple_select::SimpleSelect::parse(sql) {
                     // Resolve unqualified names through this exact session's
@@ -584,7 +632,8 @@ impl PostgresSession {
                         &[&select.relation],
                     ).await {
                         let columns: Vec<String> = row.get(3);
-                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name))) {
+                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name)))
+                            && select.order_fits(select.columns.as_ref().map_or(columns.len(), Vec::len)) {
                             table_read = Some(super::table_read::TableRead::from_select(
                                 sql, select.from, row.get(0), row.get(1), row.get(2),
                             ));
@@ -761,7 +810,12 @@ impl PostgresSession {
         // Read from the SQL connection itself: SET [LOCAL] search_path in this
         // tab may differ from the role's metadata connection. A failed block
         // cannot answer until it is rolled back, so retain the last good path.
-        if reusable && control.state.lock().unwrap().transaction != Transaction::Failed {
+        // A metadata SELECT after BEGIN or SET TRANSACTION would acquire a
+        // snapshot and prevent the next SET TRANSACTION ISOLATION LEVEL.
+        if reusable
+            && !transaction_setup
+            && control.state.lock().unwrap().transaction != Transaction::Failed
+        {
             if let Ok(Ok(row)) = tokio::time::timeout(
                 Duration::from_secs(3),
                 self.client
@@ -824,6 +878,30 @@ fn safe_error(error: tokio_postgres::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transaction_setup_defers_metadata_reads_without_hiding_search_path_changes() {
+        for sql in [
+            "BEGIN",
+            "START TRANSACTION",
+            "/* setup */ BEGIN WORK; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;",
+            "-- setup\nSET TRANSACTION READ WRITE",
+        ] {
+            assert!(transaction_setup_only(sql), "{sql}");
+        }
+        for sql in [
+            "SET search_path TO public",
+            "SET LOCAL search_path TO private",
+            "RESET search_path",
+            "BEGIN; SELECT 1",
+            "COMMIT; BEGIN",
+            "ROLLBACK TO SAVEPOINT kept",
+            "SELECT 'BEGIN; SET TRANSACTION'",
+            "",
+            "/* unclosed",
+        ] {
+            assert!(!transaction_setup_only(sql), "{sql}");
+        }
+    }
     #[test]
     fn observer_fragmented_ready_statuses() {
         let mut observer = Observer::default();

@@ -61,10 +61,10 @@ impl Progress {
     pub fn snapshot(&self) -> ProgressSnapshot {
         ProgressSnapshot {
             stage: match self.stage.load(Ordering::SeqCst) {
-                0 => "choosing",
-                1 => "connecting",
-                2 => "writing",
-                _ => "finishing",
+                0 => ProgressStage::Choosing,
+                1 => ProgressStage::Connecting,
+                2 => ProgressStage::Writing,
+                _ => ProgressStage::Finishing,
             },
             rows: self.rows.load(Ordering::SeqCst),
             bytes: self.bytes.load(Ordering::SeqCst),
@@ -74,11 +74,57 @@ impl Progress {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ProgressSnapshot {
-    stage: &'static str,
+    stage: ProgressStage,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     rows: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     bytes: u64,
     cancelling: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum ProgressStage {
+    Choosing,
+    Connecting,
+    Writing,
+    Finishing,
+}
+
+#[cfg(test)]
+mod ipc_wire_tests {
+    use super::*;
+
+    #[test]
+    fn ipc_wire_export_progress_keeps_stage_strings_numbers_and_cancellation() {
+        let progress = Progress::default();
+        progress.rows.store(3, Ordering::SeqCst);
+        progress.bytes.store(24, Ordering::SeqCst);
+        for (stage, expected) in [
+            (0, "choosing"),
+            (1, "connecting"),
+            (2, "writing"),
+            (3, "finishing"),
+        ] {
+            progress.stage(stage);
+            assert_eq!(
+                serde_json::to_value(progress.snapshot()).unwrap(),
+                serde_json::json!({
+                    "stage": expected, "rows": 3, "bytes": 24, "cancelling": false
+                })
+            );
+        }
+        progress.cancel();
+        assert_eq!(
+            serde_json::to_value(progress.snapshot()).unwrap()["cancelling"],
+            true
+        );
+    }
 }
 
 /// The response is written once, without allocating a row collection.
@@ -139,8 +185,11 @@ impl Drop for Registration {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct FullExportOutcome {
-    pub status: &'static str,
+    pub status: super::export::ExportStatus,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub rows_exported: u64,
 }
 
@@ -207,7 +256,7 @@ pub(crate) fn finish(
     progress: Arc<Progress>,
 ) -> Result<FullExportOutcome, String> {
     let cancelled = || FullExportOutcome {
-        status: "cancelled",
+        status: super::export::ExportStatus::Cancelled,
         rows_exported: 0,
     };
     if progress.is_cancelled() {
@@ -231,7 +280,7 @@ pub(crate) fn finish(
         .persist(path)
         .map_err(|_| "Could not replace the selected export destination.")?;
     Ok(FullExportOutcome {
-        status: "saved",
+        status: super::export::ExportStatus::Saved,
         rows_exported: rows,
     })
 }

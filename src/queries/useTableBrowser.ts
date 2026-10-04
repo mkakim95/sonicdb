@@ -1,6 +1,6 @@
-import { computed, reactive, type Ref } from "vue";
+import { computed, reactive, ref, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
-import type { MetadataNode } from "../metadata/types";
+import type { MetadataNode, RowKey } from "../metadata/types";
 import { tableSource } from "../metadata/tableData";
 import {
   alignOffset,
@@ -13,6 +13,7 @@ import {
   orderText,
   pageSql,
   readCount,
+  rowKeyOrder,
   totalAfterPage,
   type PageState,
 } from "./paging";
@@ -66,6 +67,11 @@ export interface TableBrowserOptions {
    * size it has.
    */
   defaultPageSize?: () => number;
+  /** Read current usable key metadata only after the user requests a stable order. */
+  readRowKey?: (
+    id: string,
+    source: PageState["source"],
+  ) => Promise<RowKey | null>;
 }
 
 async function firstCell(resultId: string): Promise<string | undefined> {
@@ -91,6 +97,10 @@ export function useTableBrowser(options: TableBrowserOptions) {
   const pages = reactive<Record<string, PageState>>({});
   const displayedSql = reactive<Record<string, string>>({});
   const unloaded = new Set<string>();
+  const orderingId = ref("");
+  const orderErrors = reactive<Record<string, string>>({});
+  const orderBusy = computed(() => orderingId.value === activeId.value);
+  const orderError = computed(() => orderErrors[activeId.value] ?? "");
   /**
    * The pager is drawn only while the tab still holds the statement the pager
    * wrote. Editing that text makes the tab an ordinary SQL tab, because the
@@ -190,7 +200,11 @@ export function useTableBrowser(options: TableBrowserOptions) {
       page.total = -1;
       page.rows = -1;
     }
-    if (clauses?.order !== undefined) page.order = clauses.order;
+    if (clauses?.order !== undefined && page.order !== clauses.order) {
+      page.order = clauses.order;
+      delete page.verifiedOrder;
+    }
+    delete orderErrors[id];
     page.sql = pageSql(page);
     if (options.setPage) options.setPage(id, page.sql, tableSnapshot(page));
     else setText(id, page.sql);
@@ -253,13 +267,66 @@ export function useTableBrowser(options: TableBrowserOptions) {
   ): Promise<void> {
     const page = activePage.value;
     const session = sessions.get(activeId.value);
-    return page && !session.busy && !session.closing
+    return page && !session.busy && !session.closing && !orderingId.value
       ? act(activeId.value, page)
       : Promise.resolve();
   }
 
+  async function stabilizeOrder() {
+    const id = activeId.value;
+    const page = activePage.value;
+    const state = sessions.get(id);
+    if (
+      !page ||
+      state.busy ||
+      state.closing ||
+      orderingId.value ||
+      page.source.engine !== "postgresql"
+    )
+      return;
+    const sql = page.sql;
+    const current = () =>
+      pages[id] === page &&
+      page.sql === sql &&
+      text(id) === sql &&
+      !sessions.get(id).busy &&
+      !sessions.get(id).closing;
+    orderingId.value = id;
+    delete orderErrors[id];
+    try {
+      const key = await options.readRowKey?.(id, page.source);
+      if (!current()) return;
+      if (!key?.columns.length) {
+        orderErrors[id] =
+          "This table has no key that guarantees unique ordering across all selected rows.";
+        return;
+      }
+      const order = rowKeyOrder(page.source, page.order, key.columns);
+      await runPage(id, page.size, 0, { order });
+      if (
+        pages[id] === page &&
+        page.order === order &&
+        text(id) === page.sql &&
+        sessions.get(id).outcome?.status === "completed" &&
+        sessions.get(id).outcome?.result?.status === "completed"
+      )
+        page.verifiedOrder = order;
+    } catch (error) {
+      if (current())
+        orderErrors[id] =
+          error instanceof Error
+            ? error.message
+            : "Could not read the row key.";
+    } finally {
+      if (orderingId.value === id) orderingId.value = "";
+    }
+  }
+
   return {
     activePage,
+    stabilizeOrder,
+    orderBusy,
+    orderError,
     restorePage: (id: string, page: PageState) => {
       pages[id] = page;
       delete displayedSql[id];
@@ -335,6 +402,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
       delete pages[id];
       delete displayedSql[id];
       unloaded.delete(id);
+      delete orderErrors[id];
     },
   };
 }

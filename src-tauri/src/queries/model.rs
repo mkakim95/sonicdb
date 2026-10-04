@@ -115,6 +115,7 @@ pub struct QueryOutcome {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ClickHouseMetrics {
     pub duration_ms: String,
     pub read_rows: String,
@@ -124,6 +125,7 @@ pub struct ClickHouseMetrics {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ClickHouseAnalysis {
     pub metrics: Option<ClickHouseMetrics>,
     pub metrics_pending: bool,

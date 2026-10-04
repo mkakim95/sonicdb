@@ -47,6 +47,7 @@ const props = defineProps<{
   tabs: ResultTab[];
   selectedSetIndex: number;
   busy: boolean;
+  orderError?: string;
   canNavigate: boolean;
   canLoad: boolean;
   /**
@@ -70,6 +71,7 @@ const emit = defineEmits<{
   /** Run the relation again with this `WHERE`, or this `ORDER BY`. */
   filter: [clause: string];
   order: [clause: string];
+  stabilizeOrder: [];
   openRow: [target: RowTarget];
   selectTab: [resultId: string, setIndex: number];
   pinTab: [resultId: string, setIndex: number];
@@ -78,6 +80,37 @@ const emit = defineEmits<{
   imported: [];
   exportQuery: [source: QueryExportSource];
 }>();
+// Keep drafts through the temporary absence of a result while a query runs.
+// Only a changed applied clause replaces its own draft; a new owner replaces both.
+const clauseDraft = ref({ filter: "", order: "" });
+let appliedClauses: {
+  owner: string;
+  page: PageState;
+  filter: string;
+  order: string;
+} | null = null;
+watch(
+  () => [props.tabId, props.page, props.page?.filter, props.page?.order],
+  () => {
+    const page = props.page;
+    if (!page) return;
+    const owner = `${props.tabId}:${page.source.nodeId}`;
+    if (
+      !appliedClauses ||
+      appliedClauses.owner !== owner ||
+      appliedClauses.page !== page
+    ) {
+      clauseDraft.value = { filter: page.filter, order: page.order };
+    } else {
+      if (appliedClauses.filter !== page.filter)
+        clauseDraft.value.filter = page.filter;
+      if (appliedClauses.order !== page.order)
+        clauseDraft.value.order = page.order;
+    }
+    appliedClauses = { owner, page, filter: page.filter, order: page.order };
+  },
+  { immediate: true },
+);
 const total = computed(() => (props.page ? knownTotal(props.page) : null));
 function openFullExport() {
   if (props.outcome?.exportSource)
@@ -489,6 +522,8 @@ async function copyResult() {
         aria-label="Results"
       >
         <ClauseBar
+          :key="`${tabId}:${page.source.nodeId}`"
+          v-model:draft="clauseDraft"
           :filter="page.filter"
           :order="page.order"
           :busy="busy"
@@ -654,6 +689,8 @@ async function copyResult() {
              owns; a statement the user typed is read, never rewritten. -->
         <ClauseBar
           v-if="page"
+          :key="`${tabId}:${page.source.nodeId}`"
+          v-model:draft="clauseDraft"
           :filter="page.filter"
           :order="page.order"
           :busy="busy"
@@ -661,6 +698,9 @@ async function copyResult() {
           @order="emit('order', $event)"
         />
         <EditBar v-if="edits && setIndex === 0 && !previewing" :edits="edits" />
+        <p v-if="orderError" class="query-error" role="alert">
+          {{ orderError }}
+        </p>
         <div
           v-if="findOpen"
           class="result-find"
@@ -755,9 +795,22 @@ async function copyResult() {
               v-if="pagesMayShift(page)"
               class="pager-unsorted"
               role="status"
-              title="Without a sort the server may return a row on two pages and on neither. Click a column header to sort."
-              >unsorted</span
+              :title="
+                page.order
+                  ? 'This order has no verified unique key. Rows can repeat or be skipped between pages.'
+                  : 'Without a unique order, rows can repeat or be skipped between pages.'
+              "
+              >{{ page.order ? "order not verified" : "unsorted" }}</span
             >
+            <button
+              v-if="page.source.engine === 'postgresql' && pagesMayShift(page)"
+              aria-label="Add row key to order"
+              title="Add the row key to ORDER BY. Rows can still move when data changes."
+              :disabled="busy"
+              @click="emit('stabilizeOrder')"
+            >
+              Add row key
+            </button>
             <!-- The `+` is a lower bound the pager got for free. Making it
                  exact costs a count over the whole relation, so it is asked
                  for rather than run behind the user's back. -->

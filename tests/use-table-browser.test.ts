@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { reactive, ref } from "vue";
 import { databaseId, relationId } from "../src/metadata/tree";
-import type { MetadataKind, MetadataNode } from "../src/metadata/types";
+import type { MetadataKind, MetadataNode, RowKey } from "../src/metadata/types";
 import type { ConnectionProfile, Engine } from "../src/connections/types";
 import type { QueryOutcome } from "../src/queries/sessions";
 import { useTableBrowser } from "../src/queries/useTableBrowser";
@@ -61,6 +61,10 @@ function browser(
     defaultPageSize?: () => number;
     refuseCounts?: boolean;
     firstCell?: string;
+    readRowKey?: (
+      id: string,
+      source: import("../src/metadata/tableData").TableSource,
+    ) => Promise<RowKey | null>;
   } = {},
 ) {
   const total = options.rows ?? 1203;
@@ -130,6 +134,7 @@ function browser(
     readCell: async (resultId) =>
       resultId in counts ? String(counts[resultId]) : options.firstCell,
     defaultPageSize: options.defaultPageSize,
+    readRowKey: options.readRowKey,
   });
 
   return {
@@ -148,6 +153,47 @@ function browser(
 }
 
 describe("opening a relation from the tree", () => {
+  it("reads keys only on demand and appends them to visible ordering", async () => {
+    const calls: string[] = [];
+    const pager = browser({
+      readRowKey: async (id) => {
+        calls.push(id);
+        return { kind: "primary", name: "pk", columns: ["id"] };
+      },
+    });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    expect(calls).toEqual([]);
+    await pager.orderPage("status DESC");
+    await pager.stabilizeOrder();
+    expect(calls).toEqual([pager.activeId.value]);
+    expect(pager.text()).toContain('ORDER BY status DESC, "id" ASC LIMIT 500');
+    expect(pager.activePage.value?.verifiedOrder).toBe('status DESC, "id" ASC');
+    await pager.orderPage("status ASC");
+    expect(pager.activePage.value?.verifiedOrder).toBeUndefined();
+  });
+  it("reports a missing row key without changing SQL", async () => {
+    const pager = browser({ readRowKey: async () => null });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const sql = pager.text();
+    await pager.stabilizeOrder();
+    expect(pager.text()).toBe(sql);
+    expect(pager.orderError.value).toMatch(/no.*key/i);
+  });
+  it("ignores a late row-key response after editing the SQL", async () => {
+    let resolve!: (key: RowKey) => void;
+    const pager = browser({
+      readRowKey: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    });
+    await pager.openTableRows({ profile: profile(), node: orders });
+    const ordering = pager.stabilizeOrder();
+    pager.type("SELECT 42");
+    resolve({ kind: "primary", name: "pk", columns: ["id"] });
+    await ordering;
+    expect(pager.text()).toBe("SELECT 42");
+  });
   it("restores a page without reading and loads its saved parameters only on demand", async () => {
     const pager = browser();
     const sql =

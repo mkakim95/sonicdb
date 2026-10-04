@@ -11,6 +11,12 @@ import { resultApi } from "./results";
 import type { QuerySessions, QueryTab } from "./sessions";
 import { canRunQuery } from "./status";
 import { tableRouteMatches } from "./tableRoute";
+import {
+  resolveTableEditContext,
+  sameEditSource,
+  type SelectEditSource,
+  type TableEditSource,
+} from "./tableEditContext";
 import { restoreTablePage } from "./tableTabSnapshot";
 import { useTableBrowser, type TableBrowserOptions } from "./useTableBrowser";
 import {
@@ -70,6 +76,35 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     setPage,
     runQuery: options.runQuery,
     defaultPageSize: options.defaultPageSize,
+    readRowKey: async (id, source) => {
+      const state = sessions.get(id);
+      const profile = profiles.value.find(
+        (item) => item.id === state.profileId,
+      );
+      const binding = getBinding(id);
+      if (!profile || !binding || !contextFor(id, source, binding).routeCurrent)
+        return null;
+      const targetKey = profile.targetKey;
+      const database = state.database;
+      const info = await (options.editsApi?.relation ?? metadataApi.relation)(
+        profile.id,
+        source.nodeId,
+      );
+      const current = profiles.value.find((item) => item.id === profile.id);
+      const currentBinding = getBinding(id);
+      if (
+        !current ||
+        current.targetKey !== targetKey ||
+        sessions.get(id).profileId !== profile.id ||
+        sessions.get(id).database !== database ||
+        !currentBinding ||
+        !tableRouteMatches(current, currentBinding, source)
+      )
+        throw new Error(
+          "The connection changed while reading the row key. Try again.",
+        );
+      return info.view ? null : info.rowKey;
+    },
     onOpened: (id, source, profile) => {
       if (profile.targetKey)
         setBinding(id, {
@@ -88,44 +123,38 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     openTableRows,
     closePage,
   } = browser;
-  const selectSources = reactive<
-    Record<
-      string,
-      {
-        nodeId: string;
-        engine: "postgresql";
-        from: string;
-        sql: string;
-        binding: ConsoleBinding;
-        projection: string[];
-      }
-    >
-  >({});
-  function editRouteCurrent(id: string) {
+  const selectSources = reactive<Record<string, SelectEditSource>>({});
+  function editContext(
+    id: string,
+    draft?: { nodeId: string; resultId: string | null },
+  ) {
+    return contextFor(
+      id,
+      selectSources[id] ?? getTable(id) ?? undefined,
+      selectSources[id]?.binding ?? getBinding(id),
+      draft,
+    );
+  }
+  function contextFor(
+    id: string,
+    source?: TableEditSource,
+    binding?: ConsoleBinding,
+    draft?: { nodeId: string; resultId: string | null },
+  ) {
     const state = sessions.get(id);
     const profile = profiles.value.find((item) => item.id === state.profileId);
-    const source = selectSources[id] ?? getTable(id);
-    const binding = selectSources[id]?.binding ?? getBinding(id);
-    const result = state.outcome?.result;
-    return (
-      !!profile &&
-      !profile.readOnly &&
-      !state.busy &&
-      !state.checking &&
-      !state.closing &&
-      !!state.snapshot?.connected &&
-      !!source &&
-      !!binding &&
-      binding.profileId === state.profileId &&
-      tableRouteMatches(profile, binding, source) &&
-      parseRelationId(source.nodeId)?.database ===
-        (state.database || profile.database) &&
-      result?.tableNodeId === source.nodeId &&
-      result.resultId === state.latestResultId &&
-      result.status === "completed" &&
-      result.sets.length === 1 &&
-      result.sets[0]?.rowVersions === true
-    );
+    return resolveTableEditContext({
+      profile,
+      source: source ?? undefined,
+      binding,
+      draft,
+      session: {
+        ...state,
+        connected: !!state.snapshot?.connected,
+        outcomeStatus: state.outcome?.status,
+        result: state.outcome?.result,
+      },
+    });
   }
   for (const tab of tabs.value) restoreTable(tab.id);
   function restoreTable(id: string) {
@@ -178,7 +207,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     return Promise.resolve();
   }
   const edits = useTableEdits({
-    canEdit: editRouteCurrent,
+    canEdit: (id) => editContext(id).state === "editable",
     ...(options.editsApi ?? {
       relation: metadataApi.relation,
       copyRange: resultApi.copyRange,
@@ -202,18 +231,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       if (source) {
         // Refresh what produced this result, including a selection inside a
         // larger document. Applying edits never runs newly typed editor text.
-        const profile = profiles.value.find(
-          (item) => item.id === source.binding.profileId,
-        );
-        const state = sessions.get(id);
-        if (
-          !profile ||
-          state.profileId !== profile.id ||
-          (state.database || profile.database) !==
-            (source.binding.database || profile.database) ||
-          !tableRouteMatches(profile, source.binding, source)
-        )
-          return;
+        if (!editContext(id).routeCurrent) return;
         await sessions.run(id, source.sql);
       } else await reloadPage(id);
     },
@@ -256,18 +274,8 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
                 from: `${quoteIdentifier("postgresql", ref.namespace)}.${quoteIdentifier("postgresql", ref.relation)}`,
               }
             : null;
-        const versioned =
-          result.sets.length === 1 && result.sets[0]?.rowVersions === true;
-        if (
-          !profile ||
-          !binding ||
-          !source ||
-          !sql ||
-          !versioned ||
-          profile.engine !== "postgresql" ||
-          binding.profileId !== profile.id ||
-          !tableRouteMatches(profile, binding, source)
-        ) {
+        const context = contextFor(id, source ?? undefined, binding);
+        if (!profile || !binding || !source || !sql || !context.versioned) {
           if (!edits.count(id)) {
             delete selectSources[id];
             edits.readonly(
@@ -276,17 +284,14 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
                 ? ""
                 : profile?.engine === "clickhouse"
                   ? "ClickHouse query results are read-only."
-                  : "Editing requires a plain SELECT from one table, without WHERE or other clauses.",
+                  : "Editing requires a single-table SELECT with plain columns and reliable row versions.",
             );
           }
           return;
         }
         const projection = result.sets[0]!.columns.map((column) => column.name);
         const previous = selectSources[id];
-        const sameSource =
-          previous?.nodeId === source.nodeId &&
-          previous.binding.profileId === binding.profileId &&
-          previous.binding.targetKey === binding.targetKey;
+        const sameSource = sameEditSource(previous, { ...source, binding });
         // A draft never changes table just because another result is shown.
         if (edits.count(id) && !sameSource) return;
         selectSources[id] = {
@@ -353,20 +358,10 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     const id = activeId.value;
     const tab = edits.tabs[id];
     if (!tab) return null;
-    const result = session.value.outcome?.result;
-    const source = activePage.value?.source ?? selectSources[id];
     const canModifyRows = !!activePage.value;
-    const ownsResult =
-      !!source &&
-      session.value.outcome?.status === "completed" &&
-      result?.status === "completed" &&
-      result.resultId === session.value.latestResultId &&
-      result.tableNodeId === source.nodeId &&
-      tab.nodeId === source.nodeId;
-    const ownsDrafts =
-      ownsResult &&
-      (tab.resultId === null || tab.resultId === result?.resultId);
-    const versioned = ownsResult && editRouteCurrent(id);
+    const context = editContext(id, tab);
+    const { ownsResult, ownsDrafts } = context;
+    const versioned = context.state === "editable";
     const readOnly = !!activeProfile.value?.readOnly;
     const guardedState = versioned && !readOnly ? tab.state : "readonly";
     const guardedReason = readOnly

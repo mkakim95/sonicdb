@@ -233,6 +233,7 @@ pub struct ConnectionProfile {
 // Deliberately no Debug/Serialize: secrets only enter Rust through this type.
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum PasswordChange {
     Keep,
     Replace { value: String },
@@ -241,12 +242,14 @@ pub enum PasswordChange {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SaveConnectionResult {
     pub profile: ConnectionProfile,
     pub warning: Option<String>,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DeleteConnectionResult {
     pub warning: Option<String>,
 }

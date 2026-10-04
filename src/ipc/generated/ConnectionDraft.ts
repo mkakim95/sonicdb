@@ -3,26 +3,26 @@ import type { Engine } from "./Engine";
 import type { SshSettings } from "./SshSettings";
 import type { TlsMode } from "./TlsMode";
 
-export type ConnectionDraft = { id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, connectTimeoutSeconds: number, queryTimeoutSeconds: number, 
+export type ConnectionDraft = { id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, connectTimeoutSeconds: number, queryTimeoutSeconds: number,
 /**
  * Absent in every profile stored before M2.2, which is a direct connection.
  */
-ssh: SshSettings | null, 
+ssh: SshSettings | null,
 /**
  * Absent in every profile stored before M2.3. Those profiles were
  * recording history before the switch existed, so they keep doing it.
  */
-historyEnabled: boolean, 
+historyEnabled: boolean,
 /**
  * Existing profiles were writable before this switch existed.
  */
-readOnly: boolean, 
+readOnly: boolean,
 /**
  * The databases the explorer shows, or empty for every database the
  * account can open. Empty is also what every profile stored before the
  * picker existed has, which is the tree they already had.
  */
-databases: Array<string>, 
+databases: Array<string>,
 /**
  * The sidebar folder this connection is filed under, empty for the top
  * level — the folders DataGrip's Database Explorer groups data sources

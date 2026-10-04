@@ -257,6 +257,7 @@ pub struct ResultDescriptor {
 /// Small, value-free snapshot for frequent updates while rows are arriving.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ResultProgress {
     pub result_id: String,
     pub status: ResultStatus,
@@ -314,6 +315,7 @@ pub struct Viewport {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ExactCell {
     pub data: String,
     pub encoding: CellEncoding,
@@ -334,6 +336,7 @@ pub struct CopyCell {
 /// them: the grid's find bar says `3 of 17`.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct FoundCell {
     pub row: usize,
     pub column: usize,
@@ -391,6 +394,7 @@ impl Drop for StoredResult {
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ResultLimits {
     pub max_rows: usize,
     pub query_bytes: usize,

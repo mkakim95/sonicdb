@@ -786,7 +786,7 @@ describe("useTableEdits", () => {
     await h.edits.load("t", "p", "node", `"public"."accounts"`);
     expect(h.edits.tabs.t!.state).toBe("readonly");
     expect(h.edits.tabs.t!.reason).toBe(
-      "No primary key or unique NOT NULL index — rows cannot be identified, so editing is off.",
+      "No usable key uniquely identifies all selected rows, so editing is off.",
     );
     expect(await h.edits.begin("t", "r", 0, COLUMNS)).toBeNull();
     expect(h.edits.editable("t", "name")).toBe(false);

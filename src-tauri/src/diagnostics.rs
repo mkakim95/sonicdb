@@ -193,33 +193,65 @@ impl DiagnosticsState {
 /// One process the operating system attributes to this application instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct HelperProcess {
     pub pid: u32,
     pub name: String,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub rss_bytes: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub footprint_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DiagnosticSnapshot {
     pub pid: u32,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub window_shown_ms: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub editor_ready_ms: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub main_rss_bytes: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub main_footprint_bytes: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub helper_rss_bytes: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub helper_footprint_bytes: Option<u64>,
     pub helper_processes: Option<Vec<HelperProcess>>,
     pub memory_note: String,
     pub tab_count: u32,
     pub diagnostic_enabled: bool,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub native_elapsed_ms: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number"))]
     pub native_started_at_unix_ms: u64,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub window_shown_at_unix_ms: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub editor_ready_at_unix_ms: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub process_spawn_to_native_main_ms: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub process_spawn_to_window_shown_ms: Option<u64>,
+    // Serde emits a JSON number; the frontend retains the existing numeric contract.
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub process_spawn_to_editor_ready_ms: Option<u64>,
     pub startup_time_origin: &'static str,
     pub platform: &'static str,

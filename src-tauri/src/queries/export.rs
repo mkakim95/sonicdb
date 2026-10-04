@@ -38,7 +38,11 @@ impl ExportPlan {
     }
     pub fn outcome(&self, saved: bool, renamed_keys: usize) -> ExportOutcome {
         ExportOutcome {
-            status: if saved { "saved" } else { "cancelled" },
+            status: if saved {
+                ExportStatus::Saved
+            } else {
+                ExportStatus::Cancelled
+            },
             rows_exported: if saved { self.rows } else { 0 },
             incomplete: self.incomplete,
             result_status: self.result_status.clone(),
@@ -48,14 +52,23 @@ impl ExportPlan {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ExportOutcome {
-    status: &'static str,
+    status: ExportStatus,
     rows_exported: usize,
     incomplete: bool,
     result_status: String,
     /// JSON only: how many column names the document had to rename. Always 0
     /// for CSV, which has no keys to collide.
     renamed_keys: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum ExportStatus {
+    Saved,
+    Cancelled,
 }
 fn quoted_body(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
     // Split borrowed strings, avoiding a second escaped copy even for quotes.
@@ -394,6 +407,20 @@ mod tests {
         }
         s.finish("q", "truncated");
         Arc::new(Mutex::new(s))
+    }
+    #[test]
+    fn ipc_wire_export_outcome_preserves_status_and_number_fields() {
+        let plan = ExportPlan::new(&source(), "q", 0).unwrap();
+        assert_eq!(
+            serde_json::to_value(plan.outcome(true, 2)).unwrap(),
+            serde_json::json!({
+                "status": "saved", "rowsExported": 5, "incomplete": true,
+                "resultStatus": "truncated", "renamedKeys": 2
+            })
+        );
+        let cancelled = serde_json::to_value(plan.outcome(false, 0)).unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(cancelled["rowsExported"], 0);
     }
     #[test]
     fn csv_streams_exact_null_empty_quoted_unicode_binary_without_rerun() {

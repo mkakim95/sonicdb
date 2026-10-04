@@ -25,6 +25,10 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      - name: Generate and verify IPC contracts before TypeScript
+        run: node scripts/check.mjs --ipc
+      - name: Generated IPC contracts match committed files
+        run: git diff --exit-code -- src/ipc/generated && test -z "$(git status --porcelain --untracked-files=all -- src/ipc/generated)"
       - run: npm run format:check
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - run: npm run check
@@ -32,8 +36,6 @@ jobs:
       - run: npm run test:ui
       - run: npm run test:csp
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
-      - name: IPC bindings are up to date
-        run: git diff --exit-code -- src/ipc/generated && test -z "$(git status --porcelain -- src/ipc/generated)"
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
       - run: python3 scripts/sample-app-memory.py --self-check
       - uses: actions/upload-artifact@v4
@@ -44,7 +46,7 @@ jobs:
           if-no-files-found: ignore
 
   disposable-databases:
-    name: Disposable PostgreSQL and ClickHouse acceptance
+    name: Disposable databases, SELECT editing, and SSH/TLS
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -62,9 +64,15 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      - name: Generate and verify IPC contracts before TypeScript
+        run: node scripts/check.mjs --ipc
+      - name: Generated IPC contracts match committed files
+        run: git diff --exit-code -- src/ipc/generated && test -z "$(git status --porcelain --untracked-files=all -- src/ipc/generated)"
       - run: npm run build
-      # This runner creates only ephemeral local containers and executes result
-      # acceptance tests. The macOS Keychain live runner is intentionally separate.
+      # Server mode uses only ephemeral databases and a bastion. Keychain
+      # acceptance has a separate macOS-only runner.
+      - name: Live SELECT edits, transactions, cancellation, SSH, and TLS
+        run: bash scripts/test-connections-live.sh --server
       - run: bash scripts/test-results-live.sh
       - name: Completion SQL executes on both engines
         run: bash scripts/test-completion-live.sh
