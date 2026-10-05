@@ -286,20 +286,22 @@ Object groups hang off the places they belong to and load only when opened:
 | PostgreSQL | each database | Extensions |
 | PostgreSQL | the connection | Roles, listed once for the server |
 | PostgreSQL | existing relation locations | Tables, views, **materialized views** and **foreign tables**, with their own icons |
-| ClickHouse | the connection | Functions, Users and Roles |
-| ClickHouse | each database | Dictionaries, plus tables, views and **materialized views** |
+| ClickHouse | the connection | Functions, Users, Roles and configuration-file Dictionaries |
+| ClickHouse | each database | SQL Dictionaries, plus tables, views and **materialized views** |
 
 A routine's identity is its schema-qualified input types, so overloads stay distinct in the tree, in search and in generated SQL, whatever the connection's `search_path` is. Generated array types, table row types and multirange helper types are not listed. Visibility follows the role: routines need `EXECUTE`, sequences and types their own privileges, and an object group the role cannot read reports its own error without breaking the tables beside it.
 
 Right-click or ⇧F10 on an object for **Show DDL**, **Edit SQL**, **Drop SQL** and **Copy Name**, and on a group, schema or table for **Create … SQL**. Double-clicking a table opens its rows; double-clicking any other object opens its definition. Every one of these only opens SQL in a console on the correct database: nothing runs until you press Run, and Run keeps its usual checks (read-only profiles, confirmation of destructive SQL, transactions and cancellation). Read-only profiles hide the mutation entries, and the backend refuses a script request on them before it touches the network.
 
 - **Create** opens a documented starter with obvious placeholders. It needs no server round trip.
-- **Edit** opens a replacement where the server can replace in place (functions, procedures, views, triggers on PostgreSQL 14 and later, ClickHouse SQL functions and dictionaries). Everything else opens an `ALTER` template whose alternatives are commented out, so running it unchanged changes nothing. Sequence and role templates re-assert the current settings. Edit never drops and recreates an object.
+- **Edit** opens a replacement where the server can replace in place (functions, procedures, views, ordinary triggers on PostgreSQL 14 and later, ClickHouse SQL functions and dictionaries). Everything else opens an `ALTER` template whose alternatives are commented out, so running it unchanged changes nothing. Sequence and role templates re-assert the current settings. Edit never drops and recreates an object.
 - **Drop** names the exact object, including the routine's argument types or the trigger's table, and never adds `CASCADE`. An index owned by a constraint drops through its constraint, and a sequence owned by an identity column offers neither Edit nor Drop.
 
 Definitions are read from the server on demand and are never cached. Dependencies are always schema-qualified, and sequence definitions never read or move the sequence's position. They are **not always complete restore scripts**: role definitions include attributes and direct memberships but never passwords, password hashes or object privileges, and ClickHouse definitions are requested with secret display switched off, so a dictionary shows `[HIDDEN]` and its edit template asks you to enter the credential again. If a dictionary's definition cannot be read safely, only a commented template without its source is shown. ClickHouse executable functions, configuration-file dictionaries and configuration-managed users and roles are shown with their origin as comments and offer no Edit or Drop. Generated templates may need editing before they run.
 
-Search covers these objects too, reports a group it could not search beside the hits it did find, and Go to Table still lists tables and views only. Committed DDL, including role and membership changes, refreshes the affected groups. Checked against disposable PostgreSQL 16 and ClickHouse 26.3 servers; other versions are untested. PostgreSQL role memberships use the options PostgreSQL 16 records (admin, inherit, set); earlier servers omit what they do not have.
+Configuration dictionaries retain their server scope in the tree and search, so a same-named SQL dictionary in a database stays a different object. Dictionary-engine tables remain available as tables. Access-object actions use the actual storage type and read-only setting, including directories with custom names.
+
+Search covers these objects too, reports a group or database it could not search beside the hits it did find, and Go to Table still lists tables and views only. Committed DDL, including role and membership changes, refreshes the affected groups. Live acceptance fixtures target disposable PostgreSQL 16 and ClickHouse 26.3 servers. PostgreSQL role memberships use the options PostgreSQL 16 records (admin, inherit, set); earlier servers use legacy membership syntax and omit unavailable options. A separate PostgreSQL 15 membership replay test accepts `SONICDB_TEST_PG15_PORT`.
 
 ## Query history and status
 

@@ -27,9 +27,9 @@ pub struct CachedScope {
 
 /// Raised when a stored row can no longer be read as it was written. The cache
 /// is rebuilt from the server, so an older layout is dropped rather than
-/// migrated: version 5 stores whole nodes under their full identity, so
-/// overloads and same-named objects of different kinds cannot collide.
-const SCHEMA_VERSION: u32 = 5;
+/// migrated: version 6 retires old database-scoped configuration dictionaries
+/// whose ids could collide with SQL dictionaries of the same name.
+const SCHEMA_VERSION: u32 = 6;
 const DROP_SCHEMA: &str = "\
 DROP TABLE IF EXISTS metadata_targets;\
 DROP TABLE IF EXISTS metadata_nodes;\
@@ -46,7 +46,7 @@ PRIMARY KEY (profile, parent, node_id));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 5;";
+PRAGMA user_version = 6;";
 
 /// What a cached tree belongs to: the target a role reaches, and which
 /// databases the profile was told to show. The selection is part of it because
@@ -555,6 +555,30 @@ mod tests {
         );
         assert_eq!(loaded.nodes[2].capabilities.as_ref(), Some(&capabilities));
         assert!(loaded.nodes[0].capabilities.is_none());
+    }
+
+    #[test]
+    fn catalog_regression_version_five_dictionary_scopes_are_discarded() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut original = cache(&directory);
+        original.align(PROFILE, TARGET).unwrap();
+        original
+            .store(
+                PROFILE,
+                &databases(),
+                &[node("old", MetadataKind::Database, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        original.db.pragma_update(None, "user_version", 5).unwrap();
+        drop(original);
+        let rebuilt = cache(&directory);
+        assert!(rebuilt
+            .children(PROFILE, &databases(), NOW)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

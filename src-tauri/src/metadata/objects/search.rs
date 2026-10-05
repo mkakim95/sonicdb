@@ -346,11 +346,11 @@ pub async fn clickhouse_objects(catalog: &ClickHouseCatalog, term: &str, room: u
                     ObjectGroup::Dictionaries => {
                         let database = text(row, 0)?;
                         let name = text(row, 1)?;
-                        // A configuration dictionary has no database.
-                        if database.is_empty() {
-                            return Err(String::new());
-                        }
-                        let scope = ObjectScope::database(&database);
+                        let scope = if database.is_empty() {
+                            ObjectScope::server()
+                        } else {
+                            ObjectScope::database(&database)
+                        };
                         let identity =
                             ObjectIdentity::new(MetadataKind::Dictionary, &name, None, &scope)?;
                         object_hit(&scope, identity, String::new())
@@ -378,8 +378,6 @@ pub async fn clickhouse_objects(catalog: &ClickHouseCatalog, term: &str, room: u
             })();
             match built {
                 Ok(hit) => found.hits.push(hit),
-                // A configuration dictionary has no database to reveal it in.
-                Err(message) if message.is_empty() => {}
                 Err(message) => {
                     found.failures.push(failure(None, group, message));
                     break;

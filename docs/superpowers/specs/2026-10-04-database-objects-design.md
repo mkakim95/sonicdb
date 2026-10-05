@@ -31,6 +31,7 @@ introduced.
 | PostgreSQL | Ordinary, partitioned and foreign tables; views and materialized views | Existing relation locations, with distinct materialized-view and foreign-table kinds |
 | ClickHouse | SQL user-defined functions | Functions group below the connection |
 | ClickHouse | Dictionaries created through SQL | Dictionaries group below the database |
+| ClickHouse | Configuration-file dictionaries | Read-only Dictionaries group below the connection, with identities distinct from database dictionaries |
 | ClickHouse | Users and roles | Users and Roles groups below the connection |
 | ClickHouse | Tables, views and materialized views | Existing database relation locations, with distinct materialized-view kind |
 
@@ -125,7 +126,10 @@ tab states these boundaries in English SQL comments.
 
 ClickHouse definitions come from the server's SHOW CREATE or stored SQL
 definition for SQL-managed objects. Use the object's origin to distinguish
-SQL-managed and configuration-managed objects. Users and dictionaries can
+SQL-managed and configuration-managed objects. Access-object capabilities use
+the actual storage directory type and readonly settings rather than its name.
+Read-only SQL storage retains Show DDL while disabling Edit/Drop. Dictionary-engine
+tables remain relations alongside the dictionaries they reference. Users and dictionaries can
 have credential-bearing definitions: request hidden secrets where supported,
 otherwise redact credential fields before displaying them. An edit requiring
 unavailable credentials opens an ALTER/template with an explicit placeholder

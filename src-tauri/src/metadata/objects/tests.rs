@@ -675,9 +675,17 @@ mod pg_actions {
         assert!(sequence_sql.contains("-- ALTER SEQUENCE \"object_fixture\".\"ticket\" OWNED BY"));
 
         let role_definition = "-- Role.\nCREATE ROLE \"object_member\" WITH\n  NOSUPERUSER\n  LOGIN\n  CONNECTION LIMIT -1;\nGRANT \"object_group\" TO \"object_member\";\n";
-        let role = actions::edit(
+        let role = actions::edit_definition(
             &server(MetadataKind::Role, "object_member"),
-            role_definition,
+            &super::postgres_definition::PgDefinition {
+                sql: role_definition.into(),
+                role_memberships: vec![super::postgres_definition::PgMembership {
+                    group: "object_group".into(),
+                    admin: false,
+                    inherit: true,
+                    set: true,
+                }],
+            },
         )
         .unwrap();
         assert_eq!(
@@ -958,7 +966,7 @@ mod ch_actions {
         let root = ch::groups(&Expansion::Databases);
         assert_eq!(
             root.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
-            ["functions", "users", "roles"]
+            ["functions", "users", "roles", "dictionaries"]
         );
         let database = ch::groups(&Expansion::Relations {
             database: None,

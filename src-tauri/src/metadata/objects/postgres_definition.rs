@@ -5,6 +5,7 @@
 //! search path, so a definition is internally consistent and qualifies every
 //! dependency regardless of the metadata connection's own search_path.
 
+use super::postgres_actions::comment_lines;
 use super::postgres_catalog::{PgBase, PgObject};
 use super::{quote_identifier, quote_literal};
 use crate::connections::model::Engine;
@@ -46,7 +47,7 @@ AND t.typcollation <> 0 AND t.typcollation <> bt.typcollation \
 LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace \
 WHERE t.oid = $1::pg_catalog.oid";
 const DOMAIN_CHECKS_SQL: &str =
-    "SELECT k.conname::text, pg_catalog.pg_get_constraintdef(k.oid, true) \
+    "SELECT k.conname::text, pg_catalog.pg_get_constraintdef(k.oid, true), k.convalidated \
 FROM pg_catalog.pg_constraint k WHERE k.contypid = $1::pg_catalog.oid AND k.contype = 'c' \
 ORDER BY k.conname";
 const COMPOSITE_SQL: &str =
@@ -87,6 +88,62 @@ WHERE m.member = $1::pg_catalog.oid ORDER BY g.rolname";
 const LEGACY_MEMBERSHIPS_SQL: &str = "SELECT g.rolname::text, m.admin_option, true, true \
 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
 WHERE m.member = $1::pg_catalog.oid ORDER BY g.rolname";
+
+/// Direct role membership names and options, kept separate from rendered SQL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PgMembership {
+    pub group: String,
+    pub admin: bool,
+    pub inherit: bool,
+    pub set: bool,
+}
+
+/// SQL and catalog data needed by Edit, read from one metadata snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PgDefinition {
+    pub sql: String,
+    pub role_memberships: Vec<PgMembership>,
+}
+
+fn membership_grant(member: &str, membership: &PgMembership, version: u32) -> String {
+    if version < 160_000 {
+        return format!(
+            "GRANT {} TO {}{};\n",
+            q(&membership.group),
+            q(member),
+            if membership.admin {
+                " WITH ADMIN OPTION"
+            } else {
+                ""
+            }
+        );
+    }
+    format!(
+        "GRANT {} TO {} WITH ADMIN {}, INHERIT {}, SET {};\n",
+        q(&membership.group),
+        q(member),
+        if membership.admin { "TRUE" } else { "FALSE" },
+        if membership.inherit { "TRUE" } else { "FALSE" },
+        if membership.set { "TRUE" } else { "FALSE" },
+    )
+}
+
+fn domain_checks(name: &str, mut lines: Vec<String>, checks: &[(String, String, bool)]) -> String {
+    let mut deferred = String::new();
+    for (constraint, definition, validated) in checks {
+        if *validated {
+            lines.push(format!("  CONSTRAINT {} {definition}", q(constraint)));
+        } else {
+            // NOT VALID is legal only in ALTER DOMAIN. The native deparser
+            // includes it; retain that exact definition and validation state.
+            deferred.push_str(&format!(
+                "ALTER DOMAIN {name} ADD CONSTRAINT {} {definition};\n",
+                q(constraint)
+            ));
+        }
+    }
+    format!("{};\n{deferred}", lines.join("\n"))
+}
 
 fn q(name: &str) -> String {
     quote_identifier(&Engine::PostgreSql, name)
@@ -129,6 +186,11 @@ fn schema_of(base: &PgBase) -> Result<&str, String> {
 /// Read the definition of a resolved object as executable SQL, with comments
 /// that name anything the server does not let SonicDB reconstruct.
 pub async fn read(client: &Client, object: &PgObject) -> Result<String, String> {
+    Ok(read_for_edit(client, object).await?.sql)
+}
+
+/// Read the SQL and structured membership values together for Edit SQL.
+pub async fn read_for_edit(client: &Client, object: &PgObject) -> Result<PgDefinition, String> {
     tokio::time::timeout(
         QUERY_TIMEOUT,
         client.batch_execute(
@@ -138,15 +200,23 @@ pub async fn read(client: &Client, object: &PgObject) -> Result<String, String> 
     .await
     .map_err(|_| "Reading object metadata from PostgreSQL timed out.")?
     .map_err(catalog_error)?;
-    let result = definition(client, object).await;
+    let mut role_memberships = Vec::new();
+    let result = definition(client, object, &mut role_memberships).await;
     // Whatever happened, the snapshot ends here. A failure to roll back is
     // reported by the next statement on this connection, which the caller
     // discards after any error.
     let _ = client.batch_execute("ROLLBACK").await;
-    result
+    result.map(|sql| PgDefinition {
+        sql,
+        role_memberships,
+    })
 }
 
-async fn definition(client: &Client, object: &PgObject) -> Result<String, String> {
+async fn definition(
+    client: &Client,
+    object: &PgObject,
+    memberships: &mut Vec<PgMembership>,
+) -> Result<String, String> {
     let oid = object.oid();
     match object {
         PgObject::Routine(_) => {
@@ -196,7 +266,7 @@ async fn definition(client: &Client, object: &PgObject) -> Result<String, String
                 quote_literal(&version)
             ))
         }
-        PgObject::Role(base) => role(client, base, oid).await,
+        PgObject::Role(base) => role(client, base, oid, memberships).await,
         PgObject::Entry {
             base,
             group,
@@ -207,17 +277,9 @@ async fn definition(client: &Client, object: &PgObject) -> Result<String, String
                 let index: String = row.try_get(0).map_err(catalog_error)?;
                 let owner: Option<String> = row.try_get(1).map_err(catalog_error)?;
                 return Ok(match (constraint, owner) {
-                    (Some(name), Some(def)) => format!(
-                        "-- This index belongs to constraint {}, which creates it. Run the constraint's\n-- definition rather than the CREATE INDEX statement below.\n{}\n--\n{}\n",
-                        q(name),
-                        add_constraint(base, &def).trim_end(),
-                        index
-                            .lines()
-                            .map(|line| format!("-- {line}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            + ";"
-                    ),
+                    (Some(name), Some(def)) => {
+                        constraint_index_definition(base, name, &def, &index)
+                    }
                     _ => format!("{};\n", index.trim_end()),
                 });
             }
@@ -226,6 +288,19 @@ async fn definition(client: &Client, object: &PgObject) -> Result<String, String
             Ok(add_constraint(base, &text))
         }
     }
+}
+
+fn constraint_index_definition(base: &PgBase, name: &str, definition: &str, index: &str) -> String {
+    format!(
+        "{}\n{}\n--\n{}\n",
+        comment_lines(&format!("This index belongs to constraint {}, which creates it. Run the constraint's\ndefinition rather than the CREATE INDEX statement below.", q(name))),
+        add_constraint(base, definition).trim_end(),
+        comment_lines(&format!("{};", index.trim_end())),
+    )
+}
+
+fn identity_sequence_note(column_path: &str) -> String {
+    format!("{}\n", comment_lines(&format!("This sequence belongs to the identity column {column_path}. Recreate or drop it\nby changing that column with ALTER TABLE, not as a separate sequence.")))
 }
 
 fn add_constraint(base: &PgBase, definition: &str) -> String {
@@ -271,9 +346,7 @@ async fn sequence(
         let column: String = owner.try_get(3).map_err(catalog_error)?;
         let column_path = format!("{}.{}.{}", q(&schema), q(&table), q(&column));
         if identity_owned || kind == "i" {
-            out.push_str(&format!(
-                "-- This sequence belongs to the identity column {column_path}. Recreate or drop it\n-- by changing that column with ALTER TABLE, not as a separate sequence.\n"
-            ));
+            out.push_str(&identity_sequence_note(&column_path));
         } else {
             out.push_str(&format!("ALTER SEQUENCE {name} OWNED BY {column_path};\n"));
         }
@@ -313,12 +386,14 @@ async fn type_definition(client: &Client, base: &PgBase, oid: u32) -> Result<Str
             if not_null {
                 lines.push("  NOT NULL".into());
             }
+            let mut checks = Vec::new();
             for check in rows(client, DOMAIN_CHECKS_SQL, &[&oid]).await? {
                 let constraint: String = check.try_get(0).map_err(catalog_error)?;
                 let definition: String = check.try_get(1).map_err(catalog_error)?;
-                lines.push(format!("  CONSTRAINT {} {definition}", q(&constraint)));
+                let validated: bool = check.try_get(2).map_err(catalog_error)?;
+                checks.push((constraint, definition, validated));
             }
-            Ok(format!("{};\n", lines.join("\n")))
+            Ok(domain_checks(&name, lines, &checks))
         }
         MetadataKind::CompositeType => {
             let attributes = rows(client, COMPOSITE_SQL, &[&oid]).await?;
@@ -381,7 +456,12 @@ async fn type_definition(client: &Client, base: &PgBase, oid: u32) -> Result<Str
     }
 }
 
-async fn role(client: &Client, base: &PgBase, oid: u32) -> Result<String, String> {
+async fn role(
+    client: &Client,
+    base: &PgBase,
+    oid: u32,
+    memberships: &mut Vec<PgMembership>,
+) -> Result<String, String> {
     let row = one(client, ROLE_SQL, &[&oid]).await?;
     let flag =
         |index: usize, yes: &'static str, no: &'static str| -> Result<&'static str, String> {
@@ -422,13 +502,18 @@ async fn role(client: &Client, base: &PgBase, oid: u32) -> Result<String, String
         let admin: bool = membership.try_get(1).map_err(catalog_error)?;
         let inherit: bool = membership.try_get(2).map_err(catalog_error)?;
         let set: bool = membership.try_get(3).map_err(catalog_error)?;
-        out.push_str(&format!(
-            "GRANT {} TO {name} WITH ADMIN {}, INHERIT {}, SET {};\n",
-            q(&group),
-            if admin { "TRUE" } else { "FALSE" },
-            if inherit { "TRUE" } else { "FALSE" },
-            if set { "TRUE" } else { "FALSE" },
+        let membership = PgMembership {
+            group,
+            admin,
+            inherit,
+            set,
+        };
+        out.push_str(&membership_grant(
+            &base.identity.name,
+            &membership,
+            base.version,
         ));
+        memberships.push(membership);
     }
     Ok(out)
 }
@@ -477,3 +562,88 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod postgres_regression_tests {
+    use super::*;
+
+    #[test]
+    fn sequence_identity_notes_contain_every_logical_line() {
+        for separator in ["\n", "\r\n", "\r"] {
+            let note = identity_sequence_note(&format!(
+                "\"public\".\"events{separator}SELECT 99;\".\"id\""
+            ));
+            for line in note.split(['\n', '\r']).filter(|line| !line.is_empty()) {
+                assert!(line.starts_with("--"), "{line:?} in {note:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn constraint_index_notes_contain_every_logical_line() {
+        for separator in ["\n", "\r\n", "\r"] {
+            let base = PgBase {
+                scope: super::super::ObjectScope::relation("db", "public", "events"),
+                identity: super::super::ObjectIdentity {
+                    kind: MetadataKind::Index,
+                    name: "idx".into(),
+                    signature: None,
+                },
+                oid: 1,
+                version: 160_000,
+            };
+            let name = format!("key{separator}SELECT 99;");
+            let index = format!("CREATE INDEX \"idx{separator}SELECT 98;\" ON public.events(id)");
+            let sql = constraint_index_definition(&base, &name, "UNIQUE (id)", &index);
+            let (note, rest) = sql.split_once("\nALTER TABLE ").unwrap();
+            for text in [note, rest.split_once("\n--\n").unwrap().1] {
+                for line in text.split(['\n', '\r']).filter(|line| !line.is_empty()) {
+                    assert!(line.starts_with("--"), "{line:?} in {sql:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn legacy_membership_grants_use_only_legacy_admin_option() {
+        for (admin, expected) in [
+            (false, "GRANT \"a TO b\" TO \"team member\";\n"),
+            (
+                true,
+                "GRANT \"a TO b\" TO \"team member\" WITH ADMIN OPTION;\n",
+            ),
+        ] {
+            let membership = PgMembership {
+                group: "a TO b".into(),
+                admin,
+                inherit: true,
+                set: true,
+            };
+            assert_eq!(
+                membership_grant("team member", &membership, 150_000),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn domain_unvalidated_checks_are_added_after_create_domain() {
+        let name = "\"public\".\"amount\"";
+        let sql = domain_checks(
+            name,
+            vec!["CREATE DOMAIN \"public\".\"amount\" AS integer".into()],
+            &[
+                ("positive".into(), "CHECK (VALUE > 0)".into(), true),
+                (
+                    "bounded".into(),
+                    "CHECK (VALUE < 100) NOT VALID".into(),
+                    false,
+                ),
+            ],
+        );
+        assert_eq!(sql, "CREATE DOMAIN \"public\".\"amount\" AS integer\n  CONSTRAINT \"positive\" CHECK (VALUE > 0);\nALTER DOMAIN \"public\".\"amount\" ADD CONSTRAINT \"bounded\" CHECK (VALUE < 100) NOT VALID;\n");
+    }
+}
+
+#[cfg(test)]
+#[path = "postgres_regression_tests.rs"]
+mod live_postgres_regression_tests;

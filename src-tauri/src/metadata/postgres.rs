@@ -60,12 +60,20 @@ ORDER BY a.attnum LIMIT $3";
 pub const GROUPS_SQL: &str = "SELECT \
 (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('p','u')), \
 (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'), \
-(SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid), \
-(SELECT count(*) FROM pg_catalog.pg_trigger g WHERE g.tgrelid = c.oid AND NOT g.tgisinternal), \
-(SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('c','x')) \
+(SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid) \
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relname = $2 \
 AND c.relkind IN ('r','p','v','m','f') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT $3";
+const TRIGGER_COUNT_SQL: &str = "SELECT \
+(SELECT count(*) FROM pg_catalog.pg_trigger g WHERE g.tgrelid = c.oid AND NOT g.tgisinternal) \
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT $3";
+const CONSTRAINT_COUNT_SQL: &str = "SELECT \
+(SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('c','x')) \
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 \
 AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT $3";
 pub const SEARCH_SQL: &str = "SELECT namespace, object, field, kind FROM (\
 SELECT n.nspname AS namespace, c.relname AS object, NULL::text AS field, \
@@ -198,6 +206,105 @@ fn relation_kind(relkind: &str) -> MetadataKind {
         "f" => MetadataKind::ForeignTable,
         _ => MetadataKind::Table,
     }
+}
+
+fn search_result(
+    hits: Vec<MetadataSearchHit>,
+    truncated: bool,
+    scope: Vec<String>,
+    mut failures: Vec<MetadataSearchFailure>,
+    database_failures: Vec<MetadataSearchFailure>,
+) -> Result<MetadataSearchResult, String> {
+    if scope.is_empty() && hits.is_empty() {
+        if let Some(failure) = database_failures.first() {
+            return Err(failure.message.clone());
+        }
+    }
+    failures.extend(database_failures);
+    Ok(MetadataSearchResult {
+        hits,
+        truncated,
+        scope,
+        failures,
+    })
+}
+
+/// Count each optional catalog independently. A failed count leaves an
+/// expandable group marked unavailable, so its own read can report and retry
+/// the error without discarding columns or other groups.
+async fn relation_groups<F, Fut>(
+    database: &Option<String>,
+    namespace: &str,
+    relation: &str,
+    mut read: F,
+) -> Result<Vec<MetadataNode>, String>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<i64>, String>>,
+{
+    let counts = read(GROUPS_SQL).await;
+    if matches!(&counts, Ok(values) if values.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let mut groups = Vec::new();
+    for (index, group) in KeyGroup::ALL.into_iter().enumerate() {
+        let count = counts
+            .as_ref()
+            .ok()
+            .and_then(|values| values.get(index))
+            .copied();
+        if count == Some(0) {
+            continue;
+        }
+        groups.push(MetadataNode {
+            id: NodeId::Group {
+                database: database.clone(),
+                namespace: namespace.to_string(),
+                relation: relation.to_string(),
+                group,
+            }
+            .encode(),
+            kind: MetadataKind::Group,
+            name: group.label().into(),
+            detail: count
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "Unavailable".into()),
+            expandable: true,
+            primary_key: false,
+            capabilities: None,
+        });
+    }
+    if let Some(database) = database {
+        for (sql, group) in [
+            (TRIGGER_COUNT_SQL, ObjectGroup::Triggers),
+            (CONSTRAINT_COUNT_SQL, ObjectGroup::Constraints),
+        ] {
+            let counts = read(sql).await;
+            if matches!(&counts, Ok(values) if values.is_empty()) {
+                continue;
+            }
+            let count = counts
+                .as_ref()
+                .ok()
+                .and_then(|values| values.first())
+                .copied();
+            if count == Some(0) {
+                continue;
+            }
+            let mut node = postgres_catalog::relation_group(
+                database,
+                namespace,
+                relation,
+                group,
+                count.unwrap_or(0),
+            );
+            if count.is_none() {
+                node.detail = "Unavailable".into();
+            }
+            groups.push(node);
+        }
+    }
+    Ok(groups)
 }
 
 pub(in crate::metadata) fn catalog_error(error: tokio_postgres::Error) -> String {
@@ -572,46 +679,17 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         } = expansion
         {
             let client = self.client(expansion.database()).await?;
-            let counts = query(client, GROUPS_SQL, &[namespace, relation, &1i64]).await?;
-            if let Some(row) = counts.first() {
-                let mut groups = Vec::new();
-                for (index, group) in KeyGroup::ALL.into_iter().enumerate() {
-                    let count: i64 = row.try_get(index).map_err(catalog_error)?;
-                    if count > 0 {
-                        groups.push(MetadataNode {
-                            id: NodeId::Group {
-                                database: database.clone(),
-                                namespace: namespace.clone(),
-                                relation: relation.clone(),
-                                group,
-                            }
-                            .encode(),
-                            kind: MetadataKind::Group,
-                            name: group.label().into(),
-                            detail: count.to_string(),
-                            expandable: true,
-                            primary_key: false,
-                            capabilities: None,
-                        });
-                    }
-                }
-                // Triggers and checks follow the key groups, and like them
-                // appear only when the table has some.
-                if let Some(database) = database {
-                    for (index, group) in [ObjectGroup::Triggers, ObjectGroup::Constraints]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let count: i64 = row.try_get(3 + index).map_err(catalog_error)?;
-                        if count > 0 {
-                            groups.push(postgres_catalog::relation_group(
-                                database, namespace, relation, group, count,
-                            ));
-                        }
-                    }
-                }
-                nodes.splice(0..0, groups);
-            }
+            let groups = relation_groups(database, namespace, relation, |sql| async move {
+                let rows = query(client, sql, &[namespace, relation, &1i64]).await?;
+                let Some(row) = rows.first() else {
+                    return Ok(Vec::new());
+                };
+                (0..row.len())
+                    .map(|index| row.try_get(index).map_err(catalog_error))
+                    .collect()
+            })
+            .await?;
+            nodes.splice(0..0, groups);
         }
         Ok((nodes, truncated))
     }
@@ -693,7 +771,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         let mut scope = Vec::new();
         let mut failures = Vec::new();
         let mut truncated = false;
-        let mut failure = None;
+        let mut database_failures = Vec::new();
         // Roles belong to the server, so they are searched with the first
         // database that can be read and not again for the others.
         let mut roles_searched = false;
@@ -707,15 +785,23 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
             let client = match self.client(Some(&database)).await {
                 Ok(client) => client,
                 Err(error) => {
-                    failure.get_or_insert(error);
+                    database_failures.push(MetadataSearchFailure {
+                        database: Some(database.clone()),
+                        group: "database".into(),
+                        message: error,
+                    });
                     continue;
                 }
             };
             let rows = match query(client, sql, &[&pattern, &limit]).await {
                 Ok(rows) => rows,
                 Err(error) => {
-                    failure.get_or_insert(error);
-                    continue;
+                    failures.push(MetadataSearchFailure {
+                        database: Some(database.clone()),
+                        group: "relations".into(),
+                        message: error,
+                    });
+                    Vec::new()
                 }
             };
             scope.push(database.clone());
@@ -760,17 +846,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 failures.extend(found.failures);
             }
         }
-        if scope.is_empty() {
-            if let Some(error) = failure {
-                return Err(error);
-            }
-        }
-        Ok(MetadataSearchResult {
-            hits,
-            truncated,
-            scope,
-            failures,
-        })
+        search_result(hits, truncated, scope, failures, database_failures)
     }
 
     /// The definition of one relation, key, index or object, read afresh in
@@ -845,8 +921,8 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         let sql = match action {
             ObjectAction::Drop => postgres_actions::drop_sql(&object)?,
             _ => {
-                let definition = postgres_definition::read(client, &object).await?;
-                postgres_actions::edit(&object, &definition)?
+                let definition = postgres_definition::read_for_edit(client, &object).await?;
+                postgres_actions::edit_definition(&object, &definition)?
             }
         };
         let identity = object.identity();
@@ -861,6 +937,52 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn catalog_regression_trigger_denial_preserves_other_relation_groups() {
+        let groups = relation_groups(
+            &Some("shop".into()),
+            "public",
+            "tickets",
+            |sql| async move {
+                if sql.contains("pg_trigger") {
+                    Err("Catalog access denied".into())
+                } else if sql.contains("contype IN ('c','x')") {
+                    Ok(vec![1])
+                } else {
+                    Ok(vec![1, 0, 1])
+                }
+            },
+        )
+        .await
+        .expect("an optional catalog failure must not abort expansion");
+        assert_eq!(
+            groups.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["keys", "indexes", "triggers", "constraints"]
+        );
+        assert_eq!(groups[0].detail, "1");
+        assert_eq!(groups[2].detail, "Unavailable");
+        assert!(groups[2].expandable);
+    }
+
+    #[test]
+    fn catalog_regression_partial_database_failure_remains_visible() {
+        let reply = search_result(
+            Vec::new(),
+            false,
+            vec!["shop".into()],
+            Vec::new(),
+            vec![MetadataSearchFailure {
+                database: Some("missing".into()),
+                group: "database".into(),
+                message: "Database does not exist or is not accessible.".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(reply.failures.len(), 1);
+        assert_eq!(reply.failures[0].database.as_deref(), Some("missing"));
+        assert_eq!(reply.failures[0].group, "database");
+    }
 
     const STATEMENTS: [&str; 7] = [
         DATABASES_SQL,
@@ -1512,6 +1634,75 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
 
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+    async fn live_objects_postgres_trigger_catalog_denial_preserves_columns_and_keys() {
+        let draft = live_draft();
+        let mut admin = PostgresCatalog::connect(&draft, "sonicdb-test-only")
+            .await
+            .unwrap();
+        admin
+            .client(None)
+            .await
+            .unwrap()
+            .batch_execute(
+                "CREATE SCHEMA catalog_isolation_regression; \
+             CREATE TABLE catalog_isolation_regression.tickets (id integer PRIMARY KEY); \
+             CREATE ROLE catalog_isolation_reader LOGIN PASSWORD 'sonicdb-test-only'; \
+             GRANT USAGE ON SCHEMA catalog_isolation_regression TO catalog_isolation_reader; \
+             GRANT SELECT ON catalog_isolation_regression.tickets TO catalog_isolation_reader; \
+             REVOKE SELECT ON pg_catalog.pg_trigger FROM PUBLIC;",
+            )
+            .await
+            .unwrap();
+        let mut reader = PostgresCatalog::connect(
+            &ConnectionDraft {
+                username: "catalog_isolation_reader".into(),
+                ..draft
+            },
+            "sonicdb-test-only",
+        )
+        .await
+        .unwrap();
+        let listing = reader
+            .children_with_groups(&Expansion::Columns {
+                database: Some("sonicdb".into()),
+                namespace: "catalog_isolation_regression".into(),
+                relation: "tickets".into(),
+            })
+            .await;
+        let trigger_error = reader
+            .object_children(
+                &ObjectScope::relation("sonicdb", "catalog_isolation_regression", "tickets"),
+                ObjectGroup::Triggers,
+            )
+            .await;
+        // Restore global catalog permissions before asserting, including when
+        // the behavior under test is broken, so later fixture tests stay isolated.
+        admin
+            .client(None)
+            .await
+            .unwrap()
+            .batch_execute(
+                "GRANT SELECT ON pg_catalog.pg_trigger TO PUBLIC; \
+             DROP SCHEMA catalog_isolation_regression CASCADE; \
+             DROP OWNED BY catalog_isolation_reader; DROP ROLE catalog_isolation_reader;",
+            )
+            .await
+            .unwrap();
+        let (nodes, _) = listing.expect("columns and key groups remain available");
+        assert!(nodes
+            .iter()
+            .any(|node| node.name == "id" && node.kind == MetadataKind::Column));
+        assert!(nodes
+            .iter()
+            .any(|node| node.name == "keys" && node.detail == "1"));
+        assert!(nodes
+            .iter()
+            .any(|node| node.name == "triggers" && node.detail == "Unavailable"));
+        assert!(trigger_error.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
     async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
         let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
             .await
@@ -1648,6 +1839,13 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         );
         // Objects only: the `invoice_id` column is not a hit of its own.
         assert!(both.hits.iter().all(|hit| hit.column.is_none()));
+        assert!(both
+            .failures
+            .iter()
+            .any(
+                |failure| failure.database.as_deref() == Some("meta_missing")
+                    && failure.group == "database"
+            ));
         assert!(catalog
             .search("invoice", &["meta_missing".to_string()], true, false)
             .await

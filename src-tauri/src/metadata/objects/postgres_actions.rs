@@ -5,6 +5,7 @@
 //! from display text.
 
 use super::postgres_catalog::{PgBase, PgObject};
+use super::postgres_definition::{PgDefinition, PgMembership};
 use super::{quote_identifier, ObjectAction, ObjectCapabilities, ObjectScope, ScopeShape};
 use crate::connections::model::Engine;
 use crate::metadata::model::NodeId;
@@ -40,8 +41,10 @@ fn owner_table(base: &PgBase) -> Result<String, String> {
     Ok(qualified(schema_of(&base.scope)?, relation))
 }
 
-fn comment_lines(text: &str) -> String {
-    text.lines()
+pub(super) fn comment_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
         .map(|line| {
             if line.is_empty() {
                 "--".to_string()
@@ -111,103 +114,108 @@ pub fn create(scope: &ObjectScope, kind: MetadataKind) -> Result<String, String>
     };
     let text = match kind {
         MetadataKind::Function => format!(
-            "-- Creates a function in {}. Edit the placeholders, then run this tab.\n\
+            "{}\n\
 CREATE FUNCTION {}(value integer)\n\
 RETURNS integer\n\
 LANGUAGE sql\n\
 IMMUTABLE\n\
 AS $$ SELECT value $$;\n",
-            q(schema),
+            comment_lines(&format!("Creates a function in {}. Edit the placeholders, then run this tab.", q(schema))),
             name("new_function")
         ),
         MetadataKind::Procedure => format!(
-            "-- Creates a procedure in {}. Edit the placeholders, then run this tab.\n\
+            "{}\n\
 CREATE PROCEDURE {}(value integer)\n\
 LANGUAGE sql\n\
 AS $$ SELECT value $$;\n",
-            q(schema),
+            comment_lines(&format!("Creates a procedure in {}. Edit the placeholders, then run this tab.", q(schema))),
             name("new_procedure")
         ),
         MetadataKind::Sequence => format!(
-            "-- Creates a sequence in {}. Edit the placeholders, then run this tab.\n\
+            "{}\n\
 CREATE SEQUENCE {}\n  AS bigint\n  START WITH 1\n  INCREMENT BY 1\n  CACHE 1;\n",
-            q(schema),
+            comment_lines(&format!("Creates a sequence in {}. Edit the placeholders, then run this tab.", q(schema))),
             name("new_sequence")
         ),
         MetadataKind::Enum => format!(
-            "-- Creates an enum type in {}. Replace the labels, then run this tab.\n\
+            "{}\n\
 CREATE TYPE {} AS ENUM ('first', 'second');\n",
-            q(schema),
+            comment_lines(&format!("Creates an enum type in {}. Replace the labels, then run this tab.", q(schema))),
             name("new_enum")
         ),
         MetadataKind::Domain => format!(
-            "-- Creates a domain in {}. Replace the base type and check, then run this tab.\n\
+            "{}\n\
 CREATE DOMAIN {} AS integer\n  CHECK (VALUE > 0);\n",
-            q(schema),
+            comment_lines(&format!("Creates a domain in {}. Replace the base type and check, then run this tab.", q(schema))),
             name("new_domain")
         ),
         MetadataKind::CompositeType => format!(
-            "-- Creates a composite type in {}. Replace the attributes, then run this tab.\n\
+            "{}\n\
 CREATE TYPE {} AS (\n  first_field integer,\n  second_field text\n);\n",
-            q(schema),
+            comment_lines(&format!("Creates a composite type in {}. Replace the attributes, then run this tab.", q(schema))),
             name("new_composite")
         ),
         MetadataKind::RangeType => format!(
-            "-- Creates a range type in {}. Replace the subtype, then run this tab.\n\
+            "{}\n\
 CREATE TYPE {} AS RANGE (\n  SUBTYPE = integer\n);\n",
-            q(schema),
+            comment_lines(&format!("Creates a range type in {}. Replace the subtype, then run this tab.", q(schema))),
             name("new_range")
         ),
         MetadataKind::Table => format!(
-            "-- Creates a table in {}. Replace the columns, then run this tab.\n\
+            "{}\n\
 CREATE TABLE {} (\n  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY\n);\n",
-            q(schema),
+            comment_lines(&format!("Creates a table in {}. Replace the columns, then run this tab.", q(schema))),
             name("new_table")
         ),
         MetadataKind::View => format!(
-            "-- Creates a view in {}. Replace the query, then run this tab.\n\
+            "{}\n\
 CREATE VIEW {} AS\nSELECT 1 AS value;\n",
-            q(schema),
+            comment_lines(&format!("Creates a view in {}. Replace the query, then run this tab.", q(schema))),
             name("new_view")
         ),
         MetadataKind::MaterializedView => format!(
-            "-- Creates a materialized view in {}. Replace the query, then run this tab.\n\
+            "{}\n\
 CREATE MATERIALIZED VIEW {} AS\nSELECT 1 AS value;\n",
-            q(schema),
+            comment_lines(&format!("Creates a materialized view in {}. Replace the query, then run this tab.", q(schema))),
             name("new_materialized_view")
         ),
         MetadataKind::ForeignTable => format!(
-            "-- Creates a foreign table in {}. Name an existing foreign server and replace the columns.\n\
+            "{}\n\
 CREATE FOREIGN TABLE {} (\n  id integer\n)\nSERVER {};\n",
-            q(schema),
+            comment_lines(&format!("Creates a foreign table in {}. Name an existing foreign server and replace the columns.", q(schema))),
             name("new_foreign_table"),
             q("server_name")
         ),
         MetadataKind::Trigger => format!(
-            "-- Creates a trigger on {owner}. Name an existing trigger function (it must return trigger).\n\
-CREATE TRIGGER {}\nBEFORE INSERT ON {owner}\nFOR EACH ROW\nEXECUTE FUNCTION {}();\n",
+            "{}\n\
+CREATE TRIGGER {}\nBEFORE INSERT ON {owner}\nFOR EACH STATEMENT\nEXECUTE FUNCTION {}();\n",
+            comment_lines(&format!("Creates a trigger on {owner}. Name an existing trigger function (it must return trigger).")),
             q("new_trigger"),
             name("trigger_function_name")
         ),
         MetadataKind::Constraint => format!(
-            "-- Adds a check constraint to {owner}. Replace the condition, then run this tab.\n\
+            "{}\n\
 ALTER TABLE {owner} ADD CONSTRAINT {} CHECK (column_name IS NOT NULL);\n",
+            comment_lines(&format!("Adds a check constraint to {owner}. Replace the condition, then run this tab.")),
             q("new_constraint")
         ),
         MetadataKind::Key => format!(
-            "-- Adds a unique key to {owner}. Replace the column list; use PRIMARY KEY instead of UNIQUE for a primary key.\n\
+            "{}\n\
 ALTER TABLE {owner} ADD CONSTRAINT {} UNIQUE (column_name);\n",
+            comment_lines(&format!("Adds a unique key to {owner}. Replace the column list; use PRIMARY KEY instead of UNIQUE for a primary key.")),
             q("new_key")
         ),
         MetadataKind::ForeignKey => format!(
-            "-- Adds a foreign key to {owner}. Replace the columns and the referenced table.\n\
+            "{}\n\
 ALTER TABLE {owner} ADD CONSTRAINT {} FOREIGN KEY (column_name)\n  REFERENCES {} (id);\n",
+            comment_lines(&format!("Adds a foreign key to {owner}. Replace the columns and the referenced table.")),
             q("new_foreign_key"),
             name("referenced_table")
         ),
         MetadataKind::Index => format!(
-            "-- Creates an index on {owner}. Replace the column list, then run this tab.\n\
+            "{}\n\
 CREATE INDEX {} ON {owner} (column_name);\n",
+            comment_lines(&format!("Creates an index on {owner}. Replace the column list, then run this tab.")),
             q("new_index")
         ),
         MetadataKind::Extension => format!(
@@ -287,9 +295,8 @@ pub fn drop_sql(object: &PgObject) -> Result<String, String> {
             constraint,
         } => match (group, constraint) {
             (KeyGroup::Indexes, Some(owner)) => format!(
-                "-- This index belongs to constraint {}; dropping the constraint drops the index.\n\
-ALTER TABLE {} DROP CONSTRAINT {};",
-                q(owner),
+                "{}\nALTER TABLE {} DROP CONSTRAINT {};",
+                comment_lines(&format!("This index belongs to constraint {}; dropping the constraint drops the index.", q(owner))),
                 owner_table(base)?,
                 q(owner)
             ),
@@ -371,7 +378,7 @@ pub fn edit(object: &PgObject, definition: &str) -> Result<String, String> {
                 definition,
             ))
         }
-        PgObject::Role(base) => role_edit(base, definition),
+        PgObject::Role(base) => role_edit(base, definition, &[]),
         PgObject::Entry {
             base,
             group,
@@ -411,6 +418,14 @@ pub fn edit(object: &PgObject, definition: &str) -> Result<String, String> {
                 definition,
             ))
         }
+    }
+}
+
+/// Prepare Edit SQL using the structured catalog values from the same snapshot.
+pub fn edit_definition(object: &PgObject, definition: &PgDefinition) -> Result<String, String> {
+    match object {
+        PgObject::Role(base) => role_edit(base, &definition.sql, &definition.role_memberships),
+        _ => edit(object, &definition.sql),
     }
 }
 
@@ -515,28 +530,37 @@ fn type_edit(base: &PgBase, definition: &str) -> Result<String, String> {
 fn trigger_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     let table = owner_table(base)?;
     let name = q(&base.identity.name);
-    let switches = format!(
-        "-- ALTER TABLE {table} DISABLE TRIGGER {name};\n-- ALTER TABLE {table} ENABLE TRIGGER {name};\n"
-    );
-    if base.version < 140_000 {
-        return Ok(format!(
-            "{}{switches}--\n-- This server cannot replace a trigger in place; change one with the alternatives above.\n{}\n",
-            comment_lines("Uncomment one alternative."),
-            comment_lines(definition.trim_end())
+    let alternatives = vec![
+        format!(
+            "ALTER TRIGGER {name} ON {table} RENAME TO {};",
+            q("new_name")
+        ),
+        format!("ALTER TABLE {table} DISABLE TRIGGER {name};"),
+        format!("ALTER TABLE {table} ENABLE TRIGGER {name};"),
+    ];
+    // Status annotations precede the native statement and stay visible in Edit.
+    let mut statement = definition.trim_start();
+    let mut annotations = String::new();
+    while statement.starts_with("--") {
+        let (line, rest) = statement.split_once('\n').unwrap_or((statement, ""));
+        annotations.push_str(line);
+        annotations.push('\n');
+        statement = rest.trim_start();
+    }
+    if base.version < 140_000 || statement.starts_with("CREATE CONSTRAINT TRIGGER") {
+        return Ok(template(
+            "This trigger cannot be replaced in place. Uncomment one ALTER alternative and edit its placeholders.",
+            &alternatives,
+            definition,
         ));
     }
-    let replaced = if let Some(rest) = definition.strip_prefix("CREATE CONSTRAINT TRIGGER") {
-        format!("CREATE OR REPLACE CONSTRAINT TRIGGER{rest}")
-    } else if let Some(rest) = definition.strip_prefix("CREATE TRIGGER") {
-        format!("CREATE OR REPLACE TRIGGER{rest}")
-    } else {
-        return Err(
-            "The trigger definition could not be read as a CREATE TRIGGER statement.".into(),
-        );
-    };
+    let rest = statement
+        .strip_prefix("CREATE TRIGGER")
+        .ok_or("The trigger definition could not be read as a CREATE TRIGGER statement.")?;
     Ok(format!(
-        "-- Edit the trigger below and run it to replace it.\n{replaced}\n\
--- Enable or disable it instead by running one of these:\n{switches}"
+        "-- Edit the trigger below and run it to replace it.\n{annotations}CREATE OR REPLACE TRIGGER{rest}\n\
+-- Enable or disable it instead by running one of these:\n{}\n",
+        alternatives[1..].iter().map(|sql| comment_lines(sql)).collect::<Vec<_>>().join("\n")
     ))
 }
 
@@ -571,15 +595,16 @@ fn sequence_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     out.push('\n');
     out.push_str("--\n-- Alternatives (uncomment one and run it as a separate statement):\n");
     if let Some(value) = restart {
-        out.push_str(&format!("-- ALTER SEQUENCE {name} RESTART WITH {value};\n"));
+        out.push_str(&comment_lines(&format!(
+            "ALTER SEQUENCE {name} RESTART WITH {value};"
+        )));
+        out.push('\n');
     }
-    out.push_str(&format!(
-        "-- ALTER SEQUENCE {name} OWNED BY {}.{}.{};\n-- ALTER SEQUENCE {name} OWNED BY NONE;\n-- ALTER SEQUENCE {name} RENAME TO {};\n",
-        q(schema_of(&base.scope)?),
-        q("table_name"),
-        q("column_name"),
-        q("new_name")
-    ));
+    out.push_str(&comment_lines(&format!(
+        "ALTER SEQUENCE {name} OWNED BY {}.{}.{};\nALTER SEQUENCE {name} OWNED BY NONE;\nALTER SEQUENCE {name} RENAME TO {};",
+        q(schema_of(&base.scope)?), q("table_name"), q("column_name"), q("new_name")
+    )));
+    out.push('\n');
     if !rest.is_empty() {
         out.push_str("--\n-- Current ownership:\n");
         out.push_str(&comment_lines(&rest.join("\n")));
@@ -588,37 +613,64 @@ fn sequence_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn role_edit(base: &PgBase, definition: &str) -> Result<String, String> {
-    let name = q(&base.identity.name);
-    let (statement, rest) = first_statement(definition);
-    let mut lines = Vec::new();
-    for (index, line) in statement.iter().enumerate() {
-        let trimmed = line.trim();
-        if index == 0 {
-            lines.push(format!(
-                "ALTER ROLE {}",
-                trimmed.trim_start_matches("CREATE ROLE ").trim()
-            ));
-        } else {
-            lines.push(format!("  {trimmed}"));
+/// Extract the generated role attribute statement without splitting quoted
+/// names or timestamp literals on newlines, spaces, or semicolons.
+fn role_statement(definition: &str) -> Result<&str, String> {
+    let mut statement = definition.trim_start();
+    while statement.starts_with("--") {
+        let (_, rest) = statement.split_once('\n').unwrap_or((statement, ""));
+        statement = rest.trim_start();
+    }
+    let mut quote = None;
+    let mut chars = statement.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(delimiter) = quote {
+            if ch == delimiter {
+                if chars.peek().is_some_and(|(_, next)| *next == delimiter) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            } else if delimiter == '\'' && ch == '\\' {
+                // Catalog string literals containing backslashes use E'...'.
+                chars.next();
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch == ';' {
+            return Ok(&statement[..index + 1]);
         }
     }
+    Err("The role definition could not be read as a CREATE ROLE statement.".into())
+}
+
+fn role_edit(
+    base: &PgBase,
+    definition: &str,
+    memberships: &[PgMembership],
+) -> Result<String, String> {
+    let name = q(&base.identity.name);
+    let statement = role_statement(definition)?;
+    let attributes = statement
+        .strip_prefix("CREATE ROLE")
+        .ok_or("The role definition could not be read as a CREATE ROLE statement.")?;
     let mut out = String::from(
         "-- Re-asserts the role's current attributes. Edit them, then run this tab.\n\
 -- Passwords are never read; set one with ALTER ROLE ... PASSWORD in a script you write yourself.\n",
     );
-    out.push_str(&lines.join("\n"));
-    out.push('\n');
+    out.push_str(&format!("ALTER ROLE{attributes}\n"));
     out.push_str("--\n-- Membership (uncomment one and run it as a separate statement):\n");
-    out.push_str(&format!("-- GRANT {} TO {name};\n", q("group_role")));
-    for line in &rest {
-        // GRANT "group" TO "member" ... -> REVOKE "group" FROM "member"
-        if let Some(body) = line.strip_prefix("GRANT ") {
-            if let Some((group, tail)) = body.split_once(" TO ") {
-                let member = tail.split([' ', ';']).next().unwrap_or_default();
-                out.push_str(&format!("-- REVOKE {group} FROM {member};\n"));
-            }
-        }
+    out.push_str(&comment_lines(&format!(
+        "GRANT {} TO {name};",
+        q("group_role")
+    )));
+    out.push('\n');
+    for membership in memberships {
+        out.push_str(&comment_lines(&format!(
+            "REVOKE {} FROM {name};",
+            q(&membership.group)
+        )));
+        out.push('\n');
     }
     Ok(out)
 }
@@ -744,5 +796,228 @@ pub fn title(action: ObjectAction, kind: MetadataKind, name: Option<&str>) -> St
     match name {
         Some(name) => format!("{verb} {} {name}", kind_label(kind)),
         None => format!("{verb} {}", kind_label(kind)),
+    }
+}
+
+#[cfg(test)]
+mod postgres_regression_tests {
+    use super::super::ObjectIdentity;
+    use super::*;
+
+    fn base(kind: MetadataKind, scope: ObjectScope, name: &str, version: u32) -> PgBase {
+        PgBase {
+            scope,
+            identity: ObjectIdentity {
+                kind,
+                name: name.into(),
+                signature: None,
+            },
+            oid: 1,
+            version,
+        }
+    }
+
+    fn trigger_base() -> PgBase {
+        base(
+            MetadataKind::Trigger,
+            ObjectScope::relation("db", "public", "events"),
+            "validate",
+            160_000,
+        )
+    }
+
+    fn assert_commented(text: &str) {
+        for line in text.split(['\n', '\r']).filter(|line| !line.is_empty()) {
+            assert!(
+                line.starts_with("--"),
+                "Uncommented metadata line: {line:?} in {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_comments_contain_multiline_schema_and_owner_names() {
+        for separator in ["\n", "\r\n", "\r"] {
+            let schema = format!("safe{separator}SELECT 99;");
+            let relation = format!("events{separator}SELECT 98;");
+            for kind in [
+                MetadataKind::Function,
+                MetadataKind::Procedure,
+                MetadataKind::Sequence,
+                MetadataKind::Enum,
+                MetadataKind::Domain,
+                MetadataKind::CompositeType,
+                MetadataKind::RangeType,
+                MetadataKind::Table,
+                MetadataKind::View,
+                MetadataKind::MaterializedView,
+                MetadataKind::ForeignTable,
+            ] {
+                let sql = create(&ObjectScope::schema("db", &schema), kind).unwrap();
+                let header = sql.split_once("\nCREATE ").unwrap().0;
+                assert_commented(header);
+            }
+            for kind in [
+                MetadataKind::Trigger,
+                MetadataKind::Constraint,
+                MetadataKind::Key,
+                MetadataKind::ForeignKey,
+                MetadataKind::Index,
+            ] {
+                let sql = create(&ObjectScope::relation("db", &schema, &relation), kind).unwrap();
+                let header = sql
+                    .split_once("\nCREATE ")
+                    .or_else(|| sql.split_once("\nALTER "))
+                    .unwrap()
+                    .0;
+                assert_commented(header);
+            }
+        }
+    }
+
+    #[test]
+    fn comment_templates_contain_bare_carriage_returns_in_names_and_definitions() {
+        let object = PgObject::Type(base(
+            MetadataKind::Enum,
+            ObjectScope::schema("db", "public\rSELECT 99;"),
+            "status\rSELECT 98;",
+            160_000,
+        ));
+        let sql = edit(&object, "CREATE TYPE x AS ENUM ('ok');\rSELECT 97;").unwrap();
+        assert_commented(&sql);
+    }
+
+    #[test]
+    fn drop_constraint_owned_index_keeps_multiline_constraint_note_commented() {
+        for separator in ["\n", "\r\n", "\r"] {
+            let owner = format!("key{separator}SELECT 99;");
+            let object = PgObject::Entry {
+                base: base(
+                    MetadataKind::Index,
+                    ObjectScope::relation("db", "public", "events"),
+                    "idx",
+                    160_000,
+                ),
+                group: KeyGroup::Indexes,
+                constraint: Some(owner),
+            };
+            let sql = drop_sql(&object).unwrap();
+            assert_commented(sql.split_once("\nALTER TABLE ").unwrap().0);
+        }
+    }
+
+    #[test]
+    fn disabled_trigger_edit_keeps_status_annotation_and_replaces_statement() {
+        let sql = trigger_edit(&trigger_base(), "-- This trigger is currently disabled.\nCREATE TRIGGER validate BEFORE INSERT ON public.events FOR EACH ROW EXECUTE FUNCTION public.f();\n").unwrap();
+        assert!(
+            sql.contains("-- This trigger is currently disabled."),
+            "{sql}"
+        );
+        assert!(sql.contains("CREATE OR REPLACE TRIGGER validate"), "{sql}");
+        assert!(
+            sql.contains("-- ALTER TABLE \"public\".\"events\" ENABLE TRIGGER \"validate\";"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn constraint_trigger_edit_uses_commented_alter_alternatives() {
+        let sql = trigger_edit(&trigger_base(), "CREATE CONSTRAINT TRIGGER validate AFTER INSERT ON public.events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.f();\n").unwrap();
+        assert_commented(&sql);
+        assert!(
+            sql.contains(
+                "ALTER TRIGGER \"validate\" ON \"public\".\"events\" RENAME TO \"new_name\";"
+            ),
+            "{sql}"
+        );
+        assert!(
+            !sql.contains("CREATE OR REPLACE CONSTRAINT TRIGGER"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn trigger_starter_supports_views_with_a_statement_trigger() {
+        let sql = create(
+            &ObjectScope::relation("db", "public", "event_view"),
+            MetadataKind::Trigger,
+        )
+        .unwrap();
+        assert!(
+            sql.contains("BEFORE INSERT ON \"public\".\"event_view\"\nFOR EACH STATEMENT"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn quoted_membership_names_remain_complete_in_revoke_alternatives() {
+        let role = base(
+            MetadataKind::Role,
+            ObjectScope::server(),
+            "team member",
+            160_000,
+        );
+        let sql = role_edit(&role, "CREATE ROLE \"team member\" NOLOGIN;\nGRANT \"a TO b\" TO \"team member\";\nGRANT \"quote\"\"group\" TO \"team member\" WITH ADMIN TRUE;\n", &[
+            PgMembership { group: "a TO b".into(), admin: false, inherit: true, set: true },
+            PgMembership { group: "quote\"group".into(), admin: true, inherit: true, set: true },
+        ]).unwrap();
+        assert!(
+            sql.contains("-- REVOKE \"a TO b\" FROM \"team member\";"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("-- REVOKE \"quote\"\"group\" FROM \"team member\";"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn role_edit_preserves_multiline_quoted_names_with_statement_delimiters() {
+        let role = base(
+            MetadataKind::Role,
+            ObjectScope::server(),
+            "team;\n -- member",
+            160_000,
+        );
+        let sql = role_edit(&role,
+            "-- Role attributes.\nCREATE ROLE \"team;\n -- member\" WITH\n  NOLOGIN\n  VALID UNTIL '2026-10-06';\nGRANT \"group\" TO \"team;\n -- member\";\n", &[]).unwrap();
+        assert!(
+            sql.contains(
+                "ALTER ROLE \"team;\n -- member\" WITH\n  NOLOGIN\n  VALID UNTIL '2026-10-06';"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("\nGRANT "), "{sql}");
+    }
+    #[test]
+    fn trigger_switches_keep_multiline_owner_names_commented() {
+        let mut base = trigger_base();
+        base.scope.relation = Some("events\rSELECT 99;".into());
+        base.identity.name = "validate\nSELECT 98;".into();
+        base.version = 130_000;
+        assert_commented(&trigger_edit(&base, "CREATE TRIGGER validate;").unwrap());
+    }
+
+    #[test]
+    fn sequence_alternatives_keep_multiline_names_commented() {
+        let base = base(
+            MetadataKind::Sequence,
+            ObjectScope::schema("db", "public\rSELECT 99;"),
+            "counter\nSELECT 98;",
+            160_000,
+        );
+        let sql = sequence_edit(
+            &base,
+            "CREATE SEQUENCE \"public\".\"counter\"\n START WITH 1\n INCREMENT BY 1;\n",
+        )
+        .unwrap();
+        let alternatives = sql
+            .split_once("-- Alternatives")
+            .unwrap()
+            .1
+            .split_once('\n')
+            .unwrap()
+            .1;
+        assert_commented(alternatives);
     }
 }

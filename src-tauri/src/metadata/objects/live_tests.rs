@@ -1504,7 +1504,9 @@ mod clickhouse_live {
                 .unwrap()
                 .edit_sql
         );
-        let file = by_name(&dictionaries, "object_config_dictionary");
+        assert!(!names(&dictionaries).contains(&"object_config_dictionary".to_string()));
+        let configuration = group(&catalog, &server, ObjectGroup::Dictionaries).await;
+        let file = by_name(&configuration, "object_config_dictionary");
         assert!(file.detail.starts_with("configuration"));
         assert!(!file.capabilities.as_ref().unwrap().edit_sql);
 
@@ -1519,6 +1521,25 @@ mod clickhouse_live {
             .unwrap();
         assert!(names(&relations).contains(&"object_source".to_string()));
         assert!(!names(&relations).contains(&"object_dictionary".to_string()));
+        assert_eq!(
+            by_name(&relations, "object_dictionary_table").kind,
+            MetadataKind::Table
+        );
+        let dictionary_table = NodeId::Relation {
+            database: None,
+            namespace: "default".into(),
+            relation: "object_dictionary_table".into(),
+        };
+        let definition = catalog.ddl(&dictionary_table).await.unwrap();
+        assert!(definition.starts_with("CREATE TABLE"), "{definition}");
+        let table_hits = catalog
+            .search("object_dictionary_table", true, true)
+            .await
+            .unwrap();
+        assert!(table_hits
+            .hits
+            .iter()
+            .any(|hit| hit.object == "object_dictionary_table" && hit.kind == MetadataKind::Table));
         let (probe, _) = catalog
             .children(&Expansion::Relations {
                 database: None,
@@ -1536,7 +1557,10 @@ mod clickhouse_live {
             .children_with_groups(&Expansion::Databases)
             .await
             .unwrap();
-        assert_eq!(names(&root[..3]), ["functions", "users", "roles"]);
+        assert_eq!(
+            names(&root[..4]),
+            ["functions", "users", "roles", "dictionaries"]
+        );
     }
 
     #[tokio::test]
@@ -1615,7 +1639,7 @@ mod clickhouse_live {
         );
         let file = catalog
             .ddl(&id(
-                &default,
+                &server,
                 MetadataKind::Dictionary,
                 "object_config_dictionary",
             ))
@@ -1710,7 +1734,7 @@ mod clickhouse_live {
             id(&server, MetadataKind::Function, "object_executable"),
             id(&server, MetadataKind::User, "object_config_user"),
             id(
-                &default,
+                &server,
                 MetadataKind::Dictionary,
                 "object_config_dictionary",
             ),

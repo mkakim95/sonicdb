@@ -183,7 +183,8 @@ impl ObjectGroup {
                 &[ScopeShape::Schema]
             }
             Self::Triggers | Self::Constraints => &[ScopeShape::Relation],
-            Self::Extensions | Self::Dictionaries => &[ScopeShape::Database],
+            Self::Extensions => &[ScopeShape::Database],
+            Self::Dictionaries => &[ScopeShape::Server, ScopeShape::Database],
             Self::Roles | Self::Users => &[ScopeShape::Server],
         }
     }
@@ -243,7 +244,8 @@ pub fn kind_shapes(kind: MetadataKind) -> Option<&'static [ScopeShape]> {
         | MetadataKind::CompositeType
         | MetadataKind::RangeType => &[ScopeShape::Schema],
         MetadataKind::Trigger | MetadataKind::Constraint => &[ScopeShape::Relation],
-        MetadataKind::Extension | MetadataKind::Dictionary => &[ScopeShape::Database],
+        MetadataKind::Extension => &[ScopeShape::Database],
+        MetadataKind::Dictionary => &[ScopeShape::Server, ScopeShape::Database],
         MetadataKind::Role | MetadataKind::User => &[ScopeShape::Server],
         _ => return None,
     })

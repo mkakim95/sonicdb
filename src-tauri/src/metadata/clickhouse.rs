@@ -37,7 +37,9 @@ ORDER BY name LIMIT {{limit:UInt32}} FORMAT JSONCompactEachRow"
     )
 }
 pub const RELATIONS_SQL: &str = "SELECT name, engine FROM system.tables \
-WHERE database = {namespace:String} AND engine != 'Dictionary' ORDER BY name LIMIT {limit:UInt32} \
+WHERE database = {namespace:String} \
+AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
+ORDER BY name LIMIT {limit:UInt32} \
 FORMAT JSONCompactEachRow";
 pub const COLUMNS_SQL: &str = "SELECT name, type FROM system.columns \
 WHERE database = {namespace:String} AND table = {relation:String} \
@@ -45,7 +47,7 @@ ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const SEARCH_SQL: &str = "SELECT * FROM (\
 SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
-AND engine != 'Dictionary' \
+AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
 AND positionCaseInsensitive(name, {term:String}) > 0 \
 UNION ALL \
 SELECT database, table AS object, name AS field, '' AS engine FROM system.columns \
@@ -57,7 +59,7 @@ AND positionCaseInsensitive(name, {term:String}) > 0\
 pub const OBJECT_SEARCH_SQL: &str =
     "SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
-AND engine != 'Dictionary' \
+AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
 AND positionCaseInsensitive(name, {term:String}) > 0 \
 ORDER BY database, object LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub struct ClickHouseCatalog {

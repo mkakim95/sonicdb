@@ -26,28 +26,37 @@ LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const FUNCTIONS_SQL: &str = "SELECT name, toString(origin) FROM system.functions \
 WHERE origin IN ('SQLUserDefined','ExecutableUserDefined') \
 ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-pub const USERS_SQL: &str = "SELECT name, storage FROM system.users \
-ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-pub const ROLES_SQL: &str = "SELECT name, storage FROM system.roles \
-ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-/// A dictionary defined in the configuration belongs to no database, so it is
-/// listed in each database's group with its origin shown.
+pub const USERS_SQL: &str = "SELECT e.name, e.storage, ifNull(d.type, ''), \
+JSONExtractBool(ifNull(d.params, '{}'), 'readonly') FROM system.users AS e \
+LEFT JOIN system.user_directories AS d ON e.storage = d.name \
+ORDER BY e.name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+pub const ROLES_SQL: &str = "SELECT e.name, e.storage, ifNull(d.type, ''), \
+JSONExtractBool(ifNull(d.params, '{}'), 'readonly') FROM system.roles AS e \
+LEFT JOIN system.user_directories AS d ON e.storage = d.name \
+ORDER BY e.name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+/// The empty database selects configuration dictionaries in the server group;
+/// a named database selects only the SQL dictionaries belonging to it.
 pub const DICTIONARIES_SQL: &str =
     "SELECT name, toString(uuid), origin, type FROM system.dictionaries \
-WHERE database = {database:String} OR database = '' \
+WHERE database = {database:String} \
 ORDER BY name LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const RESOLVE_FUNCTION_SQL: &str = "SELECT toString(origin) FROM system.functions \
 WHERE name = {name:String} AND origin IN ('SQLUserDefined','ExecutableUserDefined') \
 LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-pub const RESOLVE_USER_SQL: &str = "SELECT storage FROM system.users \
-WHERE name = {name:String} LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-pub const RESOLVE_ROLE_SQL: &str = "SELECT storage FROM system.roles \
-WHERE name = {name:String} LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+pub const RESOLVE_USER_SQL: &str = "SELECT e.storage, ifNull(d.type, ''), \
+JSONExtractBool(ifNull(d.params, '{}'), 'readonly') FROM system.users AS e \
+LEFT JOIN system.user_directories AS d ON e.storage = d.name \
+WHERE e.name = {name:String} LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+pub const RESOLVE_ROLE_SQL: &str = "SELECT e.storage, ifNull(d.type, ''), \
+JSONExtractBool(ifNull(d.params, '{}'), 'readonly') FROM system.roles AS e \
+LEFT JOIN system.user_directories AS d ON e.storage = d.name \
+WHERE e.name = {name:String} LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const RESOLVE_DICTIONARY_SQL: &str = "SELECT toString(uuid), origin FROM system.dictionaries \
-WHERE name = {name:String} AND (database = {database:String} OR database = '') \
-ORDER BY database = '' LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+WHERE name = {name:String} AND database = {database:String} \
+LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const RESOLVE_RELATION_SQL: &str = "SELECT engine FROM system.tables \
-WHERE database = {database:String} AND name = {name:String} AND engine != 'Dictionary' \
+WHERE database = {database:String} AND name = {name:String} \
+AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
 LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const FUNCTION_DEFINITION_SQL: &str = "SELECT create_query FROM system.functions \
 WHERE name = {name:String} AND origin = 'SQLUserDefined' \
@@ -57,12 +66,14 @@ LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const EXECUTABLE_FUNCTION_SQL: &str = "SELECT toString(type), return_type, \
 toString(argument_types), toString(argument_names) FROM system.user_defined_functions \
 WHERE name = {name:String} LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-pub const DICTIONARY_CATALOG_SQL: &str = "SELECT type, toString(`key.names`), toString(`key.types`), \
+pub const DICTIONARY_CATALOG_SQL: &str =
+    "SELECT type, toString(`key.names`), toString(`key.types`), \
 toString(`attribute.names`), toString(`attribute.types`), lifetime_min, lifetime_max, origin \
-FROM system.dictionaries WHERE name = {name:String} AND (database = {database:String} OR database = '') \
-ORDER BY database = '' LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+FROM system.dictionaries WHERE name = {name:String} AND database = {database:String} \
+LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const RELATION_DEFINITION_SQL: &str = "SELECT create_table_query FROM system.tables \
-WHERE database = {database:String} AND name = {name:String} AND engine != 'Dictionary' \
+WHERE database = {database:String} AND name = {name:String} \
+AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
 LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 
 /// Which optional catalog pieces this server has, probed once per connection
@@ -76,6 +87,8 @@ pub struct Features {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Sql,
+    /// SQL storage whose configuration currently prohibits mutations.
+    ReadOnlySql(String),
     /// Defined outside SQL, with what names it (a file path or a storage).
     Configuration(String),
 }
@@ -110,13 +123,30 @@ pub fn dictionary_origin(uuid: &str, origin: &str) -> Origin {
     }
 }
 
-/// Access entities stored in SQL-managed storage can be changed with SQL;
-/// those from the users file, LDAP or similar cannot.
-pub fn storage_origin(storage: &str) -> Origin {
-    if matches!(storage, "local_directory" | "replicated") {
+/// Classify the actual directory type, never its configurable name.
+pub fn storage_origin(storage_type: &str) -> Origin {
+    if matches!(storage_type, "local_directory" | "replicated") {
         Origin::Sql
     } else {
-        Origin::Configuration(storage.to_string())
+        Origin::Configuration(storage_type.to_string())
+    }
+}
+
+fn access_origin(row: &[serde_json::Value], offset: usize) -> Result<Origin, String> {
+    let storage = text(row, offset)?;
+    let storage_type = text(row, offset + 1)?;
+    let readonly = row
+        .get(offset + 2)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("ClickHouse returned an unexpected catalog response.")?;
+    if storage_origin(&storage_type) == Origin::Sql {
+        Ok(if readonly == 0 {
+            Origin::Sql
+        } else {
+            Origin::ReadOnlySql(storage)
+        })
+    } else {
+        Ok(Origin::Configuration(storage))
     }
 }
 
@@ -133,6 +163,7 @@ pub fn capabilities(object: &ChObject) -> ObjectCapabilities {
 fn managed(object: &ChObject) -> Result<(), String> {
     match &object.origin {
         Origin::Sql => Ok(()),
+        Origin::ReadOnlySql(storage) => Err(format!("This object's access storage ({storage}) is read-only, so it cannot be edited or dropped with SQL.")),
         Origin::Configuration(origin) => Err(format!(
             "This object is defined in the server configuration ({origin}), so it cannot be edited or dropped with SQL."
         )),
@@ -140,7 +171,9 @@ fn managed(object: &ChObject) -> Result<(), String> {
 }
 
 fn comment_lines(text: &str) -> String {
-    text.lines()
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
         .map(|line| {
             if line.is_empty() {
                 "--".to_string()
@@ -154,11 +187,14 @@ fn comment_lines(text: &str) -> String {
 
 /// A definition made only of comments, for objects SQL does not manage.
 pub fn metadata_comment(title: &str, fields: &[(&str, &str)]) -> String {
-    let mut out =
-        format!("-- {title}. It is not SQL-managed, so SonicDB offers no Edit or Drop for it.\n");
+    let mut out = comment_lines(&format!(
+        "{title}. It is not SQL-managed, so SonicDB offers no Edit or Drop for it."
+    ));
+    out.push('\n');
     for (label, value) in fields {
         if !value.is_empty() {
-            out.push_str(&format!("-- {label}: {value}\n"));
+            out.push_str(&comment_lines(&format!("{label}: {value}")));
+            out.push('\n');
         }
     }
     out
@@ -196,6 +232,10 @@ pub fn create(scope: &ObjectScope, kind: MetadataKind) -> Result<String, String>
     }
     let name = |placeholder: &str| qualified(scope, placeholder);
     let database = scope.database.as_deref().unwrap_or_default();
+    let database_comment = q(database)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\n-- ");
     Ok(match kind {
         MetadataKind::Function => format!(
             "-- Creates a SQL user-defined function. Replace the name, arguments and expression, then run this tab.\n\
@@ -215,26 +255,26 @@ CREATE USER {} IDENTIFIED WITH sha256_password BY 'replace_with_a_strong_passwor
             "-- Creates a dictionary in {}. Replace the columns and name the source table.\n\
 CREATE DICTIONARY {}\n(\n  id UInt64,\n  label String\n)\nPRIMARY KEY id\n\
 SOURCE(CLICKHOUSE(DB {} TABLE 'source_table'))\nLAYOUT(FLAT())\nLIFETIME(0);\n",
-            q(database),
+            database_comment,
             name("new_dictionary")?,
             quote_clickhouse_literal(database)
         ),
         MetadataKind::Table => format!(
             "-- Creates a table in {}. Replace the columns and sorting key, then run this tab.\n\
 CREATE TABLE {}\n(\n  id UInt64\n)\nENGINE = MergeTree\nORDER BY id;\n",
-            q(database),
+            database_comment,
             name("new_table")?
         ),
         MetadataKind::View => format!(
             "-- Creates a view in {}. Replace the query, then run this tab.\n\
 CREATE VIEW {} AS\nSELECT 1 AS value;\n",
-            q(database),
+            database_comment,
             name("new_view")?
         ),
         _ => format!(
             "-- Creates a materialized view in {}. Replace the engine and query, then run this tab.\n\
 CREATE MATERIALIZED VIEW {}\nENGINE = MergeTree\nORDER BY tuple()\nAS SELECT 1 AS value;\n",
-            q(database),
+            database_comment,
             name("new_materialized_view")?
         ),
     })
@@ -387,7 +427,13 @@ fn group_node(scope: &ObjectScope, group: ObjectGroup) -> MetadataNode {
         expandable: true,
         primary_key: false,
         capabilities: Some(ObjectCapabilities {
-            create_kinds: group.kinds().to_vec(),
+            create_kinds: if group == ObjectGroup::Dictionaries
+                && scope.shape() == Some(ScopeShape::Server)
+            {
+                Vec::new()
+            } else {
+                group.kinds().to_vec()
+            },
             show_ddl: false,
             edit_sql: false,
             drop_sql: false,
@@ -395,14 +441,15 @@ fn group_node(scope: &ObjectScope, group: ObjectGroup) -> MetadataNode {
     }
 }
 
-/// Lazy group rows: functions, users and roles below the server, and
-/// dictionaries below each database. They run no query.
+/// Lazy server groups include configuration dictionaries; each database has
+/// its own SQL dictionaries group. They run no query.
 pub fn groups(expansion: &Expansion) -> Vec<MetadataNode> {
     match expansion {
         Expansion::Databases => [
             ObjectGroup::Functions,
             ObjectGroup::Users,
             ObjectGroup::Roles,
+            ObjectGroup::Dictionaries,
         ]
         .into_iter()
         .map(|group| group_node(&ObjectScope::server(), group))
@@ -443,6 +490,9 @@ pub fn create_target(
     match id {
         NodeId::ObjectGroup { scope, group } => {
             group.validate(scope)?;
+            if *group == ObjectGroup::Dictionaries && scope.shape() == Some(ScopeShape::Server) {
+                return Err("Configuration dictionaries cannot be created with SQL.".into());
+            }
             Ok((scope.clone(), choose(group.kinds())?))
         }
         NodeId::Database { database } => Ok((
@@ -497,6 +547,19 @@ impl ClickHouseCatalog {
         group: ObjectGroup,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
         group.validate(scope)?;
+        let valid_scope = match group {
+            ObjectGroup::Functions | ObjectGroup::Users | ObjectGroup::Roles => {
+                scope.shape() == Some(ScopeShape::Server)
+            }
+            ObjectGroup::Dictionaries => matches!(
+                scope.shape(),
+                Some(ScopeShape::Server | ScopeShape::Database)
+            ),
+            _ => false,
+        };
+        if !valid_scope {
+            return Err("ClickHouse has no such object group in this scope.".into());
+        }
         let limit = MAX_CHILDREN + 1;
         let rows = match group {
             ObjectGroup::Functions => {
@@ -537,11 +600,11 @@ impl ClickHouseCatalog {
                 }
                 ObjectGroup::Users | ObjectGroup::Roles => {
                     let storage = text(&row, 1)?;
-                    let origin = storage_origin(&storage);
-                    let detail = if origin == Origin::Sql {
-                        String::new()
-                    } else {
-                        format!("configuration ({storage})")
+                    let origin = access_origin(&row, 1)?;
+                    let detail = match &origin {
+                        Origin::Sql => String::new(),
+                        Origin::ReadOnlySql(_) => format!("read-only ({storage})"),
+                        Origin::Configuration(_) => format!("configuration ({storage})"),
                     };
                     let kind = if group == ObjectGroup::Users {
                         MetadataKind::User
@@ -554,7 +617,7 @@ impl ClickHouseCatalog {
                     let origin = dictionary_origin(&text(&row, 1)?, &text(&row, 2)?);
                     let layout = text(&row, 3)?;
                     let detail = match &origin {
-                        Origin::Sql => layout,
+                        Origin::Sql | Origin::ReadOnlySql(_) => layout,
                         Origin::Configuration(_) => format!("configuration, {layout}"),
                     };
                     (MetadataKind::Dictionary, origin, detail)
@@ -596,6 +659,19 @@ impl ClickHouseCatalog {
         match id {
             NodeId::Object { scope, identity } => {
                 identity.validate(scope)?;
+                let valid_scope = match identity.kind {
+                    MetadataKind::Function | MetadataKind::User | MetadataKind::Role => {
+                        scope.shape() == Some(ScopeShape::Server)
+                    }
+                    MetadataKind::Dictionary => matches!(
+                        scope.shape(),
+                        Some(ScopeShape::Server | ScopeShape::Database)
+                    ),
+                    _ => false,
+                };
+                if !valid_scope {
+                    return Err("ClickHouse has no such object kind in this scope.".into());
+                }
                 let name = identity.name.as_str();
                 let origin = match identity.kind {
                     MetadataKind::Function => {
@@ -616,7 +692,7 @@ impl ClickHouseCatalog {
                             RESOLVE_ROLE_SQL
                         };
                         let row = single(self.rows(sql, &[("name", name)], 2).await?)?;
-                        storage_origin(&text(&row, 0)?)
+                        access_origin(&row, 0)?
                     }
                     MetadataKind::Dictionary => {
                         let database = scope.database.clone().unwrap_or_default();
@@ -627,7 +703,7 @@ impl ClickHouseCatalog {
                                 2,
                             )
                             .await?;
-                        let row = rows.into_iter().next().ok_or(GONE)?;
+                        let row = single(rows)?;
                         dictionary_origin(&text(&row, 0)?, &text(&row, 1)?)
                     }
                     _ => return Err("ClickHouse has no such object kind.".into()),
@@ -813,15 +889,16 @@ impl ClickHouseCatalog {
         let layout = text(row, 0)?;
         let keys = json_list(&text(row, 1)?);
         let attributes = json_list(&text(row, 3)?);
-        Ok(format!(
-            "-- SonicDB could not read this dictionary's definition without risking its credentials.\n\
--- This template is incomplete: it omits SOURCE(...), which you must supply yourself.\n\
--- CREATE DICTIONARY {}.{} -- keys: {keys}; attributes: {attributes}\n\
--- LAYOUT({}())\n",
+        let description = format!(
+            "SonicDB could not read this dictionary's definition without risking its credentials.\n\
+This template is incomplete: it omits SOURCE(...), which you must supply yourself.\n\
+CREATE DICTIONARY {}.{} -- keys: {keys}; attributes: {attributes}\n\
+LAYOUT({}())",
             q(database),
             q(name),
             layout.to_uppercase()
-        ))
+        );
+        Ok(format!("{}\n", comment_lines(&description)))
     }
 
     /// The definition of one node as a tab's worth of SQL.
@@ -875,6 +952,10 @@ impl ClickHouseCatalog {
 }
 
 #[cfg(test)]
+#[path = "clickhouse_regression_tests.rs"]
+mod regression_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::connections::model::{example, ConnectionDraft, TlsMode};
@@ -885,7 +966,7 @@ mod tests {
 
     /// A server that answers each connection with the next canned response and
     /// reports the requests it saw.
-    async fn serve(
+    pub(super) async fn serve(
         responses: Vec<(&'static str, String)>,
     ) -> (ConnectionDraft, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -972,10 +1053,6 @@ mod tests {
         ] {
             assert!(sql.contains("LIMIT {limit:UInt32}"), "{sql}");
             assert!(sql.ends_with("FORMAT JSONCompactEachRow"), "{sql}");
-            // Values arrive as typed parameters, never formatted into text.
-            assert!(
-                !sql.contains('\''.to_string().repeat(2).as_str()) || sql.contains("database = ''")
-            );
             // The catalog columns that can carry credentials are never read.
             for forbidden in [" source", "auth_params", "password", "command"] {
                 assert!(!sql.contains(forbidden), "{forbidden} in {sql}");
@@ -1004,8 +1081,11 @@ mod tests {
                 || requests[0].contains("SHOW CREATE ROLE `reader`")
         );
         // An ordinary listing does not carry the setting.
-        let (draft, server) =
-            serve(vec![("200 OK", "[\"alice\",\"local_directory\"]\n".into())]).await;
+        let (draft, server) = serve(vec![(
+            "200 OK",
+            "[\"alice\",\"local_directory\",\"local_directory\",0]\n".into(),
+        )])
+        .await;
         let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
         catalog
             .object_children(&ObjectScope::server(), ObjectGroup::Users)
@@ -1077,11 +1157,12 @@ mod tests {
     #[tokio::test]
     async fn dictionaries_and_users_are_classified_by_their_origin() {
         let uuid = "0ec8e04d-c3ce-4f0a-a207-37e925c043c6";
-        let body = format!(
-            "[\"sql_dict\",\"{uuid}\",\"{uuid}\",\"Flat\"]\n[\"file_dict\",\"{other}\",\"/etc/dicts/file.xml\",\"Hashed\"]\n",
+        let sql_body = format!("[\"lookup\",\"{uuid}\",\"{uuid}\",\"Flat\"]\n");
+        let config_body = format!(
+            "[\"lookup\",\"{other}\",\"/etc/dicts/file.xml\",\"Hashed\"]\n",
             other = "11111111-1111-1111-1111-111111111111"
         );
-        let (draft, server) = serve(vec![("200 OK", body)]).await;
+        let (draft, server) = serve(vec![("200 OK", sql_body), ("200 OK", config_body)]).await;
         let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
         let (nodes, truncated) = catalog
             .object_children(&ObjectScope::database("shop"), ObjectGroup::Dictionaries)
@@ -1091,9 +1172,19 @@ mod tests {
         let sql = nodes[0].capabilities.as_ref().unwrap();
         assert!(sql.edit_sql && sql.drop_sql);
         assert_eq!(nodes[0].detail, "Flat");
-        let file = nodes[1].capabilities.as_ref().unwrap();
+        let (configuration, _) = catalog
+            .object_children(&ObjectScope::server(), ObjectGroup::Dictionaries)
+            .await
+            .unwrap();
+        let file = configuration[0].capabilities.as_ref().unwrap();
         assert!(file.show_ddl && !file.edit_sql && !file.drop_sql);
-        assert_eq!(nodes[1].detail, "configuration, Hashed");
-        server.await.unwrap();
+        assert_eq!(configuration[0].detail, "configuration, Hashed");
+        assert_ne!(nodes[0].id, configuration[0].id);
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains("param_database=shop"));
+        assert!(requests[1].contains("param_database="));
+        for request in requests {
+            assert!(!request.contains(" OR database = ''"), "{request}");
+        }
     }
 }
