@@ -360,6 +360,24 @@ fn left(transaction: Transaction, connected: bool) -> SessionSnapshot {
 }
 
 #[test]
+fn a_failed_clickhouse_script_invalidates_schema_changes_that_ran_before_failure() {
+    let session = SessionSnapshot {
+        engine: Engine::ClickHouse,
+        ..left(Transaction::None, true)
+    };
+    for status in [
+        QueryStatus::Failed,
+        QueryStatus::Cancelled,
+        QueryStatus::TimedOut,
+    ] {
+        let verdict = cache_verdict(true, status, &session, false, false);
+        assert!(verdict.invalidate, "{status:?}");
+        assert!(!verdict.pending);
+        assert!(!cache_verdict(false, status, &session, false, false).invalidate);
+    }
+}
+
+#[test]
 fn a_schema_change_inside_a_transaction_invalidates_again_when_it_ends() {
     let open = left(Transaction::Active, true);
     let closed = left(Transaction::None, true);

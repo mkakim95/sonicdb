@@ -15,6 +15,20 @@ function at(
 }
 
 describe("statement at cursor", () => {
+  it("ignores empty commands and ClickHouse line-comment semicolons", () => {
+    const sql = ";; // note;\nSELECT 1; # note;\nSELECT 2; -- trailing;";
+    expect(splitSqlStatements(sql, "clickhouse")).toEqual([
+      "SELECT 1;",
+      "SELECT 2;",
+    ]);
+  });
+  it("keeps ClickHouse raw INSERT FORMAT data as the last statement", () => {
+    const sql = "SELECT 1; INSERT INTO sample FORMAT CSV\n7;raw'value\n8;value";
+    expect(splitSqlStatements(sql, "clickhouse")).toEqual([
+      "SELECT 1;",
+      "INSERT INTO sample FORMAT CSV\n7;raw'value\n8;value",
+    ]);
+  });
   it("splits result SQL only at statement terminators outside literals and comments", () => {
     expect(
       splitSqlStatements(

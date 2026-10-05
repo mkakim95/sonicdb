@@ -535,7 +535,9 @@ impl SessionManager {
                 result.status,
                 QueryStatus::Completed | QueryStatus::Truncated
             )
-            && (engine == Engine::ClickHouse
+            && ((engine == Engine::ClickHouse
+                && sql_scan::split_statements(&sql, &engine)
+                    .is_ok_and(|statements| statements.len() == 1))
                 || (engine == Engine::PostgreSql && postgres::prepare_explain_sql(&sql).is_ok()));
         if analysis_available {
             if let Some(database) = slot.database.lock().unwrap().clone() {

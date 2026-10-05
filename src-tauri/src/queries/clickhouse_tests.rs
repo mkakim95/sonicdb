@@ -486,6 +486,129 @@ fn control() -> Arc<QueryControl> {
         },
     ))))
 }
+
+#[tokio::test]
+async fn clickhouse_script_keeps_separate_results_and_request_ids_in_one_session() {
+    let headers = "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n";
+    let (draft, server) = fixture_many(vec![
+        response("\u{1}\u{1}x\u{5}UInt8\u{7}", headers),
+        response("\u{1}\u{1}y\u{5}UInt8\u{8}", headers),
+    ])
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let result = session
+        .execute("SELECT 7 AS x; SELECT 8 AS y;", "script", c.clone())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    assert_eq!(result.rows_seen, 2);
+    {
+        let mut store = c.results.lock().unwrap();
+        let descriptor = store.descriptor(&c.result_id).unwrap();
+        assert_eq!(descriptor.sets.len(), 2);
+        assert_eq!(
+            store.viewport(&c.result_id, 0, 0, 1, 0, 1).unwrap().rows[0][0].text,
+            "7"
+        );
+        assert_eq!(
+            store.viewport(&c.result_id, 1, 0, 1, 0, 1).unwrap().rows[0][0].text,
+            "8"
+        );
+    }
+    let requests = server.await.unwrap();
+    assert!(requests[0].ends_with("SELECT 7 AS x;"));
+    assert!(requests[1].ends_with("SELECT 8 AS y;"));
+    let targets: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            let path = request
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            let url = reqwest::Url::parse(&format!("http://localhost{path}")).unwrap();
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+        .collect();
+    assert_eq!(targets[0]["session_id"], targets[1]["session_id"]);
+    assert_ne!(targets[0]["query_id"], targets[1]["query_id"]);
+}
+
+#[tokio::test]
+async fn clickhouse_script_stops_on_failure_and_keeps_completed_rows() {
+    let (draft, server) = fixture_many(vec![
+        response(
+            "\u{1}\u{1}x\u{5}UInt8\u{7}",
+            "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n",
+        ),
+        response("", "X-ClickHouse-Exception-Code: 62\r\n")
+            .replace("200 OK", "500 Internal Server Error"),
+    ])
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let result = session
+        .execute("SELECT 7 AS x; invalid SQL; SELECT 9;", "script", c.clone())
+        .await;
+    assert_eq!(result.status, QueryStatus::Failed, "{result:?}");
+    assert!(result.reusable);
+    assert_eq!(result.rows_seen, 1);
+    assert!(
+        result.message.contains("Statement 2 of 3"),
+        "{}",
+        result.message
+    );
+    assert_eq!(
+        c.results
+            .lock()
+            .unwrap()
+            .descriptor(&c.result_id)
+            .unwrap()
+            .sets
+            .len(),
+        1
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].ends_with("invalid SQL;"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_keeps_command_results_aligned_with_select_results() {
+    let (draft, server) = fixture_many(vec![
+        response("", ""),
+        response(
+            "\u{1}\u{1}x\u{5}UInt8\u{7}",
+            "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n",
+        ),
+    ])
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let result = session
+        .execute(
+            "CREATE TEMPORARY TABLE sample (x UInt8); SELECT 7 AS x;",
+            "script",
+            c.clone(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    let descriptor = c.results.lock().unwrap().descriptor(&c.result_id).unwrap();
+    assert_eq!(descriptor.sets.len(), 2);
+    assert!(descriptor.sets[0].columns.is_empty());
+    assert_eq!(descriptor.sets[1].row_count, 1);
+    server.await.unwrap();
+}
 fn live_draft() -> ConnectionDraft {
     let mut draft = crate::connections::model::example();
     draft.engine = crate::connections::model::Engine::ClickHouse;
@@ -498,6 +621,314 @@ fn live_draft() -> ConnectionDraft {
     draft.username = "sonicdb".into();
     draft.database = "default".into();
     draft
+}
+
+#[tokio::test]
+async fn clickhouse_script_use_moves_following_commands_and_history_keeps_start_database() {
+    let (draft, server) = fixture_many(vec![
+        response("", ""),
+        response("73797374656D\n", ""),
+        response(
+            "\u{1}\u{1}x\u{5}UInt8\u{7}",
+            "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n",
+        ),
+    ])
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    session.database = Some("default".into());
+    let result = session
+        .execute("USE system; SELECT 7 AS x;", "script", control())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    assert_eq!(session.current_database().as_deref(), Some("system"));
+    assert_eq!(session.ran_in().as_deref(), Some("default"));
+    let requests = server.await.unwrap();
+    assert!(requests[0].ends_with("USE system;"));
+    assert!(requests[1].ends_with("SELECT hex(currentDatabase())"));
+    assert!(requests[2].ends_with("SELECT 7 AS x;"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_cancelled_before_execution_sends_no_commands() {
+    let (draft, _listener) = listening().await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    let c = control();
+    c.cancel();
+    let result = session.execute("SELECT 1; SELECT 2;", "script", c).await;
+    assert_eq!(result.status, QueryStatus::Cancelled, "{result:?}");
+    assert!(result.reusable);
+    assert!(result.message.contains("Statement 1 of 2"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_ignores_empty_commands_around_a_single_statement() {
+    let (draft, server) = fixture(response(
+        "\u{1}\u{1}x\u{5}UInt8\u{7}",
+        "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n",
+    ))
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let result = session
+        .execute(";; SELECT 7; ; -- trailing comment", "script", control())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed);
+    assert!(server.await.unwrap().ends_with("SELECT 7;"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_cancellation_targets_the_running_second_statement() {
+    let (draft, listener) = listening().await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let first = serve_once(&listener, &response("", "")).await;
+        let second = serve_once_after(
+            &listener,
+            &response("", "X-ClickHouse-Exception-Code: 394\r\n")
+                .replace("200 OK", "500 Internal Server Error"),
+            Duration::from_millis(30),
+            Some(started_tx),
+        )
+        .await;
+        let kill = serve_once(&listener, &response("", "")).await;
+        [first, second, kill]
+    });
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let execute = session.execute(
+        "CREATE TEMPORARY TABLE sample (x UInt8); SELECT sleep(10); INSERT INTO sample VALUES (7);",
+        "script",
+        c.clone(),
+    );
+    tokio::pin!(execute);
+    tokio::select! {
+        _ = started_rx => c.cancel(),
+        result = &mut execute => panic!("script finished before cancellation: {result:?}"),
+    }
+    let result = execute.await;
+    assert_eq!(result.status, QueryStatus::Cancelled, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    assert!(result.message.contains("Statement 2 of 3"));
+    let requests = server.await.unwrap();
+    assert!(requests[1].ends_with("SELECT sleep(10);"));
+    assert!(requests[2].ends_with("KILL QUERY WHERE query_id = 'script-2' SYNC FORMAT Null"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_timeout_budget_is_shared_by_all_statements() {
+    let (mut draft, listener) = listening().await;
+    draft.query_timeout_seconds = 1;
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            requests.push(
+                serve_once_after(
+                    &listener,
+                    &response("", ""),
+                    Duration::from_millis(650),
+                    None,
+                )
+                .await,
+            );
+        }
+        requests.push(serve_once(&listener, &response("", "")).await);
+        requests
+    });
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let result = session
+        .execute(
+            "SELECT 1; SELECT 2; CREATE TABLE must_not_run (x UInt8);",
+            "script",
+            control(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::TimedOut, "{result:?}");
+    assert!(result.reusable, "{result:?}");
+    assert!(result.message.contains("Statement 2 of 3"));
+    let requests = server.await.unwrap();
+    assert!(requests[2].ends_with("KILL QUERY WHERE query_id = 'script-2' SYNC FORMAT Null"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_retention_limit_stops_before_the_next_command() {
+    let (draft, server) = fixture(response(
+        "\u{1}\u{1}x\u{5}UInt8\u{7}",
+        "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n",
+    ))
+    .await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    c.results
+        .lock()
+        .unwrap()
+        .set_limits(crate::queries::results::ResultLimits {
+            max_rows: 1,
+            query_bytes: 1024 * 1024,
+            global_bytes: 2 * 1024 * 1024,
+        })
+        .unwrap();
+    let result = session
+        .execute(
+            "SELECT 7; CREATE TABLE must_not_run (x UInt8);",
+            "script",
+            c.clone(),
+        )
+        .await;
+    assert_eq!(result.status, QueryStatus::Truncated, "{result:?}");
+    assert!(result.reusable);
+    assert_eq!(result.rows_seen, 1);
+    assert_eq!(
+        c.results
+            .lock()
+            .unwrap()
+            .descriptor(&c.result_id)
+            .unwrap()
+            .sets
+            .len(),
+        1
+    );
+    assert!(server.await.unwrap().ends_with("SELECT 7;"));
+}
+
+#[tokio::test]
+async fn clickhouse_script_analysis_is_not_reported_as_a_single_query() {
+    let (draft, server) = fixture_many(vec![
+        response("", ""),
+        response("", ""),
+        response("", ""),
+        response("", ""),
+    ])
+    .await;
+    let manager = crate::queries::SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let query = uuid::Uuid::new_v4().to_string();
+    let sql = "CREATE TEMPORARY TABLE sample (x UInt8); INSERT INTO sample VALUES (7);";
+    let (slot, c, _) = manager
+        .reserve("script", &profile, "", &query, sql)
+        .unwrap();
+    let outcome = manager
+        .run(slot, c, query, sql.into(), async {
+            Ok((draft, String::new(), None))
+        })
+        .await;
+    assert_eq!(outcome.status, QueryStatus::Completed, "{outcome:?}");
+    assert_eq!(outcome.result.sets.len(), 2);
+    assert!(!outcome.analysis_available);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_script_creates_inserts_and_reads_in_the_same_session() {
+    let mut session = ClickHouseSession::connect(&live_draft(), "sonicdb-test-only")
+        .await
+        .unwrap();
+    let c = control();
+    let result = session.execute(
+        "CREATE TEMPORARY TABLE script_sample (x UInt8); INSERT INTO script_sample VALUES (7), (8); SELECT x FROM script_sample ORDER BY x; SELECT count() AS total FROM script_sample;",
+        &uuid::Uuid::new_v4().to_string(), c.clone(),
+    ).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    assert_eq!(result.rows_seen, 3);
+    let mut store = c.results.lock().unwrap();
+    let descriptor = store.descriptor(&c.result_id).unwrap();
+    assert_eq!(descriptor.sets.len(), 4);
+    assert!(descriptor.sets[0].columns.is_empty());
+    assert!(descriptor.sets[1].columns.is_empty());
+    assert_eq!(
+        store
+            .viewport(&c.result_id, 2, 0, 2, 0, 1)
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row[0].text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["7", "8"]
+    );
+    assert_eq!(
+        store.viewport(&c.result_id, 3, 0, 1, 0, 1).unwrap().rows[0][0].text,
+        "2"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_script_failure_keeps_earlier_changes_and_skips_later_insert() {
+    let mut session = ClickHouseSession::connect(&live_draft(), "sonicdb-test-only")
+        .await
+        .unwrap();
+    let c = control();
+    let result = session.execute(
+        "CREATE TEMPORARY TABLE script_failure (x UInt8); INSERT INTO script_failure VALUES (7); SELECT x FROM script_failure; SELECT unknown_identifier; INSERT INTO script_failure VALUES (8);",
+        &uuid::Uuid::new_v4().to_string(), c.clone(),
+    ).await;
+    assert_eq!(result.status, QueryStatus::Failed, "{result:?}");
+    assert!(result.reusable);
+    assert_eq!(result.rows_seen, 1);
+    assert!(result.message.contains("Statement 4 of 5"), "{result:?}");
+    assert_eq!(
+        c.results
+            .lock()
+            .unwrap()
+            .descriptor(&c.result_id)
+            .unwrap()
+            .sets
+            .len(),
+        3
+    );
+    let next = session
+        .execute(
+            "SELECT throwIf(count() != 1) FROM script_failure",
+            &uuid::Uuid::new_v4().to_string(),
+            control(),
+        )
+        .await;
+    assert_eq!(next.status, QueryStatus::Completed, "{next:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse"]
+async fn live_clickhouse_script_raw_format_keeps_data_semicolons_and_quotes() {
+    let mut session = ClickHouseSession::connect(&live_draft(), "sonicdb-test-only")
+        .await
+        .unwrap();
+    let result = session.execute(
+        "CREATE TEMPORARY TABLE script_raw (value String); INSERT INTO script_raw FORMAT TSV\nhello;world\nquote'value\n",
+        &uuid::Uuid::new_v4().to_string(), control(),
+    ).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    let c = control();
+    let read = session
+        .execute(
+            "SELECT value FROM script_raw ORDER BY value",
+            &uuid::Uuid::new_v4().to_string(),
+            c.clone(),
+        )
+        .await;
+    assert_eq!(read.status, QueryStatus::Completed, "{read:?}");
+    let rows = c
+        .results
+        .lock()
+        .unwrap()
+        .viewport(&c.result_id, 0, 0, 2, 0, 1)
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row[0].text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["hello;world", "quote'value"]
+    );
 }
 #[tokio::test]
 #[ignore = "requires disposable ClickHouse"]

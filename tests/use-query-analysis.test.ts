@@ -112,6 +112,11 @@ function mount(api: QueryAnalysisApi, selected = outcome()) {
 }
 
 describe("query analysis controller", () => {
+  it("does not offer single-query ClickHouse analysis for a script", () => {
+    const script = { ...outcome(), analysisAvailable: false };
+    const view = mount({ load: vi.fn(), run: vi.fn() }, script);
+    expect(view.analysisOutcome.value).toBeNull();
+  });
   it("checks pending ClickHouse statistics at two-second intervals and stops after four retries", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

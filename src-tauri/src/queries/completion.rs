@@ -35,7 +35,10 @@ pub(super) fn cache_verdict(
     // A later failure cannot undo an explicit COMMIT earlier in the same
     // submission. Conservatively retain any schema change around that commit.
     let changed = may_change_schema
-        && (committed || matches!(status, QueryStatus::Completed | QueryStatus::Truncated));
+        && (committed || matches!(status, QueryStatus::Completed | QueryStatus::Truncated)
+            // ClickHouse scripts are not atomic: an earlier DDL can persist
+            // even when a later statement fails or the script is stopped.
+            || session.engine == crate::connections::model::Engine::ClickHouse);
     // A lost session takes its transaction with it, so nothing stays open on
     // it. ClickHouse never reports a transaction, and so always settles at once.
     let open = session.transaction != Transaction::None && session.connected;

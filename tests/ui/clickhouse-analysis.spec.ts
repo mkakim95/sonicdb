@@ -1,11 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected query", async ({
-  page,
-}) => {
+async function nativeClickHouse(page: Page) {
   await page.addInitScript(() => {
     const calls: Array<{ command: string; [key: string]: unknown }> = [];
     let analysisLoads = 0;
+    let scriptResult = false;
     const columns = [
       {
         name: "value",
@@ -41,13 +40,21 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
           if (command === "query_safety") return [];
           calls.push({ command, ...args });
           if (command === "list_connections") return profiles;
-          if (command === "execute_query")
+          if (command === "execute_query") {
+            const script = String(args.sql).includes(";");
+            scriptResult = script;
+            const failed = String(args.sql).includes("bad_name");
             return {
               queryId: args.queryId,
-              status: "completed",
+              status: failed ? "failed" : "completed",
+              analysisAvailable: !script && !failed,
               elapsedMs: 24,
-              rowsSeen: "1",
-              message: "Query completed.",
+              rowsSeen: script ? "2" : "1",
+              message: failed
+                ? "Statement 3 of 3: ClickHouse rejected the query (code 47). Script stopped."
+                : script
+                  ? "Script completed: 2 statements."
+                  : "Query completed.",
               session: {
                 profileId: "ch",
                 engine: "clickhouse",
@@ -62,15 +69,21 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
               },
               result: {
                 resultId: args.queryId,
-                status: "completed",
-                sets: [{ columns, rowCount: 1 }],
-                rowsRetained: 1,
+                status: failed ? "failed" : "completed",
+                sets: script
+                  ? [
+                      { columns, rowCount: 1 },
+                      { columns, rowCount: 1 },
+                    ]
+                  : [{ columns, rowCount: 1 }],
+                rowsRetained: script ? 2 : 1,
                 retainedBytes: 8,
                 limitReason: null,
               },
               messages: [],
               messagesTruncated: false,
             };
+          }
           if (command === "result_viewport")
             return {
               rowStart: 0,
@@ -78,7 +91,9 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
               rows: [
                 [
                   {
-                    text: "1",
+                    text: String(
+                      scriptResult ? (args.setIndex === 1 ? 8 : 7) : 1,
+                    ),
                     isNull: false,
                     truncated: false,
                     encoding: "utf8",
@@ -114,6 +129,12 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
   });
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption("ch");
+}
+
+test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected query", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
   await page.locator(".cm-content").fill("SELECT count() FROM events");
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.locator(".output-status")).toContainText("1 row");
@@ -136,4 +157,50 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
     expect(call.queryId).toBe(executed.queryId);
     expect(call.tabId).toBe(executed.tabId);
   }
+});
+
+test("ClickHouse Entire script shows separate selectable results and no single-query analysis", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
+  await page
+    .locator(".cm-content")
+    .fill("SELECT 7 AS value; SELECT 8 AS value;");
+  await page.getByRole("button", { name: "Run options" }).click();
+  await page.getByRole("menuitem", { name: "Entire script" }).click();
+  await expect(page.locator(".output-status")).toContainText("2 rows");
+  const results = page.getByRole("tablist", { name: "Query result tabs" });
+  await expect(results.getByRole("tab")).toHaveCount(2);
+  await results.getByRole("tab").nth(1).click();
+  await expect(page.getByRole("gridcell", { name: "Row 1, value" })).toHaveText(
+    "8",
+  );
+  await expect(
+    page.getByRole("tab", { name: "Analysis", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("ClickHouse script failure keeps earlier result SQL and displays the stopped statement", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
+  await page
+    .locator(".cm-content")
+    .fill("SELECT 7 AS value; SELECT 8 AS value; SELECT bad_name;");
+  await page.getByRole("button", { name: "Run options" }).click();
+  await page.getByRole("menuitem", { name: "Entire script" }).click();
+  await expect(page.locator(".result-summary")).toContainText(
+    "Statement 3 of 3",
+  );
+  await page.getByRole("tab", { name: "Results", exact: true }).click();
+  const results = page.getByRole("tablist", { name: "Query result tabs" });
+  await expect(results.getByRole("tab")).toHaveCount(2);
+  await expect(results.getByRole("tab").nth(1)).toHaveAttribute(
+    "title",
+    "SELECT 8 AS value;",
+  );
+  await results.getByRole("tab").nth(1).click();
+  await expect(page.getByRole("gridcell", { name: "Row 1, value" })).toHaveText(
+    "8",
+  );
 });

@@ -263,8 +263,12 @@ watch(
     busyAction.value = null;
     resetAnalysis();
     closeExportMenu(false);
+    // A new failure opens Messages; selecting a retained result opens its grid.
+    const newExecution = !previous || finishedId !== previous[2];
     panel.value =
-      props.latestExecution?.status === "failed" ? "messages" : "results";
+      newExecution && props.latestExecution?.status === "failed"
+        ? "messages"
+        : "results";
   },
   { immediate: true },
 );

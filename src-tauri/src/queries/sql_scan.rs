@@ -25,6 +25,29 @@ pub(super) fn scan_with_string_mode<'a>(
     engine: &Engine,
     legacy_strings: bool,
 ) -> Result<Vec<Token<'a>>, ()> {
+    scan_boundaries(sql, engine, legacy_strings, &mut |_, _| {})
+}
+
+/// Use the same lexical rules as the safety gate, including raw INSERT data.
+pub(super) fn split_statements<'a>(sql: &'a str, engine: &Engine) -> Result<Vec<&'a str>, ()> {
+    let mut statements = Vec::new();
+    let mut start = 0;
+    scan_boundaries(sql, engine, false, &mut |end, has_tokens| {
+        if has_tokens {
+            // Trailing whitespace can be part of an INSERT FORMAT payload.
+            statements.push(sql[start..end].trim_start());
+        }
+        start = end;
+    })?;
+    Ok(statements)
+}
+
+fn scan_boundaries<'a>(
+    sql: &'a str,
+    engine: &Engine,
+    legacy_strings: bool,
+    boundary: &mut impl FnMut(usize, bool),
+) -> Result<Vec<Token<'a>>, ()> {
     let bytes = sql.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -153,6 +176,7 @@ pub(super) fn scan_with_string_mode<'a>(
                 // Everything after INSERT ... FORMAT <name> is data, parsed
                 // by ClickHouse's format reader, including quotes and ';'.
                 if raw_data {
+                    boundary(bytes.len(), true);
                     return Ok(tokens);
                 }
             }
@@ -163,13 +187,17 @@ pub(super) fn scan_with_string_mode<'a>(
                 match c {
                     b'(' => parens += 1,
                     b')' => parens = parens.saturating_sub(1),
-                    b';' if parens == 0 => statement_start = tokens.len(),
+                    b';' if parens == 0 => {
+                        boundary(i + 1, tokens.len() - 1 > statement_start);
+                        statement_start = tokens.len();
+                    }
                     _ => (),
                 }
                 i += 1;
             }
         }
     }
+    boundary(bytes.len(), tokens.len() > statement_start);
     Ok(tokens)
 }
 
@@ -201,4 +229,54 @@ fn raw_insert_format(tokens: &[Token<'_>]) -> bool {
 
 fn identifier_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$') || c >= 128
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn script_boundaries_ignore_quoted_and_commented_terminators() {
+        let sql = ";; -- first;\nSELECT ';', \"a;b\", `c;d`, $$x;y$$, 'escaped\\\';value'; // gap;\n# note;\n/* nested /* ; */ */ SELECT 2; -- tail;";
+        let statements = split_statements(sql, &Engine::ClickHouse).unwrap();
+        assert_eq!(statements.len(), 2);
+        assert!(statements[0].ends_with("'escaped\\\';value';"));
+        assert!(statements[1].ends_with("SELECT 2;"));
+        assert!(
+            split_statements("; /* only comments; */ ; -- tail", &Engine::ClickHouse)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn raw_insert_format_payload_is_never_split_or_scanned_as_sql() {
+        let data = "INSERT INTO `sample` (x) FORMAT CSV\n7;raw'value\n8;value \t\n";
+        let sql = format!("SELECT 1; {data}");
+        assert_eq!(
+            split_statements(&sql, &Engine::ClickHouse).unwrap(),
+            vec!["SELECT 1;", data]
+        );
+        for sql in [
+            "INSERT INTO format VALUES (';'); SELECT 2;",
+            "INSERT INTO sample SELECT 1 FORMAT CSV; SELECT 2;",
+        ] {
+            assert_eq!(
+                split_statements(sql, &Engine::ClickHouse).unwrap().len(),
+                2,
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_scripts_are_rejected_before_any_statement_is_sent() {
+        for sql in [
+            "SELECT 1; SELECT 'unclosed",
+            "SELECT 1; /* unclosed",
+            "SELECT 1; SELECT $$unclosed",
+        ] {
+            assert!(split_statements(sql, &Engine::ClickHouse).is_err(), "{sql}");
+        }
+    }
 }

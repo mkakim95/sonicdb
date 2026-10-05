@@ -29,9 +29,7 @@ export function useQueryAnalysis(options: {
   const analysisOutcome = computed(() => {
     const selected = options.outcome() ?? options.latestExecution();
     return selected &&
-      (selected.session.engine === "clickhouse" ||
-        (selected.session.engine === "postgresql" &&
-          selected.analysisAvailable)) &&
+      selected.analysisAvailable &&
       selected.session.connected &&
       (selected.status === "completed" || selected.status === "truncated")
       ? selected

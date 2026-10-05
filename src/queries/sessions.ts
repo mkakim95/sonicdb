@@ -476,8 +476,17 @@ export class QuerySessions {
                 sql,
                 outcome.session.engine,
               );
+              if (
+                outcome.session.engine === "clickhouse" &&
+                statements.length > 1
+              )
+                delete outcome.exportSource;
               const resultSql = (setIndex: number) =>
-                statements.length === count ? statements[setIndex]! : sql;
+                statements.length === count ||
+                (outcome.session.engine === "clickhouse" &&
+                  statements.length >= count)
+                  ? statements[setIndex]!
+                  : sql;
               const previous = new Set(
                 s.results.map((tab) => tab.outcome.result.resultId),
               );
@@ -661,7 +670,9 @@ export class QuerySessions {
       };
       const statements = splitSqlStatements(preview.sql, snapshot.engine);
       const resultSql = (setIndex: number) =>
-        statements.length === descriptor.sets.length
+        statements.length === descriptor.sets.length ||
+        (snapshot.engine === "clickhouse" &&
+          statements.length >= descriptor.sets.length)
           ? statements[setIndex]!
           : preview.sql;
       if (!prior) {

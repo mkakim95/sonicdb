@@ -12,6 +12,8 @@ function statementRanges(doc: string, engine: Engine) {
   const statements: { from: number; to: number }[] = [];
   let start = -1;
   let i = 0;
+  let depth = 0;
+  let topTokens: string[] = [];
   while (i < doc.length) {
     const char = doc[i]!;
     const next = doc[i + 1];
@@ -19,9 +21,14 @@ function statementRanges(doc: string, engine: Engine) {
       i++;
       continue;
     }
-    if (char === "-" && next === "-") {
-      i = doc.indexOf("\n", i + 2);
-      if (i < 0) i = doc.length;
+    if (
+      (char === "-" && next === "-") ||
+      (engine === "clickhouse" &&
+        ((char === "/" && next === "/") ||
+          (char === "#" && (next === " " || next === "!"))))
+    ) {
+      i += 2;
+      while (i < doc.length && doc[i] !== "\n" && doc[i] !== "\r") i++;
       continue;
     }
     if (char === "/" && next === "*") {
@@ -38,9 +45,14 @@ function statementRanges(doc: string, engine: Engine) {
       }
       continue;
     }
+    if (char === ";" && start < 0) {
+      i++;
+      continue;
+    }
     if (start < 0) start = i;
     if (char === "'" || char === '"' || char === "`") {
       const quote = char;
+      if (engine === "clickhouse" && depth === 0) topTokens.push("<quoted>");
       const backslashEscapes =
         engine === "clickhouse" ||
         (char === "'" &&
@@ -68,10 +80,38 @@ function statementRanges(doc: string, engine: Engine) {
         continue;
       }
     }
-    if (char === ";") {
+    if (engine === "clickhouse" && /[A-Za-z_\u0080-\uFFFF]/.test(char)) {
+      const wordStart = i++;
+      while (i < doc.length && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(doc[i]!)) i++;
+      if (depth === 0) {
+        const previous = topTokens[topTokens.length - 2];
+        const rawFormat =
+          topTokens.length >= 4 &&
+          topTokens[0] === "INSERT" &&
+          topTokens[1] === "INTO" &&
+          topTokens[topTokens.length - 1] === "FORMAT" &&
+          previous !== "INTO" &&
+          previous !== "." &&
+          !topTokens
+            .slice(2, -1)
+            .some((token) => token === "SELECT" || token === "VALUES");
+        if (rawFormat) {
+          i = doc.length;
+          break;
+        }
+        topTokens.push(doc.slice(wordStart, i).toUpperCase());
+      }
+      continue;
+    }
+    if (char === ";" && depth === 0) {
       statements.push({ from: start, to: i + 1 });
       start = -1;
+      topTokens = [];
     }
+    if (engine === "clickhouse" && depth === 0 && char !== ";")
+      topTokens.push(char);
+    if (char === "(") depth++;
+    if (char === ")") depth = Math.max(0, depth - 1);
     i++;
   }
   if (start >= 0) statements.push({ from: start, to: doc.length });

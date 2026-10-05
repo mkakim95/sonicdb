@@ -53,6 +53,34 @@ function fixture() {
   };
 }
 describe("query session ownership", () => {
+  it("maps retained ClickHouse script results to their statements when a later command fails", async () => {
+    const { sessions, execution } = fixture();
+    sessions.select("a", "p");
+    const run = sessions.run(
+      "a",
+      "CREATE TABLE sample (x UInt8); SELECT 7; invalid SQL; SELECT 9;",
+    );
+    execution.resolve({
+      queryId: "query-1",
+      status: "failed",
+      message: "Statement 3 of 4 failed.",
+      session: { ...snapshot, engine: "clickhouse", transaction: "none" },
+      result: {
+        resultId: "query-1",
+        status: "failed",
+        sets: [
+          { columns: [], rowCount: 0 },
+          { columns: [{ name: "x" }], rowCount: 1 },
+        ],
+      },
+    });
+    await run;
+    expect(sessions.get("a").results.map((tab) => tab.sql)).toEqual([
+      "CREATE TABLE sample (x UInt8);",
+      "SELECT 7;",
+    ]);
+    expect(sessions.get("a").outcome?.exportSource).toBeUndefined();
+  });
   it("runs manual statements inside BEGIN and keeps the visible result on Commit", async () => {
     const { sessions, api } = fixture();
     let transaction: "none" | "active" = "none";

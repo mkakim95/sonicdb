@@ -2,6 +2,7 @@ mod binary;
 mod diagnostics;
 mod full_export;
 mod response;
+mod script;
 use super::{model::*, summary};
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
@@ -385,13 +386,13 @@ impl ClickHouseSession {
         sql: &str,
         query_id: &str,
         control: &Arc<QueryControl>,
+        timeout: Duration,
     ) -> (ExecutionSummary, bool) {
         let mut needs_session_fence = false;
         let result = {
             let request = self.request_data(sql, query_id, true, true, Reply::Rows(control));
             tokio::pin!(request);
-            let deadline =
-                tokio::time::sleep(Duration::from_secs(self.draft.query_timeout_seconds));
+            let deadline = tokio::time::sleep(timeout);
             tokio::pin!(deadline);
             let initial = tokio::select! {
                 result=&mut request=>Ok(result),
@@ -450,18 +451,25 @@ impl ClickHouseSession {
         (result, needs_session_fence)
     }
 
-    pub async fn execute(
+    async fn execute_statement(
         &mut self,
         sql: &str,
         query_id: &str,
         control: Arc<QueryControl>,
+        timeout: Duration,
     ) -> ExecutionSummary {
         control.state.lock().unwrap().affinity = Affinity::Unknown;
         if let Err(outcome) = self.establish(&control).await {
             return outcome;
         }
         self.ran_in = self.database.clone();
-        let (mut result, needs_session_fence) = self.submit(sql, query_id, &control).await;
+        let rows_before = control
+            .results
+            .lock()
+            .unwrap()
+            .descriptor(&control.result_id)
+            .map_or(0, |d| d.rows_retained as u64);
+        let (mut result, needs_session_fence) = self.submit(sql, query_id, &control, timeout).await;
         // The original request future has been dropped by the scope above.
         // A successful KILL with an incomplete body proves neither result EOF
         // nor session readiness. Verify the *existing* session is unlocked; do
@@ -481,7 +489,8 @@ impl ClickHouseSession {
                 .lock()
                 .unwrap()
                 .descriptor(&control.result_id)
-                .map_or(0, |d| d.rows_retained as u64);
+                .map_or(0, |d| d.rows_retained as u64)
+                .saturating_sub(rows_before);
         }
         // `USE` moves the session and says nothing about it in the response of
         // the statement that ran it. Ask, so history names the database the
