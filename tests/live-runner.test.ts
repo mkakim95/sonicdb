@@ -100,6 +100,23 @@ describe("ignored live test runners", () => {
     expect(result.calls[1]?.args).not.toContain("--list");
   });
 
+  it("selects the database object workflows by name, without a credential store", () => {
+    const objects = [
+      "metadata::objects::live_tests::live_objects_postgres_lists_every_approved_kind_and_distinguishes_overloads",
+      "metadata::objects::live_tests::clickhouse_live::live_objects_clickhouse_every_create_starter_runs",
+    ];
+    const result = run(
+      "scripts/run-live-tests.sh",
+      ["server", "live_objects_"],
+      {
+        TEST_NAMES: JSON.stringify([...objects, serverTest, ...keychainTests]),
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls[1]?.selected).toEqual(objects);
+    expect(result.calls[1]?.args).toContain("connections::credentials::");
+  });
+
   it("preserves the full local live selection", () => {
     const result = run("scripts/run-live-tests.sh", ["all", "live_"]);
     expect(result.status, result.stderr).toBe(0);

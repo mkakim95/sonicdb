@@ -73,6 +73,8 @@ jobs:
       # acceptance has a separate macOS-only runner.
       - name: Live SELECT edits, transactions, cancellation, SSH, and TLS
         run: bash scripts/test-connections-live.sh --server
+      - name: Database object discovery, definitions and SQL actions
+        run: bash scripts/test-connections-live.sh --server live_objects_
       - run: bash scripts/test-results-live.sh
       - name: Completion SQL executes on both engines
         run: bash scripts/test-completion-live.sh

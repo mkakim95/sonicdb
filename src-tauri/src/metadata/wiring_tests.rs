@@ -597,3 +597,286 @@ async fn a_create_script_needs_no_connection_and_a_wrong_request_is_rejected_fir
     assert!(created.sql.contains("CREATE FUNCTION `new_function`"));
     assert_eq!(created.database, "shop");
 }
+
+async fn run_sql(
+    app: &tauri::AppHandle<tauri::test::MockRuntime>,
+    profile: &str,
+    sql: &str,
+) -> crate::queries::model::QueryStatus {
+    crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "objects-tab".into(),
+        profile.to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        sql.to_string(),
+        None,
+        None,
+        // A prepared drop is destructive, so Run asks and this confirms it.
+        Some(true),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    .status
+}
+
+async fn group_listing(
+    app: &tauri::AppHandle<tauri::test::MockRuntime>,
+    profile: &str,
+    group: &str,
+    refresh: bool,
+) -> super::model::MetadataChildren {
+    super::metadata_children(
+        app.clone(),
+        app.state(),
+        profile.to_string(),
+        Some(group.to_string()),
+        refresh,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_wiring_prepares_scripts_that_run_only_on_request() {
+    use super::model::MetadataKind;
+    use super::objects::{ObjectAction, ObjectGroup, ObjectIdentity, ObjectScope};
+    let mock = mock_app();
+    let app = mock.app.as_ref().unwrap().handle().clone();
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        live_draft(),
+        PasswordChange::Replace {
+            value: "sonicdb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.clone().unwrap();
+    run_sql(
+        &app,
+        &profile,
+        "DROP SCHEMA IF EXISTS wiring_objects CASCADE",
+    )
+    .await;
+    run_sql(&app, &profile, "CREATE SCHEMA wiring_objects").await;
+    run_sql(
+        &app,
+        &profile,
+        "CREATE FUNCTION wiring_objects.probe(value integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+    )
+    .await;
+
+    let scope = ObjectScope::schema("sonicdb", "wiring_objects");
+    let group = NodeId::ObjectGroup {
+        scope: scope.clone(),
+        group: ObjectGroup::Functions,
+    }
+    .encode();
+    let names = |listing: &super::model::MetadataChildren| -> Vec<String> {
+        listing.nodes.iter().map(|node| node.name.clone()).collect()
+    };
+    let first = group_listing(&app, &profile, &group, false).await;
+    assert_eq!(names(&first), ["probe"]);
+    assert_eq!(serde_json::to_value(&first.source).unwrap(), "server");
+    let cached = group_listing(&app, &profile, &group, false).await;
+    assert_eq!(serde_json::to_value(&cached.source).unwrap(), "cache");
+
+    // Committed DDL in the editor discards the cached group with no help.
+    run_sql(
+        &app,
+        &profile,
+        "CREATE FUNCTION wiring_objects.later() RETURNS integer LANGUAGE sql AS 'SELECT 2'",
+    )
+    .await;
+    let reread = group_listing(&app, &profile, &group, false).await;
+    assert_eq!(serde_json::to_value(&reread.source).unwrap(), "server");
+    assert_eq!(names(&reread), ["later", "probe"]);
+
+    // Preparing a Drop is not running it.
+    let probe = reread
+        .nodes
+        .iter()
+        .find(|node| node.name == "probe")
+        .unwrap();
+    let call = |node: String, action, kind| {
+        super::metadata_object_sql(
+            app.clone(),
+            app.state(),
+            profile.clone(),
+            node,
+            action,
+            kind,
+        )
+    };
+    let drop = call(probe.id.clone(), ObjectAction::Drop, None)
+        .await
+        .unwrap();
+    assert!(drop
+        .sql
+        .contains("DROP FUNCTION \"wiring_objects\".\"probe\"(\"pg_catalog\".\"int4\");"));
+    assert_eq!(drop.database, "sonicdb");
+    let still = group_listing(&app, &profile, &group, true).await;
+    assert_eq!(
+        names(&still),
+        ["later", "probe"],
+        "generating a script changed the server"
+    );
+    run_sql(&app, &profile, &drop.sql).await;
+    assert_eq!(
+        names(&group_listing(&app, &profile, &group, false).await),
+        ["later"],
+        "Run's DDL refreshed the group"
+    );
+
+    // The object was recreated under the same name: the action resolves it
+    // afresh and reflects the new definition, never a remembered one.
+    let edit_before = call(
+        NodeId::Object {
+            scope: scope.clone(),
+            identity: ObjectIdentity {
+                kind: MetadataKind::Function,
+                name: "later".into(),
+                signature: Some(String::new()),
+            },
+        }
+        .encode(),
+        ObjectAction::Edit,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(edit_before.sql.contains("SELECT 2"));
+    run_sql(&app, &profile, "DROP FUNCTION wiring_objects.later()").await;
+    run_sql(
+        &app,
+        &profile,
+        "CREATE FUNCTION wiring_objects.later() RETURNS integer LANGUAGE sql AS 'SELECT 3'",
+    )
+    .await;
+    let stale_id = NodeId::Object {
+        scope: scope.clone(),
+        identity: ObjectIdentity {
+            kind: MetadataKind::Function,
+            name: "later".into(),
+            signature: Some(String::new()),
+        },
+    }
+    .encode();
+    let edit_after = call(stale_id.clone(), ObjectAction::Edit, None)
+        .await
+        .unwrap();
+    assert!(edit_after.sql.contains("SELECT 3") && !edit_after.sql.contains("SELECT 2"));
+    // A vanished object is an explicit error.
+    run_sql(&app, &profile, "DROP FUNCTION wiring_objects.later()").await;
+    assert!(call(stale_id, ObjectAction::Edit, None).await.is_err());
+
+    // Roles and memberships live at the server root and change with DDL too.
+    let root = super::metadata_children(app.clone(), app.state(), profile.clone(), None, false)
+        .await
+        .unwrap();
+    let roles = root
+        .nodes
+        .iter()
+        .find(|node| node.name == "roles")
+        .unwrap()
+        .id
+        .clone();
+    run_sql(&app, &profile, "DROP ROLE IF EXISTS wiring_role").await;
+    let before = group_listing(&app, &profile, &roles, false).await;
+    assert!(!names(&before).contains(&"wiring_role".to_string()));
+    run_sql(&app, &profile, "CREATE ROLE wiring_role NOLOGIN").await;
+    let after = group_listing(&app, &profile, &roles, false).await;
+    assert!(
+        names(&after).contains(&"wiring_role".to_string()),
+        "a role change must refresh the server group"
+    );
+    run_sql(&app, &profile, "DROP ROLE wiring_role").await;
+    run_sql(&app, &profile, "DROP SCHEMA wiring_objects CASCADE").await;
+    crate::queries::close_all_sessions(app.state(), app.state(), app.state())
+        .await
+        .ok();
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+async fn live_objects_clickhouse_wiring_prepares_scripts_that_run_only_on_request() {
+    use super::objects::{ObjectAction, ObjectGroup, ObjectScope};
+    let mock = mock_app();
+    let app = mock.app.as_ref().unwrap().handle().clone();
+    let mut draft = crate::connections::model::example();
+    draft.engine = Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = std::env::var("SONICDB_TEST_CH_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    draft.username = "sonicdb".into();
+    draft.database = "default".into();
+    draft.tls_mode = TlsMode::Disable;
+    draft.id = None;
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Replace {
+            value: "sonicdb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.clone().unwrap();
+    run_sql(&app, &profile, "DROP FUNCTION IF EXISTS wiring_function").await;
+    run_sql(
+        &app,
+        &profile,
+        "CREATE FUNCTION wiring_function AS (value) -> value * 2",
+    )
+    .await;
+    let group = NodeId::ObjectGroup {
+        scope: ObjectScope::server(),
+        group: ObjectGroup::Functions,
+    }
+    .encode();
+    let listing = group_listing(&app, &profile, &group, true).await;
+    let node = listing
+        .nodes
+        .iter()
+        .find(|node| node.name == "wiring_function")
+        .expect("the SQL function is listed");
+    assert!(node.capabilities.as_ref().unwrap().drop_sql);
+    let prepared = super::metadata_object_sql(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        node.id.clone(),
+        ObjectAction::Drop,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.sql.trim(), "DROP FUNCTION `wiring_function`;");
+    assert_eq!(prepared.database, "default");
+    // Nothing ran yet.
+    let still = group_listing(&app, &profile, &group, true).await;
+    assert!(still
+        .nodes
+        .iter()
+        .any(|node| node.name == "wiring_function"));
+    run_sql(&app, &profile, &prepared.sql).await;
+    let gone = group_listing(&app, &profile, &group, false).await;
+    assert!(gone.nodes.iter().all(|node| node.name != "wiring_function"));
+    crate::queries::close_all_sessions(app.state(), app.state(), app.state())
+        .await
+        .ok();
+    crate::connections::delete_connection(app.clone(), app.state(), profile)
+        .await
+        .unwrap();
+}
