@@ -93,6 +93,21 @@ fn kind_name(kind: MetadataKind) -> &'static str {
         MetadataKind::Key => "key",
         MetadataKind::ForeignKey => "foreignKey",
         MetadataKind::Index => "index",
+        MetadataKind::Function => "function",
+        MetadataKind::Procedure => "procedure",
+        MetadataKind::Sequence => "sequence",
+        MetadataKind::Enum => "enum",
+        MetadataKind::Domain => "domain",
+        MetadataKind::CompositeType => "compositeType",
+        MetadataKind::RangeType => "rangeType",
+        MetadataKind::Trigger => "trigger",
+        MetadataKind::Constraint => "constraint",
+        MetadataKind::Extension => "extension",
+        MetadataKind::Role => "role",
+        MetadataKind::User => "user",
+        MetadataKind::Dictionary => "dictionary",
+        MetadataKind::MaterializedView => "materializedView",
+        MetadataKind::ForeignTable => "foreignTable",
     }
 }
 
@@ -107,6 +122,21 @@ fn kind_from(name: &str) -> Result<MetadataKind, String> {
         "key" => Ok(MetadataKind::Key),
         "foreignKey" => Ok(MetadataKind::ForeignKey),
         "index" => Ok(MetadataKind::Index),
+        "function" => Ok(MetadataKind::Function),
+        "procedure" => Ok(MetadataKind::Procedure),
+        "sequence" => Ok(MetadataKind::Sequence),
+        "enum" => Ok(MetadataKind::Enum),
+        "domain" => Ok(MetadataKind::Domain),
+        "compositeType" => Ok(MetadataKind::CompositeType),
+        "rangeType" => Ok(MetadataKind::RangeType),
+        "trigger" => Ok(MetadataKind::Trigger),
+        "constraint" => Ok(MetadataKind::Constraint),
+        "extension" => Ok(MetadataKind::Extension),
+        "role" => Ok(MetadataKind::Role),
+        "user" => Ok(MetadataKind::User),
+        "dictionary" => Ok(MetadataKind::Dictionary),
+        "materializedView" => Ok(MetadataKind::MaterializedView),
+        "foreignTable" => Ok(MetadataKind::ForeignTable),
         // A row that cannot be decoded must not become a silently wrong tree.
         _ => Err(STORAGE_ERROR.into()),
     }
@@ -211,7 +241,10 @@ impl MetadataCache {
         now_ms: u64,
     ) -> Result<Option<CachedScope>, String> {
         // Group entries are small and must reflect an ALTER immediately.
-        if matches!(expansion, Expansion::Group { .. }) {
+        if matches!(
+            expansion,
+            Expansion::Group { .. } | Expansion::ObjectGroup { .. }
+        ) {
             return Ok(None);
         }
         let scope = scope(expansion);
@@ -247,7 +280,7 @@ impl MetadataCache {
                 relation,
                 ..
             } => self.columns(profile, database, namespace, relation)?,
-            Expansion::Group { .. } => unreachable!(),
+            Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
         };
         Ok(Some(CachedScope {
             nodes,
@@ -304,6 +337,7 @@ impl MetadataCache {
                     detail,
                     expandable: true,
                     primary_key: false,
+                    capabilities: None,
                 })
             })
             .collect()
@@ -362,6 +396,7 @@ impl MetadataCache {
                             detail,
                             expandable: kind == MetadataKind::Group,
                             primary_key: primary_key != 0,
+                            capabilities: None,
                         })
                     })
                     .collect()
@@ -384,7 +419,10 @@ impl MetadataCache {
         fingerprint: &str,
     ) -> Result<bool, String> {
         // Group entries are uncached so an ALTER is visible on next expansion.
-        if matches!(expansion, Expansion::Group { .. }) {
+        if matches!(
+            expansion,
+            Expansion::Group { .. } | Expansion::ObjectGroup { .. }
+        ) {
             return Ok(false);
         }
         if self.target(profile).as_deref() != Some(fingerprint) {
@@ -458,7 +496,7 @@ impl MetadataCache {
                         .map_err(|_| STORAGE_ERROR)?;
                 }
             }
-            Expansion::Group { .. } => unreachable!(),
+            Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
         }
         transaction
             .execute(
@@ -513,6 +551,7 @@ mod tests {
             detail: detail.into(),
             expandable: kind != MetadataKind::Column,
             primary_key: false,
+            capabilities: None,
         }
     }
 

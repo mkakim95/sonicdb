@@ -443,6 +443,9 @@ SYNC FORMAT JSONCompactEachRow";
                 .await?
             }
             Expansion::Group { .. } => return Err("ClickHouse tables have no key groups.".into()),
+            Expansion::ObjectGroup { .. } => {
+                return Err("ClickHouse object groups are not available yet.".into())
+            }
         };
         let truncated = rows.len() > MAX_CHILDREN;
         let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
@@ -462,6 +465,7 @@ SYNC FORMAT JSONCompactEachRow";
                     detail: String::new(),
                     expandable: true,
                     primary_key: false,
+                    capabilities: None,
                 },
                 Expansion::Namespaces { .. } => unreachable!("refused above"),
                 Expansion::Relations { namespace, .. } => {
@@ -478,6 +482,7 @@ SYNC FORMAT JSONCompactEachRow";
                         detail: engine,
                         expandable: true,
                         primary_key: false,
+                        capabilities: None,
                     }
                 }
                 Expansion::Columns {
@@ -497,8 +502,11 @@ SYNC FORMAT JSONCompactEachRow";
                     name,
                     expandable: false,
                     primary_key: false,
+                    capabilities: None,
                 },
-                Expansion::Group { .. } => unreachable!("refused above"),
+                Expansion::Group { .. } | Expansion::ObjectGroup { .. } => {
+                    unreachable!("refused above")
+                }
             });
         }
         Ok((nodes, truncated))

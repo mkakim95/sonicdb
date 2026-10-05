@@ -5,6 +5,7 @@ pub(crate) mod model;
 pub mod monitor;
 #[cfg(test)]
 mod monitor_tests;
+pub(crate) mod objects;
 mod postgres;
 pub mod relation;
 #[cfg(test)]

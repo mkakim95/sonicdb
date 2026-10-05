@@ -13,7 +13,36 @@ export type MetadataKind =
   | "group"
   | "key"
   | "foreignKey"
-  | "index";
+  | "index"
+  | "function"
+  | "procedure"
+  | "sequence"
+  | "enum"
+  | "domain"
+  | "compositeType"
+  | "rangeType"
+  | "trigger"
+  | "constraint"
+  | "extension"
+  | "role"
+  | "user"
+  | "dictionary"
+  | "materializedView"
+  | "foreignTable";
+export type ObjectAction = "create" | "edit" | "drop";
+/** What an object's menu may offer; the backend decides from its origin. */
+export interface ObjectCapabilities {
+  createKinds: MetadataKind[];
+  showDdl: boolean;
+  editSql: boolean;
+  dropSql: boolean;
+}
+/** A prepared script and the database whose console should open it. */
+export interface ObjectSql {
+  sql: string;
+  title: string;
+  database: string;
+}
 export type MetadataSource = "cache" | "server";
 
 export interface MetadataNode {
@@ -24,6 +53,8 @@ export interface MetadataNode {
   detail: string;
   expandable: boolean;
   primaryKey?: boolean;
+  /** Present on objects such as routines, sequences and roles. */
+  capabilities?: ObjectCapabilities;
 }
 export interface MetadataChildren {
   nodes: MetadataNode[];

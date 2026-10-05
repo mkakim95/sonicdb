@@ -432,6 +432,9 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 false,
             ));
         }
+        if let Expansion::ObjectGroup { .. } = expansion {
+            return Err("PostgreSQL object groups are not available yet.".into());
+        }
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
         let limit = MAX_CHILDREN as i64 + 1;
@@ -451,7 +454,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 relation,
                 ..
             } => query(client, COLUMNS_SQL, &[namespace, relation, &limit]).await?,
-            Expansion::Group { .. } => unreachable!(),
+            Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
         };
         let truncated = rows.len() > MAX_CHILDREN;
         let mut nodes = Vec::with_capacity(rows.len().min(MAX_CHILDREN));
@@ -475,6 +478,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                     name,
                     expandable: true,
                     primary_key: false,
+                    capabilities: None,
                 },
                 Expansion::Namespaces { database } => MetadataNode {
                     id: NodeId::Namespace {
@@ -487,6 +491,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                     detail: String::new(),
                     expandable: true,
                     primary_key: false,
+                    capabilities: None,
                 },
                 Expansion::Relations {
                     database,
@@ -505,6 +510,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                         detail: String::new(),
                         expandable: true,
                         primary_key: false,
+                        capabilities: None,
                     }
                 }
                 Expansion::Columns {
@@ -531,9 +537,10 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                         name,
                         expandable: false,
                         primary_key: row.try_get(3).map_err(catalog_error)?,
+                        capabilities: None,
                     }
                 }
-                Expansion::Group { .. } => unreachable!(),
+                Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
             });
         }
         if let Expansion::Columns {
@@ -562,6 +569,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                             detail: count.to_string(),
                             expandable: true,
                             primary_key: false,
+                            capabilities: None,
                         });
                     }
                 }

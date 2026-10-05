@@ -1,5 +1,8 @@
+use super::objects::{
+    within_id_budget, ObjectCapabilities, ObjectGroup, ObjectIdentity, ObjectScope,
+};
 use crate::connections::model::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const MAX_CHILDREN: usize = 1_000;
 pub const MAX_SEARCH_HITS: usize = 200;
@@ -12,7 +15,7 @@ pub const MAX_NODE_ID_BYTES: usize = 1024;
 // addressed unambiguously and is refused rather than silently hidden.
 pub const SEPARATOR: char = '\u{1f}';
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum MetadataKind {
@@ -25,6 +28,21 @@ pub enum MetadataKind {
     Key,
     ForeignKey,
     Index,
+    Function,
+    Procedure,
+    Sequence,
+    Enum,
+    Domain,
+    CompositeType,
+    RangeType,
+    Trigger,
+    Constraint,
+    Extension,
+    Role,
+    User,
+    Dictionary,
+    MaterializedView,
+    ForeignTable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +120,16 @@ pub enum NodeId {
         group: KeyGroup,
         name: String,
     },
+    /// A lazily loaded list of one kind of object inside a scope.
+    ObjectGroup {
+        scope: ObjectScope,
+        group: ObjectGroup,
+    },
+    /// One object. Its kind and scope are part of its identity.
+    Object {
+        scope: ObjectScope,
+        identity: ObjectIdentity,
+    },
 }
 
 /// What a caller asked to expand, once the parent id has been checked against
@@ -128,6 +156,10 @@ pub enum Expansion {
         relation: String,
         group: KeyGroup,
     },
+    ObjectGroup {
+        scope: ObjectScope,
+        group: ObjectGroup,
+    },
 }
 
 impl Expansion {
@@ -140,6 +172,7 @@ impl Expansion {
             Self::Relations { database, .. }
             | Self::Columns { database, .. }
             | Self::Group { database, .. } => database.as_deref(),
+            Self::ObjectGroup { scope, .. } => scope.database.as_deref(),
         }
     }
     /// The id of the node whose children this listing is, empty at the root.
@@ -190,11 +223,16 @@ impl Expansion {
                 group: *group,
             }
             .encode(),
+            Self::ObjectGroup { scope, group } => NodeId::ObjectGroup {
+                scope: scope.clone(),
+                group: *group,
+            }
+            .encode(),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MetadataNode {
@@ -204,6 +242,10 @@ pub struct MetadataNode {
     pub detail: String,
     pub expandable: bool,
     pub primary_key: bool,
+    /// What an object's menu may offer. Absent for tables, columns and keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub capabilities: Option<ObjectCapabilities>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -371,7 +413,37 @@ impl NodeId {
                 parts.extend([namespace.as_str(), relation.as_str(), group.slug(), name.as_str()]);
                 parts.join(&SEPARATOR.to_string())
             }
+            Self::ObjectGroup { scope, group } => {
+                let [database, namespace, relation] = scope.id_parts();
+                ["o", database, namespace, relation, group.slug()].join(&SEPARATOR.to_string())
+            }
+            Self::Object { scope, identity } => {
+                let [database, namespace, relation] = scope.id_parts();
+                let signature = identity.id_signature();
+                [
+                    "x",
+                    database,
+                    namespace,
+                    relation,
+                    crate::metadata::objects::kind_slug(identity.kind).unwrap_or("invalid"),
+                    identity.name.as_str(),
+                    signature.as_str(),
+                ]
+                .join(&SEPARATOR.to_string())
+            }
         }
+    }
+
+    /// Encode an id after checking that it is valid and fits the id budget.
+    /// Object ids use this so an over-long signature is an error rather than
+    /// an id that parses as a different object.
+    pub fn try_encode(&self) -> Result<String, String> {
+        match self {
+            Self::ObjectGroup { scope, group } => group.validate(scope)?,
+            Self::Object { scope, identity } => identity.validate(scope)?,
+            _ => {}
+        }
+        within_id_budget(self.encode())
     }
     pub fn parse(raw: &str) -> Result<Self, String> {
         if raw.is_empty() || raw.len() > MAX_NODE_ID_BYTES {
@@ -380,6 +452,25 @@ impl NodeId {
         let mut parts = raw.split(SEPARATOR);
         let tag = parts.next().unwrap_or_default();
         let rest: Vec<&str> = parts.collect();
+        // Object ids hold scope parts and a signature that may be empty, so
+        // they validate their own parts instead of using the generic check.
+        match (tag, rest.as_slice()) {
+            ("o", [database, namespace, relation, slug]) => {
+                let scope = ObjectScope::from_id_parts(database, namespace, relation)
+                    .map_err(|_| MALFORMED.to_string())?;
+                let group = ObjectGroup::from_slug(slug).ok_or(MALFORMED)?;
+                group.validate(&scope).map_err(|_| MALFORMED.to_string())?;
+                return Ok(Self::ObjectGroup { scope, group });
+            }
+            ("x", [database, namespace, relation, kind, name, signature]) => {
+                let scope = ObjectScope::from_id_parts(database, namespace, relation)
+                    .map_err(|_| MALFORMED.to_string())?;
+                let identity = ObjectIdentity::from_id_parts(&scope, kind, name, signature)?;
+                return Ok(Self::Object { scope, identity });
+            }
+            ("o" | "x", _) => return Err(MALFORMED.into()),
+            _ => {}
+        }
         for part in &rest {
             identifier(part).map_err(|_| MALFORMED.to_string())?;
         }
@@ -508,6 +599,8 @@ pub fn expansion(engine: &Engine, parent: Option<&str>) -> Result<Expansion, Str
             group,
         },
         NodeId::Entry { .. } => return Err("A key or an index has no children.".into()),
+        NodeId::ObjectGroup { scope, group } => Expansion::ObjectGroup { scope, group },
+        NodeId::Object { .. } => return Err("This object has no children.".into()),
     })
 }
 

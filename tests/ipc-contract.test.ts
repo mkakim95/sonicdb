@@ -18,9 +18,13 @@ import type {
 import type { CommandArgs, CommandResult } from "../src/ipc/commands";
 import type {
   MetadataChildren,
+  MetadataNode,
   MetadataSearchResult,
+  ObjectCapabilities,
   RelationInfo,
 } from "../src/metadata/types";
+import type { MetadataNode as GeneratedMetadataNode } from "../src/ipc/generated/MetadataNode";
+import type { ObjectCapabilities as GeneratedObjectCapabilities } from "../src/ipc/generated/ObjectCapabilities";
 import type { ActiveQuery } from "../src/queries/monitor";
 import type { ClickHouseAnalysis } from "../src/queries/analysis";
 import type { CsvPreview } from "../src/queries/csvImport";
@@ -119,6 +123,8 @@ describe("IPC contract", () => {
       CommandResult<"metadata_search">
     >().toExtend<MetadataSearchResult>();
     expectTypeOf<CommandResult<"metadata_relation">>().toExtend<RelationInfo>();
+    expectTypeOf<GeneratedMetadataNode>().toExtend<MetadataNode>();
+    expectTypeOf<GeneratedObjectCapabilities>().toEqualTypeOf<ObjectCapabilities>();
     expectTypeOf<CommandResult<"list_active_queries">>().toExtend<
       ActiveQuery[]
     >();

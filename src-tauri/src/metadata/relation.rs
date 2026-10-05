@@ -249,6 +249,7 @@ pub fn group_nodes(
             detail,
             expandable: false,
             primary_key: false,
+            capabilities: None,
         })
         .collect()
 }
