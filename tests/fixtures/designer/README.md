@@ -1,5 +1,5 @@
 # Table designer acceptance fixtures
 
-The SQL scripts are hand-authored expectations. The JSON files currently hold hand-authored expected catalog snapshots, not captured server output: disposable Docker containers could not start because daemon storage was read-only during implementation. Deterministic round trips exercise these snapshots; live catalog equality and execution remain unverified.
+The SQL scripts are hand-authored expectations. The JSON files were captured and verified against disposable PostgreSQL 16.15 and ClickHouse 26.3.33.24 servers on 2026-10-05. The initial expected snapshots needed only PostgreSQL generated-expression formatting corrections.
 
-When Docker is available, run `SONICDB_UPDATE_DESIGNER_FIXTURES=1 bash scripts/test-connections-live.sh --server live_designer_`, review every JSON diff against the fixture SQL, then run without the update variable. Never treat deterministic snapshot round trips as proof of live acceptance.
+Run `SONICDB_UPDATE_DESIGNER_FIXTURES=1 bash scripts/test-connections-live.sh --server live_designer_` to recapture JSON, review every diff against the fixture SQL, then run without the update variable. Deterministic snapshot tests complement the live catalog equality and console execution tests.

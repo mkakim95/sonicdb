@@ -923,7 +923,7 @@ async fn run_designer_script(
     profile: &str,
     sql: &str,
 ) -> crate::queries::model::QueryStatus {
-    crate::queries::execute_query(
+    let outcome = crate::queries::execute_query(
         app.clone(),
         app.state(),
         "designer-tab".into(),
@@ -935,8 +935,11 @@ async fn run_designer_script(
         Some(true),
     )
     .await
-    .unwrap_or_else(|error| panic!("{sql}: {error}"))
-    .status
+    .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    if outcome.status != crate::queries::model::QueryStatus::Completed {
+        eprintln!("Designer script failed: {outcome:?}");
+    }
+    outcome.status
 }
 
 async fn designer_profile(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> String {
@@ -956,7 +959,11 @@ async fn designer_profile(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> S
     .id
     .clone()
     .unwrap();
-    run_designer_script(app, &profile, DESIGNER_FIXTURE).await;
+    assert_eq!(
+        run_designer_script(app, &profile, DESIGNER_FIXTURE).await,
+        crate::queries::model::QueryStatus::Completed,
+        "The disposable designer fixture must initialize successfully"
+    );
     profile
 }
 

@@ -1745,6 +1745,9 @@ mod clickhouse_live {
             }
         }
 
+        // The fixture's Dictionary-engine table depends on the dictionary.
+        // Remove that fixture dependency before testing the dictionary's drop.
+        execute("DROP TABLE default.object_dictionary_table").await;
         // Drops name the exact object, and run.
         for (node, expected) in [
             (view, "DROP VIEW `object_probe`.`event_totals`;"),

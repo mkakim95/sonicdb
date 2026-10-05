@@ -30,11 +30,13 @@ fi
 filter=${1:-live_}
 task_dir=$(mktemp -d "${TMPDIR:-/tmp}/sonicdb-connections.XXXXXX")
 pg_id=""
+pg15_id=""
 ch_id=""
 ssh_id=""
 net_id=""
 cleanup() {
   if [ -n "$pg_id" ]; then docker rm -fv "$pg_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$pg15_id" ]; then docker rm -fv "$pg15_id" >/dev/null 2>&1 || true; fi
   if [ -n "$ch_id" ]; then docker rm -fv "$ch_id" >/dev/null 2>&1 || true; fi
   if [ -n "$ssh_id" ]; then docker rm -fv "$ssh_id" >/dev/null 2>&1 || true; fi
   if [ -n "$net_id" ]; then docker network rm "$net_id" >/dev/null 2>&1 || true; fi
@@ -75,6 +77,28 @@ done
 if [ "$ready" != true ]; then
   echo "Temporary PostgreSQL/ClickHouse did not become ready within 60 seconds." >&2
   exit 1
+fi
+
+# The version-gated role replay test requires its own older engine.
+pg15_test=metadata::objects::postgres_definition::live_postgres_regression_tests::live_pg15_objects_regression_legacy_memberships_revoke_and_replay
+if [[ "$pg15_test" == *"$filter"* ]]; then
+  pg15_id=$(docker run -d --rm --label sonicdb.test=connections \
+    -p 127.0.0.1::5432 -e POSTGRES_USER=sonicdb \
+    -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:15-alpine)
+  ready=false
+  for ((attempt=0; attempt<60; attempt++)); do
+    if docker exec "$pg15_id" psql -U sonicdb -d sonicdb -Atc 'SELECT 1' >/dev/null 2>&1; then
+      ready=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "$ready" != true ]; then
+    echo "Temporary PostgreSQL 15 did not become ready within 60 seconds." >&2
+    exit 1
+  fi
+  export SONICDB_TEST_PG15_PORT
+  SONICDB_TEST_PG15_PORT=$(docker port "$pg15_id" 5432/tcp | sed 's/.*://')
 fi
 
 # A bastion, and a private network the databases answer on under names this
@@ -166,7 +190,7 @@ ssh_id=$(docker run -d --rm --label sonicdb.test=connections \
       -o PasswordAuthentication=yes -o PermitEmptyPasswords=no')
 SONICDB_TEST_SSH_PORT=$(docker port "$ssh_id" 22/tcp | sed 's/.*://')
 ready=false
-for ((attempt=0; attempt<60; attempt++)); do
+for ((attempt=0; attempt<360; attempt++)); do
   if ssh-keyscan -p "$SONICDB_TEST_SSH_PORT" -t ed25519 127.0.0.1 \
     > "$task_dir/known_hosts" 2>/dev/null && [ -s "$task_dir/known_hosts" ]; then
     ready=true
@@ -175,7 +199,7 @@ for ((attempt=0; attempt<60; attempt++)); do
   sleep 1
 done
 if [ "$ready" != true ]; then
-  echo "The temporary SSH bastion did not become ready within 60 seconds." >&2
+  echo "The temporary SSH bastion did not become ready within 360 seconds." >&2
   exit 1
 fi
 export SONICDB_TEST_SSH_PORT

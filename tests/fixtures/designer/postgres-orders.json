@@ -91,7 +91,7 @@
       "defaultKind": null,
       "defaultExpression": null,
       "identity": null,
-      "generated": "((total * (100)::numeric))::bigint",
+      "generated": "(total * 100::numeric)::bigint",
       "collation": null,
       "comment": null,
       "codec": null,

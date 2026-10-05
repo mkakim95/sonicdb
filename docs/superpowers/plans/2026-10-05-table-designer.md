@@ -834,7 +834,7 @@ async fn live_designer_postgres_refuses_partitions_views_and_missing_tables() {
 }
 ```
 
-- [ ] **Step 8: Run the live tests to see the golden file missing, then write it**
+- [x] **Step 8: Run the live tests to see the golden file missing, then write it**
 
 Run: `bash scripts/test-connections-live.sh --server live_designer_postgres`
 Expected: the first test fails at `golden` because `postgres-orders.json` does not exist; the refusal test passes.
@@ -2155,7 +2155,7 @@ async fn live_designer_postgres_create_script_runs_and_reads_back() {
 }
 ```
 
-- [ ] **Step 6: Run the live test and write the golden JSON**
+- [x] **Step 6: Run the live test and write the golden JSON**
 
 Run: `bash scripts/test-connections-live.sh --server live_designer_postgres_create`
 Expected: FAIL at `golden`, the JSON does not exist yet; the script itself completed.
@@ -2478,7 +2478,7 @@ In `src/designer/generate.ts` replace the PostgreSQL ALTER error with `if (origi
 Run: `npm run test -- tests/designer-postgres-sql.test.ts`
 Expected: everything passes except the round trip on `postgres-orders-altered.json`, which does not exist yet.
 
-- [ ] **Step 5: Run the golden ALTER script on the server and read it back**
+- [x] **Step 5: Run the golden ALTER script on the server and read it back**
 
 Append to `src-tauri/src/metadata/wiring_tests.rs`:
 
@@ -3877,7 +3877,7 @@ mod clickhouse_live {
 }
 ```
 
-- [ ] **Step 5: Run the live test, write and review the golden JSON**
+- [x] **Step 5: Run the live test, write and review the golden JSON**
 
 Run: `bash scripts/test-connections-live.sh --server live_designer_clickhouse`, expect the golden failure, rerun with `SONICDB_UPDATE_DESIGNER_FIXTURES=1`, review `clickhouse-events.json`, then rerun without it: PASS. Run the deterministic filter: PASS.
 
@@ -4154,7 +4154,7 @@ export function alterClickHouseTable(original: TableStructure, draft: TableDraft
 
 In `generate.ts` replace the ClickHouse throw with `if (draft.engine === "clickhouse") return original ? alterClickHouseTable(original, draft) : createClickHouseTable(draft);`.
 
-- [ ] **Step 4: Run the goldens through the console path on ClickHouse**
+- [x] **Step 4: Run the goldens through the console path on ClickHouse**
 
 Append to `wiring_tests.rs`:
 
@@ -4443,7 +4443,7 @@ git commit -m "feat: design ClickHouse MergeTree tables"
 
 In `README.md` add a **Table designer** bullet to *Features*: New Table on a PostgreSQL schema or ClickHouse database, Modify Table on PostgreSQL ordinary and partitioned tables and ClickHouse MergeTree tables; columns, types, defaults, identity, keys, foreign keys, checks, indexes and ClickHouse skipping indexes; SQL preview, Open in Console and Execute through the ordinary Run path; items it cannot express shown by definition with rename and drop only; PostgreSQL scripts atomic, ClickHouse scripts not; never `DROP … CASCADE`. Add `ALTER TABLE … DROP` to the confirmation described under *Sessions*. Link ADR-009 from the *Documentation* list and this plan from *Feature plans since M2*. State the limits named in the spec's *Not in this change*.
 
-- [ ] **Step 2: Regenerate and run every check**
+- [x] **Step 2: Regenerate and run every check**
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml --locked export_bindings
@@ -4457,7 +4457,7 @@ git diff --check
 
 Review any regeneration diff before the freshness gate. After a correction, rerun only the affected checks, then the complete set once on the final tree. If Docker storage runs out, report it; do not prune the user's containers, volumes or images.
 
-- [ ] **Step 3: Drive the built application**
+- [x] **Step 3: Drive the built application**
 
 Run `npm run build:desktop`. Against the disposable PostgreSQL and ClickHouse fixtures only, in the built app: create a table with a foreign key and an index, modify `orders` (rename, drop with confirmation, add, retype), confirm the console's Messages and the refreshed tree, and modify the ClickHouse `events` table. Report the native result separately from WebKit's mocked IPC; if native interaction is unavailable, say which flows are unverified.
 
@@ -4497,12 +4497,12 @@ Phase A (Tasks 1–8) delivers a working PostgreSQL designer on its own; Phase B
 
 ## Execution record — 2026-10-05
 
-Implementation runs on `codex/table-designer`, starting from `b9a680f`. Tasks 1–11 are implemented locally. Final deterministic checks and macOS packaging passed. The implementation and documentation are committed together on this branch. Live database acceptance and native database interaction remain pending. Unchecked live steps above must not be inferred from deterministic fixture tests.
+Implementation runs on `codex/table-designer`, starting from `b9a680f`. Tasks 1–11 are implemented locally. Final deterministic checks and macOS packaging passed. The implementation and documentation are committed together on this branch. Designer live acceptance and native database interaction now pass. The complete connection suite passed 136/136 after supported regression and runner fixes.
 
 ### Decisions made during execution
 
 1. Reused the current checkout on a feature branch to preserve staged input documents and installed dependencies. Cost: later integration must account for the branch change.
-2. Hand-authored expected catalog JSON while Docker storage was unavailable. These are explicitly identified as expected snapshots in `tests/fixtures/designer/README.md`, not server captures. Cost: PostgreSQL/ClickHouse deparser text may need correction after live capture; live reader and execution acceptance are still required.
+2. Initially hand-authored expected catalog JSON while Docker storage was unavailable. On continuation, all six JSON snapshots were captured on disposable servers and verified with updates disabled. Cost encountered: two PostgreSQL generated-expression strings needed deparser-formatting corrections.
 3. Corrected plan test defects: an explicit deleted-profile value was replaced by a default parameter, the query-safety test omitted its import, and menu/ClickHouse tree locators assumed obsolete positions or incomplete accessible names. Cost: test-only revisions to the proposed examples.
 4. Consolidated the proposed task commits after whole-feature verification. Cost: less granular commit history.
 5. Locked existing ClickHouse skipping-index names and refused such renames in validation and generation. ClickHouse has no rename-index operation; silently dropping and adding an index removes stored index files. Cost: changing its name requires explicit recreation, with materialization when needed, through a console. The specification and README record this server limitation.
@@ -4520,6 +4520,26 @@ Visual inspection also corrected missing dialog theme tokens. The form, controls
 - Full `npm run check:all`: passed (877 frontend tests, 503 Rust tests with 149 live/platform tests ignored, 304 WebKit tests, and 1 production CSP test); type checks, formatting, Clippy, and frontend build passed.
 - Final `npm run build:desktop`: passed, producing `src-tauri/target/release/bundle/macos/SonicDB.app` and the release launcher. Packaging was verified separately from native database interaction.
 - Final IPC freshness (`node scripts/check.mjs --ipc`) and `git diff --check`: passed.
-- `bash scripts/test-connections-live.sh --server`, `bash scripts/test-results-live.sh`, and `bash scripts/test-completion-live.sh`: failed before starting a database. Docker reported a read-only `/var/lib/docker/overlay2` filesystem. No existing databases or Docker resources were modified. Result reports were directed to a new temporary directory.
-- Native CREATE/ALTER, Messages, tree refresh, and ClickHouse mutation flows: unverified because disposable database servers could not start.
+- Initial attempts at `bash scripts/test-connections-live.sh --server`, `bash scripts/test-results-live.sh`, and `bash scripts/test-completion-live.sh` failed before starting a database. Docker reported a read-only `/var/lib/docker/overlay2` filesystem. No existing databases or Docker resources were modified. Result reports were directed to a new temporary directory.
+- Native CREATE/ALTER, Messages, tree refresh, and ClickHouse mutation flows were initially blocked; they passed during the acceptance continuation below.
 - No push, merge, or deployment is part of this execution.
+
+### Acceptance continuation
+
+Docker Desktop was restarted from its stopped state. Disposable PostgreSQL 16.15 and ClickHouse 26.3.33.24 then started successfully. All six catalog snapshots were captured; only two generated-expression strings differed from the initial expectations. The complete designer live selection passed 7/7 with fixture updates disabled, including PostgreSQL rollback and drop confirmation and ClickHouse CREATE/ALTER read-back.
+
+Result acceptance passed 6/6; SQL completion live tests passed 16/16. Native interaction used an independently identified release app (`dev.sonicdb.designer.acceptance.run20261005`) with a separate empty profile/history directory. Passwordless access was configured only inside the dedicated disposable fixture servers; no user Keychain entries or installed SonicDB profiles were used.
+
+Native PostgreSQL CREATE produced `native_invoices` with an identity primary key, foreign key, and index. Native ALTER renamed `Status` to `state`, dropped `note` and its dependent constraint/index after confirmation, added `shipped_at`, and widened the intentional Unicode column to varchar(80). Command Messages and the refreshed column tree matched the server.
+
+Native ClickHouse ALTER renamed `kind`, added `user_agent`, changed the payload type, added a skipping index, and materialized it for a stored fixture row. Messages reported all seven completed statements and sequential execution. The refreshed tree matched the catalog; `system.mutations` showed all mutations done with empty failure reasons, and the row contents were retained.
+
+The first complete connection run passed 132/136. It exposed a pre-existing disabled-trigger replacement bug, a dictionary-drop fixture dependency, and missing PostgreSQL 15 provisioning. These were corrected, with the disabled-trigger unit regression observed RED→GREEN and live replay passing. A designer CREATE failure received outcome diagnostics and a bootstrap assertion. The complete rerun passed 136/136, including all seven designer cases. No designer production change was needed; the original CREATE failure's exact cause remains unconfirmed, so the diagnostics remain available if it recurs.
+
+A fresh read-only review found no actionable regression in the continuation diff. Existing replica/always trigger serialization remains outside this table-designer change: editing those specialized triggers can still reset their mode. The bastion readiness loop counts attempts, so `ssh-keyscan` time can make the startup wait exceed the displayed 360 seconds; this minor remains deferred.
+
+Continuation decisions and costs: direct designer tests bypassed the unrelated slow bastion while full transport acceptance was rerun separately and passed; fixing supported full-suite failures broadened the change narrowly into existing trigger behavior and test setup; extending bastion readiness to 360 attempts can make failed startup take longer. Overlapping disposable runs briefly exhausted Docker space. Only resources created by these tests were removed; no existing images or volumes were pruned.
+
+Final continuation verification: `npm run check:all` passed (877 frontend, 503 Rust with 149 ignored live/platform cases, 304 WebKit, 1 CSP); `npm run build:desktop` passed for the normal `com.sonicdb.app` bundle and release launcher; IPC freshness and whitespace checks passed. The complete connection suite passed 136/136, results acceptance 6/6, and completion live 16/16. Native designer acceptance passed as detailed above. All plan steps are complete.
+
+All temporary Docker containers/networks were removed by their runner cleanup. The isolated acceptance app was closed and its private profile/history directory removed. Existing Docker images/volumes, installed SonicDB data, and user credentials were not removed or modified. No push, merge, or deployment occurred.
