@@ -1,7 +1,7 @@
 # Database object browsing and SQL actions
 
 Date: 2026-10-04
-Status: Design agreed in chat; written specification awaiting review.
+Status: Written specification approved by the user on 2026-10-04; implementation plan awaiting review.
 
 ## Intent and approved scope
 
