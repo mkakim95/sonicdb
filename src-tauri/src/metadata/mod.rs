@@ -339,7 +339,7 @@ impl MetadataManager {
         // because one connection cannot read another database's catalog.
         let loaded = match guard.as_mut() {
             Some(Catalog::Postgres(catalog)) => catalog.children_with_groups(&expansion).await,
-            Some(Catalog::ClickHouse(catalog)) => catalog.children(&expansion).await,
+            Some(Catalog::ClickHouse(catalog)) => catalog.children_with_groups(&expansion).await,
             None => Err("The metadata connection is unavailable.".into()),
         };
         let (nodes, truncated) = self.settle(&slot, &mut guard, loaded)?;

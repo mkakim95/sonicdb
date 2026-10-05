@@ -707,3 +707,274 @@ mod pg_actions {
         }
     }
 }
+
+mod ch_actions {
+    use super::*;
+    use crate::metadata::objects::clickhouse::{self as ch, ChObject, Origin};
+
+    fn object(scope: ObjectScope, kind: MetadataKind, name: &str, origin: Origin) -> ChObject {
+        ChObject {
+            identity: ObjectIdentity {
+                kind,
+                name: name.into(),
+                signature: None,
+            },
+            scope,
+            origin,
+        }
+    }
+    fn server(kind: MetadataKind, name: &str) -> ChObject {
+        object(ObjectScope::server(), kind, name, Origin::Sql)
+    }
+    fn in_shop(kind: MetadataKind, name: &str) -> ChObject {
+        object(ObjectScope::database("shop"), kind, name, Origin::Sql)
+    }
+    fn active(sql: &str) -> Vec<&str> {
+        sql.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("--"))
+            .collect()
+    }
+
+    #[test]
+    fn drops_name_the_exact_sql_managed_object() {
+        let drops = [
+            (
+                server(MetadataKind::Function, "object_lookup"),
+                "DROP FUNCTION `object_lookup`;",
+            ),
+            (
+                server(MetadataKind::User, "object_user"),
+                "DROP USER `object_user`;",
+            ),
+            (
+                server(MetadataKind::Role, "object_reader"),
+                "DROP ROLE `object_reader`;",
+            ),
+            (
+                in_shop(MetadataKind::Dictionary, "lookup"),
+                "DROP DICTIONARY `shop`.`lookup`;",
+            ),
+            (
+                in_shop(MetadataKind::Table, "orders"),
+                "DROP TABLE `shop`.`orders`;",
+            ),
+            (
+                in_shop(MetadataKind::View, "recent"),
+                "DROP VIEW `shop`.`recent`;",
+            ),
+            (
+                in_shop(MetadataKind::MaterializedView, "totals"),
+                "DROP VIEW `shop`.`totals`;",
+            ),
+            (
+                server(MetadataKind::Role, "we`ird\\name"),
+                "DROP ROLE `we\\`ird\\\\name`;",
+            ),
+        ];
+        for (object, expected) in drops {
+            let sql = ch::drop_sql(&object).unwrap();
+            assert_eq!(active(&sql), [expected]);
+        }
+    }
+
+    #[test]
+    fn configuration_managed_objects_have_no_edit_or_drop() {
+        for kind in [
+            MetadataKind::Function,
+            MetadataKind::User,
+            MetadataKind::Role,
+            MetadataKind::Dictionary,
+        ] {
+            let scope = if kind == MetadataKind::Dictionary {
+                ObjectScope::database("shop")
+            } else {
+                ObjectScope::server()
+            };
+            let managed = object(scope, kind, "x", Origin::Configuration("users_xml".into()));
+            for error in [
+                ch::drop_sql(&managed).unwrap_err(),
+                ch::edit(&managed, "CREATE ...").unwrap_err(),
+            ] {
+                assert!(error.contains("server configuration"), "{error}");
+            }
+            assert!(!ch::capabilities(&managed).edit_sql);
+            assert!(!ch::capabilities(&managed).drop_sql);
+            assert!(ch::capabilities(&managed).show_ddl);
+        }
+        assert!(ch::capabilities(&server(MetadataKind::Function, "f")).drop_sql);
+    }
+
+    #[test]
+    fn starters_are_documented_scripts_for_the_owning_scope() {
+        let starters = [
+            (
+                ObjectScope::server(),
+                MetadataKind::Function,
+                "CREATE FUNCTION `new_function` AS (value) -> value + 1;",
+            ),
+            (
+                ObjectScope::server(),
+                MetadataKind::User,
+                "CREATE USER `new_user` IDENTIFIED WITH sha256_password BY",
+            ),
+            (
+                ObjectScope::server(),
+                MetadataKind::Role,
+                "CREATE ROLE `new_role`;",
+            ),
+            (
+                ObjectScope::database("shop"),
+                MetadataKind::Dictionary,
+                "CREATE DICTIONARY `shop`.`new_dictionary`",
+            ),
+            (
+                ObjectScope::database("shop"),
+                MetadataKind::Table,
+                "CREATE TABLE `shop`.`new_table`",
+            ),
+            (
+                ObjectScope::database("shop"),
+                MetadataKind::View,
+                "CREATE VIEW `shop`.`new_view`",
+            ),
+            (
+                ObjectScope::database("shop"),
+                MetadataKind::MaterializedView,
+                "CREATE MATERIALIZED VIEW `shop`.`new_materialized_view`",
+            ),
+        ];
+        for (scope, kind, expected) in starters {
+            let sql = ch::create(&scope, kind).unwrap();
+            assert!(sql.contains(expected), "{kind:?}: {sql}");
+            assert!(sql.starts_with("-- "), "{sql}");
+            assert!(active(&sql).last().unwrap().ends_with(';'), "{sql}");
+        }
+        // The placeholder credential is obviously one, never a hash or a real secret.
+        assert!(ch::create(&ObjectScope::server(), MetadataKind::User)
+            .unwrap()
+            .contains("'replace_with_a_strong_password'"));
+        for (scope, kind) in [
+            (ObjectScope::database("shop"), MetadataKind::Function),
+            (ObjectScope::server(), MetadataKind::Dictionary),
+            (ObjectScope::server(), MetadataKind::Sequence),
+            (ObjectScope::database("shop"), MetadataKind::User),
+        ] {
+            assert!(ch::create(&scope, kind).is_err(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn edits_replace_what_can_be_replaced_and_template_the_rest() {
+        let function = ch::edit(
+            &server(MetadataKind::Function, "object_lookup"),
+            "CREATE FUNCTION object_lookup AS value -> (value + 1)",
+        )
+        .unwrap();
+        assert_eq!(
+            active(&function),
+            ["CREATE OR REPLACE FUNCTION object_lookup AS value -> (value + 1);"]
+        );
+        let view = ch::edit(
+            &in_shop(MetadataKind::View, "recent"),
+            "CREATE VIEW shop.recent\n(`one` UInt8)\nAS SELECT 1 AS one",
+        )
+        .unwrap();
+        assert_eq!(active(&view)[0], "CREATE OR REPLACE VIEW shop.recent");
+
+        // Hidden secrets are never copied back as if they were real ones.
+        let dictionary = ch::edit(
+            &in_shop(MetadataKind::Dictionary, "lookup"),
+            "CREATE DICTIONARY shop.lookup (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'shop' TABLE 'src' USER 'u' PASSWORD '[HIDDEN]')) LAYOUT(FLAT()) LIFETIME(0)",
+        )
+        .unwrap();
+        let statement = active(&dictionary).join(" ");
+        assert!(statement.starts_with("CREATE OR REPLACE DICTIONARY shop.lookup"));
+        assert!(!statement.contains("[HIDDEN]"));
+        assert!(statement.contains("PASSWORD 'REPLACE_WITH_SECRET'"));
+        assert!(dictionary.contains("-- The server hides credentials"));
+        let plain = ch::edit(
+            &in_shop(MetadataKind::Dictionary, "lookup"),
+            "CREATE DICTIONARY shop.lookup (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'shop' TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)",
+        )
+        .unwrap();
+        assert!(!plain.contains("hides credentials"));
+
+        for (object, needle) in [
+            (
+                server(MetadataKind::User, "object_user"),
+                "-- ALTER USER `object_user`",
+            ),
+            (
+                server(MetadataKind::Role, "object_reader"),
+                "-- ALTER ROLE `object_reader`",
+            ),
+            (
+                in_shop(MetadataKind::MaterializedView, "totals"),
+                "-- ALTER TABLE `shop`.`totals` MODIFY QUERY",
+            ),
+            (
+                in_shop(MetadataKind::Table, "orders"),
+                "-- ALTER TABLE `shop`.`orders` ADD COLUMN",
+            ),
+        ] {
+            let sql = ch::edit(&object, "CREATE USER x IDENTIFIED WITH sha256_password").unwrap();
+            assert!(active(&sql).is_empty(), "{sql}");
+            assert!(sql.contains(needle), "{needle}: {sql}");
+            assert!(!sql.contains("DROP "), "{sql}");
+        }
+    }
+
+    #[test]
+    fn executable_and_configuration_definitions_are_metadata_only() {
+        let text = ch::metadata_comment(
+            "Executable function",
+            &[("Type", "executable"), ("Return type", "String")],
+        );
+        assert!(text.lines().all(|line| line.starts_with("--")), "{text}");
+        assert!(text.contains("Executable function"));
+        assert!(text.contains("Return type: String"));
+        assert!(text.contains("not SQL-managed"));
+    }
+
+    #[test]
+    fn a_dictionary_is_sql_managed_when_its_origin_is_its_uuid() {
+        let uuid = "0ec8e04d-c3ce-4f0a-a207-37e925c043c6";
+        assert!(matches!(ch::dictionary_origin(uuid, uuid), Origin::Sql));
+        assert!(matches!(
+            ch::dictionary_origin(uuid, "/etc/clickhouse-server/dicts/x.xml"),
+            Origin::Configuration(path) if path.ends_with("x.xml")
+        ));
+        assert!(matches!(ch::storage_origin("local_directory"), Origin::Sql));
+        assert!(matches!(ch::storage_origin("replicated"), Origin::Sql));
+        assert!(matches!(
+            ch::storage_origin("users_xml"),
+            Origin::Configuration(_)
+        ));
+    }
+
+    #[test]
+    fn groups_hang_off_the_server_and_each_database() {
+        let root = ch::groups(&Expansion::Databases);
+        assert_eq!(
+            root.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["functions", "users", "roles"]
+        );
+        let database = ch::groups(&Expansion::Relations {
+            database: None,
+            namespace: "shop".into(),
+        });
+        assert_eq!(database.len(), 1);
+        assert_eq!(database[0].name, "dictionaries");
+        let NodeId::ObjectGroup { scope, .. } = NodeId::parse(&database[0].id).unwrap() else {
+            panic!("not a group");
+        };
+        assert_eq!(scope, ObjectScope::database("shop"));
+        assert!(ch::groups(&Expansion::Columns {
+            database: None,
+            namespace: "shop".into(),
+            relation: "t".into()
+        })
+        .is_empty());
+    }
+}

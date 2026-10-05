@@ -37,7 +37,7 @@ ORDER BY name LIMIT {{limit:UInt32}} FORMAT JSONCompactEachRow"
     )
 }
 pub const RELATIONS_SQL: &str = "SELECT name, engine FROM system.tables \
-WHERE database = {namespace:String} ORDER BY name LIMIT {limit:UInt32} \
+WHERE database = {namespace:String} AND engine != 'Dictionary' ORDER BY name LIMIT {limit:UInt32} \
 FORMAT JSONCompactEachRow";
 pub const COLUMNS_SQL: &str = "SELECT name, type FROM system.columns \
 WHERE database = {namespace:String} AND table = {relation:String} \
@@ -45,6 +45,7 @@ ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const SEARCH_SQL: &str = "SELECT * FROM (\
 SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND engine != 'Dictionary' \
 AND positionCaseInsensitive(name, {term:String}) > 0 \
 UNION ALL \
 SELECT database, table AS object, name AS field, '' AS engine FROM system.columns \
@@ -56,13 +57,9 @@ AND positionCaseInsensitive(name, {term:String}) > 0\
 pub const OBJECT_SEARCH_SQL: &str =
     "SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+AND engine != 'Dictionary' \
 AND positionCaseInsensitive(name, {term:String}) > 0 \
 ORDER BY database, object LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-/// The statement ClickHouse itself recorded for a table or view.
-pub const DDL_SQL: &str = "SELECT create_table_query FROM system.tables \
-WHERE database = {database:String} AND name = {name:String} \
-LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
-
 pub struct ClickHouseCatalog {
     client: reqwest::Client,
     forwarder: Option<crate::ssh::forward::Forwarder>,
@@ -72,17 +69,21 @@ pub struct ClickHouseCatalog {
     /// apart from the draft because listing the choices themselves — what the
     /// connection form's picker does — is the same read with no choice made.
     chosen: Vec<String>,
+    /// Optional catalog pieces this server has, probed on first use.
+    pub(in crate::metadata) features: tokio::sync::OnceCell<super::objects::clickhouse::Features>,
 }
 
-fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
+pub(super) fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
     row.get(index)
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "ClickHouse returned an unexpected catalog response.".into())
 }
 
-fn relation_kind(engine: &str) -> MetadataKind {
-    if engine.ends_with("View") {
+pub(super) fn relation_kind(engine: &str) -> MetadataKind {
+    if engine == "MaterializedView" {
+        MetadataKind::MaterializedView
+    } else if engine.ends_with("View") {
         MetadataKind::View
     } else {
         MetadataKind::Table
@@ -129,6 +130,7 @@ impl ClickHouseCatalog {
             chosen: draft.databases.clone(),
             draft: draft.clone(),
             password: password.into(),
+            features: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -142,6 +144,7 @@ impl ClickHouseCatalog {
     fn url(
         &self,
         params: &[(&str, &str)],
+        settings: &[(&str, &str)],
         limit: usize,
         query_id: &str,
     ) -> Result<reqwest::Url, String> {
@@ -159,19 +162,39 @@ impl ClickHouseCatalog {
             for (name, value) in params {
                 pairs.append_pair(&format!("param_{name}"), value);
             }
+            // Per-request settings, such as hiding secrets in a definition.
+            for (name, value) in settings {
+                pairs.append_pair(name, value);
+            }
         }
         Ok(url)
     }
 
-    async fn rows(
+    pub(super) fn default_database(&self) -> String {
+        self.draft.database.clone()
+    }
+
+    pub(super) async fn rows(
         &self,
         sql: &str,
         params: &[(&str, &str)],
         limit: usize,
     ) -> Result<Vec<Vec<serde_json::Value>>, String> {
-        self.rows_with_id(
+        self.rows_with_settings(sql, params, &[], limit).await
+    }
+
+    /// `rows` with settings applied to this one request only.
+    pub(super) async fn rows_with_settings(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        settings: &[(&str, &str)],
+        limit: usize,
+    ) -> Result<Vec<Vec<serde_json::Value>>, String> {
+        self.rows_full(
             sql,
             params,
+            settings,
             limit,
             &uuid::Uuid::new_v4().to_string(),
             "object metadata",
@@ -187,10 +210,23 @@ impl ClickHouseCatalog {
         query_id: &str,
         purpose: &str,
     ) -> Result<Vec<Vec<serde_json::Value>>, String> {
+        self.rows_full(sql, params, &[], limit, query_id, purpose)
+            .await
+    }
+
+    async fn rows_full(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+        settings: &[(&str, &str)],
+        limit: usize,
+        query_id: &str,
+        purpose: &str,
+    ) -> Result<Vec<Vec<serde_json::Value>>, String> {
         let metadata = purpose == "object metadata";
         let request = self
             .client
-            .post(self.url(params, limit, query_id)?)
+            .post(self.url(params, settings, limit, query_id)?)
             .header("X-ClickHouse-User", &self.draft.username)
             .header("X-ClickHouse-Key", &self.password)
             .body(sql.to_string());
@@ -443,8 +479,8 @@ SYNC FORMAT JSONCompactEachRow";
                 .await?
             }
             Expansion::Group { .. } => return Err("ClickHouse tables have no key groups.".into()),
-            Expansion::ObjectGroup { .. } => {
-                return Err("ClickHouse object groups are not available yet.".into())
+            Expansion::ObjectGroup { scope, group } => {
+                return self.object_children(scope, *group).await
             }
         };
         let truncated = rows.len() > MAX_CHILDREN;
@@ -482,7 +518,7 @@ SYNC FORMAT JSONCompactEachRow";
                         detail: engine,
                         expandable: true,
                         primary_key: false,
-                        capabilities: None,
+                        capabilities: Some(super::objects::clickhouse::relation_capabilities()),
                     }
                 }
                 Expansion::Columns {
@@ -553,31 +589,17 @@ SYNC FORMAT JSONCompactEachRow";
 }
 
 impl ClickHouseCatalog {
-    /// The `CREATE` statement of one table or view. One connection reaches
-    /// every database, so the id names none.
+    /// The definition of one table, view or object. One connection reaches
+    /// every database, so a relation id names none. Secrets are hidden by the
+    /// server for this request.
     pub async fn ddl(&self, id: &NodeId) -> Result<String, String> {
-        let NodeId::Relation {
-            namespace,
-            relation,
-            ..
-        } = id
-        else {
-            return Err("Only a table or a view has a definition to show.".into());
-        };
-        let rows = self
-            .rows(
-                DDL_SQL,
-                &[
-                    ("database", namespace.as_str()),
-                    ("name", relation.as_str()),
-                ],
-                1,
-            )
-            .await?;
-        let row = rows
-            .first()
-            .ok_or("The object no longer exists or cannot be read.")?;
-        text(row, 0)
+        match id {
+            NodeId::Relation { .. } | NodeId::Object { .. } => {
+                let object = self.resolve(id).await?;
+                self.definition(&object).await
+            }
+            _ => Err("Only a table, a view or a database object has a definition to show.".into()),
+        }
     }
 }
 
@@ -750,7 +772,7 @@ mod tests {
             .unwrap();
         assert!(truncated);
         assert_eq!(nodes.len(), MAX_CHILDREN);
-        assert_eq!(nodes[0].kind, MetadataKind::View);
+        assert_eq!(nodes[0].kind, MetadataKind::MaterializedView);
         assert_eq!(nodes[0].detail, "MaterializedView");
         assert_eq!(nodes[1].kind, MetadataKind::Table);
         assert!(nodes[0].expandable);

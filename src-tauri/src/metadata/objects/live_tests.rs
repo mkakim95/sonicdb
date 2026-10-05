@@ -1173,3 +1173,463 @@ async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_a
         .get(0);
     assert!(created >= 4);
 }
+
+mod clickhouse_live {
+    use super::*;
+    use crate::connections::model::Engine;
+    use crate::metadata::clickhouse::ClickHouseCatalog;
+
+    const FIXTURE: &str = include_str!("../../../../tests/fixtures/objects/clickhouse.sql");
+
+    fn draft() -> ConnectionDraft {
+        let mut draft = crate::connections::model::example();
+        draft.engine = Engine::ClickHouse;
+        draft.host = "127.0.0.1".into();
+        draft.port = std::env::var("SONICDB_TEST_CH_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        draft.username = "sonicdb".into();
+        draft.database = "default".into();
+        draft.tls_mode = TlsMode::Disable;
+        draft
+    }
+
+    async fn execute(sql: &str) -> String {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://127.0.0.1:{}/", draft().port))
+            .header("X-ClickHouse-User", "sonicdb")
+            .header("X-ClickHouse-Key", PASSWORD)
+            .body(sql.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(status.is_success(), "{sql}: {body}");
+        body
+    }
+
+    async fn catalog() -> ClickHouseCatalog {
+        for statement in FIXTURE.split(";\n") {
+            let statement: String = statement
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("--"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !statement.trim().is_empty() {
+                execute(&statement).await;
+            }
+        }
+        ClickHouseCatalog::connect(&draft(), PASSWORD)
+            .await
+            .unwrap()
+    }
+
+    async fn group(
+        catalog: &ClickHouseCatalog,
+        scope: &ObjectScope,
+        group: ObjectGroup,
+    ) -> Vec<MetadataNode> {
+        let (nodes, truncated) = catalog.object_children(scope, group).await.unwrap();
+        assert!(!truncated);
+        nodes
+    }
+
+    fn id(scope: &ObjectScope, kind: MetadataKind, name: &str) -> NodeId {
+        NodeId::Object {
+            scope: scope.clone(),
+            identity: ObjectIdentity {
+                kind,
+                name: name.into(),
+                signature: None,
+            },
+        }
+    }
+
+    fn by_name<'a>(nodes: &'a [MetadataNode], name: &str) -> &'a MetadataNode {
+        nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap_or_else(|| panic!("{name} not in {:?}", names(nodes)))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+    async fn live_objects_clickhouse_lists_sql_and_configuration_objects_with_their_origin() {
+        let catalog = catalog().await;
+        let server = ObjectScope::server();
+        let functions = group(&catalog, &server, ObjectGroup::Functions).await;
+        let sql = by_name(&functions, "object_lookup");
+        assert_eq!(sql.detail, "SQL");
+        assert!(sql.capabilities.as_ref().unwrap().drop_sql);
+        let executable = by_name(&functions, "object_executable");
+        assert_eq!(executable.detail, "executable");
+        let caps = executable.capabilities.as_ref().unwrap();
+        assert!(caps.show_ddl && !caps.edit_sql && !caps.drop_sql);
+
+        let users = group(&catalog, &server, ObjectGroup::Users).await;
+        assert!(
+            by_name(&users, "object_user")
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .drop_sql
+        );
+        for configured in ["object_config_user", "sonicdb"] {
+            let node = by_name(&users, configured);
+            assert!(node.detail.starts_with("configuration"), "{}", node.detail);
+            assert!(!node.capabilities.as_ref().unwrap().drop_sql);
+        }
+        let roles = group(&catalog, &server, ObjectGroup::Roles).await;
+        assert!(names(&roles).contains(&"object_reader".to_string()));
+
+        let default = ObjectScope::database("default");
+        let dictionaries = group(&catalog, &default, ObjectGroup::Dictionaries).await;
+        assert!(
+            by_name(&dictionaries, "object_dictionary")
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .edit_sql
+        );
+        let file = by_name(&dictionaries, "object_config_dictionary");
+        assert!(file.detail.starts_with("configuration"));
+        assert!(!file.capabilities.as_ref().unwrap().edit_sql);
+
+        // Dictionaries are not tables: they leave the relation listing, and a
+        // materialized view is its own kind.
+        let (relations, _) = catalog
+            .children(&Expansion::Relations {
+                database: None,
+                namespace: "default".into(),
+            })
+            .await
+            .unwrap();
+        assert!(names(&relations).contains(&"object_source".to_string()));
+        assert!(!names(&relations).contains(&"object_dictionary".to_string()));
+        let (probe, _) = catalog
+            .children(&Expansion::Relations {
+                database: None,
+                namespace: "object_probe".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            by_name(&probe, "event_totals").kind,
+            MetadataKind::MaterializedView
+        );
+        assert_eq!(by_name(&probe, "events").kind, MetadataKind::Table);
+        // Groups hang off the server and each database, ahead of the rows.
+        let (root, _) = catalog
+            .children_with_groups(&Expansion::Databases)
+            .await
+            .unwrap();
+        assert_eq!(names(&root[..3]), ["functions", "users", "roles"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+    async fn live_objects_clickhouse_definitions_hide_secrets_even_when_the_server_would_show_them()
+    {
+        let catalog = catalog().await;
+        // The disposable server may display secrets and this account holds the
+        // grant, so a request that asks for them gets the password: the guard
+        // is exercised against a real leak, with that same account.
+        let leaked = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!(
+                "http://127.0.0.1:{}/?format_display_secrets_in_show_and_select=1",
+                draft().port
+            ))
+            .header("X-ClickHouse-User", "object_config_user")
+            .header("X-ClickHouse-Key", "fixture-only")
+            .body("SHOW CREATE DICTIONARY default.object_dictionary")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(leaked.contains("sonicdb-test-only"), "{leaked}");
+        let mut permitted = draft();
+        permitted.username = "object_config_user".into();
+        let permitted = ClickHouseCatalog::connect(&permitted, "fixture-only")
+            .await
+            .unwrap();
+
+        let default = ObjectScope::database("default");
+        let dictionary = permitted
+            .ddl(&id(&default, MetadataKind::Dictionary, "object_dictionary"))
+            .await
+            .unwrap();
+        assert!(
+            dictionary.starts_with("CREATE DICTIONARY default.object_dictionary"),
+            "{dictionary}"
+        );
+        assert!(dictionary.contains("[HIDDEN]") && !dictionary.contains("sonicdb-test-only"));
+        let server = ObjectScope::server();
+        let function = catalog
+            .ddl(&id(&server, MetadataKind::Function, "object_lookup"))
+            .await
+            .unwrap();
+        assert!(function.starts_with("CREATE FUNCTION object_lookup AS"));
+        let user = catalog
+            .ddl(&id(&server, MetadataKind::User, "object_user"))
+            .await
+            .unwrap();
+        assert!(user.contains("CREATE USER object_user") && !user.contains("fixture-only"));
+        assert!(user.contains("not a complete restore script"));
+        let role = catalog
+            .ddl(&id(&server, MetadataKind::Role, "object_reader"))
+            .await
+            .unwrap();
+        assert!(role.contains("CREATE ROLE object_reader"));
+
+        // Configuration objects describe themselves in comments only.
+        let executable = catalog
+            .ddl(&id(&server, MetadataKind::Function, "object_executable"))
+            .await
+            .unwrap();
+        assert!(
+            executable.lines().all(|line| line.starts_with("--")),
+            "{executable}"
+        );
+        assert!(executable.contains("Return type: String"));
+        assert!(
+            !executable.contains("object_executable.sh"),
+            "the command is not shown"
+        );
+        let file = catalog
+            .ddl(&id(
+                &default,
+                MetadataKind::Dictionary,
+                "object_config_dictionary",
+            ))
+            .await
+            .unwrap();
+        assert!(
+            file.contains("object_config_dictionary.xml")
+                && file.lines().all(|l| l.starts_with("--"))
+        );
+        assert!(!file.contains("sonicdb-test-only"));
+        let config_user = catalog
+            .ddl(&id(&server, MetadataKind::User, "object_config_user"))
+            .await
+            .unwrap();
+        assert!(config_user.lines().all(|line| line.starts_with("--")));
+
+        let view = catalog
+            .ddl(&NodeId::Relation {
+                database: None,
+                namespace: "object_probe".into(),
+                relation: "event_totals".into(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            view.contains("CREATE MATERIALIZED VIEW object_probe.event_totals"),
+            "{view}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+    async fn live_objects_clickhouse_actions_replace_template_and_drop_exactly_what_they_name() {
+        let catalog = catalog().await;
+        let server = ObjectScope::server();
+        let default = ObjectScope::database("default");
+        let probe = ObjectScope::database("object_probe");
+        let sql = |action, node: NodeId| {
+            let catalog = &catalog;
+            async move { catalog.object_sql(&node, action, None).await }
+        };
+
+        // Replaceable: the function is replaced in place and the change runs.
+        let function = id(&server, MetadataKind::Function, "object_lookup");
+        let edit = sql(ObjectAction::Edit, function.clone()).await.unwrap();
+        assert_eq!(edit.title, "Edit function object_lookup");
+        assert!(edit
+            .sql
+            .contains("CREATE OR REPLACE FUNCTION object_lookup"));
+        execute(&statements(&edit.sql).replace("value + 1", "value + 2")).await;
+        assert_eq!(execute("SELECT object_lookup(1)").await.trim(), "3");
+
+        // A dictionary with hidden credentials needs them entered again.
+        let dictionary = id(&default, MetadataKind::Dictionary, "object_dictionary");
+        let edit = sql(ObjectAction::Edit, dictionary.clone()).await.unwrap();
+        assert!(
+            edit.sql.contains("CREATE OR REPLACE DICTIONARY")
+                && edit.sql.contains("REPLACE_WITH_SECRET")
+        );
+        assert!(!edit.sql.contains("[HIDDEN]"));
+        execute(&statements(&edit.sql).replace("REPLACE_WITH_SECRET", "sonicdb-test-only")).await;
+        assert_eq!(
+            execute("SELECT count() FROM system.dictionaries WHERE name = 'object_dictionary'")
+                .await
+                .trim(),
+            "1"
+        );
+
+        // ALTER-only objects: a template, with one alternative chosen.
+        let user = sql(
+            ObjectAction::Edit,
+            id(&server, MetadataKind::User, "object_user"),
+        )
+        .await
+        .unwrap();
+        assert!(statements(&user.sql).trim().is_empty());
+        execute(&choose(&user.sql, "HOST ANY")).await;
+        let view = NodeId::Relation {
+            database: None,
+            namespace: "object_probe".into(),
+            relation: "event_totals".into(),
+        };
+        let template = sql(ObjectAction::Edit, view.clone()).await.unwrap();
+        execute(&choose(&template.sql, "MODIFY QUERY").replace(
+            "SELECT 1 AS value",
+            "SELECT id, count() AS total FROM object_probe.events GROUP BY id",
+        ))
+        .await;
+
+        // Configuration objects offer neither.
+        for node in [
+            id(&server, MetadataKind::Function, "object_executable"),
+            id(&server, MetadataKind::User, "object_config_user"),
+            id(
+                &default,
+                MetadataKind::Dictionary,
+                "object_config_dictionary",
+            ),
+        ] {
+            for action in [ObjectAction::Edit, ObjectAction::Drop] {
+                let error = sql(action, node.clone()).await.unwrap_err();
+                assert!(error.contains("server configuration"), "{error}");
+            }
+        }
+
+        // Drops name the exact object, and run.
+        for (node, expected) in [
+            (view, "DROP VIEW `object_probe`.`event_totals`;"),
+            (dictionary, "DROP DICTIONARY `default`.`object_dictionary`;"),
+            (
+                id(&server, MetadataKind::User, "object_user"),
+                "DROP USER `object_user`;",
+            ),
+            (
+                id(&server, MetadataKind::Role, "object_reader"),
+                "DROP ROLE `object_reader`;",
+            ),
+            (function, "DROP FUNCTION `object_lookup`;"),
+        ] {
+            let drop = sql(ObjectAction::Drop, node).await.unwrap();
+            assert_eq!(statements(&drop.sql).trim(), expected);
+            execute(&drop.sql).await;
+        }
+        assert_eq!(
+            execute("SELECT count() FROM system.functions WHERE name = 'object_lookup'")
+                .await
+                .trim(),
+            "0"
+        );
+        // The owning database is the console's database for database objects.
+        let table = sql(
+            ObjectAction::Drop,
+            NodeId::Relation {
+                database: None,
+                namespace: "object_probe".into(),
+                relation: "events".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(table.database, "object_probe");
+        assert_eq!(
+            statements(&table.sql).trim(),
+            "DROP TABLE `object_probe`.`events`;"
+        );
+        let _ = probe;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+    async fn live_objects_clickhouse_every_create_starter_runs() {
+        let catalog = catalog().await;
+        for statement in [
+            "DROP FUNCTION IF EXISTS new_function",
+            "DROP USER IF EXISTS new_user",
+            "DROP ROLE IF EXISTS new_role",
+            "DROP DICTIONARY IF EXISTS object_probe.new_dictionary",
+            "DROP TABLE IF EXISTS object_probe.new_table",
+            "DROP TABLE IF EXISTS object_probe.new_view",
+            "DROP TABLE IF EXISTS object_probe.new_materialized_view",
+        ] {
+            execute(statement).await;
+        }
+        let group = |scope: ObjectScope, group| NodeId::ObjectGroup { scope, group };
+        let database = NodeId::Database {
+            database: "object_probe".into(),
+        };
+        let starters = [
+            (
+                group(ObjectScope::server(), ObjectGroup::Functions),
+                None,
+                vec![],
+            ),
+            (
+                group(ObjectScope::server(), ObjectGroup::Users),
+                None,
+                vec![],
+            ),
+            (
+                group(ObjectScope::server(), ObjectGroup::Roles),
+                None,
+                vec![],
+            ),
+            (
+                group(
+                    ObjectScope::database("object_probe"),
+                    ObjectGroup::Dictionaries,
+                ),
+                None,
+                vec![("'source_table'", "'events'")],
+            ),
+            (database.clone(), Some(MetadataKind::Table), vec![]),
+            (database.clone(), Some(MetadataKind::View), vec![]),
+            (
+                database.clone(),
+                Some(MetadataKind::MaterializedView),
+                vec![],
+            ),
+        ];
+        for (container, kind, fills) in starters {
+            let prepared = catalog
+                .object_sql(&container, ObjectAction::Create, kind)
+                .await
+                .unwrap_or_else(|error| panic!("{container:?}: {error}"));
+            let mut text = statements(&prepared.sql);
+            for (placeholder, value) in fills {
+                text = text.replace(placeholder, value);
+            }
+            execute(&text).await;
+        }
+        assert_eq!(
+            execute("SELECT count() FROM system.functions WHERE name = 'new_function'")
+                .await
+                .trim(),
+            "1"
+        );
+        for statement in [
+            "DROP FUNCTION new_function",
+            "DROP USER new_user",
+            "DROP ROLE new_role",
+        ] {
+            execute(statement).await;
+        }
+    }
+}

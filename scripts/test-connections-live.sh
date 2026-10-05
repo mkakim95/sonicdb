@@ -58,7 +58,8 @@ pg_id=$(docker run -d --rm --label sonicdb.test=connections \
   -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:16-alpine)
 ch_id=$(docker run -d --rm --label sonicdb.test=connections \
   -p 127.0.0.1::8123 -e CLICKHOUSE_USER=sonicdb \
-  -e CLICKHOUSE_PASSWORD=sonicdb-test-only --memory=2g --cpus=2 \
+  -e CLICKHOUSE_PASSWORD=sonicdb-test-only \
+  -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 --memory=2g --cpus=2 \
   clickhouse/clickhouse-server:26.3-alpine)
 
 ready=false
@@ -102,6 +103,27 @@ cat > "$task_dir/clickhouse-ssl.xml" <<'XML'
 <clickhouse><https_port>8443</https_port><openSSL><server><certificateFile>/tmp/server.crt</certificateFile><privateKeyFile>/tmp/server.key</privateKeyFile><verificationMode>none</verificationMode><cacheSessions>true</cacheSessions></server></openSSL></clickhouse>
 XML
 docker cp "$task_dir/clickhouse-ssl.xml" "$ch_id:/etc/clickhouse-server/config.d/test-ssl.xml"
+# Configuration-managed objects for the object-browser tests: an executable
+# function, a file dictionary and a file user, plus a server that would display
+# secrets if a request did not hide them. They live only in this container.
+cat > "$task_dir/object_function.xml" <<'XML'
+<functions><function><type>executable</type><name>object_executable</name><return_type>String</return_type><argument><type>String</type><name>value</name></argument><format>TabSeparated</format><command>object_executable.sh</command></function></functions>
+XML
+printf '#!/bin/sh\ncat\n' > "$task_dir/object_executable.sh"
+cat > "$task_dir/object_config_dictionary.xml" <<'XML'
+<dictionaries><dictionary><name>object_config_dictionary</name><source><clickhouse><db>default</db><table>object_source</table><user>sonicdb</user><password>sonicdb-test-only</password></clickhouse></source><lifetime>0</lifetime><layout><flat/></layout><structure><id><name>id</name></id><attribute><name>label</name><type>String</type><null_value></null_value></attribute></structure></dictionary></dictionaries>
+XML
+cat > "$task_dir/object-config.xml" <<'XML'
+<clickhouse><users><object_config_user><password>fixture-only</password><networks><ip>::/0</ip></networks><profile>default</profile><quota>default</quota><grants><query>GRANT ALL ON *.*</query></grants></object_config_user></users></clickhouse>
+XML
+docker exec "$ch_id" mkdir -p /var/lib/clickhouse/user_scripts
+docker cp "$task_dir/object_function.xml" "$ch_id:/etc/clickhouse-server/object_function.xml"
+docker cp "$task_dir/object_config_dictionary.xml" "$ch_id:/etc/clickhouse-server/object_config_dictionary.xml"
+docker cp "$task_dir/object_executable.sh" "$ch_id:/var/lib/clickhouse/user_scripts/object_executable.sh"
+printf '%s\n' '<clickhouse><display_secrets_in_show_and_select>1</display_secrets_in_show_and_select></clickhouse>' > "$task_dir/object-secrets.xml"
+docker cp "$task_dir/object-config.xml" "$ch_id:/etc/clickhouse-server/users.d/object-config.xml"
+docker cp "$task_dir/object-secrets.xml" "$ch_id:/etc/clickhouse-server/config.d/object-secrets.xml"
+docker exec "$ch_id" sh -c 'chmod 755 /var/lib/clickhouse/user_scripts/object_executable.sh && chown -R clickhouse:clickhouse /var/lib/clickhouse/user_scripts /etc/clickhouse-server/object_function.xml /etc/clickhouse-server/object_config_dictionary.xml /etc/clickhouse-server/users.d/object-config.xml /etc/clickhouse-server/config.d/object-secrets.xml'
 docker restart "$ch_id" >/dev/null
 ready=false
 for ((attempt=0; attempt<60; attempt++)); do

@@ -6,6 +6,7 @@ use super::model::{identifier, MetadataKind, MAX_NODE_ID_BYTES, SEPARATOR};
 use crate::connections::model::Engine;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod clickhouse;
 #[cfg(test)]
 mod live_tests;
 pub(crate) mod postgres_actions;
