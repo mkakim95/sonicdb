@@ -1,4 +1,8 @@
 use super::model::*;
+use super::objects::{
+    postgres_catalog::{self, PgObject},
+    ObjectGroup, ObjectIdentity, ObjectScope,
+};
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
 use std::time::Duration;
@@ -54,7 +58,9 @@ ORDER BY a.attnum LIMIT $3";
 pub const GROUPS_SQL: &str = "SELECT \
 (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('p','u')), \
 (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'f'), \
-(SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid) \
+(SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid), \
+(SELECT count(*) FROM pg_catalog.pg_trigger g WHERE g.tgrelid = c.oid AND NOT g.tgisinternal), \
+(SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('c','x')) \
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relname = $2 \
 AND c.relkind IN ('r','p','v','m','f') \
@@ -173,15 +179,19 @@ pub struct PostgresCatalog {
     open: Vec<Connected>,
 }
 
+/// The relation kinds keep their node ids; a materialized view and a foreign
+/// table are told apart so menus and icons can name them, without widening
+/// what the data editor accepts.
 fn relation_kind(relkind: &str) -> MetadataKind {
-    if relkind == "v" || relkind == "m" {
-        MetadataKind::View
-    } else {
-        MetadataKind::Table
+    match relkind {
+        "v" => MetadataKind::View,
+        "m" => MetadataKind::MaterializedView,
+        "f" => MetadataKind::ForeignTable,
+        _ => MetadataKind::Table,
     }
 }
 
-pub(super) fn catalog_error(error: tokio_postgres::Error) -> String {
+pub(in crate::metadata) fn catalog_error(error: tokio_postgres::Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") => {
             "Authentication failed. Check the username, password and server access rules."
@@ -337,7 +347,10 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
 
     /// The connection to one database, opening it if this profile does not
     /// already hold one. `None` means the database the profile itself names.
-    async fn client(&mut self, database: Option<&str>) -> Result<&Client, String> {
+    pub(in crate::metadata) async fn client(
+        &mut self,
+        database: Option<&str>,
+    ) -> Result<&Client, String> {
         let wanted = database.unwrap_or(self.draft.database.as_str()).to_string();
         identifier(&wanted)?;
         match self.open.iter().position(|open| open.database == wanted) {
@@ -432,8 +445,8 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 false,
             ));
         }
-        if let Expansion::ObjectGroup { .. } = expansion {
-            return Err("PostgreSQL object groups are not available yet.".into());
+        if let Expansion::ObjectGroup { scope, group } = expansion {
+            return self.object_children(scope, *group).await;
         }
         // One row past the cap is requested so truncation is observed rather
         // than inferred from a full page.
@@ -573,10 +586,65 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                         });
                     }
                 }
+                // Triggers and checks follow the key groups, and like them
+                // appear only when the table has some.
+                if let Some(database) = database {
+                    for (index, group) in [ObjectGroup::Triggers, ObjectGroup::Constraints]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let count: i64 = row.try_get(3 + index).map_err(catalog_error)?;
+                        if count > 0 {
+                            groups.push(postgres_catalog::relation_group(
+                                database, namespace, relation, group, count,
+                            ));
+                        }
+                    }
+                }
                 nodes.splice(0..0, groups);
             }
         }
         Ok((nodes, truncated))
+    }
+
+    /// A listing plus the lazy object groups that hang off it, placed first so
+    /// a full listing of tables can never push them out of reach. Truncation
+    /// describes the listing itself, not the fixed rows.
+    pub async fn children_with_groups(
+        &mut self,
+        expansion: &Expansion,
+    ) -> Result<(Vec<MetadataNode>, bool), String> {
+        let (nodes, truncated) = self.children(expansion).await?;
+        let mut grouped = postgres_catalog::groups(expansion);
+        grouped.extend(nodes);
+        Ok((grouped, truncated))
+    }
+
+    fn object_database<'a>(&self, scope: &'a ObjectScope) -> Option<&'a str> {
+        scope.database.as_deref()
+    }
+
+    /// One object group's members, read in the database the scope names; a
+    /// server-level group such as roles reads from the profile's own database.
+    pub(in crate::metadata) async fn object_children(
+        &mut self,
+        scope: &ObjectScope,
+        group: ObjectGroup,
+    ) -> Result<(Vec<MetadataNode>, bool), String> {
+        let database = self.object_database(scope).map(str::to_string);
+        let client = self.client(database.as_deref()).await?;
+        postgres_catalog::children(client, scope, group).await
+    }
+
+    /// Resolve an object afresh, as the server sees it now.
+    pub(in crate::metadata) async fn object(
+        &mut self,
+        scope: &ObjectScope,
+        identity: &ObjectIdentity,
+    ) -> Result<PgObject, String> {
+        let database = self.object_database(scope).map(str::to_string);
+        let client = self.client(database.as_deref()).await?;
+        postgres_catalog::resolve(client, scope, identity).await
     }
 
     /// Search covers the databases it is given — the ones open in the tree —
@@ -752,11 +820,11 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
     }
 
     #[test]
-    fn views_and_tables_are_told_apart_by_relkind() {
-        for relkind in ["v", "m"] {
-            assert_eq!(relation_kind(relkind), MetadataKind::View);
-        }
-        for relkind in ["r", "p", "f"] {
+    fn views_tables_and_their_variants_are_told_apart_by_relkind() {
+        assert_eq!(relation_kind("v"), MetadataKind::View);
+        assert_eq!(relation_kind("m"), MetadataKind::MaterializedView);
+        assert_eq!(relation_kind("f"), MetadataKind::ForeignTable);
+        for relkind in ["r", "p"] {
             assert_eq!(relation_kind(relkind), MetadataKind::Table);
         }
     }

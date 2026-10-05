@@ -34,9 +34,9 @@ ch_id=""
 ssh_id=""
 net_id=""
 cleanup() {
-  if [ -n "$pg_id" ]; then docker rm -f "$pg_id" >/dev/null 2>&1 || true; fi
-  if [ -n "$ch_id" ]; then docker rm -f "$ch_id" >/dev/null 2>&1 || true; fi
-  if [ -n "$ssh_id" ]; then docker rm -f "$ssh_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$pg_id" ]; then docker rm -fv "$pg_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$ch_id" ]; then docker rm -fv "$ch_id" >/dev/null 2>&1 || true; fi
+  if [ -n "$ssh_id" ]; then docker rm -fv "$ssh_id" >/dev/null 2>&1 || true; fi
   if [ -n "$net_id" ]; then docker network rm "$net_id" >/dev/null 2>&1 || true; fi
   rm -rf "$task_dir"
 }

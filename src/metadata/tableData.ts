@@ -1,5 +1,6 @@
 import type { ConnectionProfile, Engine } from "../connections/types";
 import type { MetadataNode } from "./types";
+import { isDataRelation } from "./objectActions";
 import { SEPARATOR } from "./tree";
 
 export interface RelationRef {
@@ -64,7 +65,7 @@ export function tableSource(
   profile: ConnectionProfile,
   node: MetadataNode,
 ): TableSource | null {
-  if (node.kind !== "table" && node.kind !== "view") return null;
+  if (!isDataRelation(node.kind)) return null;
   const ref = parseRelationId(node.id);
   if (!ref) return null;
   return {

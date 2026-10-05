@@ -1,6 +1,7 @@
 import type { ConnectionProfile, Engine } from "../connections/types";
 import { databaseId, namespaceId, relationId, SEPARATOR } from "./tree";
 import type { MetadataApi, MetadataChildren } from "./types";
+import { relationHintKind } from "./objectActions";
 
 /** A table or view the editor can offer, and the schema it lives in. */
 export interface RelationHint {
@@ -372,13 +373,10 @@ export class CompletionCatalog {
           clickhouse ? databaseId(namespace) : namespaceId(database, namespace),
         )();
         return {
-          items: children.nodes
-            .filter((node) => node.kind === "table" || node.kind === "view")
-            .map((node) => ({
-              namespace,
-              name: node.name,
-              kind: node.kind as RelationHint["kind"],
-            })),
+          items: children.nodes.flatMap((node) => {
+            const kind = relationHintKind(node.kind);
+            return kind ? [{ namespace, name: node.name, kind }] : [];
+          }),
           truncated: children.truncated,
         };
       });

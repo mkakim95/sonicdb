@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, useTemplateRef } from "vue";
 import { ROOT } from "../metadata/tree";
+import { isDataRelation } from "../metadata/objectActions";
 import {
   MAX_CHILDREN,
   type MetadataNode,
@@ -367,12 +368,11 @@ function onSearch(event: Event) {
  * leaves it exactly as it was found, so opening never also moves the tree.
  */
 function openRows(profileId: string, node: MetadataNode) {
-  if (node.kind !== "table" && node.kind !== "view") return;
+  if (!isDataRelation(node.kind)) return;
   const profile = props.profiles.find(({ id }) => id === profileId);
   if (profile) emit("open", { profile, node });
 }
-const opensRows = (node: MetadataNode) =>
-  node.kind === "table" || node.kind === "view";
+const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
 </script>
 
 <template>

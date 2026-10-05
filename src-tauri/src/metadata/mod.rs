@@ -338,7 +338,7 @@ impl MetadataManager {
         // Mutable: PostgreSQL opens a connection per database it is asked for,
         // because one connection cannot read another database's catalog.
         let loaded = match guard.as_mut() {
-            Some(Catalog::Postgres(catalog)) => catalog.children(&expansion).await,
+            Some(Catalog::Postgres(catalog)) => catalog.children_with_groups(&expansion).await,
             Some(Catalog::ClickHouse(catalog)) => catalog.children(&expansion).await,
             None => Err("The metadata connection is unavailable.".into()),
         };
@@ -673,7 +673,13 @@ pub async fn list_databases(
             model::MAX_CHILDREN
         ));
     }
-    Ok(nodes.into_iter().map(|node| node.name).collect())
+    // The root listing also carries object groups such as Roles. Only real
+    // databases are choices, so a group label can never be offered as one.
+    Ok(nodes
+        .into_iter()
+        .filter(|node| node.kind == model::MetadataKind::Database)
+        .map(|node| node.name)
+        .collect())
 }
 
 #[tauri::command]

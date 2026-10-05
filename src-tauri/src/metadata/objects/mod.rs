@@ -6,6 +6,9 @@ use super::model::{identifier, MetadataKind, MAX_NODE_ID_BYTES, SEPARATOR};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
+mod live_tests;
+pub(crate) mod postgres_catalog;
+#[cfg(test)]
 mod tests;
 
 /// A signature is longer than a name because it lists every argument type, but

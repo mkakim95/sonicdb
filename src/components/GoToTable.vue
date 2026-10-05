@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
+import { relationHintKind } from "../metadata/objectActions";
 import { useConnectionColors } from "../connections/colors";
 import {
   MIN_SEARCH_CHARS,
@@ -220,7 +221,7 @@ defineExpose({ open });
         @click="choose(item)"
       >
         <span class="tree-icon goto-kind" aria-hidden="true">{{
-          item.hit.kind === "view" ? "◫" : "▦"
+          relationHintKind(item.hit.kind) === "view" ? "◫" : "▦"
         }}</span>
         <strong>{{ item.hit.object }}</strong>
         <span class="goto-where">{{ where(item) }}</span>
