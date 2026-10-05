@@ -26,6 +26,7 @@ JOIN pg_catalog.pg_type t ON t.oid = a.oid \
 JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace), '')"
     };
 }
+#[cfg(test)]
 const ROUTINE_SIGNATURE: &str = signature!();
 
 macro_rules! trigger_detail {
@@ -331,9 +332,6 @@ impl PgObject {
     }
     pub fn identity(&self) -> &ObjectIdentity {
         &self.base().identity
-    }
-    pub fn scope(&self) -> &ObjectScope {
-        &self.base().scope
     }
 }
 

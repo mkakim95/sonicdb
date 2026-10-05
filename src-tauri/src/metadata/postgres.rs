@@ -1,9 +1,10 @@
 use super::model::*;
 use super::objects::{
-    postgres_actions,
-    postgres_catalog::{self, PgObject},
-    postgres_definition, search, ObjectAction, ObjectGroup, ObjectIdentity, ObjectScope, ObjectSql,
+    postgres_actions, postgres_catalog, postgres_definition, search, ObjectAction, ObjectGroup,
+    ObjectScope, ObjectSql,
 };
+#[cfg(test)]
+use super::objects::{postgres_catalog::PgObject, ObjectIdentity};
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
 use std::time::Duration;
@@ -645,6 +646,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
     }
 
     /// Resolve an object afresh, as the server sees it now.
+    #[cfg(test)]
     pub(in crate::metadata) async fn object(
         &mut self,
         scope: &ObjectScope,

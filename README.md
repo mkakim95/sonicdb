@@ -16,7 +16,7 @@ macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so
 - **Results:** exact values kept in Rust, a virtualized grid and pinnable result tabs. There is an exact-value and JSON inspector, find in results, selection totals, messages with **Go to error**, and query analysis.
 - **Export:** loaded rows as CSV or JSON, or all rows from a fresh run streamed to CSV, XLSX, Markdown or SQL INSERT.
 - **Table data:** a pager with WHERE and ORDER BY. PostgreSQL tables with a usable key also get cell and row editing, spreadsheet paste, CSV import and foreign-key navigation.
-- **Explorer:** a lazy, virtualized tree with server-side search, **Go to Table** and object menus. It shows databases, schemas, tables, views and columns, plus PostgreSQL keys, foreign keys and indexes.
+- **Explorer:** a lazy, virtualized tree with server-side search, **Go to Table** and object menus. It shows databases, schemas, tables, views and columns, plus PostgreSQL keys, foreign keys and indexes, and database objects such as routines, sequences, types, triggers, extensions, roles and ClickHouse functions, dictionaries, users and roles. Each object opens its definition or prepares Create, Edit and Drop SQL in a console.
 - **History and monitoring:** searchable query history for each connection, live session indicators, and a monitor that lists active queries and can cancel them.
 
 ## Develop
@@ -261,7 +261,7 @@ Right-click a row, or press ⇧F10, for its actions:
 
 - **Connection rows:** New Query Console, Active queries…, Refresh, Edit…, Duplicate, Color and Delete….
 - **Database rows:** New Query Console (bound to that database), Refresh and Copy Name.
-- **Table rows:** Open Data, SELECT * in Console, Show DDL and Copy Name.
+- **Table rows:** Open Data, SELECT * in Console, Show DDL, Copy Name, and the Edit SQL, Drop SQL and Create SQL entries described under [Database objects](#database-objects).
 
 Objects are read over a separate connection, never an editor session, so browsing cannot run inside a user's open transaction. The cost is that **uncommitted DDL is invisible until it commits**. A schema-changing statement run from the editor discards the cached tree and reloads what is open. The reload happens when the change actually becomes visible, not when the statement text was submitted.
 
@@ -274,6 +274,32 @@ Measurements: [expansion on schemas well past the cap](docs/benchmarks/2026-09-1
 - A schema change made inside a function, procedure or `DO` block is not detected, so the 15-minute TTL is what bounds staleness there.
 - ClickHouse tables show no keys or indexes.
 - Databases are chosen whole, with no per-schema ticks, no pattern fields and no schema counts beside a row.
+
+### Database objects
+
+Object groups hang off the places they belong to and load only when opened:
+
+| Engine | Where | Objects |
+| --- | --- | --- |
+| PostgreSQL | each schema | Functions, Procedures (with their argument types), Sequences, Enums, Domains, Types (composite and range) |
+| PostgreSQL | each table | Triggers and check constraints, listed beside the key groups when the table has some |
+| PostgreSQL | each database | Extensions |
+| PostgreSQL | the connection | Roles, listed once for the server |
+| PostgreSQL | existing relation locations | Tables, views, **materialized views** and **foreign tables**, with their own icons |
+| ClickHouse | the connection | Functions, Users and Roles |
+| ClickHouse | each database | Dictionaries, plus tables, views and **materialized views** |
+
+A routine's identity is its schema-qualified input types, so overloads stay distinct in the tree, in search and in generated SQL, whatever the connection's `search_path` is. Generated array types, table row types and multirange helper types are not listed. Visibility follows the role: routines need `EXECUTE`, sequences and types their own privileges, and an object group the role cannot read reports its own error without breaking the tables beside it.
+
+Right-click or ⇧F10 on an object for **Show DDL**, **Edit SQL**, **Drop SQL** and **Copy Name**, and on a group, schema or table for **Create … SQL**. Double-clicking a table opens its rows; double-clicking any other object opens its definition. Every one of these only opens SQL in a console on the correct database: nothing runs until you press Run, and Run keeps its usual checks (read-only profiles, confirmation of destructive SQL, transactions and cancellation). Read-only profiles hide the mutation entries, and the backend refuses a script request on them before it touches the network.
+
+- **Create** opens a documented starter with obvious placeholders. It needs no server round trip.
+- **Edit** opens a replacement where the server can replace in place (functions, procedures, views, triggers on PostgreSQL 14 and later, ClickHouse SQL functions and dictionaries). Everything else opens an `ALTER` template whose alternatives are commented out, so running it unchanged changes nothing. Sequence and role templates re-assert the current settings. Edit never drops and recreates an object.
+- **Drop** names the exact object, including the routine's argument types or the trigger's table, and never adds `CASCADE`. An index owned by a constraint drops through its constraint, and a sequence owned by an identity column offers neither Edit nor Drop.
+
+Definitions are read from the server on demand and are never cached. Dependencies are always schema-qualified, and sequence definitions never read or move the sequence's position. They are **not always complete restore scripts**: role definitions include attributes and direct memberships but never passwords, password hashes or object privileges, and ClickHouse definitions are requested with secret display switched off, so a dictionary shows `[HIDDEN]` and its edit template asks you to enter the credential again. If a dictionary's definition cannot be read safely, only a commented template without its source is shown. ClickHouse executable functions, configuration-file dictionaries and configuration-managed users and roles are shown with their origin as comments and offer no Edit or Drop. Generated templates may need editing before they run.
+
+Search covers these objects too, reports a group it could not search beside the hits it did find, and Go to Table still lists tables and views only. Committed DDL, including role and membership changes, refreshes the affected groups. Checked against disposable PostgreSQL 16 and ClickHouse 26.3 servers; other versions are untested. PostgreSQL role memberships use the options PostgreSQL 16 records (admin, inherit, set); earlier servers omit what they do not have.
 
 ## Query history and status
 
