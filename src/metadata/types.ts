@@ -78,6 +78,15 @@ export interface MetadataSearchHit {
    * the backend, which is the side that knows how deep an engine's tree is.
    */
   path: string[];
+  /** A routine's signature or an object's origin; empty for tables. */
+  detail?: string;
+}
+/** A group the search could not read, reported beside the hits that were. */
+export interface MetadataSearchFailure {
+  /** Null for a server-wide group such as roles. */
+  database: string | null;
+  group: string;
+  message: string;
 }
 export interface MetadataSearchResult {
   hits: MetadataSearchHit[];
@@ -88,6 +97,8 @@ export interface MetadataSearchResult {
    * more databases than this searched them not at all.
    */
   scope: string[];
+  /** Groups that failed; an empty list means every group was searched. */
+  failures: MetadataSearchFailure[];
 }
 
 /** What a search covers beyond its term. */
@@ -100,6 +111,11 @@ export interface SearchOptions {
   databases?: string[];
   /** Tables and views only, leaving matching columns out. */
   objectsOnly?: boolean;
+  /**
+   * Relations only: no columns and no other objects. Go to Table asks for
+   * this so a role or function can never be sent down the table-data path.
+   */
+  relationsOnly?: boolean;
 }
 
 export type RowKeyKind = "primary" | "unique";
@@ -168,6 +184,19 @@ export interface MetadataApi {
   ): Promise<MetadataSearchResult>;
   /** The `CREATE` statement of a table or view, read from the server. */
   ddl(profileId: string, nodeId: string): Promise<string>;
+  /** A definition for a console, with the database that console belongs to. */
+  definitionSql(profileId: string, nodeId: string): Promise<ObjectSql>;
+  /**
+   * A Create, Edit or Drop script. For Create, `nodeId` names the owning
+   * group or container; `createKind` picks one of its kinds. Preparing a
+   * script never runs it.
+   */
+  objectSql(
+    profileId: string,
+    nodeId: string,
+    action: ObjectAction,
+    createKind: MetadataKind | null,
+  ): Promise<ObjectSql>;
   relation(profileId: string, nodeId: string): Promise<RelationInfo>;
   refresh(profileId: string): Promise<void>;
   disconnect(profileId: string): Promise<void>;

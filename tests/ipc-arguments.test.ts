@@ -28,6 +28,15 @@ function rejectedContracts() {
     // @ts-expect-error Row indexes are JSON numbers, not exact-value strings.
     row: "0",
   });
+  invokeCommand("metadata_object_sql", {
+    profileId: "fixture",
+    nodeId: "fixture-node",
+    // @ts-expect-error An action is create, edit or drop.
+    action: "execute",
+    createKind: null,
+  });
+  // @ts-expect-error A script request always names its action.
+  invokeCommand("metadata_object_sql", { profileId: "p", nodeId: "n" });
   const handlers: NativeMockHandlers = {
     // @ts-expect-error A response fixture must include every wire field.
     result_progress: () => ({ resultId: "result" }),
@@ -49,6 +58,37 @@ describe("typed IPC arguments", () => {
     });
     await invokeCommand("list_connections");
     expect(invoke).toHaveBeenLastCalledWith("list_connections", undefined);
+  });
+  it("types an object action independently of execution", async () => {
+    const args: CommandArgs<"metadata_object_sql"> = {
+      profileId: "fixture",
+      nodeId: "fixture-node",
+      action: "drop",
+      createKind: null,
+    };
+    expect(args.action).toBe("drop");
+    expectTypeOf<CommandResult<"metadata_object_sql">>().toEqualTypeOf<{
+      sql: string;
+      title: string;
+      database: string;
+    }>();
+    expectTypeOf<CommandResult<"metadata_object_definition">>().toEqualTypeOf<
+      CommandResult<"metadata_object_sql">
+    >();
+    vi.mocked(invoke).mockResolvedValue({ sql: "", title: "", database: "" });
+    await invokeCommand("metadata_object_sql", args);
+    expect(invoke).toHaveBeenLastCalledWith("metadata_object_sql", args);
+    // Existing search arguments keep their names and gain the new flag.
+    await invokeCommand("metadata_search", {
+      profileId: "fixture",
+      term: "lo",
+      relationsOnly: true,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("metadata_search", {
+      profileId: "fixture",
+      term: "lo",
+      relationsOnly: true,
+    });
   });
   it("keeps command-specific response and numeric argument types", () => {
     expectTypeOf<CommandArgs<"query_history_sql">>().toEqualTypeOf<{

@@ -824,6 +824,24 @@ impl ClickHouseCatalog {
         ))
     }
 
+    /// The definition of one node as a tab's worth of SQL.
+    pub(in crate::metadata) async fn object_definition(
+        &self,
+        id: &NodeId,
+    ) -> Result<ObjectSql, String> {
+        let object = self.resolve(id).await?;
+        let sql = self.definition(&object).await?;
+        Ok(ObjectSql {
+            sql,
+            title: format!("{} DDL", object.identity.name),
+            database: object
+                .scope
+                .database
+                .clone()
+                .unwrap_or_else(|| self.default_database()),
+        })
+    }
+
     /// The Create, Edit or Drop script for one node. Nothing here runs it.
     pub(in crate::metadata) async fn object_sql(
         &self,
@@ -833,12 +851,7 @@ impl ClickHouseCatalog {
     ) -> Result<ObjectSql, String> {
         let default_database = self.default_database();
         if action == ObjectAction::Create {
-            let (scope, kind) = create_target(id, create_kind)?;
-            return Ok(ObjectSql {
-                sql: create(&scope, kind)?,
-                title: super::postgres_actions::title(action, kind, None),
-                database: scope.database.clone().unwrap_or(default_database),
-            });
+            return super::create_sql(&Engine::ClickHouse, id, create_kind, &default_database);
         }
         let object = self.resolve(id).await?;
         let sql = match action {

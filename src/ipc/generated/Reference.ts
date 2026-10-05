@@ -3,11 +3,11 @@
 /**
  * A foreign key on another relation that points at this one.
  */
-export type Reference = { name: string, sourceNamespace: string, sourceRelation: string, 
+export type Reference = { name: string, sourceNamespace: string, sourceRelation: string,
 /**
  * The referencing relation's columns.
  */
-columns: Array<string>, 
+columns: Array<string>,
 /**
  * This relation's columns, in the same order.
  */

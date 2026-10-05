@@ -385,10 +385,18 @@ impl MetadataManager {
         term: String,
         databases: Vec<String>,
         objects_only: bool,
+        relations_only: bool,
     ) -> Result<MetadataSearchResult, String> {
         self.until_disconnected(
             &profile,
-            self.search_inner(app, profile.clone(), term, databases, objects_only),
+            self.search_inner(
+                app,
+                profile.clone(),
+                term,
+                databases,
+                objects_only,
+                relations_only,
+            ),
         )
         .await
     }
@@ -400,6 +408,7 @@ impl MetadataManager {
         term: String,
         databases: Vec<String>,
         objects_only: bool,
+        relations_only: bool,
     ) -> Result<MetadataSearchResult, String> {
         let term = model::search_term(&term)?;
         let slot = self.slot(&profile, Instant::now())?;
@@ -408,14 +417,19 @@ impl MetadataManager {
                 hits: vec![],
                 truncated: false,
                 scope: Vec::new(),
+                failures: Vec::new(),
             });
         };
         self.open(&app, &profile, &mut guard).await?;
         let found = match guard.as_mut() {
             Some(Catalog::Postgres(catalog)) => {
-                catalog.search(&term, &databases, objects_only).await
+                catalog
+                    .search(&term, &databases, objects_only, relations_only)
+                    .await
             }
-            Some(Catalog::ClickHouse(catalog)) => catalog.search(&term, objects_only).await,
+            Some(Catalog::ClickHouse(catalog)) => {
+                catalog.search(&term, objects_only, relations_only).await
+            }
             None => Err("The metadata connection is unavailable.".into()),
         };
         self.settle(&slot, &mut guard, found)
@@ -437,6 +451,75 @@ impl MetadataManager {
             let read = match guard.as_mut() {
                 Some(Catalog::Postgres(catalog)) => catalog.ddl(&id).await,
                 Some(Catalog::ClickHouse(catalog)) => catalog.ddl(&id).await,
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
+    /// The definition of one node, with the database whose console should
+    /// open it. Read-only profiles may read definitions.
+    pub async fn object_definition<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
+    ) -> Result<objects::ObjectSql, String> {
+        self.until_disconnected(&profile, async {
+            let id = model::NodeId::parse(&node)?;
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.object_definition(&id).await,
+                Some(Catalog::ClickHouse(catalog)) => catalog.object_definition(&id).await,
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
+    /// A Create, Edit or Drop script. The profile and its read-only setting
+    /// are checked before any connection is leased, and a Create never needs
+    /// one: a starter is text. Nothing here executes the script.
+    pub async fn object_sql<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
+        action: objects::ObjectAction,
+        create_kind: Option<model::MetadataKind>,
+    ) -> Result<objects::ObjectSql, String> {
+        crate::connections::model::validate_id(&profile)?;
+        let id = model::NodeId::parse(&node)?;
+        if action != objects::ObjectAction::Create && create_kind.is_some() {
+            return Err("Only a Create request chooses what to create.".into());
+        }
+        let connections = app.state::<ConnectionsState>();
+        let draft =
+            crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
+        if draft.read_only {
+            return Err(
+                "This connection is read-only, so SonicDB will not prepare scripts that change objects."
+                    .into(),
+            );
+        }
+        if action == objects::ObjectAction::Create {
+            return objects::create_sql(&draft.engine, &id, create_kind, &draft.database);
+        }
+        self.until_disconnected(&profile, async {
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => {
+                    catalog.object_sql(&id, action, create_kind).await
+                }
+                Some(Catalog::ClickHouse(catalog)) => {
+                    catalog.object_sql(&id, action, create_kind).await
+                }
                 None => Err("The metadata connection is unavailable.".into()),
             };
             self.settle(&slot, &mut guard, read)
@@ -716,6 +799,7 @@ pub async fn metadata_search<R: tauri::Runtime>(
     term: String,
     databases: Option<Vec<String>>,
     objects_only: Option<bool>,
+    relations_only: Option<bool>,
 ) -> Result<MetadataSearchResult, String> {
     state
         .inner()
@@ -726,6 +810,7 @@ pub async fn metadata_search<R: tauri::Runtime>(
             term,
             databases.unwrap_or_default(),
             objects_only.unwrap_or(false),
+            relations_only.unwrap_or(false),
         )
         .await
 }
@@ -754,6 +839,39 @@ pub async fn metadata_ddl<R: tauri::Runtime>(
     node_id: String,
 ) -> Result<String, String> {
     state.inner().clone().ddl(app, profile_id, node_id).await
+}
+
+/// A definition as SQL for a console, with the database that console belongs
+/// to. It reads on read-only profiles too.
+#[tauri::command]
+pub async fn metadata_object_definition<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
+) -> Result<objects::ObjectSql, String> {
+    state
+        .inner()
+        .clone()
+        .object_definition(app, profile_id, node_id)
+        .await
+}
+
+/// A Create, Edit or Drop script for one node. Preparing it never runs it.
+#[tauri::command]
+pub async fn metadata_object_sql<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
+    action: objects::ObjectAction,
+    create_kind: Option<model::MetadataKind>,
+) -> Result<objects::ObjectSql, String> {
+    state
+        .inner()
+        .clone()
+        .object_sql(app, profile_id, node_id, action, create_kind)
+        .await
 }
 
 #[tauri::command]

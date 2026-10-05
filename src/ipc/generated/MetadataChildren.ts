@@ -2,7 +2,7 @@
 import type { MetadataNode } from "./MetadataNode";
 import type { MetadataSource } from "./MetadataSource";
 
-export type MetadataChildren = { nodes: Array<MetadataNode>, truncated: boolean, source: MetadataSource, loadedAtMs: number, 
+export type MetadataChildren = { nodes: Array<MetadataNode>, truncated: boolean, source: MetadataSource, loadedAtMs: number,
 /**
  * Set when the cache could not be used and the tree fell back to the
  * server. The tree still works; the reader should know it is slower.

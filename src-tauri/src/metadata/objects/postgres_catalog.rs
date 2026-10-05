@@ -164,6 +164,69 @@ AND c.relkind IN ('r','p','f') \
 AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
 AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT 2";
 
+/// Search statements, one per group so a group that cannot be read is reported
+/// on its own and never hides the others. Each applies the visibility its
+/// listing does; `$1` is a bound, escaped LIKE pattern and `$2` the limit.
+pub const ROUTINE_SEARCH_SQL: &str = concat!(
+    "SELECT n.nspname::text, p.proname::text, p.prokind::text, \
+pg_catalog.pg_get_function_identity_arguments(p.oid), \
+COALESCE(pg_catalog.pg_get_function_result(p.oid), ''), ",
+    signature!(),
+    " FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND p.prokind::text IN ('f','p') \
+AND pg_catalog.has_function_privilege(p.oid,'EXECUTE') \
+AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
+WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'i') \
+AND p.proname ILIKE $1 ESCAPE '\\' ORDER BY n.nspname, p.proname, p.oid LIMIT $2"
+);
+
+pub const SEQUENCE_SEARCH_SQL: &str = "SELECT n.nspname::text, c.relname::text, \
+pg_catalog.format_type(s.seqtypid, NULL) \
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid \
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') AND c.relkind = 'S' \
+AND CASE WHEN c.relkind = 'S' THEN pg_catalog.has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE') ELSE false END \
+AND c.relname ILIKE $1 ESCAPE '\\' ORDER BY n.nspname, c.relname LIMIT $2";
+
+pub const TYPE_SEARCH_SQL: &str = "SELECT n.nspname::text, t.typname::text, t.typtype::text \
+FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND t.typtype::text IN ('e','d','c','r') \
+AND (t.typtype::text <> 'c' OR EXISTS (SELECT 1 FROM pg_catalog.pg_class k \
+WHERE k.oid = t.typrelid AND k.relkind = 'c')) \
+AND pg_catalog.has_type_privilege(t.oid,'USAGE') \
+AND t.typname ILIKE $1 ESCAPE '\\' ORDER BY n.nspname, t.typname, t.oid LIMIT $2";
+
+pub const TRIGGER_SEARCH_SQL: &str = "SELECT n.nspname::text, c.relname::text, g.tgname::text \
+FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
+AND NOT g.tgisinternal AND c.relkind IN ('r','p','v','f') \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
+AND g.tgname ILIKE $1 ESCAPE '\\' ORDER BY n.nspname, c.relname, g.tgname LIMIT $2";
+
+pub const CONSTRAINT_SEARCH_SQL: &str = "SELECT n.nspname::text, c.relname::text, k.conname::text \
+FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\\_%' \
+AND k.contype IN ('c','x') AND c.relkind IN ('r','p','f') \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
+AND k.conname ILIKE $1 ESCAPE '\\' ORDER BY n.nspname, c.relname, k.conname LIMIT $2";
+
+pub const EXTENSION_SEARCH_SQL: &str =
+    "SELECT e.extname::text, e.extversion FROM pg_catalog.pg_extension e \
+WHERE e.extname ILIKE $1 ESCAPE '\\' ORDER BY e.extname LIMIT $2";
+
+pub const ROLE_SEARCH_SQL: &str =
+    "SELECT r.rolname::text, r.rolcanlogin FROM pg_catalog.pg_roles r \
+WHERE r.rolname ILIKE $1 ESCAPE '\\' ORDER BY r.rolname LIMIT $2";
+
 pub const VERSION_SQL: &str =
     "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4";
 

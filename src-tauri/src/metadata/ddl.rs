@@ -184,6 +184,24 @@ mod tests {
     }
 
     #[test]
+    fn object_scripts_and_role_changes_invalidate_the_tree() {
+        for sql in [
+            "CREATE FUNCTION \"s\".\"f\"() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "DROP FUNCTION \"s\".\"f\"(\"pg_catalog\".\"int4\")",
+            "ALTER SEQUENCE \"s\".\"n\" RESTART WITH 5",
+            "CREATE ROLE \"r\" NOLOGIN",
+            "GRANT \"group\" TO \"member\"",
+            "REVOKE \"group\" FROM \"member\"",
+            "ALTER ROLE \"r\" WITH LOGIN",
+            "DROP USER `u`",
+            "CREATE OR REPLACE DICTIONARY `d`.`x` (id UInt64) PRIMARY KEY id",
+            "CREATE EXTENSION \"file_fdw\"",
+        ] {
+            assert!(touches_schema(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn reads_and_writes_that_leave_the_schema_alone_are_not_flagged() {
         for sql in [
             "",

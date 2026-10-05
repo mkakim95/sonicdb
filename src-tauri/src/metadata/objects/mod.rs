@@ -12,6 +12,7 @@ mod live_tests;
 pub(crate) mod postgres_actions;
 pub(crate) mod postgres_catalog;
 pub(crate) mod postgres_definition;
+pub(crate) mod search;
 #[cfg(test)]
 mod tests;
 
@@ -405,4 +406,35 @@ pub fn quote_literal(value: &str) -> String {
 /// A ClickHouse string literal: it escapes the backslash and the quote.
 pub fn quote_clickhouse_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The Create script for a container, built without touching the server: a
+/// starter is text, so it needs no connection and no catalog read. Engine and
+/// kind are checked here, before anything else happens.
+pub fn create_sql(
+    engine: &Engine,
+    id: &super::model::NodeId,
+    create_kind: Option<MetadataKind>,
+    default_database: &str,
+) -> Result<ObjectSql, String> {
+    let (scope, kind, sql) = match engine {
+        Engine::PostgreSql => {
+            let (scope, kind) = postgres_actions::create_target(id, create_kind)?;
+            let sql = postgres_actions::create(&scope, kind)?;
+            (scope, kind, sql)
+        }
+        Engine::ClickHouse => {
+            let (scope, kind) = clickhouse::create_target(id, create_kind)?;
+            let sql = clickhouse::create(&scope, kind)?;
+            (scope, kind, sql)
+        }
+    };
+    Ok(ObjectSql {
+        sql,
+        title: postgres_actions::title(ObjectAction::Create, kind, None),
+        database: scope
+            .database
+            .clone()
+            .unwrap_or_else(|| default_database.to_string()),
+    })
 }

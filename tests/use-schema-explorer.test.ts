@@ -63,8 +63,15 @@ function explorer(over: Partial<ExplorerInput> = {}) {
       loadedAtMs: Date.now(),
       warning: null,
     })),
-    search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
+    search: vi.fn(async () => ({
+      hits: [],
+      truncated: false,
+      scope: [],
+      failures: [],
+    })),
     ddl: vi.fn(async () => ""),
+    definitionSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
+    objectSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
     relation: vi.fn(async () => {
       throw new Error("unused");
     }),

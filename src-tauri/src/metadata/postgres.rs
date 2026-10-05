@@ -2,7 +2,7 @@ use super::model::*;
 use super::objects::{
     postgres_actions,
     postgres_catalog::{self, PgObject},
-    postgres_definition, ObjectAction, ObjectGroup, ObjectIdentity, ObjectScope, ObjectSql,
+    postgres_definition, search, ObjectAction, ObjectGroup, ObjectIdentity, ObjectScope, ObjectSql,
 };
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
@@ -667,6 +667,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         term: &str,
         databases: &[String],
         objects_only: bool,
+        relations_only: bool,
     ) -> Result<MetadataSearchResult, String> {
         let pattern = like_pattern(term);
         let mut wanted: Vec<String> = Vec::new();
@@ -678,15 +679,22 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         if wanted.is_empty() {
             wanted.push(self.draft.database.clone());
         }
-        let sql = if objects_only {
+        // Tables and views alone, with no columns and no other objects, for
+        // Go to Table and for callers that predate object search.
+        let relations = objects_only || relations_only;
+        let sql = if relations {
             OBJECT_SEARCH_SQL
         } else {
             SEARCH_SQL
         };
         let mut hits = Vec::new();
         let mut scope = Vec::new();
+        let mut failures = Vec::new();
         let mut truncated = false;
         let mut failure = None;
+        // Roles belong to the server, so they are searched with the first
+        // database that can be read and not again for the others.
+        let mut roles_searched = false;
         for database in wanted {
             if hits.len() >= MAX_SEARCH_HITS {
                 truncated = true;
@@ -694,11 +702,14 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
             }
             // One row past what is left is how truncation is observed.
             let limit = (MAX_SEARCH_HITS - hits.len()) as i64 + 1;
-            let rows = match self.client(Some(&database)).await {
-                Ok(client) => query(client, sql, &[&pattern, &limit]).await,
-                Err(error) => Err(error),
+            let client = match self.client(Some(&database)).await {
+                Ok(client) => client,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    continue;
+                }
             };
-            let rows = match rows {
+            let rows = match query(client, sql, &[&pattern, &limit]).await {
                 Ok(rows) => rows,
                 Err(error) => {
                     failure.get_or_insert(error);
@@ -732,6 +743,20 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                     kind,
                 ));
             }
+            if !relations {
+                let found = search::postgres_objects(
+                    client,
+                    &database,
+                    &pattern,
+                    MAX_SEARCH_HITS.saturating_sub(hits.len()),
+                    !roles_searched,
+                )
+                .await;
+                roles_searched = true;
+                truncated |= found.truncated;
+                hits.extend(found.hits);
+                failures.extend(found.failures);
+            }
         }
         if scope.is_empty() {
             if let Some(error) = failure {
@@ -742,6 +767,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
             hits,
             truncated,
             scope,
+            failures,
         })
     }
 
@@ -762,6 +788,32 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         postgres_definition::read(client, &object).await
     }
 
+    /// The definition of one node as a tab's worth of SQL, with the database
+    /// whose console should open it and a title.
+    pub(in crate::metadata) async fn object_definition(
+        &mut self,
+        id: &NodeId,
+    ) -> Result<ObjectSql, String> {
+        let default_database = self.draft.database.clone();
+        let database = match id {
+            NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
+            NodeId::Object { scope, .. } => scope.database.clone(),
+            _ => {
+                return Err(
+                    "Only a table, a view or a database object has a definition to show.".into(),
+                )
+            }
+        };
+        let client = self.client(database.as_deref()).await?;
+        let object = postgres_catalog::resolve_node(client, id).await?;
+        let sql = postgres_definition::read(client, &object).await?;
+        Ok(ObjectSql {
+            sql,
+            title: format!("{} DDL", object.identity().name),
+            database: database.unwrap_or(default_database),
+        })
+    }
+
     /// The Create, Edit or Drop script for one node. Create names the owning
     /// group or container; Edit and Drop re-resolve the object first, so a
     /// renamed or dropped one is an error rather than a script for something
@@ -774,13 +826,12 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
     ) -> Result<ObjectSql, String> {
         let default_database = self.draft.database.clone();
         if action == ObjectAction::Create {
-            let (scope, kind) = postgres_actions::create_target(id, create_kind)?;
-            let sql = postgres_actions::create(&scope, kind)?;
-            return Ok(ObjectSql {
-                sql,
-                title: postgres_actions::title(action, kind, None),
-                database: scope.database.clone().unwrap_or(default_database),
-            });
+            return super::objects::create_sql(
+                &crate::connections::model::Engine::PostgreSql,
+                id,
+                create_kind,
+                &default_database,
+            );
         }
         let database = match id {
             NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
@@ -1328,7 +1379,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             assert!(truncated);
 
             let start = std::time::Instant::now();
-            let found = catalog.search("c_1", &[], false).await.unwrap();
+            let found = catalog.search("c_1", &[], false, false).await.unwrap();
             search.push(start.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(found.hits.len(), MAX_SEARCH_HITS);
             assert!(found.truncated);
@@ -1437,11 +1488,11 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             vec!["id", "salary"]
         );
 
-        let found = reader.search("payroll", &[], false).await.unwrap();
+        let found = reader.search("payroll", &[], false, false).await.unwrap();
         assert!(found.hits.iter().any(|hit| hit.object == "payroll"));
-        let hidden = reader.search("ungranted", &[], false).await.unwrap();
+        let hidden = reader.search("ungranted", &[], false, false).await.unwrap();
         assert!(hidden.hits.is_empty());
-        let note = reader.search("note", &[], false).await.unwrap();
+        let note = reader.search("note", &[], false, false).await.unwrap();
         assert!(note
             .hits
             .iter()
@@ -1476,7 +1527,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .await
             .unwrap();
 
-        let result = catalog.search("order", &[], false).await.unwrap();
+        let result = catalog.search("order", &[], false, false).await.unwrap();
         assert!(!result.truncated);
         assert!(result.hits.iter().any(|hit| hit.object == "orders"
             && hit.column.is_none()
@@ -1488,12 +1539,15 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
                 && hit.kind == MetadataKind::Column));
 
         // Escaped wildcards match the literal name, not everything.
-        let literal = catalog.search("100%_rate", &[], false).await.unwrap();
+        let literal = catalog
+            .search("100%_rate", &[], false, false)
+            .await
+            .unwrap();
         assert_eq!(literal.hits.len(), 1);
         assert_eq!(literal.hits[0].object, "100%_rate");
         // The same characters unescaped would match far more than one object.
         assert!(!catalog
-            .search("100", &[], false)
+            .search("100", &[], false, false)
             .await
             .unwrap()
             .hits
@@ -1559,7 +1613,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             .unwrap();
 
         // Given nothing, search stays in the profile's own database.
-        let own = catalog.search("invoice", &[], true).await.unwrap();
+        let own = catalog.search("invoice", &[], true, false).await.unwrap();
         assert_eq!(own.scope, vec!["sonicdb".to_string()]);
         assert!(own.hits.iter().all(|hit| hit.object != "invoice_archive"));
         // Given the databases open in the tree, it covers each of them, and a
@@ -1569,7 +1623,10 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
             "meta_goto".to_string(),
             "meta_missing".to_string(),
         ];
-        let both = catalog.search("invoice", &databases, true).await.unwrap();
+        let both = catalog
+            .search("invoice", &databases, true, false)
+            .await
+            .unwrap();
         assert_eq!(
             both.scope,
             vec!["sonicdb".to_string(), "meta_goto".to_string()]
@@ -1590,7 +1647,7 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // Objects only: the `invoice_id` column is not a hit of its own.
         assert!(both.hits.iter().all(|hit| hit.column.is_none()));
         assert!(catalog
-            .search("invoice", &["meta_missing".to_string()], true)
+            .search("invoice", &["meta_missing".to_string()], true, false)
             .await
             .is_err());
 

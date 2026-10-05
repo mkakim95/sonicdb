@@ -40,8 +40,15 @@ function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
   return {
     searchPath: vi.fn(async () => []),
     children: vi.fn(async () => children([])),
-    search: vi.fn(async () => ({ hits: [], truncated: false, scope: [] })),
+    search: vi.fn(async () => ({
+      hits: [],
+      truncated: false,
+      scope: [],
+      failures: [],
+    })),
     ddl: vi.fn(async () => ""),
+    definitionSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
+    objectSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
     relation: vi.fn(async () => {
       throw new Error("unused");
     }),
@@ -210,9 +217,12 @@ describe("schema tree model", () => {
 
   it("refresh reruns the current search so invalidation cannot leave stale hits or a blank search", async () => {
     const found = hit("public", "orders", null, "table");
-    const search = vi
-      .fn()
-      .mockResolvedValue({ hits: [found], truncated: false, scope: ["shop"] });
+    const search = vi.fn().mockResolvedValue({
+      hits: [found],
+      truncated: false,
+      scope: ["shop"],
+      failures: [],
+    });
     const tree = new SchemaTree(stub({ children: schema(), search }));
     await tree.expand("p1", ROOT);
     await tree.search("p1", "ord");
@@ -228,6 +238,7 @@ describe("schema tree model", () => {
       // PostgreSQL reads one database's catalog per connection, so a server
       // whose other databases are in the tree was not searched at all.
       scope: ["shop"],
+      failures: [],
     });
     const tree = new SchemaTree(stub({ children: schema(), search }));
     await tree.search("p1", "ord");
@@ -472,6 +483,7 @@ describe("schema tree model", () => {
       hits: [hit("public", "orders", null, "table")],
       truncated: false,
       scope: ["shop"],
+      failures: [],
     });
     await pending;
     const profile = tree.profile("p1");
@@ -491,13 +503,18 @@ describe("schema tree model", () => {
             release = resolve;
           }),
       )
-      .mockResolvedValue({ hits: [found], truncated: false, scope: ["shop"] });
+      .mockResolvedValue({
+        hits: [found],
+        truncated: false,
+        scope: ["shop"],
+        failures: [],
+      });
     const tree = new SchemaTree(stub({ search }));
     const active = tree.search("p1", "or");
     const obsolete = tree.search("p1", "ord");
     const latest = tree.search("p1", "ship");
     expect(search.mock.calls.map((call) => call[1])).toEqual(["or"]);
-    release({ hits: [], truncated: false, scope: ["shop"] });
+    release({ hits: [], truncated: false, scope: ["shop"], failures: [] });
     await Promise.all([active, obsolete, latest]);
     expect(search.mock.calls.map((call) => call[1])).toEqual(["or", "ship"]);
     expect(tree.profile("p1").hits).toEqual([found]);
@@ -511,7 +528,7 @@ describe("schema tree model", () => {
     const again = tree.search("p1", "or");
     const waiting = tree.search("p1", "ord");
     await tree.search("p1", "");
-    release({ hits: [found], truncated: false, scope: ["shop"] });
+    release({ hits: [found], truncated: false, scope: ["shop"], failures: [] });
     await Promise.all([again, waiting]);
     expect(tree.profile("p1").hits).toEqual([]);
     expect(search.mock.calls.map((call) => call[1])).toEqual([

@@ -203,10 +203,7 @@ impl MetadataCache {
         now_ms: u64,
     ) -> Result<Option<CachedScope>, String> {
         // Group entries are small and must reflect an ALTER immediately.
-        if matches!(
-            expansion,
-            Expansion::Group { .. } | Expansion::ObjectGroup { .. }
-        ) {
+        if matches!(expansion, Expansion::Group { .. }) {
             return Ok(None);
         }
         let scope = scope(expansion);
@@ -280,10 +277,7 @@ impl MetadataCache {
         fingerprint: &str,
     ) -> Result<bool, String> {
         // Group entries are uncached so an ALTER is visible on next expansion.
-        if matches!(
-            expansion,
-            Expansion::Group { .. } | Expansion::ObjectGroup { .. }
-        ) {
+        if matches!(expansion, Expansion::Group { .. }) {
             return Ok(false);
         }
         if self.target(profile).as_deref() != Some(fingerprint) {
@@ -660,6 +654,135 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["functions", "sequences", "enums"]
         );
+    }
+
+    #[test]
+    fn object_group_listings_are_cached_under_their_group_for_every_new_kind() {
+        use super::super::model::NodeId;
+        use super::super::objects::{ObjectGroup, ObjectIdentity, ObjectScope};
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        let cases = [
+            (
+                ObjectGroup::Functions,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::Function,
+                Some("\"pg_catalog\".\"int4\""),
+            ),
+            (
+                ObjectGroup::Procedures,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::Procedure,
+                Some(""),
+            ),
+            (
+                ObjectGroup::Sequences,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::Sequence,
+                None,
+            ),
+            (
+                ObjectGroup::Enums,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::Enum,
+                None,
+            ),
+            (
+                ObjectGroup::Domains,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::Domain,
+                None,
+            ),
+            (
+                ObjectGroup::Types,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::CompositeType,
+                None,
+            ),
+            (
+                ObjectGroup::Types,
+                ObjectScope::schema("shop", "public"),
+                MetadataKind::RangeType,
+                None,
+            ),
+            (
+                ObjectGroup::Triggers,
+                ObjectScope::relation("shop", "public", "t"),
+                MetadataKind::Trigger,
+                None,
+            ),
+            (
+                ObjectGroup::Constraints,
+                ObjectScope::relation("shop", "public", "t"),
+                MetadataKind::Constraint,
+                None,
+            ),
+            (
+                ObjectGroup::Extensions,
+                ObjectScope::database("shop"),
+                MetadataKind::Extension,
+                None,
+            ),
+            (
+                ObjectGroup::Roles,
+                ObjectScope::server(),
+                MetadataKind::Role,
+                None,
+            ),
+            (
+                ObjectGroup::Users,
+                ObjectScope::server(),
+                MetadataKind::User,
+                None,
+            ),
+            (
+                ObjectGroup::Dictionaries,
+                ObjectScope::database("shop"),
+                MetadataKind::Dictionary,
+                None,
+            ),
+        ];
+        for (group, scope, kind, signature) in cases {
+            let expansion = Expansion::ObjectGroup {
+                scope: scope.clone(),
+                group,
+            };
+            let id = NodeId::Object {
+                scope: scope.clone(),
+                identity: ObjectIdentity {
+                    kind,
+                    name: "n".into(),
+                    signature: signature.map(Into::into),
+                },
+            };
+            let node = MetadataNode {
+                id: id.encode(),
+                kind,
+                name: "n".into(),
+                detail: "d".into(),
+                expandable: false,
+                primary_key: false,
+                capabilities: None,
+            };
+            assert!(cache
+                .store(PROFILE, &expansion, &[node], false, NOW, TARGET)
+                .unwrap());
+            let loaded = cache.children(PROFILE, &expansion, NOW).unwrap().unwrap();
+            assert_eq!(loaded.nodes.len(), 1, "{group:?} {kind:?}");
+            assert_eq!(loaded.nodes[0].kind, kind);
+            assert_eq!(loaded.nodes[0].id, id.encode());
+        }
+        // A key group still reflects an ALTER at once, so it stays uncached.
+        let keys = Expansion::Group {
+            database: Some("shop".into()),
+            namespace: "public".into(),
+            relation: "t".into(),
+            group: super::super::model::KeyGroup::Keys,
+        };
+        assert!(!cache
+            .store(PROFILE, &keys, &[], false, NOW, TARGET)
+            .unwrap());
     }
 
     #[test]

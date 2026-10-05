@@ -2,7 +2,7 @@
 import type { MetadataKind } from "./MetadataKind";
 import type { ObjectCapabilities } from "./ObjectCapabilities";
 
-export type MetadataNode = { id: string, kind: MetadataKind, name: string, detail: string, expandable: boolean, primaryKey: boolean, 
+export type MetadataNode = { id: string, kind: MetadataKind, name: string, detail: string, expandable: boolean, primaryKey: boolean,
 /**
  * What an object's menu may offer. Absent for tables, columns and keys.
  */

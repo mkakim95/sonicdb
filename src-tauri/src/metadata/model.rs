@@ -287,6 +287,9 @@ pub struct MetadataSearchHit {
     /// here so revealing a hit never requires the tree to know the shape of
     /// the engine it is browsing.
     pub path: Vec<String>,
+    /// What the tree row would show beside the name, such as a routine's
+    /// signature. Empty for tables and columns.
+    pub detail: String,
 }
 
 impl MetadataSearchHit {
@@ -347,6 +350,28 @@ impl MetadataSearchHit {
             column,
             kind,
             path,
+            detail: String::new(),
+        }
+    }
+
+    /// A hit on an object other than a table or column. The caller supplies
+    /// the exact ancestor path, which includes the object's group.
+    pub fn object(
+        database: Option<String>,
+        namespace: String,
+        object: String,
+        kind: MetadataKind,
+        detail: String,
+        path: Vec<String>,
+    ) -> Self {
+        Self {
+            database,
+            namespace,
+            object,
+            column: None,
+            kind,
+            path,
+            detail,
         }
     }
 }
@@ -360,6 +385,19 @@ pub struct MetadataSearchResult {
     /// The databases the search actually covered, so a tree showing more of
     /// them never lets an empty result be read as an empty server.
     pub scope: Vec<String>,
+    /// Groups that could not be searched. A failed group is reported here
+    /// rather than treated as an empty, successful search of that group.
+    pub failures: Vec<MetadataSearchFailure>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MetadataSearchFailure {
+    /// The database whose catalog failed, or None for a server-wide group.
+    pub database: Option<String>,
+    pub group: String,
+    pub message: String,
 }
 
 const UNADDRESSABLE: &str =

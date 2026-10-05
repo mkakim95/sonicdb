@@ -450,3 +450,150 @@ async fn live_review_disconnect_releases_metadata_connection() {
         .unwrap();
     assert!(!retained, "Disconnect left the metadata connection open");
 }
+
+fn offline_draft(engine: Engine, read_only: bool) -> ConnectionDraft {
+    let mut draft = crate::connections::model::example();
+    draft.engine = engine;
+    draft.host = "127.0.0.1".into();
+    // Nothing listens here, so any attempt to reach the server fails.
+    draft.port = 1;
+    draft.username = "nobody".into();
+    draft.database = "shop".into();
+    draft.tls_mode = TlsMode::Disable;
+    draft.read_only = read_only;
+    draft.id = None;
+    draft
+}
+
+async fn saved_profile(
+    app: &tauri::AppHandle<tauri::test::MockRuntime>,
+    draft: ConnectionDraft,
+) -> String {
+    crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Replace {
+            value: "fixture-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .profile
+    .draft
+    .id
+    .clone()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn object_scripts_are_refused_on_a_read_only_profile_before_any_network_access() {
+    use super::objects::{ObjectAction, ObjectGroup, ObjectScope};
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = saved_profile(&app, offline_draft(Engine::PostgreSql, true)).await;
+    let group = NodeId::ObjectGroup {
+        scope: ObjectScope::schema("shop", "public"),
+        group: ObjectGroup::Functions,
+    }
+    .encode();
+    for action in [ObjectAction::Create, ObjectAction::Edit, ObjectAction::Drop] {
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::metadata_object_sql(
+                app.clone(),
+                app.state(),
+                profile.clone(),
+                group.clone(),
+                action,
+                None,
+            ),
+        )
+        .await
+        .expect("a refusal must not wait on the network")
+        .unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+    }
+    // Reading a definition is still allowed: it fails here only because the
+    // server is unreachable, not because the profile is read-only.
+    let error = super::metadata_object_definition(app.clone(), app.state(), profile, group)
+        .await
+        .unwrap_err();
+    assert!(!error.contains("read-only"), "{error}");
+}
+
+#[tokio::test]
+async fn a_create_script_needs_no_connection_and_a_wrong_request_is_rejected_first() {
+    use super::model::MetadataKind;
+    use super::objects::{ObjectAction, ObjectGroup, ObjectScope};
+    let mock = mock_app();
+    let app = mock.handle();
+    let postgres = saved_profile(&app, offline_draft(Engine::PostgreSql, false)).await;
+    let types = NodeId::ObjectGroup {
+        scope: ObjectScope::schema("shop", "public"),
+        group: ObjectGroup::Types,
+    }
+    .encode();
+    let call = |profile: &str, node: &str, action, kind| {
+        super::metadata_object_sql(
+            app.clone(),
+            app.state(),
+            profile.to_string(),
+            node.to_string(),
+            action,
+            kind,
+        )
+    };
+    let created = call(
+        &postgres,
+        &types,
+        ObjectAction::Create,
+        Some(MetadataKind::RangeType),
+    )
+    .await
+    .unwrap();
+    assert!(created
+        .sql
+        .contains("CREATE TYPE \"public\".\"new_range\" AS RANGE"));
+    assert_eq!(created.database, "shop");
+    assert_eq!(created.title, "Create range type");
+    // A group that holds two kinds needs the choice made; a kind it cannot
+    // hold, a kind on Edit, and a malformed id are all refused.
+    for (node, action, kind) in [
+        (types.as_str(), ObjectAction::Create, None),
+        (
+            types.as_str(),
+            ObjectAction::Create,
+            Some(MetadataKind::Role),
+        ),
+        (
+            types.as_str(),
+            ObjectAction::Edit,
+            Some(MetadataKind::RangeType),
+        ),
+        (
+            types.as_str(),
+            ObjectAction::Drop,
+            Some(MetadataKind::RangeType),
+        ),
+        ("not an id", ObjectAction::Create, None),
+    ] {
+        assert!(
+            call(&postgres, node, action, kind).await.is_err(),
+            "{node} {kind:?}"
+        );
+    }
+    // ClickHouse starters are just as connectionless.
+    let clickhouse = saved_profile(&app, offline_draft(Engine::ClickHouse, false)).await;
+    let functions = NodeId::ObjectGroup {
+        scope: ObjectScope::server(),
+        group: ObjectGroup::Functions,
+    }
+    .encode();
+    let created = call(&clickhouse, &functions, ObjectAction::Create, None)
+        .await
+        .unwrap();
+    assert!(created.sql.contains("CREATE FUNCTION `new_function`"));
+    assert_eq!(created.database, "shop");
+}

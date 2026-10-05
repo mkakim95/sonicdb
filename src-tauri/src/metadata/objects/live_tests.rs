@@ -1174,6 +1174,214 @@ async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_a
     assert!(created >= 4);
 }
 
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_search_finds_objects_with_exact_paths_and_searches_roles_once() {
+    let mut catalog = fixture().await;
+    run(
+        &mut catalog,
+        "DROP DATABASE IF EXISTS object_other WITH (FORCE)",
+    )
+    .await;
+    run(&mut catalog, "CREATE DATABASE object_other").await;
+    catalog
+        .client(Some("object_other"))
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE FUNCTION public.lookup_other() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        )
+        .await
+        .unwrap();
+    let databases = vec![DATABASE.to_string(), "object_other".to_string()];
+
+    let found = catalog
+        .search("lookup", &databases, false, false)
+        .await
+        .unwrap();
+    assert!(found.failures.is_empty(), "{:?}", found.failures);
+    assert_eq!(found.scope, databases);
+    let lookups: Vec<_> = found
+        .hits
+        .iter()
+        .filter(|hit| hit.kind == MetadataKind::Function)
+        .collect();
+    // Both overloads in one database and the function in the other.
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|hit| hit.database.as_deref() == Some(DATABASE))
+            .count(),
+        2
+    );
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|hit| hit.database.as_deref() == Some("object_other"))
+            .count(),
+        1
+    );
+    let mut ids: Vec<_> = lookups
+        .iter()
+        .map(|hit| hit.path.last().unwrap().clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "overloads must stay distinct hits");
+    let hit = lookups
+        .iter()
+        .find(|hit| hit.detail == "(value text) → text")
+        .unwrap();
+    assert_eq!(hit.path.len(), 4);
+    assert_eq!(
+        hit.path[0],
+        NodeId::Database {
+            database: DATABASE.into()
+        }
+        .encode()
+    );
+    assert_eq!(
+        NodeId::parse(&hit.path[2]).unwrap(),
+        NodeId::ObjectGroup {
+            scope: schema(),
+            group: ObjectGroup::Functions
+        }
+    );
+    let NodeId::Object { identity, .. } = NodeId::parse(&hit.path[3]).unwrap() else {
+        panic!("not an object")
+    };
+    assert_eq!(
+        identity.signature.as_deref(),
+        Some("\"pg_catalog\".\"text\"")
+    );
+
+    // Roles belong to the server: found once, however many databases are open.
+    let roles = catalog
+        .search("object_", &databases, false, false)
+        .await
+        .unwrap();
+    let role_hits: Vec<_> = roles
+        .hits
+        .iter()
+        .filter(|hit| hit.kind == MetadataKind::Role)
+        .collect();
+    let mut role_names: Vec<_> = role_hits.iter().map(|hit| hit.object.clone()).collect();
+    role_names.sort();
+    let mut distinct = role_names.clone();
+    distinct.dedup();
+    assert_eq!(role_names, distinct, "a role was searched more than once");
+    assert!(role_names.contains(&"object_member".to_string()));
+    let member = role_hits
+        .iter()
+        .find(|hit| hit.object == "object_member")
+        .unwrap();
+    assert_eq!(member.database, None);
+    assert_eq!(
+        member.path,
+        vec![
+            NodeId::ObjectGroup {
+                scope: ObjectScope::server(),
+                group: ObjectGroup::Roles
+            }
+            .encode(),
+            NodeId::Object {
+                scope: ObjectScope::server(),
+                identity: ObjectIdentity {
+                    kind: MetadataKind::Role,
+                    name: "object_member".into(),
+                    signature: None
+                }
+            }
+            .encode(),
+        ]
+    );
+
+    // Triggers, extensions and checks hang below their own parents.
+    let trigger = catalog
+        .search("validate", &databases, false, false)
+        .await
+        .unwrap();
+    let trigger_hit = trigger
+        .hits
+        .iter()
+        .find(|hit| hit.kind == MetadataKind::Trigger)
+        .unwrap();
+    assert_eq!(trigger_hit.path.len(), 5);
+    assert_eq!(
+        trigger_hit.path[2],
+        NodeId::Relation {
+            database: Some(DATABASE.into()),
+            namespace: "object_fixture".into(),
+            relation: "tickets".into()
+        }
+        .encode()
+    );
+    let extension = catalog
+        .search("file_fdw", &databases, false, false)
+        .await
+        .unwrap();
+    let ext = extension
+        .hits
+        .iter()
+        .find(|hit| hit.kind == MetadataKind::Extension)
+        .unwrap();
+    assert_eq!(ext.database.as_deref(), Some(DATABASE));
+    assert_eq!(ext.path.len(), 3);
+
+    // Go to Table and old callers see relations only: no objects, no columns.
+    for (objects_only, relations_only) in [(true, false), (false, true)] {
+        let tables = catalog
+            .search("ticket", &databases, objects_only, relations_only)
+            .await
+            .unwrap();
+        assert!(!tables.hits.is_empty());
+        assert!(
+            tables.hits.iter().all(|hit| matches!(
+                hit.kind,
+                MetadataKind::Table
+                    | MetadataKind::View
+                    | MetadataKind::MaterializedView
+                    | MetadataKind::ForeignTable
+            )),
+            "{:?}",
+            tables.hits.iter().map(|h| h.kind).collect::<Vec<_>>()
+        );
+    }
+    // The general search still finds columns and the table together.
+    let general = catalog
+        .search("quantity", &databases, false, false)
+        .await
+        .unwrap();
+    assert!(general
+        .hits
+        .iter()
+        .any(|hit| hit.kind == MetadataKind::Column));
+    assert!(general
+        .hits
+        .iter()
+        .any(|hit| hit.kind == MetadataKind::Constraint));
+
+    // A limited reader sees only what it may use.
+    let mut reader = limited().await;
+    let visible = reader
+        .search("lookup", &[DATABASE.to_string()], false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        visible
+            .hits
+            .iter()
+            .filter(|hit| hit.kind == MetadataKind::Function)
+            .count(),
+        1
+    );
+    run(
+        &mut catalog,
+        "DROP DATABASE IF EXISTS object_other WITH (FORCE)",
+    )
+    .await;
+}
+
 mod clickhouse_live {
     use super::*;
     use crate::connections::model::Engine;
@@ -1631,5 +1839,89 @@ mod clickhouse_live {
         ] {
             execute(statement).await;
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+    async fn live_objects_clickhouse_search_reports_failed_groups_beside_successful_hits() {
+        let catalog = catalog().await;
+        let found = catalog.search("object", false, false).await.unwrap();
+        assert!(found.failures.is_empty(), "{:?}", found.failures);
+        let kinds: Vec<_> = found.hits.iter().map(|hit| hit.kind).collect();
+        for kind in [
+            MetadataKind::Function,
+            MetadataKind::User,
+            MetadataKind::Role,
+            MetadataKind::Dictionary,
+            MetadataKind::Table,
+        ] {
+            assert!(kinds.contains(&kind), "{kind:?} missing from {kinds:?}");
+        }
+        let function = found
+            .hits
+            .iter()
+            .find(|hit| hit.object == "object_lookup")
+            .unwrap();
+        assert_eq!(function.database, None);
+        assert_eq!(function.path.len(), 2);
+        let dictionary = found
+            .hits
+            .iter()
+            .find(|hit| hit.kind == MetadataKind::Dictionary && hit.object == "object_dictionary")
+            .unwrap();
+        assert_eq!(
+            dictionary.path[0],
+            NodeId::Database {
+                database: "default".into()
+            }
+            .encode()
+        );
+        assert_eq!(dictionary.path.len(), 3);
+        // Go to Table asks for relations only.
+        let relations = catalog.search("object", false, true).await.unwrap();
+        assert!(relations.hits.iter().all(|hit| matches!(
+            hit.kind,
+            MetadataKind::Table | MetadataKind::View | MetadataKind::MaterializedView
+        )));
+        assert!(relations.failures.is_empty());
+
+        // An account that may read tables but not users, roles or dictionaries.
+        execute("DROP USER IF EXISTS object_search_user").await;
+        execute("CREATE USER object_search_user IDENTIFIED WITH sha256_password BY 'fixture-only'")
+            .await;
+        execute("GRANT SELECT ON system.functions TO object_search_user").await;
+        execute("GRANT SELECT ON system.tables TO object_search_user").await;
+        execute("GRANT SELECT ON system.columns TO object_search_user").await;
+        execute("GRANT SELECT ON object_probe.* TO object_search_user").await;
+        let mut limited = draft();
+        limited.username = "object_search_user".into();
+        let limited = ClickHouseCatalog::connect(&limited, "fixture-only")
+            .await
+            .unwrap();
+        let tables = limited.search("event", false, false).await.unwrap();
+        assert!(
+            tables
+                .hits
+                .iter()
+                .any(|hit| hit.kind == MetadataKind::Table),
+            "tables stay searchable"
+        );
+        let partial = limited.search("lookup", false, false).await.unwrap();
+        assert!(partial
+            .hits
+            .iter()
+            .any(|hit| hit.kind == MetadataKind::Function));
+        let failed: Vec<_> = partial.failures.iter().map(|f| f.group.as_str()).collect();
+        for group in ["users", "roles", "dictionaries"] {
+            assert!(
+                failed.contains(&group),
+                "{group} not reported in {failed:?}"
+            );
+        }
+        assert!(partial
+            .failures
+            .iter()
+            .all(|f| f.database.is_none() && !f.message.is_empty()));
+        execute("DROP USER object_search_user").await;
     }
 }

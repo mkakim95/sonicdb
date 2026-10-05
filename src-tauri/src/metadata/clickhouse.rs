@@ -552,15 +552,19 @@ SYNC FORMAT JSONCompactEachRow";
         &self,
         term: &str,
         objects_only: bool,
+        relations_only: bool,
     ) -> Result<MetadataSearchResult, String> {
         let limit = MAX_SEARCH_HITS + 1;
-        let sql = if objects_only {
+        // Tables and views alone, for Go to Table and for callers that
+        // predate object search.
+        let relations = objects_only || relations_only;
+        let sql = if relations {
             OBJECT_SEARCH_SQL
         } else {
             SEARCH_SQL
         };
         let rows = self.rows(sql, &[("term", term)], limit).await?;
-        let truncated = rows.len() > MAX_SEARCH_HITS;
+        let mut truncated = rows.len() > MAX_SEARCH_HITS;
         let mut hits = Vec::with_capacity(rows.len().min(MAX_SEARCH_HITS));
         for row in rows.into_iter().take(MAX_SEARCH_HITS) {
             let namespace = text(&row, 0)?;
@@ -580,10 +584,23 @@ SYNC FORMAT JSONCompactEachRow";
                 None, namespace, object, column, kind,
             ));
         }
+        let mut failures = Vec::new();
+        if !relations {
+            let found = super::objects::search::clickhouse_objects(
+                self,
+                term,
+                MAX_SEARCH_HITS.saturating_sub(hits.len()),
+            )
+            .await;
+            truncated |= found.truncated;
+            hits.extend(found.hits);
+            failures = found.failures;
+        }
         Ok(MetadataSearchResult {
             hits,
             truncated,
             scope: Vec::new(),
+            failures,
         })
     }
 }
@@ -837,7 +854,7 @@ mod tests {
         let body = listing.iter().map(|row| format!("{row}\n")).collect();
         let (draft, server) = fixture("200 OK", body).await;
         let catalog = ClickHouseCatalog::connect(&draft, "").await.unwrap();
-        let result = catalog.search("ord", false).await.unwrap();
+        let result = catalog.search("ord", false, false).await.unwrap();
         assert!(result.truncated);
         assert_eq!(result.hits.len(), MAX_SEARCH_HITS);
         assert_eq!(result.hits[0].column.as_deref(), Some("order_id"));
@@ -1087,7 +1104,7 @@ mod tests {
             assert!(truncated);
 
             let start = std::time::Instant::now();
-            let found = catalog.search("c_1", false).await.unwrap();
+            let found = catalog.search("c_1", false, false).await.unwrap();
             search.push(start.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(found.hits.len(), MAX_SEARCH_HITS);
             assert!(found.truncated);
@@ -1134,7 +1151,7 @@ mod tests {
         let catalog = ClickHouseCatalog::connect(&draft, "sonicdb-test-only")
             .await
             .unwrap();
-        let result = catalog.search("ORDER_R", false).await.unwrap();
+        let result = catalog.search("ORDER_R", false, false).await.unwrap();
         assert!(!result.truncated);
         assert!(result
             .hits
@@ -1142,11 +1159,11 @@ mod tests {
             .any(|hit| hit.column.as_deref() == Some("order_ref")
                 && hit.object == "orders"
                 && hit.kind == MetadataKind::Column));
-        let objects = catalog.search("meta_search", false).await.unwrap();
+        let objects = catalog.search("meta_search", false, false).await.unwrap();
         assert!(objects.hits.iter().all(|hit| hit.namespace != "system"));
         // Go to Table asks for tables alone, so a column named like the term
         // is not among them.
-        let tables = catalog.search("ORDER", true).await.unwrap();
+        let tables = catalog.search("ORDER", true, false).await.unwrap();
         assert!(tables
             .hits
             .iter()

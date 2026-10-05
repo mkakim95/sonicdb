@@ -4,7 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   MetadataApi,
   MetadataChildren,
+  MetadataKind,
   MetadataSearchResult,
+  ObjectAction,
+  ObjectSql,
   RelationInfo,
   SearchOptions,
 } from "./types";
@@ -55,11 +58,30 @@ export const metadataApi: MetadataApi = {
       term,
       databases: options.databases ?? null,
       objectsOnly: options.objectsOnly ?? false,
+      relationsOnly: options.relationsOnly ?? false,
     });
   },
   ddl(profileId: string, nodeId: string): Promise<string> {
     if (!isTauri()) desktopOnly();
     return invoke("metadata_ddl", { profileId, nodeId });
+  },
+  definitionSql(profileId: string, nodeId: string): Promise<ObjectSql> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_object_definition", { profileId, nodeId });
+  },
+  objectSql(
+    profileId: string,
+    nodeId: string,
+    action: ObjectAction,
+    createKind: MetadataKind | null,
+  ): Promise<ObjectSql> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_object_sql", {
+      profileId,
+      nodeId,
+      action,
+      createKind,
+    });
   },
   relation(profileId: string, nodeId: string): Promise<RelationInfo> {
     if (!isTauri()) desktopOnly();
