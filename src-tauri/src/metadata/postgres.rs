@@ -1,7 +1,8 @@
 use super::model::*;
 use super::objects::{
+    postgres_actions,
     postgres_catalog::{self, PgObject},
-    ObjectGroup, ObjectIdentity, ObjectScope,
+    postgres_definition, ObjectAction, ObjectGroup, ObjectIdentity, ObjectScope, ObjectSql,
 };
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::connections::postgres_tls::verified_connector;
@@ -130,6 +131,13 @@ WHERE k.conrelid = c.oid AND k.contype IN ('p','u','f','c','x') \
 ORDER BY CASE k.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'f' THEN 2 ELSE 3 END, k.conname), \
 E',\\n') || E'\\n)' \
 || CASE WHEN c.relkind = 'p' THEN E'\\nPARTITION BY ' || pg_catalog.pg_get_partkeydef(c.oid) ELSE '' END \
+|| COALESCE((SELECT E'\\nSERVER ' || pg_catalog.quote_ident(fs.srvname) \
+|| CASE WHEN ft.ftoptions IS NULL THEN '' ELSE E'\\nOPTIONS (' || pg_catalog.array_to_string(ARRAY(\
+SELECT pg_catalog.quote_ident(pg_catalog.split_part(o, '=', 1)) || ' ' \
+|| pg_catalog.quote_literal(pg_catalog.substr(o, pg_catalog.strpos(o, '=') + 1)) \
+FROM pg_catalog.unnest(ft.ftoptions) AS o), ', ') || ')' END \
+FROM pg_catalog.pg_foreign_table ft JOIN pg_catalog.pg_foreign_server fs ON fs.oid = ft.ftserver \
+WHERE ft.ftrelid = c.oid AND c.relkind = 'f'), '') \
 || ';' \
 || COALESCE((SELECT E'\\n\\n' || pg_catalog.string_agg(pg_catalog.pg_get_indexdef(i.indexrelid) || ';', E'\\n' \
 ORDER BY i.indexrelid) \
@@ -523,7 +531,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                         detail: String::new(),
                         expandable: true,
                         primary_key: false,
-                        capabilities: None,
+                        capabilities: Some(postgres_actions::relation_capabilities(&relkind)),
                     }
                 }
                 Expansion::Columns {
@@ -737,22 +745,63 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         })
     }
 
-    /// The `CREATE` statement of one table or view, read in its own database.
+    /// The definition of one relation, key, index or object, read afresh in
+    /// its own database. Containers and columns have none.
     pub async fn ddl(&mut self, id: &NodeId) -> Result<String, String> {
-        let NodeId::Relation {
-            database,
-            namespace,
-            relation,
-        } = id
-        else {
-            return Err("Only a table or a view has a definition to show.".into());
+        let database = match id {
+            NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
+            NodeId::Object { scope, .. } => scope.database.clone(),
+            _ => {
+                return Err(
+                    "Only a table, a view or a database object has a definition to show.".into(),
+                )
+            }
         };
         let client = self.client(database.as_deref()).await?;
-        let rows = query(client, DDL_SQL, &[namespace, relation, &1i64]).await?;
-        let row = rows
-            .first()
-            .ok_or("The object no longer exists or cannot be read.")?;
-        row.try_get(0).map_err(catalog_error)
+        let object = postgres_catalog::resolve_node(client, id).await?;
+        postgres_definition::read(client, &object).await
+    }
+
+    /// The Create, Edit or Drop script for one node. Create names the owning
+    /// group or container; Edit and Drop re-resolve the object first, so a
+    /// renamed or dropped one is an error rather than a script for something
+    /// else. Nothing here executes the script.
+    pub(in crate::metadata) async fn object_sql(
+        &mut self,
+        id: &NodeId,
+        action: ObjectAction,
+        create_kind: Option<MetadataKind>,
+    ) -> Result<ObjectSql, String> {
+        let default_database = self.draft.database.clone();
+        if action == ObjectAction::Create {
+            let (scope, kind) = postgres_actions::create_target(id, create_kind)?;
+            let sql = postgres_actions::create(&scope, kind)?;
+            return Ok(ObjectSql {
+                sql,
+                title: postgres_actions::title(action, kind, None),
+                database: scope.database.clone().unwrap_or(default_database),
+            });
+        }
+        let database = match id {
+            NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
+            NodeId::Object { scope, .. } => scope.database.clone(),
+            _ => return Err("This node has no object to edit or drop.".into()),
+        };
+        let client = self.client(database.as_deref()).await?;
+        let object = postgres_catalog::resolve_node(client, id).await?;
+        let sql = match action {
+            ObjectAction::Drop => postgres_actions::drop_sql(&object)?,
+            _ => {
+                let definition = postgres_definition::read(client, &object).await?;
+                postgres_actions::edit(&object, &definition)?
+            }
+        };
+        let identity = object.identity();
+        Ok(ObjectSql {
+            sql,
+            title: postgres_actions::title(action, identity.kind, Some(&identity.name)),
+            database: database.unwrap_or(default_database),
+        })
     }
 }
 

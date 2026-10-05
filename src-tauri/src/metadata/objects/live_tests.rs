@@ -144,7 +144,7 @@ async fn live_objects_postgres_lists_every_approved_kind_and_distinguishes_overl
 
     // Row types, array types and the multirange type are generated helpers.
     let types = list(&mut catalog, &schema(), ObjectGroup::Types).await;
-    assert_eq!(names(&types), ["int_span", "point_pair"]);
+    assert_eq!(names(&types), ["int_span", "labelled", "point_pair"]);
     assert_eq!(types[0].kind, MetadataKind::RangeType);
     assert_eq!(types[1].kind, MetadataKind::CompositeType);
 
@@ -401,7 +401,7 @@ async fn live_objects_postgres_a_limited_reader_sees_only_what_it_may_use() {
         .is_empty());
     assert_eq!(
         names(&list(&mut reader, &schema(), ObjectGroup::Types).await),
-        ["point_pair"]
+        ["labelled", "point_pair"]
     );
     assert_eq!(
         names(&list(&mut reader, &schema(), ObjectGroup::Sequences).await),
@@ -454,4 +454,722 @@ async fn live_objects_postgres_the_database_picker_offers_only_real_databases() 
     offered.sort();
     assert_eq!(offered, real);
     assert!(!offered.contains(&"roles".to_string()));
+}
+
+fn object_id(
+    scope: &ObjectScope,
+    kind: MetadataKind,
+    name: &str,
+    signature: Option<&str>,
+) -> NodeId {
+    NodeId::Object {
+        scope: scope.clone(),
+        identity: ObjectIdentity {
+            kind,
+            name: name.into(),
+            signature: signature.map(Into::into),
+        },
+    }
+}
+
+async fn sequence_position(catalog: &mut PostgresCatalog) -> (i64, bool) {
+    let row = catalog
+        .client(None)
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT last_value, is_called FROM object_fixture.ticket",
+            &[],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+async fn run(catalog: &mut PostgresCatalog, sql: &str) {
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(sql)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}\n{error:?}"));
+}
+
+/// Statements of a script that are not comments.
+fn statements(sql: &str) -> String {
+    sql.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_definitions_replay_into_a_clean_schema_and_read_back_identically() {
+    let mut catalog = fixture().await;
+    run(&mut catalog, "CREATE SCHEMA object_replay").await;
+    let fixture_schema = schema();
+    let replay_schema = ObjectScope::schema(DATABASE, "object_replay");
+    // Every dependency a definition names is created before it, in order.
+    let mut originals: Vec<(NodeId, String)> = Vec::new();
+    let mut ids: Vec<NodeId> = Vec::new();
+    for group in [
+        ObjectGroup::Enums,
+        ObjectGroup::Domains,
+        ObjectGroup::Types,
+        ObjectGroup::Sequences,
+    ] {
+        for node in list(&mut catalog, &fixture_schema, group).await {
+            // The identity sequence is created with its table.
+            if node.name != "tickets_id_seq" {
+                ids.push(NodeId::parse(&node.id).unwrap());
+            }
+        }
+    }
+    ids.push(NodeId::Relation {
+        database: Some(DATABASE.into()),
+        namespace: "object_fixture".into(),
+        relation: "tickets".into(),
+    });
+    for group in [ObjectGroup::Functions, ObjectGroup::Procedures] {
+        for node in list(&mut catalog, &fixture_schema, group).await {
+            ids.push(NodeId::parse(&node.id).unwrap());
+        }
+    }
+    for relation in ["ticket_summary", "remote_rows"] {
+        ids.push(NodeId::Relation {
+            database: Some(DATABASE.into()),
+            namespace: "object_fixture".into(),
+            relation: relation.into(),
+        });
+    }
+    for id in &ids {
+        let definition = catalog.ddl(id).await.unwrap();
+        assert!(!definition.trim().is_empty());
+        originals.push((id.clone(), definition));
+    }
+    for (_, definition) in &originals {
+        run(
+            &mut catalog,
+            &definition.replace("object_fixture", "object_replay"),
+        )
+        .await;
+    }
+    for (id, original) in &originals {
+        let replayed_id = match id {
+            NodeId::Object { identity, .. } => NodeId::Object {
+                scope: replay_schema.clone(),
+                identity: identity.clone(),
+            },
+            NodeId::Relation {
+                database, relation, ..
+            } => NodeId::Relation {
+                database: database.clone(),
+                namespace: "object_replay".into(),
+                relation: relation.clone(),
+            },
+            other => panic!("{other:?}"),
+        };
+        let replayed = catalog.ddl(&replayed_id).await.unwrap();
+        assert_eq!(
+            replayed.replace("object_replay", "object_fixture"),
+            *original,
+            "{id:?} did not read back identically"
+        );
+    }
+    // The native pieces really are in the replayed schema.
+    let count: i64 = catalog
+        .client(None)
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n \
+             ON n.oid = p.pronamespace WHERE n.nspname = 'object_replay'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(count >= 7);
+    run(&mut catalog, "DROP SCHEMA object_replay CASCADE").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_dependent_definitions_round_trip_through_their_exact_drops() {
+    let mut catalog = fixture().await;
+    let tickets = ObjectScope::relation(DATABASE, "object_fixture", "tickets");
+    let entry = |group: crate::metadata::model::KeyGroup, name: &str| NodeId::Entry {
+        database: Some(DATABASE.into()),
+        namespace: "object_fixture".into(),
+        relation: "tickets".into(),
+        group,
+        name: name.into(),
+    };
+    use crate::metadata::model::KeyGroup;
+    let cases = [
+        object_id(&tickets, MetadataKind::Trigger, "validate_ticket", None),
+        object_id(
+            &tickets,
+            MetadataKind::Constraint,
+            "tickets_quantity_positive",
+            None,
+        ),
+        entry(KeyGroup::Indexes, "tickets_status_idx"),
+        // A constraint-owned index drops through its constraint.
+        entry(KeyGroup::Indexes, "tickets_pkey"),
+        entry(KeyGroup::Keys, "tickets_pkey"),
+        object_id(
+            &ObjectScope::database(DATABASE),
+            MetadataKind::Extension,
+            "file_fdw",
+            None,
+        ),
+        object_id(
+            &ObjectScope::server(),
+            MetadataKind::Role,
+            "object_member",
+            None,
+        ),
+    ];
+    for id in cases {
+        let before = catalog.ddl(&id).await.unwrap();
+        let drop = catalog
+            .object_sql(&id, ObjectAction::Drop, None)
+            .await
+            .unwrap();
+        assert!(!drop.sql.to_lowercase().contains("cascade"), "{}", drop.sql);
+        // Extensions have dependents here, so a plain drop must be refused by
+        // the server rather than silently cascading.
+        if matches!(&id, NodeId::Object { identity, .. } if identity.kind == MetadataKind::Extension)
+        {
+            let refused = catalog
+                .client(None)
+                .await
+                .unwrap()
+                .batch_execute(&drop.sql)
+                .await;
+            assert!(refused.is_err(), "the extension drop cascaded");
+            assert_eq!(catalog.ddl(&id).await.unwrap(), before);
+            continue;
+        }
+        run(&mut catalog, &drop.sql).await;
+        assert!(catalog.ddl(&id).await.is_err(), "{id:?} survived its drop");
+        // The definition recreates the object, and reads back the same.
+        run(&mut catalog, &statements(&before)).await;
+        assert_eq!(catalog.ddl(&id).await.unwrap(), before, "{id:?}");
+    }
+    // Role membership options survive the round trip.
+    let role = catalog
+        .ddl(&object_id(
+            &ObjectScope::server(),
+            MetadataKind::Role,
+            "object_member",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(role.contains("GRANT \"object_group\" TO \"object_member\" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;"), "{role}");
+    assert!(role.contains("LOGIN") && role.contains("-- Role attributes"));
+    assert!(!role.to_lowercase().contains("password '"));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names() {
+    let mut catalog = fixture().await;
+    let functions = list(&mut catalog, &schema(), ObjectGroup::Functions).await;
+    let integer = functions
+        .iter()
+        .find(|node| {
+            node.name == "lookup"
+                && identity(node).1.signature.as_deref() == Some("\"pg_catalog\".\"int4\"")
+        })
+        .unwrap();
+    let drop = catalog
+        .object_sql(
+            &NodeId::parse(&integer.id).unwrap(),
+            ObjectAction::Drop,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        statements(&drop.sql).trim(),
+        "DROP FUNCTION \"object_fixture\".\"lookup\"(\"pg_catalog\".\"int4\");"
+    );
+    assert_eq!(drop.title, "Drop function lookup");
+    assert_eq!(drop.database, DATABASE);
+    run(&mut catalog, &drop.sql).await;
+    // The other overload is intact.
+    let remaining: Vec<_> = list(&mut catalog, &schema(), ObjectGroup::Functions)
+        .await
+        .into_iter()
+        .filter(|node| node.name == "lookup")
+        .collect();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        identity(&remaining[0]).1.signature.as_deref(),
+        Some("\"pg_catalog\".\"text\"")
+    );
+
+    // A routine with no arguments, and Unicode and quoted names.
+    let no_args = object_id(&schema(), MetadataKind::Function, "no_args", Some(""));
+    let sql = catalog
+        .object_sql(&no_args, ObjectAction::Drop, None)
+        .await
+        .unwrap()
+        .sql;
+    assert_eq!(
+        statements(&sql).trim(),
+        "DROP FUNCTION \"object_fixture\".\"no_args\"();"
+    );
+    run(&mut catalog, &sql).await;
+    let unicode = ObjectScope::schema(DATABASE, "ünï schéma");
+    let unicode_functions = list(&mut catalog, &unicode, ObjectGroup::Functions).await;
+    assert_eq!(names(&unicode_functions), ["fünc"]);
+    let sql = catalog
+        .object_sql(
+            &NodeId::parse(&unicode_functions[0].id).unwrap(),
+            ObjectAction::Drop,
+            None,
+        )
+        .await
+        .unwrap()
+        .sql;
+    run(&mut catalog, &sql).await;
+    let odd = ObjectScope::schema(DATABASE, "object \"odd\" fixture");
+    let odd_function = list(&mut catalog, &odd, ObjectGroup::Functions).await;
+    let sql = catalog
+        .object_sql(
+            &NodeId::parse(&odd_function[0].id).unwrap(),
+            ObjectAction::Drop,
+            None,
+        )
+        .await
+        .unwrap()
+        .sql;
+    assert!(
+        sql.contains("\"object \"\"odd\"\" fixture\".\"odd \"\"name\"\"\""),
+        "{sql}"
+    );
+    run(&mut catalog, &sql).await;
+
+    // An identity-owned sequence has no lifecycle of its own.
+    let identity_sequence = object_id(&schema(), MetadataKind::Sequence, "tickets_id_seq", None);
+    for action in [ObjectAction::Drop, ObjectAction::Edit] {
+        let error = catalog
+            .object_sql(&identity_sequence, action, None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("identity column"), "{error}");
+    }
+    // It still has a definition that explains who owns it.
+    assert!(catalog
+        .ddl(&identity_sequence)
+        .await
+        .unwrap()
+        .contains("identity column"));
+
+    // Creating needs no server round trip and runs nothing.
+    let group = NodeId::ObjectGroup {
+        scope: schema(),
+        group: ObjectGroup::Types,
+    };
+    let created = catalog
+        .object_sql(&group, ObjectAction::Create, Some(MetadataKind::RangeType))
+        .await
+        .unwrap();
+    assert!(created
+        .sql
+        .contains("CREATE TYPE \"object_fixture\".\"new_range\" AS RANGE"));
+    assert_eq!(created.title, "Create range type");
+    assert!(catalog
+        .object_sql(&group, ObjectAction::Create, None)
+        .await
+        .is_err());
+    run(&mut catalog, &created.sql).await;
+    // A stale object is an error rather than a script for something else.
+    assert!(catalog
+        .object_sql(&no_args, ObjectAction::Edit, None)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_reading_a_definition_leaves_a_sequence_where_it_was() {
+    let mut catalog = fixture().await;
+    run(&mut catalog, "SELECT nextval('object_fixture.ticket')").await;
+    let before = sequence_position(&mut catalog).await;
+    let id = object_id(&schema(), MetadataKind::Sequence, "ticket", None);
+    let definition = catalog.ddl(&id).await.unwrap();
+    assert!(definition.contains("START WITH 17") && definition.contains("CACHE 3"));
+    let _ = catalog
+        .object_sql(&id, ObjectAction::Edit, None)
+        .await
+        .unwrap();
+    assert_eq!(sequence_position(&mut catalog).await, before);
+    // The cache reserved 17..19, so the stored position is the last of them.
+    assert_eq!(before, (19, true));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_composite_collations_and_domain_attributes_are_kept() {
+    let mut catalog = fixture().await;
+    let composite = catalog
+        .ddl(&object_id(
+            &schema(),
+            MetadataKind::CompositeType,
+            "labelled",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        composite.contains("\"name\" text COLLATE \"pg_catalog\".\"C\""),
+        "{composite}"
+    );
+    assert!(
+        composite.contains("\"amount\" numeric(10,2)"),
+        "{composite}"
+    );
+    run(&mut catalog, "CREATE DOMAIN object_fixture.tagged AS text COLLATE \"C\" DEFAULT 'x' NOT NULL CHECK (VALUE <> '')").await;
+    let domain = catalog
+        .ddl(&object_id(&schema(), MetadataKind::Domain, "tagged", None))
+        .await
+        .unwrap();
+    assert!(domain.contains("COLLATE \"pg_catalog\".\"C\""), "{domain}");
+    assert!(
+        domain.contains("DEFAULT 'x'::text") && domain.contains("NOT NULL"),
+        "{domain}"
+    );
+    assert!(domain.contains("CHECK (VALUE <> ''::text)"), "{domain}");
+}
+
+/// Turn one commented alternative of a template into a statement.
+fn choose(script: &str, needle: &str) -> String {
+    let line = script
+        .lines()
+        .find(|line| line.starts_with("-- ") && line.contains(needle))
+        .unwrap_or_else(|| panic!("no alternative containing {needle}:\n{script}"));
+    line.trim_start_matches("-- ").to_string()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_alternative() {
+    let mut catalog = fixture().await;
+    run(
+        &mut catalog,
+        "CREATE VIEW object_fixture.recent AS SELECT 1 AS one",
+    )
+    .await;
+    let tickets = ObjectScope::relation(DATABASE, "object_fixture", "tickets");
+    let relation = |name: &str| NodeId::Relation {
+        database: Some(DATABASE.into()),
+        namespace: "object_fixture".into(),
+        relation: name.into(),
+    };
+    async fn edit(catalog: &mut PostgresCatalog, id: &NodeId) -> String {
+        catalog
+            .object_sql(id, ObjectAction::Edit, None)
+            .await
+            .unwrap()
+            .sql
+    }
+
+    // Replaceable objects: native replacement DDL, edited and run.
+    let lookup = object_id(
+        &schema(),
+        MetadataKind::Function,
+        "lookup",
+        Some("\"pg_catalog\".\"int4\""),
+    );
+    let sql = edit(&mut catalog, &lookup).await;
+    assert!(sql.contains("CREATE OR REPLACE FUNCTION"));
+    run(
+        &mut catalog,
+        &sql.replace("SELECT value", "SELECT value + 1"),
+    )
+    .await;
+    let row = catalog
+        .client(None)
+        .await
+        .unwrap()
+        .query_one("SELECT object_fixture.lookup(1)", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 2);
+    let sql = edit(&mut catalog, &relation("recent")).await;
+    assert!(sql.contains("CREATE OR REPLACE VIEW"));
+    run(&mut catalog, &sql.replace("1 AS one", "2 AS one")).await;
+    let trigger = object_id(&tickets, MetadataKind::Trigger, "validate_ticket", None);
+    let sql = edit(&mut catalog, &trigger).await;
+    assert!(statements(&sql).contains("CREATE OR REPLACE TRIGGER"));
+    run(&mut catalog, &sql).await;
+    run(&mut catalog, &choose(&sql, "DISABLE TRIGGER")).await;
+    assert!(catalog
+        .ddl(&trigger)
+        .await
+        .unwrap()
+        .contains("currently disabled"));
+    run(&mut catalog, &choose(&sql, "ENABLE TRIGGER")).await;
+
+    // Settings templates re-assert the current state and run unchanged.
+    for id in [
+        object_id(&schema(), MetadataKind::Sequence, "ticket", None),
+        object_id(
+            &ObjectScope::server(),
+            MetadataKind::Role,
+            "object_member",
+            None,
+        ),
+    ] {
+        let sql = edit(&mut catalog, &id).await;
+        assert!(!statements(&sql).trim().is_empty());
+        run(&mut catalog, &sql).await;
+    }
+    let sequence = edit(
+        &mut catalog,
+        &object_id(&schema(), MetadataKind::Sequence, "ticket", None),
+    )
+    .await;
+    run(&mut catalog, &choose(&sequence, "RESTART WITH")).await;
+    run(&mut catalog, &choose(&sequence, "OWNED BY NONE")).await;
+    let role = edit(
+        &mut catalog,
+        &object_id(
+            &ObjectScope::server(),
+            MetadataKind::Role,
+            "object_member",
+            None,
+        ),
+    )
+    .await;
+    run(&mut catalog, &choose(&role, "REVOKE")).await;
+    run(
+        &mut catalog,
+        &choose(&role, "GRANT \"group_role\"").replace("group_role", "object_group"),
+    )
+    .await;
+
+    // ALTER-only objects: choose one alternative and fill its placeholder.
+    let alternatives = [
+        (
+            object_id(&schema(), MetadataKind::Enum, "state", None),
+            "ADD VALUE 'new_label';",
+            "new_label",
+            "later",
+        ),
+        (
+            object_id(&schema(), MetadataKind::Domain, "positive_id", None),
+            "SET DEFAULT",
+            "0",
+            "1",
+        ),
+        (
+            object_id(&schema(), MetadataKind::CompositeType, "point_pair", None),
+            "ADD ATTRIBUTE",
+            "\"new_attribute\"",
+            "\"z\"",
+        ),
+        (
+            object_id(&schema(), MetadataKind::RangeType, "int_span", None),
+            "RENAME TO",
+            "\"new_name\"",
+            "\"int_span_renamed\"",
+        ),
+        (
+            object_id(
+                &tickets,
+                MetadataKind::Constraint,
+                "tickets_quantity_positive",
+                None,
+            ),
+            "RENAME CONSTRAINT",
+            "\"new_name\"",
+            "\"tickets_quantity_ok\"",
+        ),
+        (
+            NodeId::Entry {
+                database: Some(DATABASE.into()),
+                namespace: "object_fixture".into(),
+                relation: "tickets".into(),
+                group: crate::metadata::model::KeyGroup::Indexes,
+                name: "tickets_status_idx".into(),
+            },
+            "RENAME TO",
+            "\"new_name\"",
+            "\"tickets_state_idx\"",
+        ),
+        (
+            object_id(
+                &ObjectScope::database(DATABASE),
+                MetadataKind::Extension,
+                "file_fdw",
+                None,
+            ),
+            "UPDATE;",
+            "UPDATE;",
+            "UPDATE;",
+        ),
+        (
+            relation("tickets"),
+            "ADD COLUMN",
+            "\"new_column\"",
+            "\"note\"",
+        ),
+        (
+            relation("ticket_summary"),
+            "RENAME TO",
+            "\"new_name\"",
+            "\"ticket_totals\"",
+        ),
+        (
+            relation("remote_rows"),
+            "ADD COLUMN",
+            "\"new_column\"",
+            "\"extra\"",
+        ),
+    ];
+    for (id, needle, placeholder, value) in alternatives {
+        let sql = edit(&mut catalog, &id).await;
+        assert!(statements(&sql).trim().is_empty(), "{id:?}: {sql}");
+        let chosen = choose(&sql, needle).replace(placeholder, value);
+        run(&mut catalog, &chosen).await;
+    }
+    // The renames and additions took effect.
+    let labels: Vec<String> = catalog
+        .client(None)
+        .await
+        .unwrap()
+        .query(
+            "SELECT unnest(enum_range(NULL::object_fixture.state))::text",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(labels, ["new", "ready", "done", "later"]);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_are_named() {
+    let mut catalog = fixture().await;
+    // A rerun against the same server starts without the extension it installs.
+    run(
+        &mut catalog,
+        "DROP EXTENSION IF EXISTS pg_trgm; DROP ROLE IF EXISTS new_role",
+    )
+    .await;
+    let db = DATABASE.to_string();
+    let schema_id = NodeId::Namespace {
+        database: Some(db.clone()),
+        namespace: "object_fixture".into(),
+    };
+    let table_id = NodeId::Relation {
+        database: Some(db.clone()),
+        namespace: "object_fixture".into(),
+        relation: "tickets".into(),
+    };
+    let group = |scope: ObjectScope, group| NodeId::ObjectGroup { scope, group };
+    let starters = [
+        (group(schema(), ObjectGroup::Functions), None, vec![]),
+        (group(schema(), ObjectGroup::Procedures), None, vec![]),
+        (group(schema(), ObjectGroup::Sequences), None, vec![]),
+        (group(schema(), ObjectGroup::Enums), None, vec![]),
+        (group(schema(), ObjectGroup::Domains), None, vec![]),
+        (
+            group(schema(), ObjectGroup::Types),
+            Some(MetadataKind::CompositeType),
+            vec![],
+        ),
+        (
+            group(schema(), ObjectGroup::Types),
+            Some(MetadataKind::RangeType),
+            vec![],
+        ),
+        (schema_id.clone(), Some(MetadataKind::Table), vec![]),
+        (schema_id.clone(), Some(MetadataKind::View), vec![]),
+        (
+            schema_id.clone(),
+            Some(MetadataKind::MaterializedView),
+            vec![],
+        ),
+        (
+            schema_id.clone(),
+            Some(MetadataKind::ForeignTable),
+            vec![
+                ("\"server_name\"", "object_files"),
+                (";", " OPTIONS (filename '/dev/null', format 'csv');"),
+            ],
+        ),
+        (
+            table_id.clone(),
+            Some(MetadataKind::Trigger),
+            vec![("\"trigger_function_name\"", "validate_ticket")],
+        ),
+        (
+            table_id.clone(),
+            Some(MetadataKind::Constraint),
+            vec![("column_name", "quantity")],
+        ),
+        (
+            table_id.clone(),
+            Some(MetadataKind::Key),
+            vec![("column_name", "quantity")],
+        ),
+        (
+            table_id.clone(),
+            Some(MetadataKind::ForeignKey),
+            vec![("column_name", "id"), ("\"referenced_table\"", "tickets")],
+        ),
+        (
+            table_id.clone(),
+            Some(MetadataKind::Index),
+            vec![("column_name", "quantity")],
+        ),
+        (
+            group(ObjectScope::database(DATABASE), ObjectGroup::Extensions),
+            None,
+            vec![("\"extension_name\"", "pg_trgm")],
+        ),
+        (
+            group(ObjectScope::server(), ObjectGroup::Roles),
+            None,
+            vec![],
+        ),
+    ];
+    for (container, kind, fills) in starters {
+        let prepared = catalog
+            .object_sql(&container, ObjectAction::Create, kind)
+            .await
+            .unwrap_or_else(|error| panic!("{container:?} {kind:?}: {error}"));
+        assert_eq!(prepared.database, DATABASE);
+        let mut sql = prepared.sql;
+        for (placeholder, value) in fills {
+            sql = sql.replace(placeholder, value);
+        }
+        run(&mut catalog, &sql).await;
+    }
+    // Nothing was created by generating a script: only the runs above did.
+    let created: i64 = catalog
+        .client(None)
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n \
+             ON n.oid = c.relnamespace WHERE n.nspname = 'object_fixture' AND c.relname LIKE 'new\\_%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(created >= 4);
 }

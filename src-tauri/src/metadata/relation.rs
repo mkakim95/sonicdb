@@ -249,7 +249,12 @@ pub fn group_nodes(
             detail,
             expandable: false,
             primary_key: false,
-            capabilities: None,
+            capabilities: Some(super::objects::ObjectCapabilities {
+                create_kinds: Vec::new(),
+                show_ddl: true,
+                edit_sql: true,
+                drop_sql: true,
+            }),
         })
         .collect()
 }

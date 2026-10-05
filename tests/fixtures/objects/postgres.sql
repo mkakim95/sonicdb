@@ -3,6 +3,8 @@
 -- server, and the first statements make a rerun against one idempotent.
 DROP SCHEMA IF EXISTS object_fixture CASCADE;
 DROP SCHEMA IF EXISTS "object ""odd"" fixture" CASCADE;
+DROP SCHEMA IF EXISTS "ünï schéma" CASCADE;
+DROP SCHEMA IF EXISTS object_replay CASCADE;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'object_limited') THEN
     DROP OWNED BY object_limited;
@@ -15,6 +17,11 @@ DROP SERVER IF EXISTS object_files CASCADE;
 
 CREATE SCHEMA object_fixture;
 CREATE SCHEMA "object ""odd"" fixture";
+-- Unicode names are fixture data, not product copy.
+CREATE SCHEMA "ünï schéma";
+CREATE FUNCTION "ünï schéma"."fünc"(value integer) RETURNS integer
+LANGUAGE sql IMMUTABLE AS 'SELECT value';
+CREATE SEQUENCE "ünï schéma"."séq";
 
 -- Overloads, named, variadic, array, OUT and argument-free routines.
 CREATE FUNCTION object_fixture.lookup(value integer) RETURNS integer
@@ -39,6 +46,7 @@ CREATE DOMAIN object_fixture.positive_id AS bigint CHECK (VALUE > 0);
 CREATE SEQUENCE object_fixture.ticket AS bigint START WITH 17 CACHE 3;
 CREATE TYPE object_fixture.point_pair AS (x integer, y integer);
 CREATE TYPE object_fixture.int_span AS RANGE (subtype = integer);
+CREATE TYPE object_fixture.labelled AS (name text COLLATE "C", amount numeric(10,2));
 
 CREATE TABLE object_fixture.tickets (
   id bigint GENERATED ALWAYS AS IDENTITY,
@@ -61,7 +69,8 @@ CREATE FOREIGN TABLE object_fixture.remote_rows (id integer, label text)
 SERVER object_files OPTIONS (filename '/dev/null', format 'csv');
 
 CREATE ROLE object_group NOLOGIN;
-CREATE ROLE object_member LOGIN PASSWORD 'sonicdb-test-only' IN ROLE object_group;
+CREATE ROLE object_member LOGIN PASSWORD 'sonicdb-test-only';
+GRANT object_group TO object_member WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
 
 -- A reader that may enter the schema and use only some of its objects.
 CREATE ROLE object_limited LOGIN PASSWORD 'sonicdb-test-only';

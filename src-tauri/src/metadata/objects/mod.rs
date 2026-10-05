@@ -3,11 +3,14 @@
 //! reads, definitions and scripts live in sibling modules.
 
 use super::model::{identifier, MetadataKind, MAX_NODE_ID_BYTES, SEPARATOR};
+use crate::connections::model::Engine;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod live_tests;
+pub(crate) mod postgres_actions;
 pub(crate) mod postgres_catalog;
+pub(crate) mod postgres_definition;
 #[cfg(test)]
 mod tests;
 
@@ -375,4 +378,30 @@ pub struct ObjectSql {
     pub sql: String,
     pub title: String,
     pub database: String,
+}
+
+/// Quote a name for the engine it will be sent to. PostgreSQL doubles an
+/// embedded quote; ClickHouse backslash-escapes backticks and backslashes.
+pub fn quote_identifier(engine: &Engine, name: &str) -> String {
+    match engine {
+        Engine::PostgreSql => format!("\"{}\"", name.replace('"', "\"\"")),
+        Engine::ClickHouse => format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`")),
+    }
+}
+
+/// A PostgreSQL string literal for catalog text. A value with a backslash uses
+/// an explicit escape string, so the result means the same under either
+/// `standard_conforming_strings` setting.
+pub fn quote_literal(value: &str) -> String {
+    let escaped = value.replace('\'', "''");
+    if value.contains('\\') {
+        format!("E'{}'", escaped.replace('\\', "\\\\"))
+    } else {
+        format!("'{escaped}'")
+    }
+}
+
+/// A ClickHouse string literal: it escapes the backslash and the quote.
+pub fn quote_clickhouse_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }

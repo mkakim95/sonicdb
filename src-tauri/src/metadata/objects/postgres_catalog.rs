@@ -5,7 +5,7 @@
 
 use super::{ObjectCapabilities, ObjectGroup, ObjectIdentity, ObjectScope, ScopeShape};
 use crate::metadata::model::{
-    identifier, Expansion, MetadataKind, MetadataNode, NodeId, MAX_CHILDREN,
+    identifier, Expansion, KeyGroup, MetadataKind, MetadataNode, NodeId, MAX_CHILDREN,
 };
 use crate::metadata::postgres::{catalog_error, QUERY_TIMEOUT};
 use tokio_postgres::{types::ToSql, Client, Row};
@@ -164,6 +164,36 @@ AND c.relkind IN ('r','p','f') \
 AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
 AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT 2";
 
+pub const VERSION_SQL: &str =
+    "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4";
+
+pub const RESOLVE_RELATION_SQL: &str = "SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p','v','m','f') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT 2";
+
+/// A primary, unique or foreign key of a table, by name.
+pub const RESOLVE_KEY_SQL: &str = "SELECT k.oid, k.conname::text FROM pg_catalog.pg_constraint k \
+JOIN pg_catalog.pg_class c ON c.oid = k.conrelid \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 AND k.conname = $3 \
+AND k.contype::text = ANY($4::text[]) \
+AND c.relkind IN ('r','p','f') \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT 2";
+
+/// An index of a table, with the constraint that owns it when there is one.
+pub const RESOLVE_INDEX_SQL: &str = "SELECT ic.oid, \
+(SELECT k.conname::text FROM pg_catalog.pg_constraint k \
+WHERE k.conindid = ic.oid AND k.conrelid = c.oid AND k.contype IN ('p','u','x') LIMIT 1) \
+FROM pg_catalog.pg_index i \
+JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid \
+JOIN pg_catalog.pg_class c ON c.oid = i.indrelid \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 AND c.relname = $2 AND ic.relname = $3 \
+AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
+AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') LIMIT 2";
+
 pub const RESOLVE_EXTENSION_SQL: &str =
     "SELECT e.oid FROM pg_catalog.pg_extension e WHERE e.extname = $1 LIMIT 2";
 
@@ -193,6 +223,20 @@ pub enum PgObject {
     },
     Extension(PgBase),
     Role(PgBase),
+    /// A table, view, materialized view or foreign table. Its id keeps the
+    /// relation encoding, so the identity's scope is its schema.
+    Relation {
+        base: PgBase,
+        relkind: String,
+    },
+    /// A key, foreign key or index below a table. The identity's scope is the
+    /// owning relation.
+    Entry {
+        base: PgBase,
+        group: KeyGroup,
+        /// The constraint that owns this index, or the constraint itself.
+        constraint: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +244,9 @@ pub struct PgBase {
     pub scope: ObjectScope,
     pub identity: ObjectIdentity,
     pub oid: u32,
+    /// `server_version_num` of the server that confirmed the object, which
+    /// decides which syntax a generated script may use.
+    pub version: u32,
 }
 
 impl PgObject {
@@ -211,7 +258,9 @@ impl PgObject {
             | Self::Role(base)
             | Self::Sequence { base, .. }
             | Self::Trigger { base, .. }
-            | Self::Constraint { base, .. } => base,
+            | Self::Constraint { base, .. }
+            | Self::Relation { base, .. }
+            | Self::Entry { base, .. } => base,
         }
     }
     pub fn oid(&self) -> u32 {
@@ -483,6 +532,109 @@ pub async fn children(
     Ok((nodes, truncated))
 }
 
+async fn server_version(client: &Client) -> Result<u32, String> {
+    let rows = run(client, VERSION_SQL, &[]).await?;
+    let version: i32 = rows
+        .first()
+        .ok_or(GONE)?
+        .try_get(0)
+        .map_err(catalog_error)?;
+    Ok(version.max(0) as u32)
+}
+
+/// Resolve any node an action may address: an object, a relation, or a key or
+/// index below one. Containers and columns have no definition.
+pub async fn resolve_node(client: &Client, id: &NodeId) -> Result<PgObject, String> {
+    match id {
+        NodeId::Object { scope, identity } => resolve(client, scope, identity).await,
+        NodeId::Relation {
+            database: Some(database),
+            namespace,
+            relation,
+        } => {
+            let rows = run(client, RESOLVE_RELATION_SQL, &[namespace, relation]).await?;
+            if rows.len() != 1 {
+                return Err(GONE.into());
+            }
+            let relkind: String = rows[0].try_get(1).map_err(catalog_error)?;
+            let kind = match relkind.as_str() {
+                "v" => MetadataKind::View,
+                "m" => MetadataKind::MaterializedView,
+                "f" => MetadataKind::ForeignTable,
+                _ => MetadataKind::Table,
+            };
+            Ok(PgObject::Relation {
+                base: PgBase {
+                    scope: ObjectScope::schema(database, namespace),
+                    identity: ObjectIdentity {
+                        kind,
+                        name: relation.clone(),
+                        signature: None,
+                    },
+                    oid: rows[0].try_get(0).map_err(catalog_error)?,
+                    version: server_version(client).await?,
+                },
+                relkind,
+            })
+        }
+        NodeId::Entry {
+            database: Some(database),
+            namespace,
+            relation,
+            group,
+            name,
+        } => {
+            let (oid, constraint): (u32, Option<String>) = match group {
+                KeyGroup::Indexes => {
+                    let rows = run(client, RESOLVE_INDEX_SQL, &[namespace, relation, name]).await?;
+                    if rows.len() != 1 {
+                        return Err(GONE.into());
+                    }
+                    (
+                        rows[0].try_get(0).map_err(catalog_error)?,
+                        rows[0].try_get(1).map_err(catalog_error)?,
+                    )
+                }
+                KeyGroup::Keys | KeyGroup::ForeignKeys => {
+                    let types: Vec<String> = if *group == KeyGroup::Keys {
+                        vec!["p".into(), "u".into()]
+                    } else {
+                        vec!["f".into()]
+                    };
+                    let rows = run(
+                        client,
+                        RESOLVE_KEY_SQL,
+                        &[namespace, relation, name, &types],
+                    )
+                    .await?;
+                    if rows.len() != 1 {
+                        return Err(GONE.into());
+                    }
+                    (
+                        rows[0].try_get(0).map_err(catalog_error)?,
+                        Some(rows[0].try_get(1).map_err(catalog_error)?),
+                    )
+                }
+            };
+            Ok(PgObject::Entry {
+                base: PgBase {
+                    scope: ObjectScope::relation(database, namespace, relation),
+                    identity: ObjectIdentity {
+                        kind: group.entry_kind(),
+                        name: name.clone(),
+                        signature: None,
+                    },
+                    oid,
+                    version: server_version(client).await?,
+                },
+                group: *group,
+                constraint,
+            })
+        }
+        _ => Err("This node has no definition to show.".into()),
+    }
+}
+
 /// Read one object again and return what the server confirms. A renamed,
 /// dropped or no-longer-visible object is an error: an action never falls
 /// back to a similarly named object.
@@ -495,10 +647,12 @@ pub async fn resolve(
     let schema = scope.namespace.clone().unwrap_or_default();
     let relation = scope.relation.clone().unwrap_or_default();
     let name = identity.name.clone();
+    let version = server_version(client).await?;
     let base = |oid: u32| PgBase {
         scope: scope.clone(),
         identity: identity.clone(),
         oid,
+        version,
     };
     // A statement that matches more than one row would address an ambiguous
     // object, which no identity may do.
