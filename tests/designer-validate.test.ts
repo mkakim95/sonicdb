@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   addColumn,
+  addCheck,
+  addIndex,
   addForeignKey,
   addKey,
   blankDraft,
@@ -51,6 +53,60 @@ describe("expression text", () => {
 });
 
 describe("a draft", () => {
+  it.each(["check", "foreignKey"])(
+    "allows an index to share a name with a %s constraint",
+    (kind) => {
+      const original = designerStructure("postgres-orders.json");
+      const constraint =
+        kind === "check" ? original.checks[0]! : original.foreignKeys[0]!;
+      constraint.name = original.indexes[0]!.name;
+      const draft = draftFromStructure(original);
+      draft.comment = "An unrelated edit";
+      expect(validateDraft(draft, original)).toEqual([]);
+    },
+  );
+
+  it("still refuses duplicate constraint names", () => {
+    const draft = fresh();
+    const one = addCheck(draft);
+    Object.assign(one, { name: "shared", expression: "id > 0" });
+    const duplicate = addCheck(draft);
+    Object.assign(duplicate, { name: "shared", expression: "id < 10" });
+    expect(
+      validateDraft(draft, null).some(
+        (p) => p.field === `checks.${duplicate.uid}.name`,
+      ),
+    ).toBe(true);
+  });
+
+  it("reserves key names for their backing indexes", () => {
+    const draft = fresh();
+    draft.keys[0]!.name = "shared";
+    const index = addIndex(draft);
+    Object.assign(index, {
+      name: "shared",
+      parts: [{ column: draft.columns[0]!.uid }],
+    });
+    expect(
+      validateDraft(draft, null).some(
+        (p) => p.field === `indexes.${index.uid}.name`,
+      ),
+    ).toBe(true);
+  });
+
+  it("reserves exclusion constraint names for their backing indexes", () => {
+    const original = designerStructure("postgres-orders.json");
+    original.constraints = [
+      { name: "shared", definition: "EXCLUDE USING gist (id WITH =)" },
+    ];
+    const draft = draftFromStructure(original);
+    draft.indexes[0]!.name = "shared";
+    expect(
+      validateDraft(draft, original).some(
+        (p) => p.field === `indexes.${draft.indexes[0]!.uid}.name`,
+      ),
+    ).toBe(true);
+  });
   it("is valid as a named blank table", () => {
     expect(messages(fresh())).toEqual([]);
   });

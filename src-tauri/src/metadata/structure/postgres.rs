@@ -127,7 +127,7 @@ macro_rules! indexes_sql {
             "JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid ",
             "JOIN pg_catalog.pg_am am ON am.oid = ic.relam ",
             "WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k ",
-            "WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid) ",
+            "WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid AND k.contype IN ('p','u','x')) ",
             "ORDER BY ic.relname"
         )
     };

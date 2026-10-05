@@ -157,18 +157,27 @@ export function validateDraft(
   const live = (uid: number) =>
     draft.columns.some((item) => item.uid === uid && !item.dropped);
   const names = new Set<string>();
+  const indexNames = new Set<string>();
   const constraintName = (field: string, name: string, required = false) => {
     if (!name && !required) return;
     named(field, name, "constraint");
-    if (names.has(name))
-      add(field, `Another key, constraint or index is named "${name}".`);
+    if (names.has(name)) add(field, `Another constraint is named "${name}".`);
     names.add(name);
+  };
+  // CHECK and FOREIGN KEY names live only in the constraint namespace.
+  // PRIMARY KEY, UNIQUE and EXCLUDE also own an index in the relation namespace.
+  const indexName = (field: string, name: string) => {
+    if (!name) return;
+    if (indexNames.has(name))
+      add(field, `Another key or index is named "${name}".`);
+    indexNames.add(name);
   };
   const keys = draft.keys.filter((item) => !item.dropped);
   if (keys.filter((item) => item.primary).length > 1)
     add("keys", "A table can have only one primary key.");
   for (const key of keys) {
     constraintName(`keys.${key.uid}.name`, key.name, key.original !== null);
+    indexName(`keys.${key.uid}.name`, key.name);
     if (!key.editable) continue;
     if (!key.columns.length)
       add(`keys.${key.uid}.columns`, "Choose at least one column.");
@@ -209,11 +218,16 @@ export function validateDraft(
     if (check.editable)
       expression(`checks.${check.uid}.expression`, check.expression, true);
   }
-  for (const constraint of draft.constraints.filter((item) => !item.dropped))
+  for (const constraint of draft.constraints.filter((item) => !item.dropped)) {
     constraintName(`constraints.${constraint.uid}.name`, constraint.name, true);
+    if (/^EXCLUDE\b/i.test(constraint.definition))
+      indexName(`constraints.${constraint.uid}.name`, constraint.name);
+  }
   for (const index of draft.indexes.filter((item) => !item.dropped)) {
     const field = `indexes.${index.uid}`;
-    constraintName(`${field}.name`, index.name, index.original !== null || !pg);
+    if (index.name || index.original !== null || !pg)
+      named(`${field}.name`, index.name, "index");
+    indexName(`${field}.name`, index.name);
     if (!pg && index.original !== null && index.name !== index.original)
       add(
         `${field}.name`,

@@ -5,6 +5,7 @@ import {
   blankDraft,
   draftFromStructure,
   moveColumn,
+  removeColumn,
   removeItem,
   type TableDraft,
 } from "../src/designer/model";
@@ -70,6 +71,45 @@ export function eventsAlterDraft() {
 }
 
 describe("ClickHouse scripts", () => {
+  it.each(["DEFAULT", "MATERIALIZED", "ALIAS"])(
+    "keeps the server's renamed references in an unchanged %s expression during a type change",
+    (kind) => {
+      const original = events();
+      const day = original.columns.find((c) => c.name === "day")!;
+      day.defaultKind = kind;
+      day.defaultExpression = "length(kind)";
+      const draft = draftFromStructure(original);
+      named(draft, "kind").name = "event_kind";
+      named(draft, "day").dataType = "UInt64";
+      expect(designScript(original, draft).statements).toEqual([
+        "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `kind` TO `event_kind`;",
+        "ALTER TABLE `designer_fixture`.`events` MODIFY COLUMN `day` UInt64;",
+      ]);
+    },
+  );
+
+  it("frees a dropped ClickHouse column's name before reusing it", () => {
+    const original = events();
+    const draft = draftFromStructure(original);
+    removeColumn(draft, named(draft, "payload").uid);
+    named(draft, "kind").name = "payload";
+    expect(designScript(original, draft).statements).toEqual([
+      "ALTER TABLE `designer_fixture`.`events` DROP COLUMN `payload`;",
+      "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `kind` TO `payload`;",
+    ]);
+  });
+
+  it("swaps ClickHouse column names without colliding", () => {
+    const original = events();
+    const draft = draftFromStructure(original);
+    named(draft, "kind").name = "payload";
+    named(draft, "payload").name = "kind";
+    expect(designScript(original, draft).statements).toEqual([
+      "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `kind` TO `__sonicdb_rename_1`;",
+      "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `payload` TO `kind`;",
+      "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `__sonicdb_rename_1` TO `payload`;",
+    ]);
+  });
   it("escapes string literals with backslashes", () => {
     expect(clickhouseString("it's a \\ path")).toBe("'it\\'s a \\\\ path'");
   });

@@ -12,6 +12,7 @@ import {
   type TableDraft,
 } from "../src/designer/model";
 import { designScript } from "../src/designer/generate";
+import { validateDraft } from "../src/designer/validate";
 import { expectGolden, designerStructure } from "./designerFixtures";
 
 /** The draft behind postgres-create.sql, which the Rust live test runs. */
@@ -99,6 +100,91 @@ export function ordersAlterDraft() {
 }
 
 describe("ALTER TABLE on PostgreSQL", () => {
+  it.each(["", "8"])(
+    "removes the old default before converting its column and setting %s",
+    (defaultAfter) => {
+      const original = ordersStructure();
+      const before = original.columns.find((c) => c.name === "Status")!;
+      before.defaultExpression = "'7'::text";
+      const draft = draftFromStructure(original);
+      Object.assign(named(draft, "Status"), {
+        dataType: "integer",
+        defaultExpression: defaultAfter,
+        using: '"Status"::integer',
+      });
+      expect(validateDraft(draft, original)).toEqual([]);
+      expect(designScript(original, draft).statements).toEqual([
+        'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" DROP DEFAULT;',
+        'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" TYPE integer USING "Status"::integer;',
+        ...(defaultAfter
+          ? [
+              'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" SET DEFAULT 8;',
+            ]
+          : []),
+      ]);
+    },
+  );
+
+  it("removes identity before changing its column to a non-integer type", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    Object.assign(named(draft, "id"), { identity: null, dataType: "text" });
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "id" DROP IDENTITY;',
+      'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "id" TYPE text;',
+    ]);
+  });
+
+  it("restores an unchanged default after converting the column type", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    named(draft, "Status").dataType = "character varying(40)";
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" DROP DEFAULT;',
+      'ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" TYPE character varying(40);',
+      `ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "Status" SET DEFAULT 'new'::text;`,
+    ]);
+  });
+
+  it("frees a dropped column's name before renaming another column into it", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    removeColumn(draft, named(draft, "заметка").uid);
+    named(draft, "Status").name = "заметка";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER TABLE "designer_fixture"."orders" DROP COLUMN "заметка";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "Status" TO "заметка";',
+    ]);
+  });
+
+  it("renames a chain of columns after freeing each destination", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    named(draft, "Status").name = "заметка";
+    named(draft, "заметка").name = "memo";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "заметка" TO "memo";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "Status" TO "заметка";',
+    ]);
+  });
+
+  it("swaps column names through an unused temporary name", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    named(draft, "Status").name = "заметка";
+    named(draft, "заметка").name = "Status";
+    addColumn(draft).name = "__sonicdb_rename_1";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "Status" TO "__sonicdb_rename_2";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "заметка" TO "Status";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "__sonicdb_rename_2" TO "заметка";',
+      'ALTER TABLE "designer_fixture"."orders" ADD COLUMN "__sonicdb_rename_1" text;',
+    ]);
+  });
   it("is empty when nothing changed, for every fixture table", () => {
     for (const name of [
       "postgres-orders.json",

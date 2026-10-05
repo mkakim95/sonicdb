@@ -1,8 +1,8 @@
 ALTER TABLE "designer_fixture"."orders" DROP CONSTRAINT "orders_note_unique";
 DROP INDEX "designer_fixture"."orders_note_pattern_idx";
 ALTER INDEX "designer_fixture"."orders_created_idx" RENAME TO "orders_created_at_idx";
-ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "Status" TO "state";
 ALTER TABLE "designer_fixture"."orders" DROP COLUMN "note";
+ALTER TABLE "designer_fixture"."orders" RENAME COLUMN "Status" TO "state";
 ALTER TABLE "designer_fixture"."orders" ADD COLUMN "shipped_at" timestamptz;
 ALTER TABLE "designer_fixture"."orders" ALTER COLUMN "заметка" TYPE character varying(80);
 ALTER TABLE "designer_fixture"."orders" ADD CONSTRAINT "orders_state_check" CHECK (state <> '');

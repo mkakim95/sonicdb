@@ -163,6 +163,33 @@ async fn live_designer_postgres_refuses_partitions_views_and_missing_tables() {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_keeps_unique_indexes_referenced_by_self_foreign_keys() {
+    let mut catalog = postgres_fixture().await;
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE TABLE designer_fixture.self_reference (id integer, parent_id integer); \
+         CREATE UNIQUE INDEX self_reference_id_idx ON designer_fixture.self_reference (id); \
+         ALTER TABLE designer_fixture.self_reference ADD CONSTRAINT self_reference_fk \
+         FOREIGN KEY (parent_id) REFERENCES designer_fixture.self_reference (id)",
+        )
+        .await
+        .unwrap();
+    let structure = catalog
+        .table_structure(&relation("self_reference"))
+        .await
+        .unwrap();
+    assert_eq!(structure.foreign_keys.len(), 1);
+    assert_eq!(structure.indexes.len(), 1);
+    assert_eq!(structure.indexes[0].name, "self_reference_id_idx");
+    assert!(structure.indexes[0].unique && structure.indexes[0].editable);
+    assert_eq!(structure.indexes[0].parts, [IndexPart::Column("id".into())]);
+}
+
 pub(crate) use clickhouse_live::draft as clickhouse_draft;
 pub(crate) mod clickhouse_live {
     use super::golden;

@@ -6,6 +6,7 @@ import type {
   TableStructure,
 } from "./model";
 import { script, type DesignScript, type DesignWarning } from "./script";
+import { columnRenames } from "./columnRenames";
 
 const q = (name: string) => quoteIdentifier("clickhouse", name);
 
@@ -62,8 +63,9 @@ export function createClickHouseTable(draft: TableDraft): DesignScript {
 /**
  * ClickHouse runs these one at a time and keeps what succeeded, so the
  * statements most likely to be refused — index and column removals — come
- * first. A MODIFY COLUMN restates type, fill and codec, and the comment
- * follows it, so nothing the user did not touch is lost.
+ * first. A MODIFY COLUMN preserves an unchanged fill expression on the
+ * server, including references updated by RENAME COLUMN. Only an edited
+ * expression is restated; codecs and comments retain their draft values.
  */
 export function alterClickHouseTable(
   original: TableStructure,
@@ -102,15 +104,6 @@ export function alterClickHouseTable(
     if (index.original !== null && (index.dropped || indexChanged(index)))
       statements.push(alter(`DROP INDEX ${q(index.original)}`));
   for (const column of draft.columns)
-    if (
-      column.original !== null &&
-      !column.dropped &&
-      column.name !== column.original
-    )
-      statements.push(
-        alter(`RENAME COLUMN ${q(column.original)} TO ${q(column.name)}`),
-      );
-  for (const column of draft.columns)
     if (column.original !== null && column.dropped) {
       statements.push(alter(`DROP COLUMN ${q(column.original)}`));
       warnings.push({
@@ -118,6 +111,8 @@ export function alterClickHouseTable(
         message: `Dropping column "${column.original}" deletes its data.`,
       });
     }
+  for (const { from, to } of columnRenames(draft))
+    statements.push(alter(`RENAME COLUMN ${q(from)} TO ${q(to)}`));
   const live = draft.columns.filter((column) => !column.dropped);
   live.forEach((column, at) => {
     if (column.original !== null) return;
@@ -146,7 +141,7 @@ export function alterClickHouseTable(
       const codec = column.codec.trim() ? ` CODEC(${column.codec.trim()})` : "";
       statements.push(
         alter(
-          `MODIFY COLUMN ${name} ${column.dataType.trim()}${fill(column)}${codec}`,
+          `MODIFY COLUMN ${name} ${column.dataType.trim()}${fillChanged ? fill(column) : ""}${codec}`,
         ),
       );
       if (column.comment && column.comment === (before.comment ?? ""))

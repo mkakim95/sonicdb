@@ -13,6 +13,7 @@ import {
   type TableDraft,
 } from "./model";
 import { script, type DesignScript, type DesignWarning } from "./script";
+import { columnRenames } from "./columnRenames";
 
 export const q = (name: string) => quoteIdentifier("postgresql", name);
 export const commentLiteral = (text: string) =>
@@ -270,12 +271,7 @@ export function alterPostgresTable(
         `ALTER INDEX ${q(original.namespace)}.${q(index.original)} RENAME TO ${q(index.name)};`,
       );
 
-  // 3. Columns: rename, drop, add, then change in place.
-  for (const column of existing(draft.columns))
-    if (!column.dropped && column.name !== column.original)
-      statements.push(
-        alter(`RENAME COLUMN ${q(column.original)} TO ${q(column.name)}`),
-      );
+  // 3. Columns: free removed names, rename, add, then change in place.
   for (const column of existing(draft.columns))
     if (column.dropped) {
       statements.push(alter(`DROP COLUMN ${q(column.original)}`));
@@ -284,6 +280,8 @@ export function alterPostgresTable(
         `Dropping column "${column.original}" deletes its data.`,
       );
     }
+  for (const { from, to } of columnRenames(draft))
+    statements.push(alter(`RENAME COLUMN ${q(from)} TO ${q(to)}`));
   for (const column of draft.columns)
     if (column.original === null && !column.dropped) {
       statements.push(alter(`ADD COLUMN ${columnDefinition(column)}`));
@@ -306,7 +304,18 @@ export function alterPostgresTable(
     const name = q(column.name);
     const type = column.dataType.trim();
     const collation = column.collation.trim();
-    if (type !== before.dataType || collation !== (before.collation ?? "")) {
+    const typeChanged =
+      type !== before.dataType || collation !== (before.collation ?? "");
+    const defaultBefore = before.defaultExpression ?? "";
+    const defaultAfter = column.defaultExpression.trim();
+    // USING converts stored values, not the old default. Remove that default
+    // before TYPE and restore the desired one against the resulting type.
+    const defaultDropped = !!defaultBefore && (!defaultAfter || typeChanged);
+    if (defaultDropped)
+      statements.push(alter(`ALTER COLUMN ${name} DROP DEFAULT`));
+    if (before.identity && !column.identity)
+      statements.push(alter(`ALTER COLUMN ${name} DROP IDENTITY`));
+    if (typeChanged) {
       const using = column.using.trim() ? ` USING ${column.using.trim()}` : "";
       statements.push(
         alter(
@@ -318,12 +327,8 @@ export function alterPostgresTable(
         `Changing the type of "${column.name}" rewrites the table and fails if a value cannot be converted.`,
       );
     }
-    const defaultBefore = before.defaultExpression ?? "";
-    const defaultAfter = column.defaultExpression.trim();
     // A default goes before an identity arrives; NOT NULL arrives before an
     // identity and leaves after one is gone, as PostgreSQL requires.
-    if (defaultBefore && !defaultAfter)
-      statements.push(alter(`ALTER COLUMN ${name} DROP DEFAULT`));
     if (column.notNull && !before.notNull) {
       statements.push(alter(`ALTER COLUMN ${name} SET NOT NULL`));
       warn(
@@ -331,10 +336,8 @@ export function alterPostgresTable(
         `Making "${column.name}" NOT NULL fails if it holds NULL values.`,
       );
     }
-    if (column.identity !== before.identity) {
-      if (!column.identity)
-        statements.push(alter(`ALTER COLUMN ${name} DROP IDENTITY`));
-      else if (!before.identity)
+    if (column.identity && column.identity !== before.identity) {
+      if (!before.identity)
         statements.push(
           alter(`ALTER COLUMN ${name} ADD ${identityClause(column)}`),
         );
@@ -345,7 +348,7 @@ export function alterPostgresTable(
           ),
         );
     }
-    if (defaultAfter && defaultAfter !== defaultBefore)
+    if (defaultAfter && (defaultAfter !== defaultBefore || defaultDropped))
       statements.push(
         alter(`ALTER COLUMN ${name} SET DEFAULT ${defaultAfter}`),
       );

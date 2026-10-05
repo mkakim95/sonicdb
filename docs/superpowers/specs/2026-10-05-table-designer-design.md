@@ -78,11 +78,16 @@ path, so the backend never needs to trust it.
 - A table is never dropped and recreated. `DROP … CASCADE` is never emitted;
   a foreign key's `ON DELETE CASCADE` appears only when the user picks it.
 - PostgreSQL statements are ordered: drop removed or changed foreign keys,
-  keys, checks and indexes; rename items; rename columns; drop columns; add
+  keys, checks and indexes; rename items; drop columns; rename columns; add
   columns; alter columns; add keys, checks, foreign keys and indexes; set
   comments; rename the table last. The console sends the script as one simple
   query, which PostgreSQL runs in one implicit transaction, so a failure
   leaves the table as it was.
+- Column renames free removed names first and order chains by their
+  destinations. Swaps use an unused temporary name. PostgreSQL removes old
+  defaults and a removed identity before a type conversion; it restores the
+  desired default after the conversion. ClickHouse keeps unchanged default
+  expressions on the server, including references updated by a rename.
 - ClickHouse statements run one after another and are not atomic. The dialog
   says so before the user runs them, and orders statements so that the most
   likely failures come first.
