@@ -154,6 +154,103 @@ describe("schema tree model", () => {
     expect(rows[marker]).toMatchObject({ parentId: publicNs });
   });
 
+  it("keeps the hits of a search whose other groups failed and reports each failure", async () => {
+    const found = hit("public", "orders", null, "table");
+    const search = vi
+      .fn()
+      .mockResolvedValueOnce({
+        hits: [found],
+        truncated: false,
+        scope: ["shop"],
+        failures: [
+          {
+            database: "shop",
+            group: "functions",
+            message: "Permission denied.",
+          },
+          { database: null, group: "roles", message: "Not supported." },
+        ],
+      })
+      .mockResolvedValueOnce({
+        hits: [],
+        truncated: false,
+        scope: ["shop"],
+        failures: [],
+      });
+    const tree = new SchemaTree(stub({ children: schema(), search }));
+    await openDatabase(tree);
+    await tree.search("p1", "ord");
+    const profile = tree.profile("p1");
+    expect(profile.hits).toEqual([found]);
+    expect(profile.searchFailures.map((failure) => failure.group)).toEqual([
+      "functions",
+      "roles",
+    ]);
+    // A later search starts from a clean slate.
+    await tree.search("p1", "zzz");
+    expect(profile.searchFailures).toEqual([]);
+  });
+
+  it("tolerates a search reply from a build that sent no failures", async () => {
+    const search = vi.fn(async () => ({
+      hits: [],
+      truncated: false,
+      scope: [],
+    })) as unknown as MetadataApi["search"];
+    const tree = new SchemaTree(stub({ children: schema(), search }));
+    await openDatabase(tree);
+    await tree.search("p1", "ord");
+    expect(tree.profile("p1").searchFailures).toEqual([]);
+  });
+
+  it("asks Go to Table for relations only and drops anything else defensively", async () => {
+    const search = vi.fn(async () => ({
+      hits: [
+        hit("public", "orders", null, "table"),
+        { ...hit("public", "audit", null, "role"), kind: "role" as const },
+        {
+          ...hit("public", "lookup", null, "function"),
+          kind: "function" as const,
+        },
+        hit("public", "recent", null, "materializedView"),
+      ],
+      truncated: false,
+      scope: ["shop"],
+      failures: [],
+    }));
+    const tree = new SchemaTree(stub({ children: schema(), search }));
+    const reply = await tree.searchObjects("p1", " or ", ["shop"]);
+    expect(search).toHaveBeenCalledWith("p1", "or", {
+      databases: ["shop"],
+      objectsOnly: true,
+      relationsOnly: true,
+    });
+    expect(reply.hits.map((entry) => entry.object)).toEqual([
+      "orders",
+      "recent",
+    ]);
+  });
+
+  it("routes definitions and scripts through the api and exposes the generation", async () => {
+    const definitionSql = vi.fn(async () => ({
+      sql: "x",
+      title: "t",
+      database: "d",
+    }));
+    const objectSql = vi.fn(async () => ({
+      sql: "y",
+      title: "u",
+      database: "e",
+    }));
+    const tree = new SchemaTree(stub({ definitionSql, objectSql }));
+    expect(tree.generation("p1")).toBe(tree.profile("p1").generation);
+    expect(await tree.definitionSql("p1", "node")).toMatchObject({ sql: "x" });
+    expect(await tree.objectSql("p1", "node", "create", "role")).toMatchObject({
+      sql: "y",
+    });
+    expect(objectSql).toHaveBeenCalledWith("p1", "node", "create", "role");
+  });
+
   it("shows an actionable error when a metadata reply is malformed", async () => {
     const tree = new SchemaTree(
       stub({
@@ -277,6 +374,7 @@ describe("schema tree model", () => {
     expect(api.search).toHaveBeenLastCalledWith("p", "inv", {
       databases: ["shop", "reporting"],
       objectsOnly: true,
+      relationsOnly: true,
     });
     // Go to Table leaves the sidebar's own hits alone.
     expect(tree.profiles.p!.term).toBe("ord");

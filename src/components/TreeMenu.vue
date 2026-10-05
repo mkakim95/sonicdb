@@ -162,12 +162,15 @@ defineExpose({ openAt, close: () => closeMenu(false) });
         <button
           v-for="child in children"
           :key="child.id"
-          role="menuitemradio"
+          :role="child.current === undefined ? 'menuitem' : 'menuitemradio'"
           class="menu-item"
-          :aria-checked="!!child.current"
+          :aria-checked="
+            child.current === undefined ? undefined : !!child.current
+          "
           @click="choose(child)"
         >
           <span
+            v-if="child.current !== undefined"
             class="menu-swatch"
             :style="child.swatch ? { background: child.swatch } : undefined"
             aria-hidden="true"

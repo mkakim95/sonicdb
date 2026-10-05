@@ -1,14 +1,19 @@
 import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 import { formatCount } from "../formatCount";
+import { isDataRelation } from "./objectActions";
 import {
   MAX_CHILDREN,
   MIN_SEARCH_CHARS,
   type MetadataApi,
   type MetadataChildren,
   type MetadataNode,
+  type MetadataSearchFailure,
   type MetadataSearchHit,
   type MetadataSource,
+  type ObjectAction,
+  type ObjectSql,
+  type MetadataKind,
 } from "./types";
 
 /** U+001F, matching `SEPARATOR` in src-tauri/src/metadata/model.rs. */
@@ -97,6 +102,8 @@ export interface ProfileTree {
   term: string;
   hits: MetadataSearchHit[];
   hitsTruncated: boolean;
+  /** Groups the last search could not read; the hits beside them are real. */
+  searchFailures: MetadataSearchFailure[];
   /**
    * The databases the last search covered. Empty when it covered the whole
    * server, which is also the state before anything has been searched.
@@ -143,6 +150,7 @@ function emptyTree(): ProfileTree {
     term: "",
     hits: [],
     hitsTruncated: false,
+    searchFailures: [],
     searchScope: [],
     searching: false,
     searchError: "",
@@ -387,6 +395,7 @@ export class SchemaTree {
     if (trimmed.length < MIN_SEARCH_CHARS) {
       profile.hits = [];
       profile.hitsTruncated = false;
+      profile.searchFailures = [];
       profile.searchScope = [];
       profile.searching = false;
       return;
@@ -421,12 +430,15 @@ export class SchemaTree {
         return;
       profile.hits = reply.hits;
       profile.hitsTruncated = reply.truncated;
+      // A reply from a build that predates failure reporting has none.
+      profile.searchFailures = reply.failures ?? [];
       profile.searchScope = reply.scope ?? [];
     } catch (error) {
       if (profile.searchToken !== token || profile.generation !== generation)
         return;
       profile.hits = [];
       profile.hitsTruncated = false;
+      profile.searchFailures = [];
       profile.searchScope = [];
       profile.searchError = metadataErrorText(
         error,
@@ -464,19 +476,46 @@ export class SchemaTree {
   }
 
   /**
-   * Tables and views matching `term` in these databases, for Go to Table. It
-   * leaves the sidebar's own search, and its hits, alone.
+   * Relations matching `term` in these databases, for Go to Table. It asks the
+   * backend for relations only and drops anything else it still receives, so a
+   * role or a function can never be sent down the table-data path. It leaves
+   * the sidebar's own search, and its hits, alone.
    */
-  searchObjects(profileId: string, term: string, databases: string[]) {
-    return this.api.search(profileId, term.trim(), {
+  async searchObjects(profileId: string, term: string, databases: string[]) {
+    const reply = await this.api.search(profileId, term.trim(), {
       databases,
       objectsOnly: true,
+      relationsOnly: true,
     });
+    return {
+      ...reply,
+      hits: reply.hits.filter((hit) => isDataRelation(hit.kind)),
+    };
   }
 
   /** The `CREATE` statement of a table or view, never cached. */
   ddl(profileId: string, id: string): Promise<string> {
     return this.api.ddl(profileId, id);
+  }
+
+  /** A definition for a console, routed to the right database; never cached. */
+  definitionSql(profileId: string, id: string): Promise<ObjectSql> {
+    return this.api.definitionSql(profileId, id);
+  }
+
+  /** A Create, Edit or Drop script. Preparing one never runs it. */
+  objectSql(
+    profileId: string,
+    id: string,
+    action: ObjectAction,
+    createKind: MetadataKind | null,
+  ): Promise<ObjectSql> {
+    return this.api.objectSql(profileId, id, action, createKind);
+  }
+
+  /** Moves on a refresh or a target change, retiring requests in flight. */
+  generation(profileId: string): number {
+    return this.profiles[profileId]?.generation ?? 0;
   }
 
   /** Drop a profile's tree: it was deleted, or its target changed. */

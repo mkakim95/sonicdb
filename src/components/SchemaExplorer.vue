@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { nextTick, ref, useTemplateRef } from "vue";
 import { ROOT } from "../metadata/tree";
-import { isDataRelation } from "../metadata/objectActions";
+import {
+  containerMenu,
+  guardedScript,
+  isDataRelation,
+  nodeActivation,
+  objectMenu,
+  parseObjectMenuId,
+  scriptConsole,
+  type ObjectMenuChoice,
+} from "../metadata/objectActions";
 import {
   MAX_CHILDREN,
   type MetadataNode,
@@ -141,9 +150,11 @@ function indent(depth: number) {
   return { paddingLeft: `${10 + depth * 13}px` };
 }
 function hitLabel(hit: MetadataSearchHit) {
-  return [hit.database, hit.namespace, hit.object, hit.column]
+  const name = [hit.database, hit.namespace, hit.object, hit.column]
     .filter(Boolean)
     .join(".");
+  // A routine's signature or an object's origin tells overloads apart.
+  return hit.detail ? `${name} ${hit.detail}` : name;
 }
 /**
  * One menu for every folder row rather than one per row: only one can be
@@ -168,7 +179,12 @@ const treeMenu = useTemplateRef<InstanceType<typeof TreeMenu>>("treeMenu");
 const { colors, setColor, colorOf } = useConnectionColors();
 type MenuTarget =
   | { kind: "connection"; profile: ConnectionProfile }
-  | { kind: "database"; profile: ConnectionProfile; database: string }
+  | {
+      kind: "database";
+      profile: ConnectionProfile;
+      database: string;
+      node: MetadataNode;
+    }
   | { kind: "object"; profile: ConnectionProfile; node: MetadataNode };
 let menuTarget: MenuTarget | null = null;
 const notice = ref("");
@@ -207,16 +223,24 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
     },
   ];
 }
-function objectItems(node: MetadataNode): TreeMenuItem[] {
-  if (node.kind === "group") return [];
-  const copy = { id: "copy", label: "Copy Name", glyph: "⎘" };
-  if (!opensRows(node)) return [copy];
-  return [
-    { id: "open", label: "Open Data", glyph: "▦", hint: "double-click" },
-    { id: "select", label: "SELECT * in Console", glyph: "›_" },
-    { id: "ddl", label: "Show DDL", glyph: "{}" },
-    { ...copy, separated: true },
-  ];
+function objectItems(
+  profile: ConnectionProfile,
+  node: MetadataNode,
+): TreeMenuItem[] {
+  // A schema, like a ClickHouse database, can create the relations it holds.
+  if (node.kind === "namespace") {
+    const create = containerMenu(node, profile.engine, profile.readOnly);
+    return [
+      ...create,
+      {
+        id: "copy",
+        label: "Copy Name",
+        glyph: "⎘",
+        separated: create.length > 0,
+      },
+    ];
+  }
+  return objectMenu(node, profile.readOnly);
 }
 
 function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
@@ -237,21 +261,19 @@ function openNodeMenu(
   const profile = profileOf(profileId);
   if (!profile) return;
   if (node.kind === "database") {
-    menuTarget = { kind: "database", profile, database: node.name };
+    menuTarget = { kind: "database", profile, database: node.name, node };
     void treeMenu.value?.openAt(event, `Database ${node.name}`, [
       { id: "console", label: "New Query Console", glyph: "›_" },
       ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+      ...containerMenu(node, profile.engine, profile.readOnly),
       { id: "copy", label: "Copy Name", glyph: "⎘", separated: true },
     ]);
     return;
   }
-  if (!objectItems(node).length) return;
+  const items = objectItems(profile, node);
+  if (!items.length) return;
   menuTarget = { kind: "object", profile, node };
-  void treeMenu.value?.openAt(
-    event,
-    `${node.kind} ${node.name}`,
-    objectItems(node),
-  );
+  void treeMenu.value?.openAt(event, `${node.kind} ${node.name}`, items);
 }
 
 /**
@@ -281,6 +303,9 @@ async function copyName(name: string) {
 }
 
 async function showDdl(profile: ConnectionProfile, node: MetadataNode) {
+  // A table or view keeps its established definition path; every other
+  // object is read by the backend, which also names the console's database.
+  if (!isDataRelation(node.kind)) return showDefinition(profile, node);
   const target = relationConsole(profile, node);
   if (!target) return;
   notice.value = "";
@@ -294,6 +319,50 @@ async function showDdl(profile: ConnectionProfile, node: MetadataNode) {
     });
   } catch (error) {
     notice.value = `Could not read the definition of ${node.name}: ${errorText(error)}`;
+  }
+}
+
+/**
+ * A reply is applied only if the profile, its route and the tree are what
+ * they were when the request began; after an edit, a refresh or a deletion it
+ * is dropped, and no console opens against the wrong target.
+ */
+const staleGuard = (profile: ConnectionProfile) => ({
+  profile: () => profileOf(profile.id),
+  generation: () => tree.generation(profile.id),
+});
+
+async function showDefinition(profile: ConnectionProfile, node: MetadataNode) {
+  notice.value = "";
+  try {
+    const script = await guardedScript(profile, staleGuard(profile), () =>
+      tree.definitionSql(profile.id, node.id),
+    );
+    if (script) emit("console", scriptConsole(profile, script));
+  } catch (error) {
+    notice.value = `Could not read the definition of ${node.name}: ${errorText(error)}`;
+  }
+}
+
+/** Prepare a Create, Edit or Drop script. It only opens SQL; nothing runs. */
+async function prepareScript(
+  profile: ConnectionProfile,
+  node: MetadataNode,
+  choice: ObjectMenuChoice,
+) {
+  notice.value = "";
+  try {
+    const script = await guardedScript(profile, staleGuard(profile), () =>
+      tree.objectSql(
+        profile.id,
+        node.id,
+        choice.action,
+        choice.action === "create" ? choice.kind : null,
+      ),
+    );
+    if (script) emit("console", scriptConsole(profile, script));
+  } catch (error) {
+    notice.value = `Could not prepare the ${choice.action} script for ${node.name}: ${errorText(error)}`;
   }
 }
 
@@ -320,10 +389,16 @@ function chooseFromMenu(id: string) {
       emit("console", { profile, database: target.database });
     else if (id === "refresh") refresh(profile);
     else if (id === "copy") void copyName(target.database);
+    else {
+      const choice = parseObjectMenuId(id);
+      if (choice) void prepareScript(profile, target.node, choice);
+    }
     return;
   }
   const { node } = target;
-  if (id === "copy") void copyName(node.name);
+  const choice = parseObjectMenuId(id);
+  if (choice) void prepareScript(profile, node, choice);
+  else if (id === "copy") void copyName(node.name);
   else if (id === "open") emit("open", { profile, node });
   else if (id === "ddl") void showDdl(profile, node);
   else if (id === "select") {
@@ -364,13 +439,16 @@ function onSearch(event: Event) {
 }
 /**
  * Double-clicking a table or view opens its rows, as DataGrip's own explorer
- * does. The two clicks underneath have already toggled this node twice, which
- * leaves it exactly as it was found, so opening never also moves the tree.
+ * does; any other object opens its definition. The two clicks underneath have
+ * already toggled this node twice, which leaves it exactly as it was found,
+ * so opening never also moves the tree.
  */
-function openRows(profileId: string, node: MetadataNode) {
-  if (!isDataRelation(node.kind)) return;
+function openNode(profileId: string, node: MetadataNode) {
   const profile = props.profiles.find(({ id }) => id === profileId);
-  if (profile) emit("open", { profile, node });
+  if (!profile) return;
+  const activation = nodeActivation(node);
+  if (activation === "rows") emit("open", { profile, node });
+  else if (activation === "definition") void showDefinition(profile, node);
 }
 const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
 </script>
@@ -408,10 +486,20 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
     <p v-if="state?.searchError" class="explorer-message" role="status">
       {{ state.searchError }}
     </p>
+    <p
+      v-for="failure in state?.searchFailures ?? []"
+      :key="`${failure.database ?? ''}/${failure.group}`"
+      class="explorer-message"
+      role="status"
+    >
+      Could not search {{ failure.group
+      }}{{ failure.database ? ` in ${failure.database}` : "" }}:
+      {{ failure.message }}
+    </p>
     <div v-if="state?.hits.length" class="explorer-hits">
       <button
         v-for="hit in state.hits"
-        :key="hitLabel(hit)"
+        :key="hit.path[hit.path.length - 1] ?? hitLabel(hit)"
         class="explorer-hit"
         @click="reveal(hit)"
       >
@@ -556,7 +644,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                 : undefined
             "
             @click="activate(row.profileId, row.row)"
-            @dblclick="openRows(row.profileId, row.row.node)"
+            @dblclick="openNode(row.profileId, row.row.node)"
             @contextmenu.prevent="
               openNodeMenu($event, row.profileId, row.row.node)
             "
