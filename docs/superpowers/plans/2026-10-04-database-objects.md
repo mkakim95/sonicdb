@@ -61,7 +61,7 @@
 
 **Interfaces:** Add `ObjectScope { database: Option<String>, namespace: Option<String>, relation: Option<String> }`, `ObjectIdentity { kind: MetadataKind, name: String, signature: Option<String> }` and `ObjectGroup`. Implement `ObjectScope::server()`, `ObjectScope::database(&str)`, `ObjectScope::schema(&str, &str)` and `ObjectScope::relation(&str, &str, &str)`. Extend `NodeId` with `ObjectGroup { scope, group }` and `Object { scope, identity }`; preserve every existing variant. Add `ObjectAction::{Create,Edit,Drop}`, `ObjectSql { sql: String, title: String, database: String }` and `ObjectCapabilities { create_kinds: Vec<MetadataKind>, show_ddl: bool, edit_sql: bool, drop_sql: bool }` with ts-rs exports. Nodes get optional `capabilities`; serialize absent values compatibly with existing fixtures.
 
-- [ ] Write identity tests that start with the concrete overload collision:
+- [x] Write identity tests that start with the concrete overload collision:
 
 ```rust
 #[test]
@@ -84,8 +84,8 @@ fn overload_identity_survives_encoding_and_decoding() {
 
 Also pin old relation/group encodings, equal names in different kinds/scopes, server roles without a fabricated database, named/variadic/array signatures, malformed scope combinations and separator rejection.
 
-- [ ] Run `cargo test --manifest-path src-tauri/Cargo.toml --locked metadata::objects::tests`; observe the missing model/variants before implementing them.
-- [ ] Implement the model and encoding. Use a new tag for each added variant, encode optional scope parts in fixed positions, validate group-to-scope and kind-to-scope combinations, and keep routine identity type-only and fully qualified. Existing identity limits remain explicit; an oversized signature returns an error rather than being truncated into another overload. Add kinds `Function`, `Procedure`, `Sequence`, `Enum`, `Domain`, `CompositeType`, `RangeType`, `Trigger`, `Constraint`, `Extension`, `Role`, `User`, `Dictionary`, `MaterializedView` and `ForeignTable`.
+- [x] Run `cargo test --manifest-path src-tauri/Cargo.toml --locked metadata::objects::tests`; observe the missing model/variants before implementing them.
+- [x] Implement the model and encoding. Use a new tag for each added variant, encode optional scope parts in fixed positions, validate group-to-scope and kind-to-scope combinations, and keep routine identity type-only and fully qualified. Existing identity limits remain explicit; an oversized signature returns an error rather than being truncated into another overload. Add kinds `Function`, `Procedure`, `Sequence`, `Enum`, `Domain`, `CompositeType`, `RangeType`, `Trigger`, `Constraint`, `Extension`, `Role`, `User`, `Dictionary`, `MaterializedView` and `ForeignTable`.
 
 The payload additions use this shape; add Deserialize to cached MetadataNode
 and MetadataKind, and default absent capabilities for old fixture/cache data:
@@ -115,8 +115,8 @@ pub struct ObjectSql {
     pub database: String,
 }
 ```
-- [ ] Regenerate contracts with `cargo test --manifest-path src-tauri/Cargo.toml --locked export_bindings` and `node scripts/generate-ipc.mjs`; run the Rust filter and `npm run test -- tests/metadata-tree.test.ts tests/ipc-contract.test.ts`. Extend NodeId equality derives as needed by the test, without changing wire fields.
-- [ ] Commit the identity/model deliverable with `feat: add scoped database object identities`.
+- [x] Regenerate contracts with `cargo test --manifest-path src-tauri/Cargo.toml --locked export_bindings` and `node scripts/generate-ipc.mjs`; run the Rust filter and `npm run test -- tests/metadata-tree.test.ts tests/ipc-contract.test.ts`. Extend NodeId equality derives as needed by the test, without changing wire fields.
+- [x] Commit the identity/model deliverable with `feat: add scoped database object identities`.
 
 ## Task 2: Cache arbitrary nodes without collisions
 
@@ -124,7 +124,7 @@ pub struct ObjectSql {
 
 **Interfaces:** Preserve `MetadataCache::children/store`, fingerprint, TTL and invalidation callers. Store complete serialized `MetadataNode` values under `(profile, parent, node_id)`, in insertion order. Scope state remains `(profile,parent)` with truncation/time. Bump the discardable schema from 4 to 5. Preserve the existing uncached behavior for old key/index group entries.
 
-- [ ] Add a cache round-trip with two overload nodes, a same-name sequence and same-name group, plus an old version-4 database. Assert four distinct full IDs and preserved capability data after reopen. Assert old metadata is rebuilt while separate history/profile files remain untouched.
+- [x] Add a cache round-trip with two overload nodes, a same-name sequence and same-name group, plus an old version-4 database. Assert four distinct full IDs and preserved capability data after reopen. Assert old metadata is rebuilt while separate history/profile files remain untouched.
 
 ```sql
 CREATE TABLE metadata_nodes (
@@ -137,8 +137,8 @@ CREATE TABLE metadata_nodes (
 );
 ```
 
-- [ ] Run `cargo test --manifest-path src-tauri/Cargo.toml --locked metadata::cache::tests`; observe collision or unsupported-expansion failure.
-- [ ] Replace object/column-specific storage with the schema above and per-scope transactions. Deserialize bounded node JSON, validate decoded IDs/kinds, and treat malformed cache entries as cache failure so existing server fallback/warnings remain effective. Do not cache DDL, action SQL or credentials. Include `metadata_nodes` in the old-schema cleanup list.
+- [x] Run `cargo test --manifest-path src-tauri/Cargo.toml --locked metadata::cache::tests`; observe collision or unsupported-expansion failure.
+- [x] Replace object/column-specific storage with the schema above and per-scope transactions. Deserialize bounded node JSON, validate decoded IDs/kinds, and treat malformed cache entries as cache failure so existing server fallback/warnings remain effective. Do not cache DDL, action SQL or credentials. Include `metadata_nodes` in the old-schema cleanup list.
 
 The store loop stays inside the existing fingerprint-checked transaction:
 
@@ -155,8 +155,8 @@ for (position, node) in nodes.iter().enumerate() {
     ).map_err(|_| STORAGE_ERROR)?;
 }
 ```
-- [ ] Run cache and metadata-tree tests. Add a parent with 1,000 object leaves plus group rows: groups remain reachable, and truncation reflects the object listing, with a bounded fixed overhead for known groups.
-- [ ] Commit with `refactor: cache metadata by scoped node identity`.
+- [x] Run cache and metadata-tree tests. Add a parent with 1,000 object leaves plus group rows: groups remain reachable, and truncation reflects the object listing, with a bounded fixed overhead for known groups.
+- [x] Commit with `refactor: cache metadata by scoped node identity`.
 
 ## Task 3: PostgreSQL object discovery and visibility
 
@@ -164,7 +164,7 @@ for (position, node) in nodes.iter().enumerate() {
 
 **Interfaces:** `postgres_catalog::groups(&Expansion) -> Vec<MetadataNode>` returns fixed lazy group rows. `postgres_catalog::children(client: &tokio_postgres::Client, scope: &ObjectScope, group: ObjectGroup) -> Result<(Vec<MetadataNode>, bool), String>` reads one group. `postgres_catalog::resolve(client: &Client, scope: &ObjectScope, identity: &ObjectIdentity) -> Result<PgObject, String>` returns fresh validated identity and exact attributes. `PgObject` is an internal tagged enum for each supported type, with native OIDs kept in Rust and catalog numeric values stored exactly.
 
-- [ ] Add disposable fixtures for overloaded functions, a procedure, sequence, enum, checked domain, composite and range types, trigger, extension, role memberships, materialized/foreign tables, and check/index entries. Start with:
+- [x] Add disposable fixtures for overloaded functions, a procedure, sequence, enum, checked domain, composite and range types, trigger, extension, role memberships, materialized/foreign tables, and check/index entries. Start with:
 
 ```sql
 CREATE SCHEMA object_fixture;
@@ -181,8 +181,8 @@ CREATE TYPE object_fixture.int_span AS RANGE (subtype = integer);
 
 Tests list every approved kind, distinguish overloads, exclude generated array/table-row/multirange helper types, and confirm lazy groups do not query their contents until expansion. Add a limited reader with schema USAGE but selected EXECUTE/type/sequence grants and a relation with only column-level SELECT.
 
-- [ ] Run `bash scripts/test-connections-live.sh --server live_objects_postgres`; record the missing selection or unsupported groups as the expected initial failure.
-- [ ] Implement fixed catalog SQL with bound scope/name/signature/limit parameters. Read `pg_proc` kinds `f` and `p`, `pg_sequence`, `pg_type`/`pg_enum`/`pg_range`, non-internal `pg_trigger`, `pg_constraint`, `pg_extension`, `pg_roles`/`pg_auth_members`. Group triggers/constraints under their relation, extensions under database and roles at server root. Return canonical input type identities from `proargtypes` with schema-qualified quoted type names, independently of displayed argument names. Preserve per-column table visibility, schema-USAGE and type-specific object privileges. Reclassify relkinds `m` and `f` without changing the relation ID or widening data editing.
+- [x] Run `bash scripts/test-connections-live.sh --server live_objects_postgres`; record the missing selection or unsupported groups as the expected initial failure.
+- [x] Implement fixed catalog SQL with bound scope/name/signature/limit parameters. Read `pg_proc` kinds `f` and `p`, `pg_sequence`, `pg_type`/`pg_enum`/`pg_range`, non-internal `pg_trigger`, `pg_constraint`, `pg_extension`, `pg_roles`/`pg_auth_members`. Group triggers/constraints under their relation, extensions under database and roles at server root. Return canonical input type identities from `proargtypes` with schema-qualified quoted type names, independently of displayed argument names. Preserve per-column table visibility, schema-USAGE and type-specific object privileges. Reclassify relkinds `m` and `f` without changing the relation ID or widening data editing.
 
 Use this bounded routine query pattern, selecting prokind from the requested
 group and reading canonical input types with a separate ordered type join:
@@ -203,8 +203,8 @@ The connection form's database picker reuses the root catalog listing. Filter
 its result to `MetadataKind::Database` in `metadata/mod.rs`, so adding Roles or
 Functions at root cannot make a group label selectable as a database. Add a
 live regression asserting every picker entry is an actual pg_database row.
-- [ ] Run focused deterministic tests and the live filter. Include relations at the listing cap, identically named columns/groups, variadic/array/OUT arguments and a renamed or vanished object between listing and resolve.
-- [ ] Commit with `feat: browse PostgreSQL routines types sequences and roles`.
+- [x] Run focused deterministic tests and the live filter. Include relations at the listing cap, identically named columns/groups, variadic/array/OUT arguments and a renamed or vanished object between listing and resolve.
+- [x] Commit with `feat: browse PostgreSQL routines types sequences and roles`.
 
 ## Task 4: PostgreSQL definitions and lifecycle scripts
 
@@ -212,7 +212,7 @@ live regression asserting every picker entry is an actual pg_database row.
 
 **Interfaces:** `postgres_definition::read(client: &Client, object: &PgObject) -> Result<String, String>` reconstructs the server definition. `postgres_actions::create(scope: &ObjectScope, kind: MetadataKind) -> Result<String, String>` builds a starter. `postgres_actions::edit(object: &PgObject, definition: &str) -> Result<String, String>` builds replacement/ALTER SQL. `postgres_actions::drop_sql(object: &PgObject) -> Result<String, String>` selects exact drop syntax. Shared `quote_identifier(engine: &Engine, name: &str) -> String` and `quote_literal(value: &str) -> String` live in `objects/mod.rs`.
 
-- [ ] Add pure exact-drop/quoting tests and live definition recreation checks. Pin overload dispatch with:
+- [x] Add pure exact-drop/quoting tests and live definition recreation checks. Pin overload dispatch with:
 
 ```sql
 DROP FUNCTION "object_fixture"."lookup"("pg_catalog"."int4");
@@ -222,8 +222,8 @@ ALTER TABLE "object_fixture"."tickets" DROP CONSTRAINT "tickets_pkey";
 
 Assert no CASCADE and no implicit DROP in Edit. Copy each definition into a clean disposable fixture scope with dependencies already created, execute it, and compare corresponding catalog attributes. Assert a definition read leaves sequence `last_value/is_called` unchanged.
 
-- [ ] Run the object unit filter and PostgreSQL live filter before definition/action implementation; capture the missing-definition failures.
-- [ ] Use `pg_get_functiondef`, `pg_get_triggerdef`, `pg_get_constraintdef` and `pg_get_indexdef` for native definitions. Build exact enum label order, domain defaults/collation/nullability/checks, sequence config/ownership, composite attribute order and range subtype/opclass/collation/canonical/subdiff/multirange attributes from `PgObject`. Keep dependency names qualified. Extension SQL records installed schema/version; role DDL records attributes and direct memberships without password or implied object grants. Return ownership comments where an identity sequence belongs to its table and disallow invalid standalone recreation/drop.
+- [x] Run the object unit filter and PostgreSQL live filter before definition/action implementation; capture the missing-definition failures.
+- [x] Use `pg_get_functiondef`, `pg_get_triggerdef`, `pg_get_constraintdef` and `pg_get_indexdef` for native definitions. Build exact enum label order, domain defaults/collation/nullability/checks, sequence config/ownership, composite attribute order and range subtype/opclass/collation/canonical/subdiff/multirange attributes from `PgObject`. Keep dependency names qualified. Extension SQL records installed schema/version; role DDL records attributes and direct memberships without password or implied object grants. Return ownership comments where an identity sequence belongs to its table and disallow invalid standalone recreation/drop.
 
 Quote SQL identifiers/literals rather than interpolating raw display strings:
 
@@ -243,7 +243,7 @@ pub fn quote_literal(value: &str) -> String {
 string so correctness does not depend on standard_conforming_strings. ClickHouse starter
 scripts use fixed literals; any ClickHouse catalog literal uses its separate
 backslash-aware quoting, covered by a fixture containing backslashes and quotes.
-- [ ] Implement the action matrix below and test every row:
+- [x] Implement the action matrix below and test every row:
 
 | Kind | Create starter | Edit SQL | Drop SQL |
 | --- | --- | --- | --- |
@@ -262,7 +262,7 @@ backslash-aware quoting, covered by a fixture containing backslashes and quotes.
 
 Existing ordinary tables/views keep their Show DDL; create/alter/drop templates use the same quoted scope helpers when their container/actions expose them. Multi-operation templates use commented alternatives so running the starter does not execute every alternative.
 
-- [ ] Run deterministic and live tests, including constraint-owned indexes, identity sequences, collated/defaulted composite attributes, empty-argument routines, role membership admin/inherit/set options and Unicode/quoted names. Commit with `feat: generate PostgreSQL object definitions and SQL actions`.
+- [x] Run deterministic and live tests, including constraint-owned indexes, identity sequences, collated/defaulted composite attributes, empty-argument routines, role membership admin/inherit/set options and Unicode/quoted names. Commit with `feat: generate PostgreSQL object definitions and SQL actions`.
 
 ## Task 5: ClickHouse objects and origin-aware definitions
 
@@ -270,7 +270,7 @@ Existing ordinary tables/views keep their Show DDL; create/alter/drop templates 
 
 **Interfaces:** Expose `ClickHouseCatalog::object_children(&ObjectScope,ObjectGroup)`, `object_definition(&ObjectScope,&ObjectIdentity)` and `object_sql(&ObjectScope,&ObjectIdentity,ObjectAction)`, each returning the same shared model as PostgreSQL. Keep the existing HTTP client, typed parameters, timeouts and response byte bounds. Put query/schema capability selection in the focused new module and invoke it through the existing adapter.
 
-- [ ] Add live fixtures for a SQL UDF, SQL dictionary sourced from a fixture table, user, role, materialized view and configuration-backed user/function/dictionary. Verify SQL-generated dictionary origin is its UUID, while a configuration origin identifies a file. Use configuration files only inside the disposable container and its temporary runner directory.
+- [x] Add live fixtures for a SQL UDF, SQL dictionary sourced from a fixture table, user, role, materialized view and configuration-backed user/function/dictionary. Verify SQL-generated dictionary origin is its UUID, while a configuration origin identifies a file. Use configuration files only inside the disposable container and its temporary runner directory.
 
 ```sql
 CREATE FUNCTION object_lookup AS (value) -> value + 1;
@@ -283,9 +283,9 @@ PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'default' TABLE 'object_source'))
 LAYOUT(FLAT()) LIFETIME(0);
 ```
 
-- [ ] Run `bash scripts/test-connections-live.sh --server live_objects_clickhouse`; capture unsupported object groups before adapter changes.
-- [ ] List SQL UDFs through the 26.3 function catalog and executable UDFs through their available origin metadata. Probe optional catalog columns once per catalog connection and use a compatible fixed query variant; absent optional executable metadata must fail only that group/source, not the tables listing. Classify dictionaries using their server UUID and origin, excluding dictionaries from the ordinary table-data action path. Classify users/roles by access storage so configuration-managed principals do not receive mutation actions. Distinguish materialized views by engine.
-- [ ] Read native SHOW CREATE with `format_display_secrets_in_show_and_select=0` as a per-request setting. Do not fall back to raw credential-bearing definition fields after a failure. When secret hiding cannot be guaranteed for a dictionary, build a catalog-based source template with credentials omitted; return a commented template as incomplete instead of unsafe replay SQL. Executable/configuration objects return a metadata-only comment and no Edit/Drop capability. Build SQL UDF replacement, user/role ALTER, dictionary replacement and materialized-view ALTER templates; replacements with hidden secrets require explicit re-entry instead of copying hidden literals.
+- [x] Run `bash scripts/test-connections-live.sh --server live_objects_clickhouse`; capture unsupported object groups before adapter changes.
+- [x] List SQL UDFs through the 26.3 function catalog and executable UDFs through their available origin metadata. Probe optional catalog columns once per catalog connection and use a compatible fixed query variant; absent optional executable metadata must fail only that group/source, not the tables listing. Classify dictionaries using their server UUID and origin, excluding dictionaries from the ordinary table-data action path. Classify users/roles by access storage so configuration-managed principals do not receive mutation actions. Distinguish materialized views by engine.
+- [x] Read native SHOW CREATE with `format_display_secrets_in_show_and_select=0` as a per-request setting. Do not fall back to raw credential-bearing definition fields after a failure. When secret hiding cannot be guaranteed for a dictionary, build a catalog-based source template with credentials omitted; return a commented template as incomplete instead of unsafe replay SQL. Executable/configuration objects return a metadata-only comment and no Edit/Drop capability. Build SQL UDF replacement, user/role ALTER, dictionary replacement and materialized-view ALTER templates; replacements with hidden secrets require explicit re-entry instead of copying hidden literals.
 
 Add the setting only to the definition-read URL, without changing editor
 sessions or enabling secret display on the server:
@@ -294,7 +294,7 @@ sessions or enabling secret display on the server:
 definition_url.query_pairs_mut()
     .append_pair("format_display_secrets_in_show_and_select", "0");
 ```
-- [ ] Run HTTP fixture tests for bounded/invalid responses, unsupported catalog columns and a denied optional group. Run the live filter for every kind/action and secret masking, including when the server account has permission to display secrets. Commit with `feat: browse ClickHouse functions dictionaries and access objects`.
+- [x] Run HTTP fixture tests for bounded/invalid responses, unsupported catalog columns and a denied optional group. Run the live filter for every kind/action and secret masking, including when the server account has permission to display secrets. Commit with `feat: browse ClickHouse functions dictionaries and access objects`.
 
 ## Task 6: Bounded search and metadata command integration
 
@@ -309,7 +309,7 @@ only the verified database route and tab title. This lets the frontend open
 Show DDL without decoding opaque IDs or treating a role as a relation. It
 remains available on read-only profiles.
 
-- [ ] Add IPC-boundary tests that reject a mutation script request on a read-only profile before any network access, reject inappropriate create kinds and preserve existing metadata command arguments.
+- [x] Add IPC-boundary tests that reject a mutation script request on a read-only profile before any network access, reject inappropriate create kinds and preserve existing metadata command arguments.
 
 ```ts
 import { expect, it } from "vitest";
@@ -325,8 +325,8 @@ it("types an object action independently of execution", () => {
 
 Also test role search once across two open databases, failed-group search with successful table hits and nonempty failures, and role/function hits carrying exact group paths.
 
-- [ ] Run Rust wiring tests plus `npm run test -- tests/ipc-arguments.test.ts tests/metadata-tree.test.ts`; observe missing command or paths before integration.
-- [ ] Wire new group expansions and DDL/action dispatch through `MetadataManager`. Use fresh object resolution and existing catalog lease/target revision guards. For read-only profiles reject all Create/Edit/Drop requests; Show DDL remains allowed. Search roles once, local objects in selected databases and relations-only when requested. Add an explicit failed-scope list instead of converting permission/unsupported-query errors into successful empty hits. Keep object group errors independent of parent/table loading.
+- [x] Run Rust wiring tests plus `npm run test -- tests/ipc-arguments.test.ts tests/metadata-tree.test.ts`; observe missing command or paths before integration.
+- [x] Wire new group expansions and DDL/action dispatch through `MetadataManager`. Use fresh object resolution and existing catalog lease/target revision guards. For read-only profiles reject all Create/Edit/Drop requests; Show DDL remains allowed. Search roles once, local objects in selected databases and relations-only when requested. Add an explicit failed-scope list instead of converting permission/unsupported-query errors into successful empty hits. Keep object group errors independent of parent/table loading.
 
 The new command follows the existing generic-runtime command shape:
 
@@ -349,7 +349,7 @@ Implement the corresponding `MetadataManager::object_sql` with that same
 argument order and return type. Its profile lookup/read-only check occurs
 before taking a network catalog lease. Reuse `settle` for target-generation
 validation at the end of the request.
-- [ ] Generate IPC and run freshness with `node scripts/check.mjs --ipc`. Extend metadata wiring live tests for refresh/commit invalidation, roles and membership changes, vanished objects and read-only rejection; invalidation remains profile-local, with other profiles using their own refresh/TTL. Commit with `feat: integrate object search and typed SQL action commands`.
+- [x] Generate IPC and run freshness with `node scripts/check.mjs --ipc`. Extend metadata wiring live tests for refresh/commit invalidation, roles and membership changes, vanished objects and read-only rejection; invalidation remains profile-local, with other profiles using their own refresh/TTL. Commit with `feat: integrate object search and typed SQL action commands`.
 
 ## Task 7: Explorer actions, icons and correct console routing
 
@@ -364,7 +364,7 @@ for it. Define `objectProfileTarget(profile: ConnectionProfile): string` in
 TLS mode/certificate, SSH route/authentication and read-only status in fixed
 property order. It excludes labels, folder/color and stored-secret flags.
 
-- [ ] Write menu/routing tests before UI changes:
+- [x] Write menu/routing tests before UI changes:
 
 ```ts
 it("opens SQL for a routine without exposing Open Data", () => {
@@ -381,8 +381,8 @@ it("opens SQL for a routine without exposing Open Data", () => {
 
 Add read-only menu tests, create-kind menus, configuration-object menus, server-role routing and a delayed response after target/profile change. Extend each typed metadata mock with `objectSql`, `definitionSql` and default search failures; do not bypass command typing with unrestricted `unknown` returns.
 
-- [ ] Run `npm run test -- tests/database-objects.test.ts tests/metadata-tree.test.ts`; record the missing helper/behavior failure.
-- [ ] Implement the pure menu/helper layer and delegate to it from explorer. Add icons for every added kind. Display function signatures and object-origin details without interpreting them as relation names. Double-click nonrelation leaves opens DDL; groups expand; existing relation actions remain intact. Ask backend for the console database, and retain a profile-target/tree-generation request token so late replies cannot open SQL after refresh, deletion or route change. Read-only hides mutation entries while server validation still enforces it.
+- [x] Run `npm run test -- tests/database-objects.test.ts tests/metadata-tree.test.ts`; record the missing helper/behavior failure.
+- [x] Implement the pure menu/helper layer and delegate to it from explorer. Add icons for every added kind. Display function signatures and object-origin details without interpreting them as relation names. Double-click nonrelation leaves opens DDL; groups expand; existing relation actions remain intact. Ask backend for the console database, and retain a profile-target/tree-generation request token so late replies cannot open SQL after refresh, deletion or route change. Read-only hides mutation entries while server validation still enforces it.
 
 The relation predicate used in both the menu and Go to Table is:
 
@@ -396,9 +396,9 @@ export function isDataRelation(kind: MetadataKind): boolean {
 `objectProfileTarget` value, profile existence and tree generation immediately
 before awaiting it, and compares all three immediately before emitting the
 new console. It discards a stale reply without executing SQL or changing tabs.
-- [ ] Set Go to Table's search request to relations-only and filter returned kinds defensively. Include materialized/foreign tables in data-opening relations without enabling their edits. Render `failures` alongside successful search results with accessible English status text.
-- [ ] Run focused Vitest and `npm run test:ui -- tests/ui/database-objects.spec.ts tests/ui/schema-explorer.spec.ts tests/ui/navigation.spec.ts`. WebKit tests assert create/edit/drop produce SQL tabs on correct database with zero `execute_query` calls until Run, keyboard/pointer equivalence, overload selection, lazy expansion and safe tab behavior on a delayed reply.
-- [ ] Commit with `feat: expose database object menus and navigation`.
+- [x] Set Go to Table's search request to relations-only and filter returned kinds defensively. Include materialized/foreign tables in data-opening relations without enabling their edits. Render `failures` alongside successful search results with accessible English status text.
+- [x] Run focused Vitest and `npm run test:ui -- tests/ui/database-objects.spec.ts tests/ui/schema-explorer.spec.ts tests/ui/navigation.spec.ts`. WebKit tests assert create/edit/drop produce SQL tabs on correct database with zero `execute_query` calls until Run, keyboard/pointer equivalence, overload selection, lazy expansion and safe tab behavior on a delayed reply.
+- [x] Commit with `feat: expose database object menus and navigation`.
 
 ## Task 8: Live lifecycle acceptance and runner coverage
 
@@ -406,7 +406,7 @@ new console. It discards a stale reply without executing SQL or changing tabs.
 
 **Interfaces:** Name live tests `live_objects_postgres_*` and `live_objects_clickhouse_*`, ignored with the existing engine environment requirements. Register their module under `#[cfg(test)]`. The existing server runner must select the `live_objects_` filter without requiring Keychain. Use unique fixture schemas/object names; cleanup affects only these disposable services.
 
-- [ ] Write ignored tests that use `mock_app`, save a temporary connection profile, list objects through metadata commands, request SQL through `metadata_object_sql`, then execute the returned script through `queries::execute_query`. Assert an explicit Run request is required and then check the engine catalog.
+- [x] Write ignored tests that use `mock_app`, save a temporary connection profile, list objects through metadata commands, request SQL through `metadata_object_sql`, then execute the returned script through `queries::execute_query`. Assert an explicit Run request is required and then check the engine catalog.
 
 ```sql
 SELECT p.prokind, pg_catalog.pg_get_function_identity_arguments(p.oid)
@@ -417,10 +417,10 @@ WHERE n.nspname = 'object_fixture' AND p.proname = 'lookup';
 
 Cover create/edit/drop per action strategy: replaceable routine/view, ALTER-only type/sequence/role, owner-bound trigger/constraint, foreign table, extension and ClickHouse SQL objects. Membership and extension edits use fixture-specific alternatives to the commented starter. Dropping one overload must leave the other intact.
 
-- [ ] Run `bash scripts/test-connections-live.sh --server live_objects_` and capture any missing fixtures or invalid SQL before fixing the owned adapter/action code.
-- [ ] Add tmp-directory XML fixtures for executable UDFs and configuration-managed dictionaries/users to the disposable ClickHouse runner. Set a bounded container-only dictionary source and fixture executable path. Add coverage for quoted names, denied metadata access, cap/truncation, native secret masking, unsupported groups, fresh resolve after object recreation and cache invalidation after committed DDL.
-- [ ] Add the new live filter to the existing CI server coverage without introducing an extra credential source. Run shell syntax (`bash -n`), runner unit tests and the full server live selection. If Docker storage is exhausted, report it; do not prune user containers/volumes/images or claim an empty selection passed.
-- [ ] Commit with `test: verify database object workflows on disposable engines`.
+- [x] Run `bash scripts/test-connections-live.sh --server live_objects_` and capture any missing fixtures or invalid SQL before fixing the owned adapter/action code.
+- [x] Add tmp-directory XML fixtures for executable UDFs and configuration-managed dictionaries/users to the disposable ClickHouse runner. Set a bounded container-only dictionary source and fixture executable path. Add coverage for quoted names, denied metadata access, cap/truncation, native secret masking, unsupported groups, fresh resolve after object recreation and cache invalidation after committed DDL.
+- [x] Add the new live filter to the existing CI server coverage without introducing an extra credential source. Run shell syntax (`bash -n`), runner unit tests and the full server live selection. If Docker storage is exhausted, report it; do not prune user containers/volumes/images or claim an empty selection passed.
+- [x] Commit with `test: verify database object workflows on disposable engines`.
 
 ## Task 9: Documentation and complete verification
 
@@ -428,8 +428,8 @@ Cover create/edit/drop per action strategy: replaceable routine/view, ALTER-only
 
 **Interfaces:** Delivered documentation matches the object/action coverage observed in deterministic and live checks, distinguishes metadata-only configuration objects and explicitly describes role credential/grant and ALTER-template limits.
 
-- [ ] Add README sections for the object hierarchy, searching, Show DDL and SQL-producing menus, exact supported engine kinds, SQL-managed origins and read-only behavior. State that generated templates may need editing and definitions with unavailable secrets are not complete restore scripts.
-- [ ] Regenerate bindings, then run the required complete checks:
+- [x] Add README sections for the object hierarchy, searching, Show DDL and SQL-producing menus, exact supported engine kinds, SQL-managed origins and read-only behavior. State that generated templates may need editing and definitions with unavailable secrets are not complete restore scripts.
+- [x] Regenerate bindings, then run the required complete checks:
 
 ```sh
 cargo test --manifest-path src-tauri/Cargo.toml --locked export_bindings
@@ -443,9 +443,9 @@ git diff --check
 
 First regeneration changes are reviewed and retained before the freshness gate. Repeat only affected checks after a correction; run one final complete check on the final implementation.
 
-- [ ] Build with `npm run build:desktop`. Use only the new disposable database fixtures for native-app verification of an overloaded function, server role, dictionary and generated SQL tab. Report native verification separately from WebKit's mocked IPC. If native interaction is unavailable, preserve the build and state the unverified native flows.
-- [ ] Inspect the complete diff against the implementation starting commit. Check all spec acceptance points, especially secrets in persisted workspace/history, function identity, route races, object caps and read-only execution. Use the review method selected during the execution handoff. Correct supported findings and re-run affected validation.
-- [ ] Commit the verified documentation/final corrections with `docs: describe database object coverage and validation`. Record actual commands, outcomes and limitations here. No push or deployment.
+- [x] Build with `npm run build:desktop`. Use only the new disposable database fixtures for native-app verification of an overloaded function, server role, dictionary and generated SQL tab. Report native verification separately from WebKit's mocked IPC. If native interaction is unavailable, preserve the build and state the unverified native flows.
+- [x] Inspect the complete diff against the implementation starting commit. Check all spec acceptance points, especially secrets in persisted workspace/history, function identity, route races, object caps and read-only execution. Use the review method selected during the execution handoff. Correct supported findings and re-run affected validation.
+- [x] Commit the verified documentation/final corrections with `docs: describe database object coverage and validation`. Record actual commands, outcomes and limitations here. No push or deployment.
 
 ## Coverage map
 
@@ -478,3 +478,25 @@ for each task. Preserve the user's selected method when executing the plan.
 - [ClickHouse dictionary origins](https://clickhouse.com/docs/reference/system-tables/dictionaries)
 - [ClickHouse function catalog](https://clickhouse.com/docs/reference/system-tables/functions)
 - [ClickHouse executable function catalog](https://clickhouse.com/docs/reference/system-tables/user_defined_functions)
+
+## Execution record
+
+Executed inline on `main` (no worktree, at the user's choice). Commits: `feat: add scoped database object identities`, `refactor: cache metadata by scoped node identity`, `feat: browse PostgreSQL routines types sequences and roles`, `feat: generate PostgreSQL object definitions and SQL actions`, `feat: browse ClickHouse functions dictionaries and access objects`, `feat: integrate object search and typed SQL action commands`, `feat: expose database object menus and navigation`, `test: verify database object workflows on disposable engines`, `docs: describe database object coverage`. Nothing was pushed or deployed.
+
+Verified on the final tree:
+
+| Check | Result |
+| --- | --- |
+| `npm run check:all` (IPC freshness, prettier, vitest 815, typecheck, build, `cargo fmt --check`, `cargo test` 441, `cargo clippy -D warnings`, WebKit 293, CSP 1) | passed |
+| `bash scripts/test-connections-live.sh --server` (PostgreSQL 16, ClickHouse 26.3, SSH bastion; 120 ignored tests, 40 selected by `live_objects_`) | passed |
+| `bash scripts/test-results-live.sh`, `bash scripts/test-completion-live.sh` | passed |
+| `git diff --check` | clean |
+| `npm run build:desktop` | built |
+
+Limitations and deviations:
+
+- **Native app:** the desktop build succeeded, but the overloaded function, role, dictionary and generated-SQL-tab flows were not driven in the native app; they are covered by the mocked-IPC WebKit tests and by live Rust tests that call the same commands, and are not verified natively.
+- Object group rows are placed before a listing's own rows, not after, so a full listing can never push them out of reach.
+- ClickHouse configuration dictionaries belong to no database: each database's Dictionaries group lists them with their origin, but they are not search hits.
+- PostgreSQL roles are searched once, on the first readable database; a failure of that group is reported and not retried on another database.
+- The live runner needed `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1`, fixture configuration files for an executable function, a file dictionary, a file user and secret display, and `docker rm -fv` so each run no longer leaks its anonymous volumes.
