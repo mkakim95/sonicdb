@@ -1,4 +1,6 @@
-use super::model::{Expansion, KeyGroup, MetadataKind, MetadataNode};
+use super::model::{Expansion, MetadataKind, MetadataNode, NodeId};
+#[cfg(test)]
+use super::objects::ObjectCapabilities;
 use crate::connections::model::ConnectionDraft;
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
@@ -25,31 +27,26 @@ pub struct CachedScope {
 
 /// Raised when a stored row can no longer be read as it was written. The cache
 /// is rebuilt from the server, so an older layout is dropped rather than
-/// migrated: version 4 separates group names from identically named columns.
-const SCHEMA_VERSION: u32 = 4;
+/// migrated: version 5 stores whole nodes under their full identity, so
+/// overloads and same-named objects of different kinds cannot collide.
+const SCHEMA_VERSION: u32 = 5;
 const DROP_SCHEMA: &str = "\
 DROP TABLE IF EXISTS metadata_targets;\
+DROP TABLE IF EXISTS metadata_nodes;\
 DROP TABLE IF EXISTS metadata_objects;\
 DROP TABLE IF EXISTS metadata_columns;\
 DROP TABLE IF EXISTS metadata_cache_state;";
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS metadata_targets (\
 profile TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL);\
-CREATE TABLE IF NOT EXISTS metadata_objects (\
-profile TEXT NOT NULL, database TEXT NOT NULL, namespace TEXT NOT NULL, \
-name TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, \
-position INTEGER NOT NULL, \
-PRIMARY KEY (profile, database, namespace, name));\
-CREATE TABLE IF NOT EXISTS metadata_columns (\
-profile TEXT NOT NULL, database TEXT NOT NULL, namespace TEXT NOT NULL, \
-relation TEXT NOT NULL, name TEXT NOT NULL, detail TEXT NOT NULL, \
-kind TEXT NOT NULL, primary_key INTEGER NOT NULL, \
-position INTEGER NOT NULL, \
-PRIMARY KEY (profile, database, namespace, relation, kind, name));\
+CREATE TABLE IF NOT EXISTS metadata_nodes (\
+profile TEXT NOT NULL, parent TEXT NOT NULL, node_id TEXT NOT NULL, \
+node_json TEXT NOT NULL, position INTEGER NOT NULL, \
+PRIMARY KEY (profile, parent, node_id));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 4;";
+PRAGMA user_version = 5;";
 
 /// What a cached tree belongs to: the target a role reaches, and which
 /// databases the profile was told to show. The selection is part of it because
@@ -75,70 +72,35 @@ fn scope(expansion: &Expansion) -> String {
     expansion.parent_id()
 }
 
-/// The database column a listing is stored under. The empty string means the
-/// row belongs to no database in particular: the server's own database list,
-/// and everything on an engine that browses its whole server at once.
-fn database_of(expansion: &Expansion) -> &str {
-    expansion.database().unwrap_or_default()
-}
+/// A cached node is a few names and short details. A larger record is damage
+/// or abuse, not a node, so it is neither stored nor trusted when read back.
+const MAX_NODE_JSON_BYTES: usize = 16 * 1024;
 
-fn kind_name(kind: MetadataKind) -> &'static str {
-    match kind {
-        MetadataKind::Database => "database",
-        MetadataKind::Namespace => "namespace",
-        MetadataKind::Table => "table",
-        MetadataKind::View => "view",
-        MetadataKind::Column => "column",
-        MetadataKind::Group => "group",
-        MetadataKind::Key => "key",
-        MetadataKind::ForeignKey => "foreignKey",
-        MetadataKind::Index => "index",
-        MetadataKind::Function => "function",
-        MetadataKind::Procedure => "procedure",
-        MetadataKind::Sequence => "sequence",
-        MetadataKind::Enum => "enum",
-        MetadataKind::Domain => "domain",
-        MetadataKind::CompositeType => "compositeType",
-        MetadataKind::RangeType => "rangeType",
-        MetadataKind::Trigger => "trigger",
-        MetadataKind::Constraint => "constraint",
-        MetadataKind::Extension => "extension",
-        MetadataKind::Role => "role",
-        MetadataKind::User => "user",
-        MetadataKind::Dictionary => "dictionary",
-        MetadataKind::MaterializedView => "materializedView",
-        MetadataKind::ForeignTable => "foreignTable",
-    }
-}
-
-fn kind_from(name: &str) -> Result<MetadataKind, String> {
-    match name {
-        "database" => Ok(MetadataKind::Database),
-        "namespace" => Ok(MetadataKind::Namespace),
-        "table" => Ok(MetadataKind::Table),
-        "view" => Ok(MetadataKind::View),
-        "column" => Ok(MetadataKind::Column),
-        "group" => Ok(MetadataKind::Group),
-        "key" => Ok(MetadataKind::Key),
-        "foreignKey" => Ok(MetadataKind::ForeignKey),
-        "index" => Ok(MetadataKind::Index),
-        "function" => Ok(MetadataKind::Function),
-        "procedure" => Ok(MetadataKind::Procedure),
-        "sequence" => Ok(MetadataKind::Sequence),
-        "enum" => Ok(MetadataKind::Enum),
-        "domain" => Ok(MetadataKind::Domain),
-        "compositeType" => Ok(MetadataKind::CompositeType),
-        "rangeType" => Ok(MetadataKind::RangeType),
-        "trigger" => Ok(MetadataKind::Trigger),
-        "constraint" => Ok(MetadataKind::Constraint),
-        "extension" => Ok(MetadataKind::Extension),
-        "role" => Ok(MetadataKind::Role),
-        "user" => Ok(MetadataKind::User),
-        "dictionary" => Ok(MetadataKind::Dictionary),
-        "materializedView" => Ok(MetadataKind::MaterializedView),
-        "foreignTable" => Ok(MetadataKind::ForeignTable),
-        // A row that cannot be decoded must not become a silently wrong tree.
-        _ => Err(STORAGE_ERROR.into()),
+/// Check that a decoded node is what its id says it is. A node that fails is a
+/// cache failure rather than a wrong tree: the caller falls back to the server.
+fn validate(node: &MetadataNode) -> Result<(), String> {
+    let fits = match NodeId::parse(&node.id).map_err(|_| STORAGE_ERROR)? {
+        NodeId::Database { .. } => node.kind == MetadataKind::Database,
+        NodeId::Namespace { .. } => node.kind == MetadataKind::Namespace,
+        NodeId::Relation { .. } => matches!(
+            node.kind,
+            MetadataKind::Table
+                | MetadataKind::View
+                | MetadataKind::MaterializedView
+                | MetadataKind::ForeignTable
+        ),
+        NodeId::Column { .. } => node.kind == MetadataKind::Column,
+        NodeId::Group { .. } | NodeId::ObjectGroup { .. } => node.kind == MetadataKind::Group,
+        NodeId::Entry { .. } => matches!(
+            node.kind,
+            MetadataKind::Key | MetadataKind::ForeignKey | MetadataKind::Index
+        ),
+        NodeId::Object { identity, .. } => node.kind == identity.kind,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(STORAGE_ERROR.into())
     }
 }
 
@@ -269,19 +231,7 @@ impl MetadataCache {
         if loaded_at_ms > now_ms || now_ms - loaded_at_ms >= TTL.as_millis() as u64 {
             return Ok(None);
         }
-        let database = database_of(expansion);
-        let nodes = match expansion {
-            Expansion::Databases | Expansion::Namespaces { .. } => {
-                self.objects(profile, database, "")?
-            }
-            Expansion::Relations { namespace, .. } => self.objects(profile, database, namespace)?,
-            Expansion::Columns {
-                namespace,
-                relation,
-                ..
-            } => self.columns(profile, database, namespace, relation)?,
-            Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
-        };
+        let nodes = self.nodes(profile, &scope)?;
         Ok(Some(CachedScope {
             nodes,
             truncated: truncated != 0,
@@ -289,118 +239,29 @@ impl MetadataCache {
         }))
     }
 
-    fn objects(
-        &self,
-        profile: &str,
-        database: &str,
-        namespace: &str,
-    ) -> Result<Vec<MetadataNode>, String> {
-        let owner = (!database.is_empty()).then(|| database.to_string());
+    fn nodes(&self, profile: &str, parent: &str) -> Result<Vec<MetadataNode>, String> {
         self.db
             .prepare(
-                "SELECT name, kind, detail FROM metadata_objects \
-                 WHERE profile = ?1 AND database = ?2 AND namespace = ?3 ORDER BY position",
+                "SELECT node_json FROM metadata_nodes \
+                 WHERE profile = ?1 AND parent = ?2 ORDER BY position",
             )
             .and_then(|mut statement| {
                 statement
-                    .query_map([profile, database, namespace], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })?
+                    .query_map([profile, parent], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|_| STORAGE_ERROR.to_string())?
             .into_iter()
-            .map(|(name, kind, detail)| {
-                let kind = kind_from(&kind)?;
-                Ok(MetadataNode {
-                    id: match kind {
-                        MetadataKind::Database => super::model::NodeId::Database {
-                            database: name.clone(),
-                        },
-                        MetadataKind::Namespace => super::model::NodeId::Namespace {
-                            database: owner.clone(),
-                            namespace: name.clone(),
-                        },
-                        _ => super::model::NodeId::Relation {
-                            database: owner.clone(),
-                            namespace: namespace.to_string(),
-                            relation: name.clone(),
-                        },
-                    }
-                    .encode(),
-                    kind,
-                    name,
-                    detail,
-                    expandable: true,
-                    primary_key: false,
-                    capabilities: None,
-                })
+            .map(|json| {
+                if json.len() > MAX_NODE_JSON_BYTES {
+                    return Err(STORAGE_ERROR.to_string());
+                }
+                let node: MetadataNode =
+                    serde_json::from_str(&json).map_err(|_| STORAGE_ERROR.to_string())?;
+                validate(&node)?;
+                Ok(node)
             })
             .collect()
-    }
-
-    fn columns(
-        &self,
-        profile: &str,
-        database: &str,
-        namespace: &str,
-        relation: &str,
-    ) -> Result<Vec<MetadataNode>, String> {
-        let owner = (!database.is_empty()).then(|| database.to_string());
-        self.db
-            .prepare(
-                "SELECT name, detail, kind, primary_key FROM metadata_columns \
-                 WHERE profile = ?1 AND database = ?2 AND namespace = ?3 AND relation = ?4 \
-                 ORDER BY position",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([profile, database, namespace, relation], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(|_| STORAGE_ERROR.to_string())
-            .and_then(|rows| {
-                rows.into_iter()
-                    .map(|(name, detail, kind, primary_key)| {
-                        let kind = kind_from(&kind)?;
-                        let id = match kind {
-                            MetadataKind::Group => super::model::NodeId::Group {
-                                database: owner.clone(),
-                                namespace: namespace.into(),
-                                relation: relation.into(),
-                                group: KeyGroup::from_label(&name).ok_or(STORAGE_ERROR)?,
-                            },
-                            MetadataKind::Column => super::model::NodeId::Column {
-                                database: owner.clone(),
-                                namespace: namespace.into(),
-                                relation: relation.into(),
-                                column: name.clone(),
-                            },
-                            _ => return Err(STORAGE_ERROR.into()),
-                        };
-                        Ok(MetadataNode {
-                            id: id.encode(),
-                            kind,
-                            name,
-                            detail,
-                            expandable: kind == MetadataKind::Group,
-                            primary_key: primary_key != 0,
-                            capabilities: None,
-                        })
-                    })
-                    .collect()
-            })
     }
 
     /// Replace a scope and its record together, so a reader never sees rows
@@ -428,75 +289,32 @@ impl MetadataCache {
         if self.target(profile).as_deref() != Some(fingerprint) {
             return Ok(false);
         }
+        // Encode before touching the database, so a node that cannot be kept
+        // leaves the previous listing in place rather than half of a new one.
+        let mut records = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let json = serde_json::to_string(node).map_err(|_| STORAGE_ERROR)?;
+            if json.len() > MAX_NODE_JSON_BYTES {
+                return Ok(false);
+            }
+            records.push((&node.id, json));
+        }
         let scope = scope(expansion);
-        let database = database_of(expansion);
         let transaction = self.db.transaction().map_err(|_| STORAGE_ERROR)?;
-        match expansion {
-            Expansion::Databases | Expansion::Namespaces { .. } | Expansion::Relations { .. } => {
-                let namespace = match expansion {
-                    Expansion::Relations { namespace, .. } => namespace.as_str(),
-                    _ => "",
-                };
-                transaction
-                    .execute(
-                        "DELETE FROM metadata_objects \
-                         WHERE profile = ?1 AND database = ?2 AND namespace = ?3",
-                        [profile, database, namespace],
-                    )
-                    .map_err(|_| STORAGE_ERROR)?;
-                for (position, node) in nodes.iter().enumerate() {
-                    transaction
-                        .execute(
-                            "INSERT OR REPLACE INTO metadata_objects \
-                             (profile, database, namespace, name, kind, detail, position) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            rusqlite::params![
-                                profile,
-                                database,
-                                namespace,
-                                node.name,
-                                kind_name(node.kind),
-                                node.detail,
-                                position as i64
-                            ],
-                        )
-                        .map_err(|_| STORAGE_ERROR)?;
-                }
-            }
-            Expansion::Columns {
-                namespace,
-                relation,
-                ..
-            } => {
-                transaction
-                    .execute(
-                        "DELETE FROM metadata_columns \
-                         WHERE profile = ?1 AND database = ?2 AND namespace = ?3 AND relation = ?4",
-                        [profile, database, namespace.as_str(), relation.as_str()],
-                    )
-                    .map_err(|_| STORAGE_ERROR)?;
-                for (position, node) in nodes.iter().enumerate() {
-                    transaction
-                        .execute(
-                            "INSERT OR REPLACE INTO metadata_columns \
-                             (profile, database, namespace, relation, name, detail, kind, primary_key, position) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                            rusqlite::params![
-                                profile,
-                                database,
-                                namespace,
-                                relation,
-                                node.name,
-                                node.detail,
-                                kind_name(node.kind),
-                                node.primary_key as i64,
-                                position as i64
-                            ],
-                        )
-                        .map_err(|_| STORAGE_ERROR)?;
-                }
-            }
-            Expansion::Group { .. } | Expansion::ObjectGroup { .. } => unreachable!(),
+        transaction
+            .execute(
+                "DELETE FROM metadata_nodes WHERE profile = ?1 AND parent = ?2",
+                rusqlite::params![profile, scope],
+            )
+            .map_err(|_| STORAGE_ERROR)?;
+        for (position, (id, json)) in records.iter().enumerate() {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO metadata_nodes \
+                     (profile, parent, node_id, node_json, position) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![profile, scope, id, json, position as i64],
+                )
+                .map_err(|_| STORAGE_ERROR)?;
         }
         transaction
             .execute(
@@ -511,12 +329,7 @@ impl MetadataCache {
 
     pub fn discard(&mut self, profile: &str) -> Result<(), String> {
         let transaction = self.db.transaction().map_err(|_| STORAGE_ERROR)?;
-        for table in [
-            "metadata_cache_state",
-            "metadata_objects",
-            "metadata_columns",
-            "metadata_targets",
-        ] {
+        for table in ["metadata_cache_state", "metadata_nodes", "metadata_targets"] {
             transaction
                 .execute(
                     &format!("DELETE FROM {table} WHERE profile = ?1"),
@@ -531,6 +344,7 @@ impl MetadataCache {
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::KeyGroup;
     use super::*;
     use crate::connections::model::{example, Engine, TlsMode};
 
@@ -544,8 +358,36 @@ mod tests {
     }
 
     fn node(name: &str, kind: MetadataKind, detail: &str) -> MetadataNode {
+        use super::super::model::NodeId;
+        let shop = || Some("shop".to_string());
+        let id = match kind {
+            MetadataKind::Database => NodeId::Database {
+                database: name.into(),
+            },
+            MetadataKind::Namespace => NodeId::Namespace {
+                database: shop(),
+                namespace: name.into(),
+            },
+            MetadataKind::Column => NodeId::Column {
+                database: shop(),
+                namespace: "public".into(),
+                relation: "or ders".into(),
+                column: name.into(),
+            },
+            MetadataKind::Group => NodeId::Group {
+                database: shop(),
+                namespace: "public".into(),
+                relation: "or ders".into(),
+                group: KeyGroup::from_label(name).unwrap(),
+            },
+            _ => NodeId::Relation {
+                database: shop(),
+                namespace: "public".into(),
+                relation: name.into(),
+            },
+        };
         MetadataNode {
-            id: format!("x-{name}"),
+            id: id.encode(),
             kind,
             name: name.into(),
             detail: detail.into(),
@@ -606,6 +448,257 @@ mod tests {
                 MetadataKind::Column
             ]
         );
+    }
+
+    fn object_node(
+        id: &super::super::model::NodeId,
+        kind: MetadataKind,
+        name: &str,
+        detail: &str,
+        capabilities: Option<ObjectCapabilities>,
+    ) -> MetadataNode {
+        MetadataNode {
+            id: id.encode(),
+            kind,
+            name: name.into(),
+            detail: detail.into(),
+            expandable: kind == MetadataKind::Group,
+            primary_key: false,
+            capabilities,
+        }
+    }
+
+    fn schema_objects() -> Expansion {
+        Expansion::Relations {
+            database: Some("shop".into()),
+            namespace: "public".into(),
+        }
+    }
+
+    #[test]
+    fn overloads_sequences_and_groups_with_equal_names_stay_four_distinct_nodes() {
+        use super::super::model::NodeId;
+        use super::super::objects::{ObjectGroup, ObjectIdentity, ObjectScope};
+        let scope = ObjectScope::schema("shop", "public");
+        let routine = |signature: &str| NodeId::Object {
+            scope: scope.clone(),
+            identity: ObjectIdentity {
+                kind: MetadataKind::Function,
+                name: "ticket".into(),
+                signature: Some(signature.into()),
+            },
+        };
+        let sequence = NodeId::Object {
+            scope: scope.clone(),
+            identity: ObjectIdentity {
+                kind: MetadataKind::Sequence,
+                name: "ticket".into(),
+                signature: None,
+            },
+        };
+        let group = NodeId::ObjectGroup {
+            scope: scope.clone(),
+            group: ObjectGroup::Sequences,
+        };
+        let capabilities = ObjectCapabilities {
+            create_kinds: vec![MetadataKind::Sequence],
+            show_ddl: true,
+            edit_sql: true,
+            drop_sql: false,
+        };
+        let listing = vec![
+            object_node(
+                &routine("\"pg_catalog\".\"int4\""),
+                MetadataKind::Function,
+                "ticket",
+                "(integer)",
+                None,
+            ),
+            object_node(
+                &routine("\"pg_catalog\".\"text\""),
+                MetadataKind::Function,
+                "ticket",
+                "(text)",
+                None,
+            ),
+            object_node(
+                &sequence,
+                MetadataKind::Sequence,
+                "ticket",
+                "bigint",
+                Some(capabilities.clone()),
+            ),
+            object_node(&group, MetadataKind::Group, "ticket", "", None),
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let mut cache = cache(&directory);
+            cache.align(PROFILE, TARGET).unwrap();
+            assert!(cache
+                .store(PROFILE, &schema_objects(), &listing, false, NOW, TARGET)
+                .unwrap());
+        }
+        let cache = cache(&directory);
+        let loaded = cache
+            .children(PROFILE, &schema_objects(), NOW)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            loaded
+                .nodes
+                .iter()
+                .map(|n| n.id.clone())
+                .collect::<Vec<_>>(),
+            listing.iter().map(|n| n.id.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            loaded
+                .nodes
+                .iter()
+                .map(|n| n.detail.as_str())
+                .collect::<Vec<_>>(),
+            vec!["(integer)", "(text)", "bigint", ""]
+        );
+        assert_eq!(loaded.nodes[2].capabilities.as_ref(), Some(&capabilities));
+        assert!(loaded.nodes[0].capabilities.is_none());
+    }
+
+    #[test]
+    fn a_version_four_cache_is_rebuilt_while_other_stores_are_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = directory.path().join("history.sqlite3");
+        std::fs::write(&history, b"history bytes").unwrap();
+        let old = Connection::open(directory.path().join("metadata.sqlite3")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE metadata_targets (profile TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL);\
+             CREATE TABLE metadata_objects (profile TEXT NOT NULL, database TEXT NOT NULL, \
+             namespace TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, \
+             position INTEGER NOT NULL, PRIMARY KEY (profile, database, namespace, name));\
+             CREATE TABLE metadata_columns (profile TEXT NOT NULL, database TEXT NOT NULL, \
+             namespace TEXT NOT NULL, relation TEXT NOT NULL, name TEXT NOT NULL, detail TEXT NOT NULL, \
+             kind TEXT NOT NULL, primary_key INTEGER NOT NULL, position INTEGER NOT NULL, \
+             PRIMARY KEY (profile, database, namespace, relation, kind, name));\
+             CREATE TABLE metadata_cache_state (profile TEXT NOT NULL, parent TEXT NOT NULL, \
+             truncated INTEGER NOT NULL, loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
+             INSERT INTO metadata_targets VALUES ('p', 'target');\
+             INSERT INTO metadata_objects VALUES ('p', '', '', 'shop', 'database', '', 0);\
+             INSERT INTO metadata_cache_state VALUES ('p', '', 0, 1700000000000);\
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        drop(old);
+        let mut cache = MetadataCache::open(directory.path(), NOW).unwrap();
+        assert_eq!(std::fs::read(&history).unwrap(), b"history bytes");
+        assert!(cache.children("p", &databases(), NOW).unwrap().is_none());
+        for table in ["metadata_objects", "metadata_columns"] {
+            assert_eq!(
+                cache
+                    .db
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
+                        [table],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0,
+                "{table} survived"
+            );
+        }
+        cache.align(PROFILE, TARGET).unwrap();
+        assert!(cache
+            .store(
+                PROFILE,
+                &databases(),
+                &[node("shop", MetadataKind::Database, "")],
+                false,
+                NOW,
+                TARGET
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn a_full_object_listing_keeps_its_group_rows_and_truncation_flag() {
+        use super::super::model::NodeId;
+        use super::super::objects::{ObjectGroup, ObjectScope};
+        let mut listing: Vec<MetadataNode> = (0..1_000)
+            .map(|index| node(&format!("t{index}"), MetadataKind::Table, "r"))
+            .collect();
+        for group in [
+            ObjectGroup::Functions,
+            ObjectGroup::Sequences,
+            ObjectGroup::Enums,
+        ] {
+            let id = NodeId::ObjectGroup {
+                scope: ObjectScope::schema("shop", "public"),
+                group,
+            };
+            listing.push(object_node(
+                &id,
+                MetadataKind::Group,
+                group.label(),
+                "",
+                None,
+            ));
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        cache
+            .store(PROFILE, &schema_objects(), &listing, true, NOW, TARGET)
+            .unwrap();
+        let loaded = cache
+            .children(PROFILE, &schema_objects(), NOW)
+            .unwrap()
+            .unwrap();
+        assert!(loaded.truncated);
+        assert_eq!(loaded.nodes.len(), 1_003);
+        assert_eq!(
+            loaded.nodes[1_000..]
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["functions", "sequences", "enums"]
+        );
+    }
+
+    #[test]
+    fn a_node_whose_id_does_not_match_its_kind_is_a_cache_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cache = cache(&directory);
+        cache.align(PROFILE, TARGET).unwrap();
+        cache
+            .store(
+                PROFILE,
+                &relations(),
+                &[node("orders", MetadataKind::Table, "")],
+                false,
+                NOW,
+                TARGET,
+            )
+            .unwrap();
+        for tampered in [
+            // An id that no longer parses.
+            "UPDATE metadata_nodes SET node_json = replace(node_json, 't\\u001f', 'q\\u001f')",
+            // A kind that its id cannot be.
+            "UPDATE metadata_nodes SET node_json = replace(node_json, '\"table\"', '\"role\"')",
+        ] {
+            cache.db.execute(tampered, []).unwrap();
+            assert!(
+                cache.children(PROFILE, &relations(), NOW).is_err(),
+                "{tampered}"
+            );
+            cache
+                .store(
+                    PROFILE,
+                    &relations(),
+                    &[node("orders", MetadataKind::Table, "")],
+                    false,
+                    NOW,
+                    TARGET,
+                )
+                .unwrap();
+        }
     }
 
     #[test]
@@ -970,7 +1063,10 @@ mod tests {
             .unwrap();
         cache
             .db
-            .execute("UPDATE metadata_objects SET kind = 'nonsense'", [])
+            .execute(
+                "UPDATE metadata_nodes SET node_json = '{\"nonsense\":true}'",
+                [],
+            )
             .unwrap();
         assert!(cache.children(PROFILE, &relations(), NOW).is_err());
     }
@@ -1035,7 +1131,7 @@ mod tests {
             cache
                 .db
                 .query_row(
-                    "SELECT count(*) FROM metadata_objects WHERE profile = ?1",
+                    "SELECT count(*) FROM metadata_nodes WHERE profile = ?1",
                     [PROFILE],
                     |row| row.get::<_, i64>(0)
                 )
@@ -1052,7 +1148,7 @@ mod tests {
             cache
                 .db
                 .query_row(
-                    "SELECT count(*) FROM metadata_objects WHERE profile = ?1",
+                    "SELECT count(*) FROM metadata_nodes WHERE profile = ?1",
                     [OTHER],
                     |row| row.get::<_, i64>(0)
                 )
@@ -1124,7 +1220,19 @@ mod tests {
         assert_eq!(
             cache
                 .db
-                .query_row("SELECT COUNT(*) FROM metadata_objects", [], |row| row
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'metadata_objects'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0,
+            "the previous layout's table survived the upgrade"
+        );
+        assert_eq!(
+            cache
+                .db
+                .query_row("SELECT COUNT(*) FROM metadata_nodes", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
             0,
@@ -1178,7 +1286,10 @@ mod tests {
             .store(
                 PROFILE,
                 &other,
-                &[node("public", MetadataKind::Namespace, "")],
+                &[MetadataNode {
+                    id: "n\u{1f}warehouse\u{1f}public".into(),
+                    ..node("public", MetadataKind::Namespace, "")
+                }],
                 false,
                 NOW,
                 TARGET,

@@ -70,6 +70,7 @@ impl KeyGroup {
     pub fn from_slug(raw: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|g| g.slug() == raw)
     }
+    #[cfg(test)]
     pub fn from_label(raw: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|g| g.label() == raw)
     }

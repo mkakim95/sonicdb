@@ -120,6 +120,33 @@ describe("schema tree model", () => {
       entryId("shop", "public", "orders", "indexes", "orders_user_idx"),
     ).toBe(`e${u}shop${u}public${u}orders${u}indexes${u}orders_user_idx`);
   });
+  it("keeps object groups reachable after a listing that reached its cap", async () => {
+    const u = String.fromCharCode(0x1f);
+    const leaves = Array.from({ length: 1000 }, (_, index) =>
+      node(relationId("shop", "public", `t${index}`), "table", `t${index}`),
+    );
+    const groups = ["functions", "sequences"].map((slug) =>
+      node(`o${u}shop${u}public${u}${u}${slug}`, "group", slug),
+    );
+    const tree = new SchemaTree(
+      stub({
+        children: schema({
+          [publicNs]: children([...leaves, ...groups], { truncated: true }),
+        }),
+      }),
+    );
+    await openDatabase(tree);
+    await tree.expand("p1", publicNs);
+    const rows = tree.rows("p1");
+    const ids = rows.map((row) => row.id);
+    for (const group of groups) expect(ids).toContain(group.id);
+    // The cap is reported once, directly after every row the server did send.
+    const marker = rows.findIndex((row) => row.kind === "truncated");
+    expect(rows.filter((row) => row.kind === "truncated")).toHaveLength(1);
+    expect(ids[marker - 1]).toBe(groups[1].id);
+    expect(rows[marker]).toMatchObject({ parentId: publicNs });
+  });
+
   it("shows an actionable error when a metadata reply is malformed", async () => {
     const tree = new SchemaTree(
       stub({
