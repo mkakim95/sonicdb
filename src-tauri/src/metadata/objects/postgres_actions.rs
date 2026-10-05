@@ -557,8 +557,17 @@ fn trigger_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     let rest = statement
         .strip_prefix("CREATE TRIGGER")
         .ok_or("The trigger definition could not be read as a CREATE TRIGGER statement.")?;
+    // CREATE OR REPLACE resets a disabled trigger to the normal enabled state.
+    let restore_state = if annotations
+        .lines()
+        .any(|line| line == "-- This trigger is currently disabled.")
+    {
+        format!("ALTER TABLE {table} DISABLE TRIGGER {name};\n")
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "-- Edit the trigger below and run it to replace it.\n{annotations}CREATE OR REPLACE TRIGGER{rest}\n\
+        "-- Edit the trigger below and run it to replace it.\n{annotations}CREATE OR REPLACE TRIGGER{rest}\n{restore_state}\
 -- Enable or disable it instead by running one of these:\n{}\n",
         alternatives[1..].iter().map(|sql| comment_lines(sql)).collect::<Vec<_>>().join("\n")
     ))
@@ -915,6 +924,12 @@ mod postgres_regression_tests {
             "{sql}"
         );
         assert!(sql.contains("CREATE OR REPLACE TRIGGER validate"), "{sql}");
+        assert!(
+            sql.lines()
+                .any(|line| line
+                    == "ALTER TABLE \"public\".\"events\" DISABLE TRIGGER \"validate\";"),
+            "Replacing a disabled trigger must restore its disabled state: {sql}"
+        );
         assert!(
             sql.contains("-- ALTER TABLE \"public\".\"events\" ENABLE TRIGGER \"validate\";"),
             "{sql}"
