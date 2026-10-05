@@ -49,6 +49,7 @@ async function native(page: Page) {
         showDdl: true,
         editSql: true,
         dropSql: true,
+        designTable: false,
         ...over,
       });
       const group = (name: string, scope: string[], createKinds: string[]) => ({
@@ -62,6 +63,7 @@ async function native(page: Page) {
           showDdl: false,
           editSql: false,
           dropSql: false,
+          designTable: false,
         }),
       });
       const functionId = (signature: string) =>

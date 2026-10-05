@@ -12,7 +12,8 @@ macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so
 
 - **Editor:** CodeMirror SQL tabs, completion for each engine, formatting, search and replace, SQL files, Quick Documentation, and a workspace restored between launches.
 - **Connections:** PostgreSQL and ClickHouse profiles with TLS verification, URL import, folders, colours, a read-only mode and SSH through a bastion. Passwords are kept in macOS Keychain.
-- **Sessions:** one session per tab, with timeouts, cancellation, explicit reconnect and database switching inside the tab. PostgreSQL adds manual transactions with an age warning. Destructive SQL needs confirmation first.
+- **Table designer:** New Table on PostgreSQL schemas and ClickHouse databases; Modify Table on PostgreSQL ordinary tables and partitioned parents, and ClickHouse MergeTree tables. Edit columns, types, defaults, identity, keys, foreign keys, checks and indexes, including ClickHouse skipping indexes. Preview SQL, open it in a console, or execute through the ordinary Run path. Richer catalog items show their definition with rename and drop only; existing ClickHouse skipping-index names are locked because the server has no rename operation. PostgreSQL scripts are atomic; ClickHouse scripts apply statement by statement. The designer never drops and recreates a table or emits `DROP … CASCADE`.
+- **Sessions:** one session per tab, with timeouts, cancellation, explicit reconnect and database switching inside the tab. PostgreSQL adds manual transactions with an age warning. Destructive SQL, including `ALTER TABLE … DROP` of a column or partition, needs confirmation first.
 - **Results:** exact values kept in Rust, a virtualized grid and pinnable result tabs. There is an exact-value and JSON inspector, find in results, selection totals, messages with **Go to error**, and query analysis.
 - **Export:** loaded rows as CSV or JSON, or all rows from a fresh run streamed to CSV, XLSX, Markdown or SQL INSERT.
 - **Table data:** a pager with WHERE and ORDER BY. PostgreSQL tables with a usable key also get cell and row editing, spreadsheet paste, CSV import and foreign-key navigation.
@@ -69,6 +70,8 @@ These runners are separate from `npm run check:all`. The regular suite uses loca
 - [Architecture overview](docs/architecture/README.md) and [ADRs](docs/architecture/ADR/), including [data editing](docs/architecture/ADR/ADR-008-data-editing.md)
 - [Exact result mappings and bounded IPC](docs/architecture/M1-result-mappings.md)
 - Stage plans: [M0](docs/plans/M0.md), [M1.1 connections](docs/plans/M1-connections.md), [M1.2 query sessions](docs/plans/M1-query-sessions.md), [M1.3 typed results](docs/plans/M1-typed-results.md), [M1.4 result UI](docs/plans/M1-result-ui.md), [M2.1 schema explorer](docs/plans/M2-schema-explorer.md), [M2.2 SSH tunnel](docs/plans/M2-ssh-tunnel.md), [M2.3 history and JSON export](docs/plans/M2-history-export.md), [M2.4 status indicators](docs/plans/M2-status-indicators.md)
+- [ADR-009: Table designer](docs/architecture/ADR/ADR-009-table-designer.md)
+- [Table designer implementation plan](docs/superpowers/plans/2026-10-05-table-designer.md)
 - Feature plans since M2: [docs/superpowers/plans](docs/superpowers/plans/)
 - Benchmarks: [method](docs/benchmarks/README.md), [macOS M0 reference](docs/benchmarks/2026-09-11-macos.md), [M1 result acceptance](docs/benchmarks/2026-09-12-m1-results.md), [large schemas](docs/benchmarks/2026-09-14-m2-metadata.md), [SSH tunnel cost](docs/benchmarks/2026-09-14-m2-ssh.md), [history and JSON export](docs/benchmarks/2026-09-14-m2-history-export.md), [ClickHouse decoding](docs/benchmarks/2026-09-24-clickhouse-decode.md), [retained row memory](docs/benchmarks/2026-09-24-result-memory.md), [tree virtualization](docs/benchmarks/2026-09-24-tree-virtualization.md), [completion latency](docs/benchmarks/2026-09-25-completion.md), [formatting and result search](docs/benchmarks/2026-09-26-search-format-json.md), [early results and workspace saves](docs/benchmarks/2026-09-26-stream-workspace-completion.md)
 
@@ -274,6 +277,12 @@ Measurements: [expansion on schemas well past the cap](docs/benchmarks/2026-09-1
 - A schema change made inside a function, procedure or `DO` block is not detected, so the 15-minute TTL is what bounds staleness there.
 - ClickHouse tables show no keys or indexes.
 - Databases are chosen whole, with no per-schema ticks, no pattern fields and no schema counts beside a row.
+
+### Table designer
+
+Right-click a schema or ClickHouse database for **New Table…**, or a supported table for **Modify Table…**. Read-only profiles hide these actions. Structure is read fresh; applying checks again for table changes and connection changes before opening a console. Closing with edits asks before discarding them. ClickHouse key columns stay locked.
+
+The form does not edit tablespaces, storage parameters, UNLOGGED, owners, privileges, partitions, inheritance, statistics, exclusion constraints, NOT VALID constraints, concurrent indexes, ON CLUSTER, projections, ClickHouse constraints, existing TTL or sorting keys. Use **Open in Console** for those statements.
 
 ### Database objects
 

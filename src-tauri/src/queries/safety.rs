@@ -15,6 +15,7 @@ pub enum Warning {
     UpdateWithoutWhere,
     Drop,
     Truncate,
+    AlterDrop,
 }
 
 pub(super) fn warnings(sql: &str, engine: &Engine) -> Result<Vec<Warning>, String> {
@@ -127,6 +128,11 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 Some(Warning::DeleteWithoutWhere)
             } else if tokens[command].is_word("UPDATE") && update_target && has_set && !has_where {
                 Some(Warning::UpdateWithoutWhere)
+            } else if start == 0
+                && tokens[command].is_word("ALTER")
+                && alter_drops_data(tokens, &top[command_at..])
+            {
+                Some(Warning::AlterDrop)
             } else if start == 0 && tokens[command].is_word("DROP") {
                 Some(Warning::Drop)
             } else if start == 0 && tokens[command].is_word("TRUNCATE") {
@@ -216,6 +222,55 @@ fn after_ctes(tokens: &[Token<'_>], top: &[usize], with: usize) -> Option<usize>
     }
 }
 
+/// `ALTER TABLE … DROP [COLUMN] x` deletes a column's data, and ClickHouse's
+/// `DROP PARTITION` and `DROP PART` delete rows. Dropping a constraint, an
+/// index, a projection or statistics deletes no data. Actions are separated
+/// by top-level commas, and each starts with its verb.
+fn alter_drops_data(tokens: &[Token<'_>], statement: &[usize]) -> bool {
+    let token = |i: usize| statement.get(i).map(|index| &tokens[*index]);
+    let word = |i: usize, expected: &str| token(i).is_some_and(|t| t.is_word(expected));
+    if !word(0, "ALTER") || !word(1, "TABLE") {
+        return false;
+    }
+    let mut i = 2;
+    if word(i, "IF") && word(i + 1, "EXISTS") {
+        i += 2;
+    }
+    if word(i, "ONLY") {
+        i += 1;
+    }
+    i += 1; // The table's name.
+    if matches!(token(i), Some(Token::Symbol(b'.'))) {
+        i += 2;
+    }
+    if matches!(token(i), Some(Token::Symbol(b'*'))) {
+        i += 1;
+    }
+    if word(i, "ON") && word(i + 1, "CLUSTER") {
+        i += 3;
+    }
+    let mut action_start = true;
+    while let Some(current) = token(i) {
+        if action_start && current.is_word("DROP") {
+            let keeps_data = [
+                "CONSTRAINT",
+                "INDEX",
+                "PROJECTION",
+                "STATISTICS",
+                "STATISTIC",
+            ]
+            .iter()
+            .any(|verb| word(i + 1, verb));
+            if !keeps_data {
+                return true;
+            }
+        }
+        action_start = matches!(current, Token::Symbol(b','));
+        i += 1;
+    }
+    false
+}
+
 fn is_command(token: &Token<'_>) -> bool {
     [
         "WITH", "SELECT", "INSERT", "DELETE", "UPDATE", "VALUES", "TABLE", "MERGE", "EXECUTE",
@@ -236,6 +291,41 @@ fn disabled_option(token: &Token<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alter_table_dropping_a_column_or_partition_needs_confirmation() {
+        let pg = |sql| warnings(sql, &Engine::PostgreSql).unwrap();
+        let ch = |sql| warnings(sql, &Engine::ClickHouse).unwrap();
+        for sql in [
+            "ALTER TABLE t DROP COLUMN c",
+            "alter table if exists only \"s\".\"t\" drop \"c\"",
+            "ALTER TABLE t ADD COLUMN a int, DROP COLUMN IF EXISTS b",
+            "ALTER TABLE s.t * DROP c",
+        ] {
+            assert_eq!(pg(sql), [Warning::AlterDrop], "{sql}");
+        }
+        for sql in [
+            "ALTER TABLE t ALTER COLUMN c DROP DEFAULT",
+            "ALTER TABLE t ALTER COLUMN c DROP NOT NULL, DROP CONSTRAINT k",
+            "ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0)",
+            "ALTER INDEX i RENAME TO j",
+            "ALTER TYPE e DROP ATTRIBUTE a",
+        ] {
+            assert!(pg(sql).is_empty(), "{sql}");
+        }
+        assert_eq!(
+            ch("ALTER TABLE db.t ON CLUSTER main DROP COLUMN x"),
+            [Warning::AlterDrop]
+        );
+        assert_eq!(
+            ch("ALTER TABLE t DROP PARTITION 202401"),
+            [Warning::AlterDrop]
+        );
+        assert!(ch("ALTER TABLE t DROP INDEX i, DROP PROJECTION p").is_empty());
+        assert_eq!(
+            pg("ALTER TABLE t DROP COLUMN c; DROP TABLE u"),
+            [Warning::AlterDrop, Warning::Drop]
+        );
+    }
     use super::*;
 
     #[test]

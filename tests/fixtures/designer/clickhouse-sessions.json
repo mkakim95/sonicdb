@@ -1,0 +1,78 @@
+{
+  "engine": "clickhouse",
+  "database": "designer_fixture",
+  "namespace": "designer_fixture",
+  "name": "sessions",
+  "comment": "Sessions",
+  "owned": true,
+  "columns": [
+    {
+      "name": "id",
+      "dataType": "UInt64",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": "This column is part of the table's sorting or primary key."
+    },
+    {
+      "name": "started",
+      "dataType": "DateTime",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": "This column is part of the table's sorting or primary key."
+    },
+    {
+      "name": "login",
+      "dataType": "String",
+      "notNull": false,
+      "defaultKind": "DEFAULT",
+      "defaultExpression": "''",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": "Login name",
+      "codec": null,
+      "locked": null
+    }
+  ],
+  "keys": [],
+  "foreignKeys": [],
+  "checks": [],
+  "constraints": [],
+  "indexes": [
+    {
+      "name": "login_bloom",
+      "unique": false,
+      "method": "bloom_filter",
+      "parts": [
+        {
+          "expression": "login"
+        }
+      ],
+      "predicate": null,
+      "granularity": 1,
+      "definition": "INDEX login_bloom login TYPE bloom_filter GRANULARITY 1",
+      "editable": true
+    }
+  ],
+  "partitionKey": null,
+  "clickhouse": {
+    "engineName": "ReplacingMergeTree",
+    "engineClause": "ReplacingMergeTree PARTITION BY toYYYYMM(started) ORDER BY (id, started) SETTINGS index_granularity = 8192",
+    "sortingKey": "id, started",
+    "primaryKey": "id, started",
+    "partitionKey": "toYYYYMM(started)",
+    "samplingKey": ""
+  }
+}

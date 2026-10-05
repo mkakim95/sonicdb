@@ -75,7 +75,7 @@ pub struct ClickHouseCatalog {
     pub(in crate::metadata) features: tokio::sync::OnceCell<super::objects::clickhouse::Features>,
 }
 
-pub(super) fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
+pub(in crate::metadata) fn text(row: &[serde_json::Value], index: usize) -> Result<String, String> {
     row.get(index)
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
@@ -93,6 +93,24 @@ pub(super) fn relation_kind(engine: &str) -> MetadataKind {
 }
 
 impl ClickHouseCatalog {
+    pub async fn table_structure(
+        &self,
+        id: &NodeId,
+    ) -> Result<super::structure::TableStructure, String> {
+        let NodeId::Relation {
+            namespace,
+            relation,
+            ..
+        } = id
+        else {
+            return Err("Only a table can be opened in the table designer.".into());
+        };
+        super::structure::clickhouse::read(self, namespace, relation).await
+    }
+
+    pub async fn column_types(&self) -> Result<Vec<String>, String> {
+        super::structure::clickhouse::column_types(self).await
+    }
     #[cfg(test)]
     pub async fn connect(draft: &ConnectionDraft, password: &str) -> Result<Self, String> {
         Self::connect_with_tunnel(draft, password, None).await
@@ -176,7 +194,7 @@ impl ClickHouseCatalog {
         self.draft.database.clone()
     }
 
-    pub(super) async fn rows(
+    pub(in crate::metadata) async fn rows(
         &self,
         sql: &str,
         params: &[(&str, &str)],
@@ -517,10 +535,12 @@ SYNC FORMAT JSONCompactEachRow";
                         .encode(),
                         kind: relation_kind(&engine),
                         name,
-                        detail: engine,
+                        detail: engine.clone(),
                         expandable: true,
                         primary_key: false,
-                        capabilities: Some(super::objects::clickhouse::relation_capabilities()),
+                        capabilities: Some(super::objects::clickhouse::relation_capabilities(
+                            &engine,
+                        )),
                     }
                 }
                 Expansion::Columns {

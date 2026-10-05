@@ -8,6 +8,7 @@ mod monitor_tests;
 pub(crate) mod objects;
 mod postgres;
 pub mod relation;
+pub(crate) mod structure;
 #[cfg(test)]
 mod wiring_tests;
 
@@ -549,6 +550,56 @@ impl MetadataManager {
     }
 
     /// Read a relation's columns and keys uncached for editing and navigation.
+    /// One table's structure for the designer, read uncached. A node that is
+    /// not a table is refused before a connection is leased. Read-only
+    /// profiles may read it, as they may read DDL.
+    pub async fn table_structure<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
+    ) -> Result<structure::TableStructure, String> {
+        crate::connections::model::validate_id(&profile)?;
+        let id = model::NodeId::parse(&node)?;
+        if !matches!(id, model::NodeId::Relation { .. }) {
+            return Err("Only a table can be opened in the table designer.".into());
+        }
+        self.until_disconnected(&profile, async {
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.table_structure(&id).await,
+                Some(Catalog::ClickHouse(catalog)) => catalog.table_structure(&id).await,
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
+    /// Type names the server offers, for the designer's suggestions.
+    pub async fn column_types<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        database: String,
+    ) -> Result<Vec<String>, String> {
+        crate::connections::model::validate_id(&profile)?;
+        self.until_disconnected(&profile, async {
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            self.open(&app, &profile, &mut guard).await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.column_types(&database).await,
+                Some(Catalog::ClickHouse(catalog)) => catalog.column_types().await,
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
     pub async fn relation<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
@@ -1121,4 +1172,34 @@ mod tests {
         manager.close_all();
         assert!(manager.slots.lock().unwrap().is_empty());
     }
+}
+
+/// One table's structure for the table designer, read fresh.
+#[tauri::command]
+pub async fn metadata_table_structure<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
+) -> Result<structure::TableStructure, String> {
+    state
+        .inner()
+        .clone()
+        .table_structure(app, profile_id, node_id)
+        .await
+}
+
+/// Type names for the table designer's suggestions.
+#[tauri::command]
+pub async fn metadata_column_types<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    database: String,
+) -> Result<Vec<String>, String> {
+    state
+        .inner()
+        .clone()
+        .column_types(app, profile_id, database)
+        .await
 }

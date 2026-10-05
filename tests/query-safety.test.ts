@@ -1,3 +1,4 @@
+import { warningText } from "../src/queries/safety";
 import { describe, expect, it, vi } from "vitest";
 import { QuerySessions, type QueryApi } from "../src/queries/sessions";
 
@@ -141,4 +142,10 @@ describe("dangerous query confirmation", () => {
     expect(await sessions.run("tab", "DELETE FROM users")).toBeUndefined();
     expect(sessions.get("tab").latestExecution).toBe(previous);
   });
+});
+
+it("names a dropped column or partition in words", () => {
+  expect(warningText.alterDrop).toBe(
+    "ALTER TABLE … DROP deletes a column or partition together with its data.",
+  );
 });

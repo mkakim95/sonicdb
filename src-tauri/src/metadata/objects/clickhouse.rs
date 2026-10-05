@@ -157,6 +157,7 @@ pub fn capabilities(object: &ChObject) -> ObjectCapabilities {
         show_ddl: true,
         edit_sql: sql,
         drop_sql: sql,
+        design_table: false,
     }
 }
 
@@ -437,6 +438,7 @@ fn group_node(scope: &ObjectScope, group: ObjectGroup) -> MetadataNode {
             show_ddl: false,
             edit_sql: false,
             drop_sql: false,
+            design_table: false,
         }),
     }
 }
@@ -466,12 +468,15 @@ pub fn groups(expansion: &Expansion) -> Vec<MetadataNode> {
 }
 
 /// What a relation's menu may offer on ClickHouse.
-pub fn relation_capabilities() -> ObjectCapabilities {
+/// What a relation's menu may offer on ClickHouse. The designer handles the
+/// MergeTree family, whose ALTER supports every change it can generate.
+pub fn relation_capabilities(engine: &str) -> ObjectCapabilities {
     ObjectCapabilities {
         create_kinds: Vec::new(),
         show_ddl: true,
         edit_sql: true,
         drop_sql: true,
+        design_table: engine.ends_with("MergeTree"),
     }
 }
 

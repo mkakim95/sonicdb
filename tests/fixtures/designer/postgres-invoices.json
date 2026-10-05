@@ -1,0 +1,130 @@
+{
+  "engine": "postgresql",
+  "database": "sonicdb",
+  "namespace": "designer_fixture",
+  "name": "invoices",
+  "comment": "Issued invoices",
+  "owned": true,
+  "columns": [
+    {
+      "name": "id",
+      "dataType": "bigint",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": "always",
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "number",
+      "dataType": "text",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "issued_on",
+      "dataType": "date",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": "CURRENT_DATE",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "order_id",
+      "dataType": "bigint",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    }
+  ],
+  "keys": [
+    {
+      "name": "invoices_pkey",
+      "primary": true,
+      "columns": [
+        "id"
+      ],
+      "definition": "PRIMARY KEY (id)",
+      "editable": true,
+      "referenced": false
+    },
+    {
+      "name": "invoices_number_key",
+      "primary": false,
+      "columns": [
+        "number"
+      ],
+      "definition": "UNIQUE (number)",
+      "editable": true,
+      "referenced": false
+    }
+  ],
+  "foreignKeys": [
+    {
+      "name": "invoices_order_fkey",
+      "columns": [
+        "order_id"
+      ],
+      "targetNamespace": "designer_fixture",
+      "targetTable": "orders",
+      "targetColumns": [
+        "id"
+      ],
+      "onUpdate": "noAction",
+      "onDelete": "setNull",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "definition": "FOREIGN KEY (order_id) REFERENCES designer_fixture.orders(id) ON DELETE SET NULL",
+      "editable": true
+    }
+  ],
+  "checks": [
+    {
+      "name": "invoices_issued_check",
+      "expression": "issued_on > '2000-01-01'::date",
+      "definition": "CHECK (issued_on > '2000-01-01'::date)",
+      "editable": true
+    }
+  ],
+  "constraints": [],
+  "indexes": [
+    {
+      "name": "invoices_issued_idx",
+      "unique": false,
+      "method": "btree",
+      "parts": [
+        {
+          "column": "issued_on"
+        }
+      ],
+      "predicate": null,
+      "granularity": null,
+      "definition": "CREATE INDEX invoices_issued_idx ON designer_fixture.invoices USING btree (issued_on)",
+      "editable": true
+    }
+  ],
+  "partitionKey": null,
+  "clickhouse": null
+}

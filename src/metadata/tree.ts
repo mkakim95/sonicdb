@@ -1,3 +1,4 @@
+import type { TableStructure } from "../ipc/generated/TableStructure";
 import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 import { formatCount } from "../formatCount";
@@ -511,6 +512,20 @@ export class SchemaTree {
     createKind: MetadataKind | null,
   ): Promise<ObjectSql> {
     return this.api.objectSql(profileId, id, action, createKind);
+  }
+
+  /** A table's structure for the designer; never cached. */
+  tableStructure(profileId: string, id: string): Promise<TableStructure> {
+    return this.api.tableStructure(profileId, id);
+  }
+
+  columnTypes(profileId: string, database: string): Promise<string[]> {
+    return this.api.columnTypes(profileId, database);
+  }
+
+  /** One level's nodes without opening it in the tree, for suggestions. */
+  async listing(profileId: string, parentId: string): Promise<MetadataNode[]> {
+    return (await this.api.children(profileId, parentId, false)).nodes;
   }
 
   /** Moves on a refresh or a target change, retiring requests in flight. */

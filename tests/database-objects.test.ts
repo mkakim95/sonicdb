@@ -34,6 +34,7 @@ const node = (
           showDdl: true,
           editSql: true,
           dropSql: true,
+          designTable: false,
           ...capabilities,
         },
       }
@@ -201,7 +202,11 @@ describe("object menus", () => {
   it("builds container menus from the engine's creatable relations", () => {
     const schema = node("namespace");
     expect(
-      ids(containerMenu(schema, "postgresql", false)[0].children ?? []),
+      ids(
+        containerMenu(schema, "postgresql", false).find(
+          (item) => item.id === "object:create",
+        )!.children ?? [],
+      ),
     ).toEqual([
       "object:create:table",
       "object:create:view",
@@ -210,7 +215,9 @@ describe("object menus", () => {
     ]);
     expect(
       ids(
-        containerMenu(node("database"), "clickhouse", false)[0].children ?? [],
+        containerMenu(node("database"), "clickhouse", false).find(
+          (item) => item.id === "object:create",
+        )!.children ?? [],
       ),
     ).toEqual([
       "object:create:table",
@@ -343,4 +350,60 @@ describe("object script routing", () => {
       }),
     ).rejects.toThrow("denied");
   });
+});
+
+it("offers the designer on designable tables and containers, never read-only", () => {
+  const table = {
+    id: "t",
+    kind: "table" as const,
+    name: "orders",
+    detail: "",
+    expandable: true,
+    capabilities: {
+      createKinds: [],
+      showDdl: true,
+      editSql: true,
+      dropSql: true,
+      designTable: true,
+    },
+  };
+  expect(objectMenu(table, false).map((item) => item.id)).toContain(
+    "design:modify",
+  );
+  expect(objectMenu(table, true).map((item) => item.id)).not.toContain(
+    "design:modify",
+  );
+  expect(
+    objectMenu(
+      { ...table, capabilities: { ...table.capabilities, designTable: false } },
+      false,
+    ).map((item) => item.id),
+  ).not.toContain("design:modify");
+  const schema = {
+    id: "n",
+    kind: "namespace" as const,
+    name: "public",
+    detail: "",
+    expandable: true,
+  };
+  expect(containerMenu(schema, "postgresql", false)[0]).toMatchObject({
+    id: "design:new",
+    label: "New Table…",
+  });
+  expect(containerMenu(schema, "postgresql", true)).toEqual([]);
+});
+
+it("offers New Table on a writable ClickHouse database", () => {
+  const database = {
+    id: "d",
+    kind: "database" as const,
+    name: "analytics",
+    detail: "",
+    expandable: true,
+  };
+  expect(containerMenu(database, "clickhouse", false)[0]).toMatchObject({
+    id: "design:new",
+    label: "New Table…",
+  });
+  expect(containerMenu(database, "clickhouse", true)).toEqual([]);
 });

@@ -29,7 +29,7 @@ pub struct CachedScope {
 /// is rebuilt from the server, so an older layout is dropped rather than
 /// migrated: version 6 retires old database-scoped configuration dictionaries
 /// whose ids could collide with SQL dictionaries of the same name.
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 const DROP_SCHEMA: &str = "\
 DROP TABLE IF EXISTS metadata_targets;\
 DROP TABLE IF EXISTS metadata_nodes;\
@@ -46,7 +46,7 @@ PRIMARY KEY (profile, parent, node_id));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
 loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 6;";
+PRAGMA user_version = 7;";
 
 /// What a cached tree belongs to: the target a role reaches, and which
 /// databases the profile was told to show. The selection is part of it because
@@ -499,6 +499,7 @@ mod tests {
             show_ddl: true,
             edit_sql: true,
             drop_sql: false,
+            design_table: false,
         };
         let listing = vec![
             object_node(
@@ -601,7 +602,7 @@ mod tests {
              INSERT INTO metadata_targets VALUES ('p', 'target');\
              INSERT INTO metadata_objects VALUES ('p', '', '', 'shop', 'database', '', 0);\
              INSERT INTO metadata_cache_state VALUES ('p', '', 0, 1700000000000);\
-             PRAGMA user_version = 4;",
+             PRAGMA user_version = 6;",
         )
         .unwrap();
         drop(old);

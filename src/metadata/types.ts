@@ -1,3 +1,4 @@
+import type { TableStructure } from "../ipc/generated/TableStructure";
 /**
  * The IPC contract of `src-tauri/src/metadata`. Field names and the node-id
  * encoding are fixed by the backend; `tests/metadata-tree.test.ts` pins the
@@ -36,6 +37,7 @@ export interface ObjectCapabilities {
   showDdl: boolean;
   editSql: boolean;
   dropSql: boolean;
+  designTable: boolean;
 }
 /** A prepared script and the database whose console should open it. */
 export interface ObjectSql {
@@ -170,6 +172,10 @@ export interface RelationInfo {
 }
 
 export interface MetadataApi {
+  /** One table's structure for the designer, read fresh from the server. */
+  tableStructure(profileId: string, nodeId: string): Promise<TableStructure>;
+  /** Type names the server offers, for the designer's suggestions. */
+  columnTypes(profileId: string, database: string): Promise<string[]>;
   /** Effective schema lookup order for this role in a PostgreSQL database. */
   searchPath(profileId: string, database: string): Promise<string[]>;
   children(

@@ -1,0 +1,210 @@
+{
+  "engine": "postgresql",
+  "database": "sonicdb",
+  "namespace": "designer_fixture",
+  "name": "orders",
+  "comment": "Customer orders",
+  "owned": true,
+  "columns": [
+    {
+      "name": "id",
+      "dataType": "bigint",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": "byDefault",
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "customer_id",
+      "dataType": "bigint",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "Status",
+      "dataType": "text",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": "'new'::text",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "total",
+      "dataType": "numeric(12,2)",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": "0",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": "Gross, it's in EUR",
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "note",
+      "dataType": "text",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": "pg_catalog.\"C\"",
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "created_at",
+      "dataType": "timestamp with time zone",
+      "notNull": true,
+      "defaultKind": null,
+      "defaultExpression": "now()",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "total_cents",
+      "dataType": "bigint",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": "((total * (100)::numeric))::bigint",
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "заметка",
+      "dataType": "character varying(40)",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    }
+  ],
+  "keys": [
+    {
+      "name": "orders_pkey",
+      "primary": true,
+      "columns": [
+        "id"
+      ],
+      "definition": "PRIMARY KEY (id)",
+      "editable": true,
+      "referenced": true
+    },
+    {
+      "name": "orders_note_unique",
+      "primary": false,
+      "columns": [
+        "note"
+      ],
+      "definition": "UNIQUE (note) DEFERRABLE",
+      "editable": false,
+      "referenced": false
+    }
+  ],
+  "foreignKeys": [
+    {
+      "name": "orders_customer_fkey",
+      "columns": [
+        "customer_id"
+      ],
+      "targetNamespace": "designer_fixture",
+      "targetTable": "customers",
+      "targetColumns": [
+        "id"
+      ],
+      "onUpdate": "noAction",
+      "onDelete": "cascade",
+      "deferrable": false,
+      "initiallyDeferred": false,
+      "definition": "FOREIGN KEY (customer_id) REFERENCES designer_fixture.customers(id) ON DELETE CASCADE",
+      "editable": true
+    }
+  ],
+  "checks": [
+    {
+      "name": "orders_total_check",
+      "expression": "total >= 0::numeric",
+      "definition": "CHECK (total >= 0::numeric)",
+      "editable": true
+    }
+  ],
+  "constraints": [],
+  "indexes": [
+    {
+      "name": "orders_created_idx",
+      "unique": false,
+      "method": "btree",
+      "parts": [
+        {
+          "column": "created_at"
+        }
+      ],
+      "predicate": null,
+      "granularity": null,
+      "definition": "CREATE INDEX orders_created_idx ON designer_fixture.orders USING btree (created_at)",
+      "editable": true
+    },
+    {
+      "name": "orders_note_pattern_idx",
+      "unique": false,
+      "method": "btree",
+      "parts": [
+        {
+          "column": "note"
+        }
+      ],
+      "predicate": null,
+      "granularity": null,
+      "definition": "CREATE INDEX orders_note_pattern_idx ON designer_fixture.orders USING btree (note text_pattern_ops)",
+      "editable": false
+    },
+    {
+      "name": "orders_status_lower_idx",
+      "unique": false,
+      "method": "btree",
+      "parts": [
+        {
+          "expression": "lower(\"Status\")"
+        }
+      ],
+      "predicate": "total > 0::numeric",
+      "granularity": null,
+      "definition": "CREATE INDEX orders_status_lower_idx ON designer_fixture.orders USING btree (lower(\"Status\")) WHERE (total > (0)::numeric)",
+      "editable": true
+    }
+  ],
+  "partitionKey": null,
+  "clickhouse": null
+}

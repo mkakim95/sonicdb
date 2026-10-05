@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import TableDesigner from "./TableDesigner.vue";
+import { designerMode } from "../designer/entry";
+import type {
+  DesignerMode,
+  DesignerHandoff,
+} from "../designer/useTableDesigner";
 import { nextTick, ref, useTemplateRef } from "vue";
 import { ROOT } from "../metadata/tree";
 import {
@@ -76,6 +82,8 @@ const emit = defineEmits<{
   console: [request: ConsoleRequest];
 }>();
 export interface ConsoleRequest {
+  /** Run the whole tab once it opens, as Run All would. */
+  run?: boolean;
   profile: ConnectionProfile;
   database: string;
   sql?: string;
@@ -366,6 +374,31 @@ async function prepareScript(
   }
 }
 
+const designer = ref<{ profile: ConnectionProfile; mode: DesignerMode } | null>(
+  null,
+);
+function openDesigner(
+  profile: ConnectionProfile,
+  node: MetadataNode,
+  id: string,
+) {
+  const mode = designerMode(profile.engine, node, id);
+  if (mode && !profile.readOnly) designer.value = { profile, mode };
+  return !!mode;
+}
+function handoff(request: DesignerHandoff) {
+  const profile = designer.value?.profile;
+  designer.value = null;
+  if (profile)
+    emit("console", {
+      profile,
+      database: request.database,
+      sql: request.sql,
+      title: request.title,
+      run: request.run,
+    });
+}
+
 function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
@@ -385,6 +418,8 @@ function chooseFromMenu(id: string) {
     return;
   }
   if (target.kind === "database") {
+    if (id.startsWith("design:") && openDesigner(profile, target.node, id))
+      return;
     if (id === "console")
       emit("console", { profile, database: target.database });
     else if (id === "refresh") refresh(profile);
@@ -396,6 +431,7 @@ function chooseFromMenu(id: string) {
     return;
   }
   const { node } = target;
+  if (id.startsWith("design:") && openDesigner(profile, node, id)) return;
   const choice = parseObjectMenuId(id);
   if (choice) void prepareScript(profile, node, choice);
   else if (id === "copy") void copyName(node.name);
@@ -720,6 +756,20 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       ref="folderMenu"
       @data-source="(folder, engine) => emit('newInFolder', { folder, engine })"
       @remove-folder="emit('removeFolder', $event)"
+    />
+    <TableDesigner
+      v-if="designer"
+      :key="
+        designer.mode.kind === 'modify'
+          ? designer.mode.nodeId
+          : designer.mode.namespace
+      "
+      :api="tree"
+      :profile="designer.profile"
+      :mode="designer.mode"
+      :guard="staleGuard(designer.profile)"
+      @close="designer = null"
+      @handoff="handoff"
     />
     <TreeMenu ref="treeMenu" @choose="chooseFromMenu" />
     <GoToTable

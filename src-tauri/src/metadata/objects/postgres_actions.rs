@@ -739,7 +739,7 @@ pub fn create_target(
 
 /// What a relation's menu may offer. Which dependent objects it can hold
 /// depends on its kind; the table-data editor's eligibility is unchanged.
-pub fn relation_capabilities(relkind: &str) -> ObjectCapabilities {
+pub fn relation_capabilities(relkind: &str, is_partition: bool) -> ObjectCapabilities {
     let create_kinds = match relkind {
         "r" | "p" => vec![
             MetadataKind::Trigger,
@@ -757,6 +757,7 @@ pub fn relation_capabilities(relkind: &str) -> ObjectCapabilities {
         show_ddl: true,
         edit_sql: true,
         drop_sql: true,
+        design_table: matches!(relkind, "r" | "p") && !is_partition,
     }
 }
 
@@ -1019,5 +1020,27 @@ mod postgres_regression_tests {
             .unwrap()
             .1;
         assert_commented(alternatives);
+    }
+    #[test]
+    fn only_ordinary_and_partitioned_tables_open_in_the_designer() {
+        for (relkind, designable) in [
+            ("r", true),
+            ("p", true),
+            ("v", false),
+            ("m", false),
+            ("f", false),
+        ] {
+            assert_eq!(
+                relation_capabilities(relkind, false).design_table,
+                designable,
+                "{relkind}"
+            );
+        }
+    }
+    #[test]
+    fn partitions_do_not_offer_the_table_designer() {
+        assert!(!relation_capabilities("r", true).design_table);
+        assert!(!relation_capabilities("p", true).design_table);
+        assert!(relation_capabilities("p", false).design_table);
     }
 }

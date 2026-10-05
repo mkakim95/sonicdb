@@ -258,6 +258,7 @@ fn capabilities_and_old_nodes_deserialize_compatibly() {
             show_ddl: true,
             edit_sql: true,
             drop_sql: false,
+            design_table: false,
         }),
         ..node
     };

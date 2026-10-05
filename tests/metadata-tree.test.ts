@@ -48,6 +48,8 @@ function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
     })),
     ddl: vi.fn(async () => ""),
     definitionSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
+    tableStructure: () => Promise.reject(new Error("unused")),
+    columnTypes: async () => [],
     objectSql: vi.fn(async () => ({ sql: "", title: "", database: "" })),
     relation: vi.fn(async () => {
       throw new Error("unused");

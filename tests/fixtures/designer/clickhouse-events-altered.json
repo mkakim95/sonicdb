@@ -1,0 +1,117 @@
+{
+  "engine": "clickhouse",
+  "database": "designer_fixture",
+  "namespace": "designer_fixture",
+  "name": "events",
+  "comment": "Click stream v2",
+  "owned": true,
+  "columns": [
+    {
+      "name": "id",
+      "dataType": "UInt64",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": "This column is part of the table's sorting or primary key."
+    },
+    {
+      "name": "at",
+      "dataType": "DateTime",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": "This column is part of the table's sorting or primary key."
+    },
+    {
+      "name": "event_kind",
+      "dataType": "LowCardinality(String)",
+      "notNull": false,
+      "defaultKind": "DEFAULT",
+      "defaultExpression": "'view'",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": "Event kind",
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "payload",
+      "dataType": "String",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": "ZSTD(3)",
+      "locked": null
+    },
+    {
+      "name": "user_agent",
+      "dataType": "String",
+      "notNull": false,
+      "defaultKind": null,
+      "defaultExpression": null,
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    },
+    {
+      "name": "day",
+      "dataType": "Date",
+      "notNull": false,
+      "defaultKind": "MATERIALIZED",
+      "defaultExpression": "toDate(at)",
+      "identity": null,
+      "generated": null,
+      "collation": null,
+      "comment": null,
+      "codec": null,
+      "locked": null
+    }
+  ],
+  "keys": [],
+  "foreignKeys": [],
+  "checks": [],
+  "constraints": [],
+  "indexes": [
+    {
+      "name": "kind_set",
+      "unique": false,
+      "method": "set(100)",
+      "parts": [
+        {
+          "expression": "event_kind"
+        }
+      ],
+      "predicate": null,
+      "granularity": 2,
+      "definition": "INDEX kind_set event_kind TYPE set(100) GRANULARITY 2",
+      "editable": true
+    }
+  ],
+  "partitionKey": null,
+  "clickhouse": {
+    "engineName": "MergeTree",
+    "engineClause": "MergeTree PARTITION BY toYYYYMM(at) ORDER BY (id, at) SETTINGS index_granularity = 8192",
+    "sortingKey": "id, at",
+    "primaryKey": "id, at",
+    "partitionKey": "toYYYYMM(at)",
+    "samplingKey": ""
+  }
+}

@@ -124,7 +124,7 @@ The initial architecture excludes:
 - plugin ecosystem;
 - AI assistant;
 - database-wide indexing;
-- visual table designer;
+- visual table designer (admitted by ADR-009 on 2026-10-05);
 - stored procedure IDE;
 - auto-update infrastructure;
 - telemetry;

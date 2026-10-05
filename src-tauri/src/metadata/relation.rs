@@ -254,6 +254,7 @@ pub fn group_nodes(
                 show_ddl: true,
                 edit_sql: true,
                 drop_sql: true,
+                design_table: false,
             }),
         })
         .collect()

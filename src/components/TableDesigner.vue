@@ -1,0 +1,220 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, useTemplateRef } from "vue";
+import type { ConnectionProfile } from "../connections/types";
+import type { StaleGuard } from "../metadata/objectActions";
+import {
+  useTableDesigner,
+  type DesignerApi,
+  type DesignerHandoff,
+  type DesignerMode,
+} from "../designer/useTableDesigner";
+import DesignerColumns from "./DesignerColumns.vue";
+import DesignerConstraints from "./DesignerConstraints.vue";
+import DesignerIndexes from "./DesignerIndexes.vue";
+import DesignerClickHouse from "./DesignerClickHouse.vue";
+
+const props = defineProps<{
+  api: DesignerApi;
+  profile: ConnectionProfile;
+  mode: DesignerMode;
+  guard: StaleGuard;
+}>();
+const emit = defineEmits<{ close: []; handoff: [request: DesignerHandoff] }>();
+const designer = useTableDesigner(
+  props.api,
+  props.profile,
+  props.mode,
+  props.guard,
+);
+const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+type Section =
+  "columns" | "keys" | "foreignKeys" | "checks" | "indexes" | "engine";
+const sections = computed<[Section, string][]>(() =>
+  props.profile.engine === "clickhouse"
+    ? [
+        ["columns", "Columns"],
+        ["indexes", "Indexes"],
+        ["engine", "Engine"],
+      ]
+    : [
+        ["columns", "Columns"],
+        ["keys", "Keys"],
+        ["foreignKeys", "Foreign Keys"],
+        ["checks", "Checks"],
+        ["indexes", "Indexes"],
+      ],
+);
+const section = ref<Section>("columns");
+const confirmingClose = ref(false);
+const heading = computed(() =>
+  props.mode.kind === "create"
+    ? `New table in ${props.mode.namespace}`
+    : `Modify table ${props.mode.name}`,
+);
+const preview = computed(() => {
+  if (designer.problems.value.length)
+    return "-- Fix the problems above to see the SQL.";
+  const sql = designer.script.value?.sql ?? "";
+  return sql || "-- No changes.";
+});
+onMounted(() => {
+  dialog.value?.showModal();
+  void designer.load();
+});
+function requestClose() {
+  if (designer.changed.value && !designer.stale.value)
+    confirmingClose.value = true;
+  else dialog.value?.close();
+}
+async function apply(run: boolean) {
+  const handoff = await designer.prepare(run);
+  if (!handoff) return;
+  emit("handoff", handoff);
+  dialog.value?.close();
+}
+</script>
+
+<template>
+  <dialog
+    ref="dialog"
+    class="table-designer"
+    :aria-label="heading"
+    @close="emit('close')"
+    @cancel.prevent="requestClose"
+  >
+    <header class="designer-header">
+      <h2>{{ heading }}</h2>
+      <p class="designer-target">
+        {{ profile.name }} · {{ mode.database }} · {{ mode.namespace }}
+      </p>
+    </header>
+    <p v-if="designer.status.value === 'loading'" role="status">
+      Reading the table…
+    </p>
+    <p v-else-if="designer.status.value === 'failed'" role="alert">
+      {{ designer.loadError.value }}
+      <button @click="designer.load()">Try again</button>
+    </p>
+    <template v-else>
+      <fieldset class="designer-table" :disabled="designer.busy.value">
+        <label
+          >Name
+          <input
+            v-model="designer.draft.value.name"
+            aria-label="Table name"
+            spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
+        /></label>
+        <label
+          >Comment
+          <input
+            v-model="designer.draft.value.comment"
+            aria-label="Table comment"
+        /></label>
+        <p
+          v-if="designer.draft.value.fixed"
+          class="designer-fixed"
+          aria-label="Fixed clause"
+        >
+          {{ designer.draft.value.fixed }}
+        </p>
+      </fieldset>
+      <div role="tablist" aria-label="Table parts" class="designer-tabs">
+        <button
+          v-for="[id, label] in sections"
+          :key="id"
+          role="tab"
+          :aria-selected="section === id"
+          @click="section = id"
+        >
+          {{ label }}
+        </button>
+      </div>
+      <fieldset
+        role="tabpanel"
+        class="designer-section"
+        :disabled="designer.busy.value"
+      >
+        <DesignerColumns v-if="section === 'columns'" :designer="designer" />
+        <DesignerConstraints
+          v-else-if="
+            section === 'keys' ||
+            section === 'foreignKeys' ||
+            section === 'checks'
+          "
+          :designer="designer"
+          :api="api"
+          :profile="profile"
+          :part="section as 'keys' | 'foreignKeys' | 'checks'"
+        />
+        <DesignerIndexes
+          v-else-if="section === 'indexes'"
+          :designer="designer"
+        />
+        <DesignerClickHouse
+          v-else-if="section === 'engine'"
+          :designer="designer"
+        />
+      </fieldset>
+      <section class="designer-output">
+        <ul
+          v-if="designer.problems.value.length"
+          aria-label="Problems"
+          class="designer-problems"
+        >
+          <li
+            v-for="problem in designer.problems.value"
+            :key="problem.field + problem.message"
+          >
+            {{ problem.message }}
+          </li>
+        </ul>
+        <ul
+          v-if="designer.script.value?.warnings.length"
+          aria-label="Warnings"
+          class="designer-warnings"
+        >
+          <li
+            v-for="warning in designer.script.value.warnings"
+            :key="warning.message"
+          >
+            {{ warning.message }}
+          </li>
+        </ul>
+        <pre aria-label="SQL preview" class="designer-preview">{{
+          preview
+        }}</pre>
+      </section>
+      <p v-if="designer.applyError.value" role="alert">
+        {{ designer.applyError.value }}
+        <button v-if="designer.stale.value" @click="designer.load()">
+          Reload
+        </button>
+      </p>
+      <div class="dialog-actions">
+        <button @click="requestClose">Cancel</button>
+        <button :disabled="!designer.canApply.value" @click="apply(false)">
+          Open in Console
+        </button>
+        <button
+          class="primary"
+          :disabled="!designer.canApply.value"
+          @click="apply(true)"
+        >
+          Execute
+        </button>
+      </div>
+    </template>
+    <div
+      v-if="confirmingClose"
+      role="alertdialog"
+      aria-label="Discard changes?"
+      class="designer-discard"
+    >
+      <p>Discard your changes to this table?</p>
+      <button @click="dialog?.close()">Discard</button>
+      <button autofocus @click="confirmingClose = false">Keep editing</button>
+    </div>
+  </dialog>
+</template>

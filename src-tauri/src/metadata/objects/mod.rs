@@ -364,6 +364,9 @@ pub struct ObjectCapabilities {
     pub show_ddl: bool,
     pub edit_sql: bool,
     pub drop_sql: bool,
+    /// Whether New/Modify Table may open this node in the table designer.
+    #[serde(default)]
+    pub design_table: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

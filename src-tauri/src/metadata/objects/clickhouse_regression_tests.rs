@@ -191,3 +191,23 @@ async fn readonly_sql_storage_keeps_real_ddl_while_blocking_mutations() {
         "{sql}"
     );
 }
+
+#[test]
+fn only_merge_tree_engines_open_in_the_designer() {
+    for (engine, designable) in [
+        ("MergeTree", true),
+        ("ReplacingMergeTree", true),
+        ("ReplicatedAggregatingMergeTree", true),
+        ("Log", false),
+        ("Memory", false),
+        ("MaterializedView", false),
+        ("View", false),
+        ("Distributed", false),
+    ] {
+        assert_eq!(
+            relation_capabilities(engine).design_table,
+            designable,
+            "{engine}"
+        );
+    }
+}

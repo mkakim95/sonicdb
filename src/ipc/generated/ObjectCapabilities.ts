@@ -5,4 +5,8 @@ import type { MetadataKind } from "./MetadataKind";
  * What an object's menu may offer, decided by the backend that knows the
  * object's origin. Absent on nodes that predate objects.
  */
-export type ObjectCapabilities = { createKinds: Array<MetadataKind>, showDdl: boolean, editSql: boolean, dropSql: boolean, };
+export type ObjectCapabilities = { createKinds: Array<MetadataKind>, showDdl: boolean, editSql: boolean, dropSql: boolean,
+/**
+ * Whether New/Modify Table may open this node in the table designer.
+ */
+designTable: boolean, };

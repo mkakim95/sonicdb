@@ -2,6 +2,7 @@
 import { QUERY_HISTORY_VISIBLE } from "./features";
 import {
   computed,
+  nextTick,
   defineAsyncComponent,
   inject,
   ref,
@@ -381,6 +382,10 @@ function openConsole(request: ConsoleRequest) {
     request.profile.id,
     consoleDatabase(request.profile, request.database),
   );
+  // A designer's Execute: the whole tab, once, through the ordinary Run path
+  // with its confirmation, read-only refusal, history and Messages.
+  if (request.run && request.sql)
+    void nextTick(() => executeQuery(tab.id, true));
 }
 
 function renameTab(id: string, title: string) {

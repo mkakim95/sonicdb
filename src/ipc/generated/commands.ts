@@ -36,6 +36,7 @@ import type { SaveOutcome } from "./SaveOutcome";
 import type { SessionSnapshot } from "./SessionSnapshot";
 import type { SqlFileBinding } from "./SqlFileBinding";
 import type { TableReadRequest } from "./TableReadRequest";
+import type { TableStructure } from "./TableStructure";
 import type { Viewport } from "./Viewport";
 import type { Warning } from "./Warning";
 
@@ -63,6 +64,7 @@ export interface CommandContract {
   "list_connections": { args: Record<string, never>; result: Array<ConnectionProfile> };
   "list_databases": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: Array<string> };
   "metadata_children": { args: { profileId: string; parentId?: string | null; refresh: boolean }; result: MetadataChildren };
+  "metadata_column_types": { args: { profileId: string; database: string }; result: Array<string> };
   "metadata_ddl": { args: { profileId: string; nodeId: string }; result: string };
   "metadata_disconnect": { args: { profileId: string }; result: void };
   "metadata_object_definition": { args: { profileId: string; nodeId: string }; result: ObjectSql };
@@ -71,6 +73,7 @@ export interface CommandContract {
   "metadata_relation": { args: { profileId: string; nodeId: string }; result: RelationInfo };
   "metadata_search": { args: { profileId: string; term: string; databases?: Array<string> | null; objectsOnly?: boolean | null; relationsOnly?: boolean | null }; result: MetadataSearchResult };
   "metadata_search_path": { args: { profileId: string; database: string }; result: Array<string> };
+  "metadata_table_structure": { args: { profileId: string; nodeId: string }; result: TableStructure };
   "open_sql_file": { args: { occupiedPaths: Array<string> }; result: OpenOutcome };
   "prepare_csv_import": { args: Record<string, never>; result: CsvPreview | null };
   "query_export_progress": { args: { exportId: string }; result: ProgressSnapshot | null };

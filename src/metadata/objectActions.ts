@@ -96,6 +96,8 @@ export function objectMenu(
       { id: "ddl", label: "Show DDL", glyph: "{}" },
     ];
     if (caps && !readOnly) {
+      if (caps.designTable)
+        items.push({ id: "design:modify", label: "Modify Table…", glyph: "✎" });
       if (caps.editSql)
         items.push({ id: "object:edit", label: "Edit SQL", glyph: "✎" });
       if (caps.dropSql)
@@ -146,9 +148,15 @@ export function containerMenu(
 ): TreeMenuItem[] {
   if (readOnly) return [];
   if (engine === "postgresql" && node.kind === "namespace")
-    return createItems(["table", "view", "materializedView", "foreignTable"]);
+    return [
+      { id: "design:new", label: "New Table…", glyph: "+" },
+      ...createItems(["table", "view", "materializedView", "foreignTable"]),
+    ];
   if (engine === "clickhouse" && node.kind === "database")
-    return createItems(["table", "view", "materializedView"]);
+    return [
+      { id: "design:new", label: "New Table…", glyph: "+" },
+      ...createItems(["table", "view", "materializedView"]),
+    ];
   return [];
 }
 

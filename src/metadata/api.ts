@@ -1,3 +1,4 @@
+import type { TableStructure } from "../ipc/generated/TableStructure";
 import { isTauri } from "@tauri-apps/api/core";
 import { invokeCommand as invoke } from "../ipc/commands";
 import { listen } from "@tauri-apps/api/event";
@@ -82,6 +83,14 @@ export const metadataApi: MetadataApi = {
       action,
       createKind,
     });
+  },
+  tableStructure(profileId: string, nodeId: string): Promise<TableStructure> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_table_structure", { profileId, nodeId });
+  },
+  columnTypes(profileId: string, database: string): Promise<string[]> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_column_types", { profileId, database });
   },
   relation(profileId: string, nodeId: string): Promise<RelationInfo> {
     if (!isTauri()) desktopOnly();

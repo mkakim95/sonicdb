@@ -42,7 +42,7 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
 AND pg_catalog.has_schema_privilege(n.oid,'USAGE') \
 ORDER BY n.nspname LIMIT $1";
-pub const RELATIONS_SQL: &str = "SELECT c.relname, c.relkind::text \
+pub const RELATIONS_SQL: &str = "SELECT c.relname, c.relkind::text, c.relispartition \
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
 WHERE n.nspname = $1 AND c.relkind IN ('r','p','v','m','f') \
 AND pg_catalog.has_any_column_privilege(c.oid,'SELECT') \
@@ -321,7 +321,7 @@ pub(in crate::metadata) fn catalog_error(error: tokio_postgres::Error) -> String
     .into()
 }
 
-async fn query(
+pub(in crate::metadata) async fn query(
     client: &Client,
     sql: &'static str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
@@ -333,6 +333,29 @@ async fn query(
 }
 
 impl PostgresCatalog {
+    pub async fn column_types(&mut self, database: &str) -> Result<Vec<String>, String> {
+        super::structure::postgres::column_types(self.client(Some(database)).await?).await
+    }
+
+    /// One table's structure for the designer, read uncached in its own database.
+    pub async fn table_structure(
+        &mut self,
+        id: &NodeId,
+    ) -> Result<super::structure::TableStructure, String> {
+        let NodeId::Relation {
+            database,
+            namespace,
+            relation,
+        } = id
+        else {
+            return Err("Only a table can be opened in the table designer.".into());
+        };
+        let name = database
+            .clone()
+            .unwrap_or_else(|| self.draft.database.clone());
+        let client = self.client(database.as_deref()).await?;
+        super::structure::postgres::read(client, &name, namespace, relation).await
+    }
     /// The monitor uses its own catalog connection, so it can inspect a busy
     /// editor tab without waiting for that tab's connection to become idle.
     pub(super) async fn active_queries(
@@ -639,7 +662,10 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                         detail: String::new(),
                         expandable: true,
                         primary_key: false,
-                        capabilities: Some(postgres_actions::relation_capabilities(&relkind)),
+                        capabilities: Some(postgres_actions::relation_capabilities(
+                            &relkind,
+                            row.try_get(2).map_err(catalog_error)?,
+                        )),
                     }
                 }
                 Expansion::Columns {

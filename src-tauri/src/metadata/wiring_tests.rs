@@ -880,3 +880,300 @@ async fn live_objects_clickhouse_wiring_prepares_scripts_that_run_only_on_reques
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn table_structure_refuses_a_node_that_is_not_a_table_before_any_network_access() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = saved_profile(&app, offline_draft(Engine::PostgreSql, true)).await;
+    let schema = NodeId::Namespace {
+        database: Some("shop".into()),
+        namespace: "public".into(),
+    }
+    .encode();
+    for node in [schema, "not a node id".to_string()] {
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::metadata_table_structure(app.clone(), app.state(), profile.clone(), node),
+        )
+        .await
+        .expect("a refusal must not wait on the network")
+        .unwrap_err();
+        assert!(!error.contains("reach"), "{error}");
+    }
+    // A table on a read-only profile is read like Show DDL: it fails here only
+    // because nothing listens on the port.
+    let table = NodeId::Relation {
+        database: Some("shop".into()),
+        namespace: "public".into(),
+        relation: "orders".into(),
+    }
+    .encode();
+    let error = super::metadata_table_structure(app.clone(), app.state(), profile, table)
+        .await
+        .unwrap_err();
+    assert!(!error.contains("read-only"), "{error}");
+}
+
+const DESIGNER_FIXTURE: &str = include_str!("../../../tests/fixtures/designer/postgres.sql");
+
+/// A designer script as the console would run it: one submission, confirmed.
+async fn run_designer_script(
+    app: &tauri::AppHandle<tauri::test::MockRuntime>,
+    profile: &str,
+    sql: &str,
+) -> crate::queries::model::QueryStatus {
+    crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "designer-tab".into(),
+        profile.to_string(),
+        uuid::Uuid::new_v4().to_string(),
+        sql.to_string(),
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    .status
+}
+
+async fn designer_profile(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> String {
+    let profile = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        live_draft(),
+        PasswordChange::Replace {
+            value: "sonicdb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .profile
+    .draft
+    .id
+    .clone()
+    .unwrap();
+    run_designer_script(app, &profile, DESIGNER_FIXTURE).await;
+    profile
+}
+
+fn designer_table(name: &str) -> String {
+    NodeId::Relation {
+        database: Some("sonicdb".into()),
+        namespace: "designer_fixture".into(),
+        relation: name.into(),
+    }
+    .encode()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_create_script_runs_and_reads_back() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = designer_profile(&app).await;
+    let sql = include_str!("../../../tests/fixtures/designer/postgres-create.sql");
+    assert_eq!(
+        run_designer_script(&app, &profile, sql).await,
+        crate::queries::model::QueryStatus::Completed
+    );
+    let invoices = super::metadata_table_structure(
+        app.clone(),
+        app.state(),
+        profile,
+        designer_table("invoices"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(invoices.keys.len(), 2);
+    assert_eq!(
+        invoices.foreign_keys[0].on_delete,
+        super::structure::ForeignKeyAction::SetNull
+    );
+    super::structure::live_tests::golden("postgres-invoices.json", &invoices);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_alter_script_runs_atomically_and_reads_back() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = designer_profile(&app).await;
+    let sql = include_str!("../../../tests/fixtures/designer/postgres-orders-alter.sql");
+    assert_eq!(
+        run_designer_script(&app, &profile, sql).await,
+        crate::queries::model::QueryStatus::Completed
+    );
+    let orders = super::metadata_table_structure(
+        app.clone(),
+        app.state(),
+        profile.clone(),
+        designer_table("orders"),
+    )
+    .await
+    .unwrap();
+    let names: Vec<_> = orders.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "id",
+            "customer_id",
+            "state",
+            "total",
+            "created_at",
+            "total_cents",
+            "заметка",
+            "shipped_at"
+        ]
+    );
+    assert!(orders
+        .indexes
+        .iter()
+        .any(|i| i.name == "orders_created_at_idx"));
+    assert!(
+        orders
+            .indexes
+            .iter()
+            .any(|i| i.name == "orders_status_lower_idx"),
+        "the rename kept it"
+    );
+    super::structure::live_tests::golden("postgres-orders-altered.json", &orders);
+
+    // One simple query is one implicit transaction: a failing last statement
+    // leaves every earlier one undone. The fixture is reloaded first.
+    run_designer_script(&app, &profile, DESIGNER_FIXTURE).await;
+    let failing =
+        format!("{sql}ALTER TABLE \"designer_fixture\".\"orders\" ADD COLUMN \"state\" text;\n");
+    let outcome = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "designer-tab".into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        failing,
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        outcome.status,
+        crate::queries::model::QueryStatus::Completed
+    );
+    let untouched = super::metadata_table_structure(
+        app.clone(),
+        app.state(),
+        profile,
+        designer_table("orders"),
+    )
+    .await
+    .unwrap();
+    assert!(untouched.columns.iter().any(|c| c.name == "Status"));
+    assert!(untouched.columns.iter().any(|c| c.name == "note"));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_dropping_a_column_waits_for_confirmation() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let profile = designer_profile(&app).await;
+    let error = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        "designer-tab".into(),
+        profile,
+        uuid::Uuid::new_v4().to_string(),
+        "ALTER TABLE \"designer_fixture\".\"orders\" DROP COLUMN \"note\";".into(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("confirm"), "{error}");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated ClickHouse on SONICDB_TEST_CH_PORT"]
+async fn live_designer_clickhouse_scripts_run_and_read_back() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let mut draft = super::structure::live_tests::clickhouse_draft();
+    draft.id = None;
+    let profile = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Replace {
+            value: "sonicdb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .profile
+    .draft
+    .id
+    .clone()
+    .unwrap();
+    for statement in include_str!("../../../tests/fixtures/designer/clickhouse.sql")
+        .split(";\n")
+        .filter(|s| !s.trim().is_empty())
+    {
+        run_designer_script(&app, &profile, statement).await;
+    }
+    let node = |name: &str| {
+        NodeId::Relation {
+            database: None,
+            namespace: "designer_fixture".into(),
+            relation: name.into(),
+        }
+        .encode()
+    };
+    for (script, table, golden) in [
+        (
+            include_str!("../../../tests/fixtures/designer/clickhouse-create.sql"),
+            "sessions",
+            "clickhouse-sessions.json",
+        ),
+        (
+            include_str!("../../../tests/fixtures/designer/clickhouse-events-alter.sql"),
+            "events",
+            "clickhouse-events-altered.json",
+        ),
+    ] {
+        assert_eq!(
+            run_designer_script(&app, &profile, script).await,
+            crate::queries::model::QueryStatus::Completed
+        );
+        let read =
+            super::metadata_table_structure(app.clone(), app.state(), profile.clone(), node(table))
+                .await
+                .unwrap();
+        super::structure::live_tests::golden(golden, &read);
+    }
+    let events = super::metadata_table_structure(app.clone(), app.state(), profile, node("events"))
+        .await
+        .unwrap();
+    let kind = events
+        .columns
+        .iter()
+        .find(|c| c.name == "event_kind")
+        .unwrap();
+    assert_eq!(
+        kind.comment.as_deref(),
+        Some("Event kind"),
+        "MODIFY COLUMN must keep the comment"
+    );
+    assert_eq!(kind.default_expression.as_deref(), Some("'view'"));
+    let names: Vec<_> = events.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["id", "at", "event_kind", "payload", "user_agent", "day"]
+    );
+}

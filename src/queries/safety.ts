@@ -4,6 +4,8 @@ export const warningText = {
   deleteWithoutWhere: "DELETE without WHERE can delete every row in the table.",
   updateWithoutWhere: "UPDATE without WHERE can change every row in the table.",
   drop: "DROP removes database objects and may delete their data.",
+  alterDrop:
+    "ALTER TABLE … DROP deletes a column or partition together with its data.",
   truncate: "TRUNCATE removes all rows from the affected tables.",
 } as const;
 

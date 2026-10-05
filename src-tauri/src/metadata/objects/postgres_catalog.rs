@@ -352,6 +352,7 @@ fn group_node(scope: &ObjectScope, group: ObjectGroup) -> MetadataNode {
             show_ddl: false,
             edit_sql: false,
             drop_sql: false,
+            design_table: false,
         }),
     }
 }
@@ -434,6 +435,7 @@ fn leaf(
             show_ddl: true,
             edit_sql,
             drop_sql,
+            design_table: false,
         }),
     })
 }
@@ -593,7 +595,7 @@ pub async fn children(
     Ok((nodes, truncated))
 }
 
-async fn server_version(client: &Client) -> Result<u32, String> {
+pub(in crate::metadata) async fn server_version(client: &Client) -> Result<u32, String> {
     let rows = run(client, VERSION_SQL, &[]).await?;
     let version: i32 = rows
         .first()

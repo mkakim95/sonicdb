@@ -10,6 +10,7 @@
 - [ADR-006 ClickHouse Transport](ADR/ADR-006-clickhouse-transport.md)
 - [ADR-007 SQL Editor](ADR/ADR-007-editor.md)
 - [ADR-008 Data Editing](ADR/ADR-008-data-editing.md)
+- [ADR-009 Table Designer](ADR/ADR-009-table-designer.md)
 
 ## Living Documents
 

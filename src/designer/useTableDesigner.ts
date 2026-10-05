@@ -1,0 +1,164 @@
+import { computed, ref, shallowRef } from "vue";
+import type { ConnectionProfile } from "../connections/types";
+import { errorText } from "../connections/errors";
+import {
+  objectProfileTarget,
+  type StaleGuard,
+} from "../metadata/objectActions";
+import type { MetadataNode } from "../metadata/types";
+import { designScript } from "./generate";
+import {
+  blankDraft,
+  draftFromStructure,
+  fallbackTypes,
+  type TableDraft,
+  type TableStructure,
+} from "./model";
+import { validateDraft } from "./validate";
+
+export interface DesignerApi {
+  tableStructure(profileId: string, nodeId: string): Promise<TableStructure>;
+  columnTypes(profileId: string, database: string): Promise<string[]>;
+  listing(profileId: string, parentId: string): Promise<MetadataNode[]>;
+}
+export type DesignerMode =
+  | { kind: "create"; database: string; namespace: string }
+  | {
+      kind: "modify";
+      database: string;
+      namespace: string;
+      name: string;
+      nodeId: string;
+    };
+/** What the dialog gives the console: the script, its tab, and whether to run it. */
+export interface DesignerHandoff {
+  sql: string;
+  title: string;
+  database: string;
+  run: boolean;
+}
+
+export const STALE_TABLE =
+  "The table changed after this dialog read it. Reload to start again from its current structure; your edits will be discarded.";
+export const STALE_ROUTE =
+  "This connection's settings changed while the dialog was open. Close it and open the table again.";
+
+/**
+ * The dialog's state. It produces text only: `prepare` re-reads the table and
+ * checks the route the dialog opened on, and returns a script for a console
+ * to run, or null with the reason in `applyError`.
+ */
+export function useTableDesigner(
+  api: DesignerApi,
+  profile: ConnectionProfile,
+  mode: DesignerMode,
+  guard: Pick<StaleGuard, "profile">,
+) {
+  const target = objectProfileTarget(profile);
+  const status = ref<"loading" | "ready" | "failed">("loading");
+  const loadError = ref("");
+  const applyError = ref("");
+  const stale = ref(false);
+  const busy = ref(false);
+  const original = shallowRef<TableStructure | null>(null);
+  const draft = ref<TableDraft>(
+    blankDraft(profile.engine, mode.database, mode.namespace),
+  );
+  let initial = JSON.stringify(draft.value);
+  const typeNames = ref<string[]>(fallbackTypes(profile.engine));
+  const problems = computed(() => validateDraft(draft.value, original.value));
+  const script = computed(() =>
+    problems.value.length ? null : designScript(original.value, draft.value),
+  );
+  const changed = computed(() => JSON.stringify(draft.value) !== initial);
+  const canApply = computed(
+    () =>
+      status.value === "ready" &&
+      !busy.value &&
+      !stale.value &&
+      !!script.value?.statements.length,
+  );
+
+  async function load() {
+    status.value = "loading";
+    loadError.value = "";
+    applyError.value = "";
+    stale.value = false;
+    void api.columnTypes(profile.id, mode.database).then(
+      (names) => {
+        if (names.length) typeNames.value = names;
+      },
+      () => {},
+    );
+    try {
+      if (mode.kind === "modify") {
+        const structure = await api.tableStructure(profile.id, mode.nodeId);
+        original.value = structure;
+        draft.value = draftFromStructure(structure);
+      } else {
+        original.value = null;
+        draft.value = blankDraft(profile.engine, mode.database, mode.namespace);
+      }
+      initial = JSON.stringify(draft.value);
+      status.value = "ready";
+    } catch (error) {
+      loadError.value = `Could not read ${mode.kind === "modify" ? mode.name : "the schema"}: ${errorText(error)}`;
+      status.value = "failed";
+    }
+  }
+
+  async function prepare(run: boolean): Promise<DesignerHandoff | null> {
+    const current = script.value;
+    if (!canApply.value || !current) return null;
+    busy.value = true;
+    applyError.value = "";
+    try {
+      if (mode.kind === "modify") {
+        const fresh = await api.tableStructure(profile.id, mode.nodeId);
+        if (JSON.stringify(fresh) !== JSON.stringify(original.value)) {
+          stale.value = true;
+          applyError.value = STALE_TABLE;
+          return null;
+        }
+      }
+      const now = guard.profile();
+      if (!now || objectProfileTarget(now) !== target) {
+        applyError.value = STALE_ROUTE;
+        return null;
+      }
+      return {
+        sql: current.sql,
+        title:
+          mode.kind === "create"
+            ? `Create table ${draft.value.name}`
+            : `Modify table ${mode.name}`,
+        database: mode.database,
+        run,
+      };
+    } catch (error) {
+      applyError.value = `Could not check the table before applying: ${errorText(error)}`;
+      return null;
+    } finally {
+      busy.value = false;
+    }
+  }
+
+  return {
+    status,
+    loadError,
+    applyError,
+    stale,
+    busy,
+    original,
+    draft,
+    typeNames,
+    problems,
+    script,
+    changed,
+    canApply,
+    load,
+    prepare,
+  };
+}
+
+export type TableDesigner = ReturnType<typeof useTableDesigner>;
