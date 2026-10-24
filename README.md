@@ -304,6 +304,8 @@ Measurements: [expansion on schemas well past the cap](docs/benchmarks/2026-09-1
 
 Right-click a schema or ClickHouse database for **New Table…**, or a supported table for **Modify Table…**. Read-only profiles hide these actions. Structure is read fresh; applying checks again for table changes and connection changes before opening a console. Closing with edits asks before discarding them. ClickHouse key columns stay locked.
 
+For a single addition, right-click a supported table and choose **Add column…**. The compact form focuses the name and shows type suggestions, a SQL default expression, a comment, and a live SQL preview. PostgreSQL includes **Not null**; ClickHouse includes the default kind and column position (last by default). Enter parameterized types directly, such as `numeric(10, 2)` or `Nullable(String)`. **Open in Console** prepares the SQL without running it; **Execute** uses the usual execution path and keeps the draft if execution fails.
+
 **Add column** focuses the new column's name. ClickHouse `ALIAS` and `MATERIALIZED` columns require an expression; PostgreSQL warns when a new `NOT NULL` column has no default or an explicit `NULL` default. If **Execute** fails or is cancelled, the designer reopens with its draft preserved for editing and another attempt. Review statements that may already have succeeded, especially on ClickHouse; retrying still checks the current table structure.
 
 The form does not edit tablespaces, storage parameters, UNLOGGED, owners, privileges, partitions, inheritance, statistics, exclusion constraints, NOT VALID constraints, concurrent indexes, ON CLUSTER, projections, ClickHouse constraints, existing TTL or sorting keys. Use **Open in Console** for those statements.

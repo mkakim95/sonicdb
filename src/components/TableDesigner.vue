@@ -19,6 +19,7 @@ import DesignerColumns from "./DesignerColumns.vue";
 import DesignerConstraints from "./DesignerConstraints.vue";
 import DesignerIndexes from "./DesignerIndexes.vue";
 import DesignerClickHouse from "./DesignerClickHouse.vue";
+import AddColumnForm from "./AddColumnForm.vue";
 
 const props = defineProps<{
   api: DesignerApi;
@@ -62,7 +63,9 @@ onBeforeUnmount(() => {
 const heading = computed(() =>
   props.mode.kind === "create"
     ? `New table in ${props.mode.namespace}`
-    : `Modify table ${props.mode.name}`,
+    : props.mode.kind === "addColumn"
+      ? `Add column to ${props.mode.name}`
+      : `Modify table ${props.mode.name}`,
 );
 const preview = computed(() => {
   if (designer.problems.value.length)
@@ -110,6 +113,7 @@ function closed() {
   <dialog
     ref="dialog"
     class="table-designer"
+    :class="{ 'add-column-dialog': mode.kind === 'addColumn' }"
     :aria-label="heading"
     @close="closed"
     @cancel.prevent="requestClose"
@@ -128,68 +132,74 @@ function closed() {
       <button @click="designer.load()">Try again</button>
     </p>
     <template v-else>
-      <fieldset class="designer-table" :disabled="designer.busy.value">
-        <label
-          >Name
-          <input
-            v-model="designer.draft.value.name"
-            aria-label="Table name"
-            spellcheck="false"
-            autocapitalize="off"
-            autocorrect="off"
-        /></label>
-        <label
-          >Comment
-          <input
-            v-model="designer.draft.value.comment"
-            aria-label="Table comment"
-        /></label>
-        <p
-          v-if="designer.draft.value.fixed"
-          class="designer-fixed"
-          aria-label="Fixed clause"
+      <AddColumnForm v-if="mode.kind === 'addColumn'" :designer="designer" />
+      <template v-else>
+        <fieldset class="designer-table" :disabled="designer.busy.value">
+          <label
+            >Name
+            <input
+              v-model="designer.draft.value.name"
+              aria-label="Table name"
+              spellcheck="false"
+              autocapitalize="off"
+              autocorrect="off"
+          /></label>
+          <label
+            >Comment
+            <input
+              v-model="designer.draft.value.comment"
+              aria-label="Table comment"
+          /></label>
+          <p
+            v-if="designer.draft.value.fixed"
+            class="designer-fixed"
+            aria-label="Fixed clause"
+          >
+            {{ designer.draft.value.fixed }}
+          </p>
+        </fieldset>
+        <div role="tablist" aria-label="Table parts" class="designer-tabs">
+          <button
+            v-for="[id, label] in sections"
+            :key="id"
+            role="tab"
+            :aria-selected="section === id"
+            @click="section = id"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <fieldset
+          role="tabpanel"
+          class="designer-section"
+          :disabled="designer.busy.value"
         >
-          {{ designer.draft.value.fixed }}
-        </p>
-      </fieldset>
-      <div role="tablist" aria-label="Table parts" class="designer-tabs">
-        <button
-          v-for="[id, label] in sections"
-          :key="id"
-          role="tab"
-          :aria-selected="section === id"
-          @click="section = id"
-        >
-          {{ label }}
-        </button>
-      </div>
-      <fieldset
-        role="tabpanel"
-        class="designer-section"
-        :disabled="designer.busy.value"
-      >
-        <DesignerColumns v-if="section === 'columns'" :designer="designer" />
-        <DesignerConstraints
-          v-else-if="
-            section === 'keys' ||
-            section === 'foreignKeys' ||
-            section === 'checks'
-          "
-          :designer="designer"
-          :api="api"
-          :profile="profile"
-          :part="section as 'keys' | 'foreignKeys' | 'checks'"
-        />
-        <DesignerIndexes
-          v-else-if="section === 'indexes'"
-          :designer="designer"
-        />
-        <DesignerClickHouse
-          v-else-if="section === 'engine'"
-          :designer="designer"
-        />
-      </fieldset>
+          <DesignerColumns v-if="section === 'columns'" :designer="designer" />
+          <DesignerConstraints
+            v-else-if="
+              section === 'keys' ||
+              section === 'foreignKeys' ||
+              section === 'checks'
+            "
+            :designer="designer"
+            :api="api"
+            :profile="profile"
+            :part="section as 'keys' | 'foreignKeys' | 'checks'"
+          />
+          <DesignerIndexes
+            v-else-if="section === 'indexes'"
+            :designer="designer"
+          />
+          <DesignerClickHouse
+            v-else-if="section === 'engine'"
+            :designer="designer"
+          />
+        </fieldset>
+      </template>
       <section class="designer-output">
+        <h3 v-if="mode.kind === 'addColumn'" class="add-column-preview-title">
+          SQL preview
+        </h3>
         <ul
           v-if="designer.problems.value.length"
           aria-label="Problems"
@@ -238,6 +248,9 @@ function closed() {
         </button>
       </div>
     </template>
+    <div v-if="designer.status.value !== 'ready'" class="dialog-actions">
+      <button @click="requestClose">Cancel</button>
+    </div>
     <div
       v-if="confirmingClose"
       role="alertdialog"

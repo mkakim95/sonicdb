@@ -272,6 +272,9 @@ test("a read-only connection offers no designer", async ({ page }) => {
   await expect(
     page.getByRole("menuitem", { name: "Modify Table…" }),
   ).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Add column…" })).toHaveCount(
+    0,
+  );
 });
 
 async function modify(page: Page, options: Parameters<typeof native>[1] = {}) {
@@ -281,6 +284,120 @@ async function modify(page: Page, options: Parameters<typeof native>[1] = {}) {
   await page.getByRole("menuitem", { name: "Modify Table…" }).click();
   return page.getByRole("dialog", { name: "Modify table orders" });
 }
+
+async function quickColumn(
+  page: Page,
+  options: Parameters<typeof native>[1] = {},
+) {
+  await native(page, options);
+  await openSchema(page);
+  await row(page, "orders").focus();
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Add column…" }).click();
+  return page.getByRole("dialog", { name: "Add column to orders" });
+}
+
+test("Add column previews one addition and opens it in the target console without running", async ({
+  page,
+}) => {
+  const dialog = await quickColumn(page);
+  await expect(dialog.getByRole("tablist")).toHaveCount(0);
+  await expect(dialog.getByLabel("Column name", { exact: true })).toBeFocused();
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeDisabled();
+  await dialog.getByLabel("Column name", { exact: true }).fill("priority");
+  await dialog.getByLabel("Column type").fill("numeric(10, 2)");
+  await dialog.getByLabel("Not null", { exact: true }).check();
+  await dialog.getByLabel("Default expression").fill("NULL");
+  await expect(dialog.getByLabel("Warnings")).toContainText(
+    "without a non-NULL default",
+  );
+  await dialog.getByLabel("Default expression").fill("0");
+  const sql =
+    'ALTER TABLE "designer_fixture"."orders" ADD COLUMN "priority" numeric(10, 2) DEFAULT 0 NOT NULL;\n';
+  await expect(dialog.getByLabel("SQL preview")).toHaveText(sql);
+  await dialog.getByRole("button", { name: "Open in Console" }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(activeTab(page)).toHaveAccessibleName("Add column to orders");
+  await expect(page.locator(".cm-content")).toContainText(sql.trim());
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Add column validates duplicate names and restores its draft after execution failure", async ({
+  page,
+}) => {
+  const dialog = await quickColumn(page, { failFirst: "server" });
+  const name = dialog.getByLabel("Column name", { exact: true });
+  await name.fill("id");
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeDisabled();
+  await name.fill("new_status");
+  await dialog.getByLabel("Default expression").fill("'pending'");
+  await dialog.getByLabel("Column comment").fill("Kept after failure");
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Permission denied");
+  await expect(name).toHaveValue("new_status");
+  await expect(dialog.getByLabel("Default expression")).toHaveValue(
+    "'pending'",
+  );
+  await expect(dialog.getByLabel("Column comment")).toHaveValue(
+    "Kept after failure",
+  );
+  await dialog.getByLabel("Default expression").fill("'ready'");
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect.poll(() => calls(page, "execute_query")).toHaveLength(2);
+  expect((await calls(page, "execute_query"))[1]).toMatchObject({
+    profileId: "profile-1",
+    database: "",
+  });
+  expect((await calls(page, "execute_query"))[1].sql).toContain(
+    "DEFAULT 'ready'",
+  );
+});
+
+test("Add column checks for a stale table and reloads a fresh empty column", async ({
+  page,
+}) => {
+  const dialog = await quickColumn(page, { changedOnApply: true });
+  await dialog.getByLabel("Column name", { exact: true }).fill("priority");
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("The table changed");
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await dialog.getByRole("button", { name: "Reload" }).click();
+  await expect(dialog.getByLabel("Column name", { exact: true })).toHaveValue(
+    "",
+  );
+  await expect(dialog.getByLabel("Column name", { exact: true })).toBeFocused();
+  await dialog.getByLabel("Column name", { exact: true }).fill("priority");
+  await expect(dialog.getByLabel("SQL preview")).toHaveText(
+    'ALTER TABLE "designer_fixture"."orders" ADD COLUMN "priority" text;\n',
+  );
+});
+
+test("Add column closes an untouched form and asks before discarding edits", async ({
+  page,
+}) => {
+  const dialog = await quickColumn(page);
+  await expect(dialog.getByLabel("Column name", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await row(page, "orders").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add column…" }).click();
+  await dialog.getByLabel("Column name", { exact: true }).fill("kept");
+  await page.keyboard.press("Escape");
+  const discard = dialog.getByRole("alertdialog", { name: "Discard changes?" });
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(dialog.getByLabel("Column name", { exact: true })).toHaveValue(
+    "kept",
+  );
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+});
 
 test("adding a column focuses its name and scrolls it into view", async ({
   page,
@@ -630,4 +747,43 @@ test("ClickHouse requires an expression before executing an ALIAS or MATERIALIZE
       `${kind} toString(id)`,
     );
   }
+});
+
+test("ClickHouse Add column previews its type, expression, comment and position", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
+  await tree(page).locator(".connection-node").first().click();
+  await row(page, "designer_fixture").click();
+  await row(page, "events MergeTree").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add column…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add column to events" });
+  await expect(dialog.getByLabel("Not null", { exact: true })).toHaveCount(0);
+  await dialog.getByLabel("Column name", { exact: true }).fill("source");
+  await dialog.getByLabel("Column type").fill("Nullable(String)");
+  await expect(dialog.getByLabel("SQL preview")).toHaveText(
+    "ALTER TABLE `designer_fixture`.`events` ADD COLUMN `source` Nullable(String) AFTER `day`;\n",
+  );
+  await dialog.getByLabel("Position").selectOption({ label: "First" });
+  await expect(dialog.getByLabel("SQL preview")).toContainText(" FIRST;");
+  await dialog.getByLabel("Position").selectOption({ label: "After payload" });
+  await dialog.getByLabel("Column comment").fill("Event source");
+  for (const kind of ["ALIAS", "MATERIALIZED"]) {
+    await dialog.getByLabel("Default expression").fill("");
+    await dialog.getByLabel("Default kind").selectOption(kind);
+    await expect(dialog.getByLabel("Default expression")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    await expect(
+      dialog.getByRole("button", { name: "Execute", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByLabel("Default expression").fill("toString(id)");
+    await expect(dialog.getByLabel("SQL preview")).toHaveText(
+      `ALTER TABLE \`designer_fixture\`.\`events\` ADD COLUMN \`source\` Nullable(String) ${kind} toString(id) COMMENT 'Event source' AFTER \`payload\`;\n`,
+    );
+  }
+  await dialog.getByRole("button", { name: "Open in Console" }).click();
+  await expect(activeTab(page)).toHaveAccessibleName("Add column to events");
+  expect(await calls(page, "execute_query")).toEqual([]);
 });

@@ -69,3 +69,22 @@ it("opens Modify Table only on a table the backend allows", () => {
     name: "events",
   });
 });
+
+it("opens Add column only for a supported table", () => {
+  for (const engine of ["postgresql", "clickhouse"] as const) {
+    const id = (
+      engine === "postgresql"
+        ? ["t", "sonicdb", "public", "orders"]
+        : ["t", "analytics", "events"]
+    ).join(unit);
+    expect(
+      designerMode(engine, node(id, "table", true), "design:add-column"),
+    ).toMatchObject({ kind: "addColumn", nodeId: id });
+    expect(
+      designerMode(engine, node(id, "table", false), "design:add-column"),
+    ).toBeNull();
+    expect(
+      designerMode(engine, node("invalid", "table", true), "design:add-column"),
+    ).toBeNull();
+  }
+});

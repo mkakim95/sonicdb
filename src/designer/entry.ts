@@ -6,6 +6,7 @@ import type { DesignerMode } from "./useTableDesigner";
 
 export const DESIGN_NEW = "design:new";
 export const DESIGN_MODIFY = "design:modify";
+export const DESIGN_ADD_COLUMN = "design:add-column";
 
 /** The dialog a menu choice opens, or null when the node cannot have it. */
 export function designerMode(
@@ -21,11 +22,15 @@ export function designerMode(
       return { kind: "create", database: parts[0]!, namespace: parts[0]! };
     return null;
   }
-  if (menuId !== DESIGN_MODIFY || !node.capabilities?.designTable) return null;
+  if (
+    (menuId !== DESIGN_MODIFY && menuId !== DESIGN_ADD_COLUMN) ||
+    !node.capabilities?.designTable
+  )
+    return null;
   const relation = parseRelationId(node.id);
   if (!relation) return null;
   return {
-    kind: "modify",
+    kind: menuId === DESIGN_ADD_COLUMN ? "addColumn" : "modify",
     nodeId: node.id,
     database: relation.database ?? relation.namespace,
     namespace: relation.namespace,

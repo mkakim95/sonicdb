@@ -8,6 +8,7 @@ import {
 import type { MetadataNode } from "../metadata/types";
 import { designScript } from "./generate";
 import {
+  addColumn,
   blankDraft,
   draftFromStructure,
   fallbackTypes,
@@ -24,7 +25,7 @@ export interface DesignerApi {
 export type DesignerMode =
   | { kind: "create"; database: string; namespace: string }
   | {
-      kind: "modify";
+      kind: "modify" | "addColumn";
       database: string;
       namespace: string;
       name: string;
@@ -93,10 +94,11 @@ export function useTableDesigner(
       () => {},
     );
     try {
-      if (mode.kind === "modify") {
+      if (mode.kind !== "create") {
         const structure = await api.tableStructure(profile.id, mode.nodeId);
         original.value = structure;
         draft.value = draftFromStructure(structure);
+        if (mode.kind === "addColumn") addColumn(draft.value);
       } else {
         original.value = null;
         draft.value = blankDraft(profile.engine, mode.database, mode.namespace);
@@ -104,7 +106,7 @@ export function useTableDesigner(
       initial = JSON.stringify(draft.value);
       status.value = "ready";
     } catch (error) {
-      loadError.value = `Could not read ${mode.kind === "modify" ? mode.name : "the schema"}: ${errorText(error)}`;
+      loadError.value = `Could not read ${mode.kind !== "create" ? mode.name : "the schema"}: ${errorText(error)}`;
       status.value = "failed";
     }
   }
@@ -115,7 +117,7 @@ export function useTableDesigner(
     busy.value = true;
     applyError.value = "";
     try {
-      if (mode.kind === "modify") {
+      if (mode.kind !== "create") {
         const fresh = await api.tableStructure(profile.id, mode.nodeId);
         if (JSON.stringify(fresh) !== JSON.stringify(original.value)) {
           stale.value = true;
@@ -133,7 +135,9 @@ export function useTableDesigner(
         title:
           mode.kind === "create"
             ? `Create table ${draft.value.name}`
-            : `Modify table ${mode.name}`,
+            : mode.kind === "addColumn"
+              ? `Add column to ${mode.name}`
+              : `Modify table ${mode.name}`,
         database: mode.database,
         run,
       };

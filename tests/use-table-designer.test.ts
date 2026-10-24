@@ -39,6 +39,39 @@ const guard = (...current: [ConnectionProfile?]) => ({
 });
 
 describe("the table designer", () => {
+  it("starts Add column with one empty column and prepares only its addition", async () => {
+    const reads = api();
+    const designer = useTableDesigner(
+      reads,
+      profile,
+      { ...modify, kind: "addColumn" },
+      guard(),
+    );
+    await designer.load();
+    const column = designer.draft.value.columns.at(-1)!;
+    expect(column.original).toBeNull();
+    expect(column.name).toBe("");
+    expect(designer.changed.value).toBe(false);
+    expect(designer.canApply.value).toBe(false);
+    column.name = "priority";
+    column.dataType = "integer";
+    column.notNull = true;
+    column.defaultExpression = "0";
+    expect(await designer.prepare(false)).toEqual({
+      sql: 'ALTER TABLE "designer_fixture"."orders" ADD COLUMN "priority" integer DEFAULT 0 NOT NULL;\n',
+      title: "Add column to orders",
+      database: "sonicdb",
+      run: false,
+    });
+    expect(reads.tableStructure).toHaveBeenCalledTimes(2);
+    await designer.load();
+    expect(
+      designer.draft.value.columns.filter((item) => item.original === null),
+    ).toHaveLength(1);
+    expect(designer.draft.value.columns.at(-1)?.name).toBe("");
+    expect(designer.changed.value).toBe(false);
+  });
+
   it("opens an unchanged table with nothing to apply", async () => {
     const designer = useTableDesigner(api(), profile, modify, guard());
     await designer.load();

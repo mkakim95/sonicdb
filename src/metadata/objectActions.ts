@@ -97,7 +97,10 @@ export function objectMenu(
     ];
     if (caps && !readOnly) {
       if (caps.designTable)
-        items.push({ id: "design:modify", label: "Modify Table…", glyph: "✎" });
+        items.push(
+          { id: "design:add-column", label: "Add column…", glyph: "+" },
+          { id: "design:modify", label: "Modify Table…", glyph: "✎" },
+        );
       if (caps.editSql)
         items.push({ id: "object:edit", label: "Edit SQL", glyph: "✎" });
       if (caps.dropSql)

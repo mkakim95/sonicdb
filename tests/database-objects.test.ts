@@ -370,6 +370,18 @@ it("offers the designer on designable tables and containers, never read-only", (
   expect(objectMenu(table, false).map((item) => item.id)).toContain(
     "design:modify",
   );
+  expect(objectMenu(table, false).map((item) => item.id)).toContain(
+    "design:add-column",
+  );
+  expect(objectMenu(table, true).map((item) => item.id)).not.toContain(
+    "design:add-column",
+  );
+  expect(
+    objectMenu(
+      { ...table, capabilities: { ...table.capabilities, designTable: false } },
+      false,
+    ).map((item) => item.id),
+  ).not.toContain("design:add-column");
   expect(objectMenu(table, true).map((item) => item.id)).not.toContain(
     "design:modify",
   );
