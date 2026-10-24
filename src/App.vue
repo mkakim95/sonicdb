@@ -385,7 +385,20 @@ function openConsole(request: ConsoleRequest) {
   // A designer's Execute: the whole tab, once, through the ordinary Run path
   // with its confirmation, read-only refusal, history and Messages.
   if (request.run && request.sql)
-    void nextTick(() => executeQuery(tab.id, true));
+    void nextTick(async () => {
+      try {
+        const result = await executeQuery(tab.id, true);
+        request.onExecuted?.(
+          result?.outcome?.status === "completed"
+            ? null
+            : sessions.states[tab.id]?.error ||
+                result?.outcome?.message ||
+                "The script was not completed.",
+        );
+      } catch {
+        request.onExecuted?.("The script could not be executed.");
+      }
+    });
 }
 
 function renameTab(id: string, title: string) {

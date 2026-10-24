@@ -84,6 +84,7 @@ const emit = defineEmits<{
 export interface ConsoleRequest {
   /** Run the whole tab once it opens, as Run All would. */
   run?: boolean;
+  onExecuted?: DesignerHandoff["onExecuted"];
   profile: ConnectionProfile;
   database: string;
   sql?: string;
@@ -374,21 +375,25 @@ async function prepareScript(
   }
 }
 
-const designer = ref<{ profile: ConnectionProfile; mode: DesignerMode } | null>(
-  null,
-);
+let designerGeneration = 0;
+const designer = ref<{
+  generation: number;
+  profile: ConnectionProfile;
+  mode: DesignerMode;
+} | null>(null);
 function openDesigner(
   profile: ConnectionProfile,
   node: MetadataNode,
   id: string,
 ) {
   const mode = designerMode(profile.engine, node, id);
-  if (mode && !profile.readOnly) designer.value = { profile, mode };
+  if (mode && !profile.readOnly)
+    designer.value = { generation: ++designerGeneration, profile, mode };
   return !!mode;
 }
 function handoff(request: DesignerHandoff) {
   const profile = designer.value?.profile;
-  designer.value = null;
+  if (!request.run) designer.value = null;
   if (profile)
     emit("console", {
       profile,
@@ -396,6 +401,7 @@ function handoff(request: DesignerHandoff) {
       sql: request.sql,
       title: request.title,
       run: request.run,
+      onExecuted: request.onExecuted,
     });
 }
 
@@ -759,11 +765,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
     />
     <TableDesigner
       v-if="designer"
-      :key="
-        designer.mode.kind === 'modify'
-          ? designer.mode.nodeId
-          : designer.mode.namespace
-      "
+      :key="designer.generation"
       :api="tree"
       :profile="designer.profile"
       :mode="designer.mode"

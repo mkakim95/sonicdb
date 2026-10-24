@@ -53,6 +53,35 @@ describe("expression text", () => {
 });
 
 describe("a draft", () => {
+  it.each(["MATERIALIZED", "ALIAS"] as const)(
+    "requires an expression for a ClickHouse %s column",
+    (kind) => {
+      const original = designerStructure("clickhouse-events.json");
+      const draft = draftFromStructure(original);
+      const column = addColumn(draft);
+      Object.assign(column, { name: "computed_value", defaultKind: kind });
+      expect(validateDraft(draft, original)).toContainEqual({
+        field: `columns.${column.uid}.defaultExpression`,
+        message: `${kind} needs an expression.`,
+      });
+      column.defaultExpression = "length(payload)";
+      expect(validateDraft(draft, original)).toEqual([]);
+    },
+  );
+
+  it.each(["DEFAULT", "EPHEMERAL"] as const)(
+    "allows a ClickHouse %s column without an expression",
+    (kind) => {
+      const original = designerStructure("clickhouse-events.json");
+      const draft = draftFromStructure(original);
+      Object.assign(addColumn(draft), {
+        name: "optional_value",
+        defaultKind: kind,
+      });
+      expect(validateDraft(draft, original)).toEqual([]);
+    },
+  );
+
   it.each(["check", "foreignKey"])(
     "allows an index to share a name with a %s constraint",
     (kind) => {

@@ -43,7 +43,12 @@ const guarded = {
 /** The native boundary: a schema holding orders, its structure, and a console that records what it runs. */
 async function native(
   page: Page,
-  options: { changedOnApply?: boolean; dropWarnings?: boolean } = {},
+  options: {
+    changedOnApply?: boolean;
+    dropWarnings?: boolean;
+    failFirst?: "server" | "transport";
+    holdFirst?: boolean;
+  } = {},
 ) {
   await page.addInitScript(
     ({ profiles, orders, options }) => {
@@ -52,6 +57,7 @@ async function native(
       const state = {
         calls: [] as { command: string; [key: string]: unknown }[],
         structureReads: 0,
+        release: null as (() => void) | null,
       };
       const caps = {
         createKinds: [],
@@ -137,13 +143,25 @@ async function native(
                 /DROP COLUMN/.test(String(args.sql))
                 ? ["alterDrop"]
                 : [];
-            if (command === "execute_query")
+            if (command === "execute_query") {
+              const firstFailure =
+                options.failFirst &&
+                state.calls.filter((call) => call.command === "execute_query")
+                  .length === 1;
+              if (firstFailure && options.holdFirst)
+                await new Promise<void>((resolve) => {
+                  state.release = resolve;
+                });
+              if (firstFailure && options.failFirst === "transport")
+                throw new Error("The connection was closed.");
               return {
                 queryId: args.queryId,
-                status: "completed",
+                status: firstFailure ? "failed" : "completed",
                 elapsedMs: 1,
                 rowsSeen: "0",
-                message: "Done",
+                message: firstFailure
+                  ? "Permission denied for table orders."
+                  : "Done",
                 session: session(args.profileId),
                 result: {
                   resultId: String(args.queryId),
@@ -156,6 +174,7 @@ async function native(
                 messages: [],
                 messagesTruncated: false,
               };
+            }
             if (command === "session_snapshot") return session(args.profileId);
             return null;
           },
@@ -262,6 +281,105 @@ async function modify(page: Page, options: Parameters<typeof native>[1] = {}) {
   await page.getByRole("menuitem", { name: "Modify Table…" }).click();
   return page.getByRole("dialog", { name: "Modify table orders" });
 }
+
+test("adding a column focuses its name and scrolls it into view", async ({
+  page,
+}) => {
+  const dialog = await modify(page);
+  await dialog.getByRole("button", { name: "Add column" }).click();
+  const name = dialog.getByLabel("Column 9 name");
+  await expect(name).toBeFocused();
+  await expect(name).toBeInViewport();
+});
+
+test("a PostgreSQL NOT NULL column with DEFAULT NULL warns about existing rows", async ({
+  page,
+}) => {
+  const dialog = await modify(page);
+  await dialog.getByRole("button", { name: "Add column" }).click();
+  await dialog.getByLabel("Column 9 name").fill("required_value");
+  await dialog.getByLabel("Column 9 not null").check();
+  await dialog.getByLabel("Column 9 default").fill("NULL");
+  await expect(dialog.getByLabel("Warnings")).toContainText(
+    "without a non-NULL default fails if the table has rows",
+  );
+  await dialog.getByLabel("Column 9 default").fill("'NULL'");
+  await expect(dialog.getByLabel("Warnings")).toHaveCount(0);
+});
+
+for (const failFirst of ["server", "transport"] as const) {
+  test(`a ${failFirst} failure restores the column draft for a corrected retry`, async ({
+    page,
+  }) => {
+    const dialog = await modify(page, { failFirst });
+    await dialog.getByRole("button", { name: "Add column" }).click();
+    await dialog.getByLabel("Column 9 name").fill("new_status");
+    await dialog.getByLabel("Column 9 default").fill("'pending'");
+    await dialog.getByLabel("Column 9 comment").fill("Kept after failure");
+    await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("alert")).toContainText(
+      failFirst === "server" ? "Permission denied" : "Query execution failed",
+    );
+    await expect(dialog.getByLabel("Column 9 name")).toHaveValue("new_status");
+    await expect(dialog.getByLabel("Column 9 default")).toHaveValue(
+      "'pending'",
+    );
+    await expect(dialog.getByLabel("Column 9 comment")).toHaveValue(
+      "Kept after failure",
+    );
+    await dialog.getByLabel("Column 9 default").fill("'ready'");
+    await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect.poll(() => calls(page, "execute_query")).toHaveLength(2);
+    expect((await calls(page, "execute_query"))[1].sql).toContain(
+      "DEFAULT 'ready'",
+    );
+  });
+}
+
+test("declining dangerous SQL restores the edited draft without running it", async ({
+  page,
+}) => {
+  const dialog = await modify(page, { dropWarnings: true });
+  await dialog.getByLabel("Column 5 name").click();
+  await dialog.getByRole("button", { name: "Remove column" }).click();
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Run dangerous SQL?" });
+  await confirmation
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Warnings")).toContainText(
+    'Dropping column "note"',
+  );
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("opening another designer while execution is pending ignores the old failure", async ({
+  page,
+}) => {
+  const dialog = await modify(page, { failFirst: "server", holdFirst: true });
+  await dialog.getByLabel("Table comment").fill("First draft");
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect.poll(() => calls(page, "execute_query")).toHaveLength(1);
+  await row(page, "orders").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Table comment")).toHaveValue(
+    "Customer orders",
+  );
+  await page.evaluate(() => (window as any).__designer.release());
+  await expect(
+    page
+      .locator(".query-error")
+      .filter({ hasText: "Permission denied for table orders." }),
+  ).toBeVisible();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByLabel("Table comment")).toHaveValue(
+    "Customer orders",
+  );
+});
 
 test("Execute runs the displayed script once in a new console", async ({
   page,
@@ -482,4 +600,34 @@ test("New Table on a ClickHouse database previews CREATE TABLE with its engine",
   await expect(dialog.getByLabel("Problems")).toContainText(
     "A MergeTree table needs ORDER BY",
   );
+});
+
+test("ClickHouse requires an expression before executing an ALIAS or MATERIALIZED column", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
+  await tree(page).locator(".connection-node").first().click();
+  await row(page, "designer_fixture").click();
+  await row(page, "events MergeTree").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Modify table events" });
+  await dialog.getByRole("button", { name: "Add column" }).click();
+  await dialog.getByLabel("Column 6 name").fill("computed_value");
+  for (const kind of ["ALIAS", "MATERIALIZED"]) {
+    await dialog.getByLabel("Column 6 default").fill("");
+    await dialog.getByLabel("Default kind").selectOption(kind);
+    await expect(dialog.getByLabel("Problems")).toContainText(
+      `${kind} needs an expression.`,
+    );
+    await expect(
+      dialog.getByRole("button", { name: "Execute", exact: true }),
+    ).toBeDisabled();
+    await dialog.getByLabel("Column 6 default").fill("toString(id)");
+    await expect(
+      dialog.getByRole("button", { name: "Execute", exact: true }),
+    ).toBeEnabled();
+    await expect(dialog.getByLabel("SQL preview")).toContainText(
+      `${kind} toString(id)`,
+    );
+  }
 });

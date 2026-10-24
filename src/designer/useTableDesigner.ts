@@ -36,6 +36,8 @@ export interface DesignerHandoff {
   title: string;
   database: string;
   run: boolean;
+  /** Return to the retained form when its console cannot finish the script. */
+  onExecuted?: (error: string | null) => void;
 }
 
 export const STALE_TABLE =

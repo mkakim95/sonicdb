@@ -15,6 +15,35 @@ import { designScript } from "../src/designer/generate";
 import { validateDraft } from "../src/designer/validate";
 import { expectGolden, designerStructure } from "./designerFixtures";
 
+it.each(["NULL", " null ", "NuLl"])(
+  "warns when a new NOT NULL column uses %s as its default",
+  (defaultExpression) => {
+    const original = designerStructure("postgres-orders.json");
+    const draft = draftFromStructure(original);
+    Object.assign(addColumn(draft), {
+      name: "required_value",
+      notNull: true,
+      defaultExpression,
+    });
+    expect(designScript(original, draft).warnings).toContainEqual({
+      kind: "addNotNull",
+      message:
+        'Adding NOT NULL column "required_value" without a non-NULL default fails if the table has rows.',
+    });
+  },
+);
+
+it("does not mistake the string 'NULL' for a null default", () => {
+  const original = designerStructure("postgres-orders.json");
+  const draft = draftFromStructure(original);
+  Object.assign(addColumn(draft), {
+    name: "required_value",
+    notNull: true,
+    defaultExpression: "'NULL'",
+  });
+  expect(designScript(original, draft).warnings).toEqual([]);
+});
+
 /** The draft behind postgres-create.sql, which the Rust live test runs. */
 export function invoicesDraft() {
   const draft = blankDraft("postgresql", "sonicdb", "designer_fixture");

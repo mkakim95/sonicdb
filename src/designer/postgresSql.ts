@@ -288,12 +288,13 @@ export function alterPostgresTable(
       if (
         column.notNull &&
         !column.identity &&
-        !column.defaultExpression.trim() &&
+        (!column.defaultExpression.trim() ||
+          /^null$/i.test(column.defaultExpression.trim())) &&
         !column.generated.trim()
       )
         warn(
           "addNotNull",
-          `Adding NOT NULL column "${column.name}" without a default fails if the table has rows.`,
+          `Adding NOT NULL column "${column.name}" without a non-NULL default fails if the table has rows.`,
         );
     }
   for (const column of existing(draft.columns)) {

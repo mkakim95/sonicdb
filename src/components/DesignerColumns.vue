@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, useTemplateRef } from "vue";
 import {
   addColumn,
   canMoveColumn,
@@ -14,6 +14,7 @@ const props = defineProps<{ designer: TableDesigner }>();
 const draft = computed(() => props.designer.draft.value);
 const pg = computed(() => draft.value.engine === "postgresql");
 const selected = ref<number | null>(null);
+const columnsTable = useTemplateRef<HTMLTableElement>("columnsTable");
 const current = computed(
   () =>
     draft.value.columns.find((column) => column.uid === selected.value) ?? null,
@@ -30,7 +31,7 @@ const typeChanged = (column: ColumnDraft) => {
   const server = before(column);
   return !!server && column.dataType.trim() !== server.dataType;
 };
-function add() {
+async function add() {
   const anchor = draft.value.columns.findIndex(
     (item) => item.uid === selected.value,
   );
@@ -42,6 +43,10 @@ function add() {
     )
       moveColumn(draft.value, column.uid, -1);
   selected.value = column.uid;
+  await nextTick();
+  columnsTable.value
+    ?.querySelector<HTMLInputElement>(`[data-column-uid="${column.uid}"] input`)
+    ?.focus();
 }
 function setIdentity(column: ColumnDraft, value: string) {
   column.identity = value === "always" || value === "byDefault" ? value : null;
@@ -50,7 +55,7 @@ function setIdentity(column: ColumnDraft, value: string) {
 </script>
 
 <template>
-  <table aria-label="Columns" class="designer-grid">
+  <table ref="columnsTable" aria-label="Columns" class="designer-grid">
     <thead>
       <tr>
         <th>Name</th>
@@ -64,6 +69,7 @@ function setIdentity(column: ColumnDraft, value: string) {
       <tr
         v-for="(column, index) in draft.columns"
         :key="column.uid"
+        :data-column-uid="column.uid"
         :class="{ dropped: column.dropped, selected: column.uid === selected }"
         :title="column.locked ?? undefined"
         @focusin="selected = column.uid"

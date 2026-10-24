@@ -125,6 +125,16 @@ export function validateDraft(
     seen.add(column.name);
     expression(`${field}.dataType`, column.dataType, true);
     expression(`${field}.defaultExpression`, column.defaultExpression);
+    if (
+      !pg &&
+      (column.defaultKind === "MATERIALIZED" ||
+        column.defaultKind === "ALIAS") &&
+      !column.defaultExpression.trim()
+    )
+      add(
+        `${field}.defaultExpression`,
+        `${column.defaultKind} needs an expression.`,
+      );
     expression(`${field}.generated`, column.generated);
     expression(`${field}.collation`, column.collation);
     expression(`${field}.using`, column.using);

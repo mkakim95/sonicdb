@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+} from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { StaleGuard } from "../metadata/objectActions";
 import {
@@ -46,6 +53,12 @@ const sections = computed<[Section, string][]>(() =>
 );
 const section = ref<Section>("columns");
 const confirmingClose = ref(false);
+let handoffClose = false;
+let executionPending = false;
+let disposed = false;
+onBeforeUnmount(() => {
+  disposed = true;
+});
 const heading = computed(() =>
   props.mode.kind === "create"
     ? `New table in ${props.mode.namespace}`
@@ -69,8 +82,27 @@ function requestClose() {
 async function apply(run: boolean) {
   const handoff = await designer.prepare(run);
   if (!handoff) return;
-  emit("handoff", handoff);
+  if (run) {
+    executionPending = true;
+    handoffClose = true;
+    handoff.onExecuted = async (error) => {
+      if (disposed || !executionPending) return;
+      executionPending = false;
+      if (error === null) {
+        emit("close");
+        return;
+      }
+      designer.applyError.value = `${error} Your changes have been kept. Earlier statements may have succeeded; review the table before retrying.`;
+      await nextTick();
+      if (!disposed) dialog.value?.showModal();
+    };
+  }
   dialog.value?.close();
+  emit("handoff", handoff);
+}
+function closed() {
+  if (handoffClose) handoffClose = false;
+  else emit("close");
 }
 </script>
 
@@ -79,7 +111,7 @@ async function apply(run: boolean) {
     ref="dialog"
     class="table-designer"
     :aria-label="heading"
-    @close="emit('close')"
+    @close="closed"
     @cancel.prevent="requestClose"
   >
     <header class="designer-header">
