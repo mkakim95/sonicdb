@@ -8,7 +8,9 @@ import type { ConnectionTestResult } from "./ConnectionTestResult";
 import type { CopyCell } from "./CopyCell";
 import type { CsvImportResult } from "./CsvImportResult";
 import type { CsvPreview } from "./CsvPreview";
+import type { DatabaseDiagnostics } from "./DatabaseDiagnostics";
 import type { DeleteConnectionResult } from "./DeleteConnectionResult";
+import type { DiagnosticSection } from "./DiagnosticSection";
 import type { DiagnosticSnapshot } from "./DiagnosticSnapshot";
 import type { EditRow } from "./EditRow";
 import type { ExactCell } from "./ExactCell";
@@ -51,6 +53,7 @@ export interface CommandContract {
   "close_session": { args: { tabId: string }; result: void };
   "close_session_keep_results": { args: { tabId: string }; result: void };
   "confirm_app_close": { args: Record<string, never>; result: void };
+  "database_diagnostics": { args: { profileId: string; targetKey: string; section: DiagnosticSection }; result: DatabaseDiagnostics };
   "delete_connection": { args: { id: string }; result: DeleteConnectionResult };
   "diagnostics_snapshot": { args: { tabCount: number }; result: DiagnosticSnapshot };
   "duplicate_connection": { args: { id: string }; result: SaveConnectionResult };

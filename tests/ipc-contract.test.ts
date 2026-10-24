@@ -26,6 +26,10 @@ import type {
 import type { MetadataNode as GeneratedMetadataNode } from "../src/ipc/generated/MetadataNode";
 import type { ObjectCapabilities as GeneratedObjectCapabilities } from "../src/ipc/generated/ObjectCapabilities";
 import type { ActiveQuery } from "../src/queries/monitor";
+import type {
+  DatabaseDiagnostics,
+  DiagnosticSection,
+} from "../src/queries/monitor";
 import type { ClickHouseAnalysis } from "../src/queries/analysis";
 import type { CsvPreview } from "../src/queries/csvImport";
 import type {
@@ -128,6 +132,12 @@ describe("IPC contract", () => {
     expectTypeOf<CommandResult<"list_active_queries">>().toExtend<
       ActiveQuery[]
     >();
+    expectTypeOf<
+      CommandResult<"database_diagnostics">
+    >().toEqualTypeOf<DatabaseDiagnostics>();
+    expectTypeOf<
+      CommandArgs<"database_diagnostics">["section"]
+    >().toEqualTypeOf<DiagnosticSection>();
     expectTypeOf<CommandResult<"query_safety">>().toExtend<QueryWarning[]>();
     expectTypeOf<
       CommandResult<"analyze_clickhouse_query">

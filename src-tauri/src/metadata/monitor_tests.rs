@@ -35,6 +35,126 @@ async fn answer(listener: &TcpListener, body: &str) -> String {
 }
 
 #[tokio::test]
+async fn diagnostics_preserve_exact_clickhouse_counts_and_bound_rows() {
+    use super::diagnostics::{read, DiagnosticData, DiagnosticSection};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = model::example();
+    draft.engine = Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    let server = tokio::spawn(async move {
+        let mutation = answer(&listener, "[\"default\",\"events\",\"mutation_1.txt\",\"DELETE WHERE x = 1\",\"2026-10-25 10:00:00\",\"0\",\"all_1_2_1\",\"Disk is full\"]\n").await;
+        let merge = answer(&listener, "[\"default\",\"events\",2500,0.25,\"3\",\"all_1_3_1\",\"18446744073709551615\",\"4096\",1]\n").await;
+        let replicas = "[\"default\",\"events\",\"replica-2\",1,0,\"18446744073709551615\",\"90\",3,2,\"Cannot fetch part\",\"\"]\n".repeat(101);
+        let replica = answer(&listener, &replicas).await;
+        (mutation, merge, replica)
+    });
+    let snapshot = read(&draft, "secret", None, DiagnosticSection::Mutations)
+        .await
+        .unwrap();
+    let DiagnosticData::Mutations(rows) = snapshot.data else {
+        panic!("expected mutations")
+    };
+    assert_eq!(rows[0].parts_to_do, "0");
+    assert_eq!(rows[0].latest_fail_reason, "Disk is full");
+    let snapshot = read(&draft, "secret", None, DiagnosticSection::Merges)
+        .await
+        .unwrap();
+    let DiagnosticData::Merges(rows) = snapshot.data else {
+        panic!("expected merges")
+    };
+    assert_eq!(rows[0].progress, 0.25);
+    assert_eq!(rows[0].size_bytes, "18446744073709551615");
+    assert!(rows[0].is_mutation);
+    let snapshot = read(&draft, "secret", None, DiagnosticSection::Replicas)
+        .await
+        .unwrap();
+    assert!(snapshot.truncated);
+    let DiagnosticData::Replicas(rows) = snapshot.data else {
+        panic!("expected replicas")
+    };
+    assert_eq!(rows.len(), 100);
+    assert_eq!(rows[0].queue_size, "18446744073709551615");
+    assert!(rows[0].read_only);
+    let (mutation, merge, replica) = server.await.unwrap();
+    assert!(mutation.contains("FROM system.mutations WHERE is_done = 0"));
+    assert!(merge.contains("FROM system.merges"));
+    assert!(replica.contains("FROM system.replicas"));
+    for request in [mutation, merge, replica] {
+        assert!(request.contains("param_limit=101"));
+        assert!(!request.contains("session_id="));
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_reject_sections_for_the_wrong_engine_without_connecting() {
+    use super::diagnostics::{read, DiagnosticSection};
+    let draft = model::example();
+    assert!(read(&draft, "", None, DiagnosticSection::Mutations)
+        .await
+        .unwrap_err()
+        .contains("PostgreSQL"));
+    let mut draft = draft;
+    draft.engine = Engine::ClickHouse;
+    assert!(read(&draft, "", None, DiagnosticSection::Blocking)
+        .await
+        .unwrap_err()
+        .contains("ClickHouse"));
+}
+
+#[tokio::test]
+async fn diagnostics_reject_malformed_counts_instead_of_showing_zero() {
+    use super::diagnostics::{read, DiagnosticSection};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = model::example();
+    draft.engine = Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    let server = tokio::spawn(async move {
+        answer(&listener, "[\"default\",\"events\",\"m1\",\"DELETE WHERE x = 1\",\"2026-10-25\",\"not-a-number\",\"\",\"\"]\n").await;
+    });
+    let error = read(&draft, "", None, DiagnosticSection::Mutations)
+        .await
+        .unwrap_err();
+    assert!(error.contains("unexpected diagnostic response"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn diagnostics_reject_a_changed_target_before_network_access() {
+    use crate::connections::model::PasswordChange;
+    use tauri::Manager;
+    let mock = crate::test_app::mock_app();
+    let app = mock.handle();
+    let mut draft = model::example();
+    draft.host = "127.0.0.1".into();
+    draft.port = 1;
+    draft.tls_mode = TlsMode::Disable;
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Replace {
+            value: "sonicdb-test-only".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let error = super::diagnostics::database_diagnostics(
+        app,
+        saved.profile.draft.id.unwrap(),
+        "old-target".into(),
+        super::diagnostics::DiagnosticSection::Blocking,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("connection changed"));
+}
+
+#[tokio::test]
 async fn clickhouse_monitor_lists_queries_and_binds_cancellation_identity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut draft = model::example();

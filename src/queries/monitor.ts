@@ -1,5 +1,18 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { invokeCommand as invoke } from "../ipc/commands";
+import type { DiagnosticSection } from "../ipc/generated/DiagnosticSection";
+export type { DiagnosticSection } from "../ipc/generated/DiagnosticSection";
+export type { DatabaseDiagnostics } from "../ipc/generated/DatabaseDiagnostics";
+
+export function databaseDiagnostics(
+  profileId: string,
+  targetKey: string,
+  section: DiagnosticSection,
+) {
+  if (!isTauri())
+    throw new Error("Database diagnostics are available in the desktop app.");
+  return invoke("database_diagnostics", { profileId, targetKey, section });
+}
 
 export interface ActiveQuery {
   id: string;

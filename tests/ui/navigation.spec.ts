@@ -384,7 +384,7 @@ test("a connection's actions are in its menu, not on the row", async ({
   const menu = page.getByRole("menu", { name: "Connection Warehouse" });
   await expect(menu.getByRole("menuitem")).toHaveText([
     /New Query Console/,
-    /Active queries…/,
+    /Database monitor…/,
     /Refresh/,
     /Edit…/,
     /Duplicate/,

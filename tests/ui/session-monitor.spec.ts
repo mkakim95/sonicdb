@@ -80,8 +80,8 @@ test("a connection's active query can be cancelled by its execution identity", a
     });
   }, profile);
   await page.goto("/");
-  await connectionAction(page, "Warehouse", "Active queries…");
-  const dialog = page.getByRole("dialog", { name: "Active queries" });
+  await connectionAction(page, "Warehouse", "Database monitor…");
+  const dialog = page.getByRole("dialog", { name: "Database monitor" });
   await expect(dialog.getByText("SELECT pg_sleep(30)")).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel query" }).click();
   await expect(dialog.getByText(/Cancel this query/)).toBeVisible();

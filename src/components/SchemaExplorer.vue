@@ -203,7 +203,7 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   return [
     { id: "console", label: "New Query Console", glyph: "›_" },
     ...(desktop
-      ? [{ id: "monitor", label: "Active queries…", glyph: "◷" }]
+      ? [{ id: "monitor", label: "Database monitor…", glyph: "◷" }]
       : []),
     ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
     { id: "edit", label: "Edit…", glyph: "✎", separated: true },

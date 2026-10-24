@@ -1,0 +1,83 @@
+use super::{
+    DatabaseDiagnostics, DiagnosticData, DiagnosticSection, PostgresDiagnosticSession, LIMIT,
+};
+use crate::metadata::postgres::{PostgresCatalog, QUERY_TIMEOUT};
+
+pub(super) async fn read(
+    catalog: &mut PostgresCatalog,
+    section: DiagnosticSection,
+) -> Result<DatabaseDiagnostics, String> {
+    let (filter, order) = match section {
+        DiagnosticSection::Blocking => ("wait_event_type = 'Lock'", "query_start NULLS LAST, pid"),
+        DiagnosticSection::Transactions => (
+            "xact_start <= clock_timestamp() - interval '1 minute'",
+            "xact_start, pid",
+        ),
+        _ => return Err("This diagnostic is not available for PostgreSQL.".into()),
+    };
+    // Only fixed clauses above enter SQL. Limit before resolving blockers so
+    // pg_blocking_pids and its shared-lock-manager work remain bounded.
+    let sql = format!("WITH candidates AS (SELECT * FROM pg_catalog.pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid() AND {filter} ORDER BY {order} LIMIT $1) \
+SELECT s.pid, COALESCE(s.usename::text,''), COALESCE(s.datname::text,''), COALESCE(s.application_name,''), COALESCE(s.client_addr::text,''), COALESCE(s.state,'unknown'), COALESCE(left(s.query,2048),''), \
+CASE WHEN s.query_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - s.query_start))*1000)::bigint) END, \
+CASE WHEN s.xact_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - s.xact_start))*1000)::bigint) END, \
+s.wait_event_type, s.wait_event, cardinality(blocking.pids), \
+COALESCE((SELECT json_agg(json_build_object('pid', b.pid::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(left(a.query,512),''))) FROM (SELECT unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json) \
+FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) AS pids) blocking ORDER BY s.{order}");
+    let client = catalog.client(None).await?;
+    // PostgreSQL redacts other owners' statistics rather than returning a
+    // permission error. Report that limitation even when all rows are hidden.
+    let (rows, limited_visibility) = tokio::time::timeout(QUERY_TIMEOUT, async {
+        let full_visibility: bool = client.query_one(
+            "SELECT current_setting('is_superuser')::boolean OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_all_stats', 'USAGE')",
+            &[],
+        ).await?.get(0);
+        let rows = client.query(&sql, &[&((LIMIT + 1) as i64)]).await?;
+        Ok::<_, tokio_postgres::Error>((rows, !full_visibility))
+    })
+    .await
+    .map_err(|_| "Reading PostgreSQL diagnostics timed out.".to_string())?
+    .map_err(|error| {
+        if error.code().is_some_and(|code| code.code() == "42501") {
+            "This account cannot read PostgreSQL diagnostics.".to_string()
+        } else {
+            "PostgreSQL could not read server diagnostics.".to_string()
+        }
+    })?;
+    let truncated = rows.len() > LIMIT;
+    let sessions = rows
+        .into_iter()
+        .take(LIMIT)
+        .map(|row| {
+            Ok(PostgresDiagnosticSession {
+                pid: row.get::<_, i32>(0).to_string(),
+                user: row.get(1),
+                database: row.get(2),
+                application: row.get(3),
+                client: row.get(4),
+                state: row.get(5),
+                query: row.get(6),
+                query_age_ms: row
+                    .get::<_, Option<i64>>(7)
+                    .map(|value| value.max(0) as u64),
+                transaction_age_ms: row
+                    .get::<_, Option<i64>>(8)
+                    .map(|value| value.max(0) as u64),
+                wait_event_type: row.get(9),
+                wait_event: row.get(10),
+                blocker_count: row.get::<_, i32>(11).max(0) as usize,
+                blockers: serde_json::from_value(row.get(12)).map_err(|_| {
+                    "PostgreSQL returned an unexpected blocker response.".to_string()
+                })?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(DatabaseDiagnostics {
+        data: match section {
+            DiagnosticSection::Blocking => DiagnosticData::Blocking(sessions),
+            _ => DiagnosticData::Transactions(sessions),
+        },
+        truncated,
+        limited_visibility,
+    })
+}

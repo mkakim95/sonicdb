@@ -1,0 +1,304 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import type { ConnectionProfile } from "../connections/types";
+import { errorText } from "../connections/errors";
+import {
+  databaseDiagnostics,
+  type DatabaseDiagnostics,
+  type DiagnosticSection,
+} from "../queries/monitor";
+import { formatCount } from "../formatCount";
+import MonitorTabs from "./MonitorTabs.vue";
+
+const props = defineProps<{ profile: ConnectionProfile }>();
+const options = computed(() =>
+  props.profile.engine === "postgresql"
+    ? [
+        { id: "blocking", label: "Blocking sessions" },
+        { id: "transactions", label: "Long transactions" },
+      ]
+    : [
+        { id: "mutations", label: "Mutations" },
+        { id: "merges", label: "Merges" },
+        { id: "replicas", label: "Replicas" },
+      ],
+);
+const section = ref<DiagnosticSection>(
+  props.profile.engine === "postgresql" ? "blocking" : "mutations",
+);
+const snapshot = ref<DatabaseDiagnostics | null>(null);
+const loading = ref(false);
+const error = ref("");
+const automatic = ref(true);
+const refreshedAt = ref("");
+let generation = 0;
+let timer: ReturnType<typeof setInterval> | undefined;
+const data = computed(() => snapshot.value?.data);
+const sessions = computed(() =>
+  data.value?.kind === "blocking" || data.value?.kind === "transactions"
+    ? data.value.rows
+    : [],
+);
+const emptyText = computed(
+  () =>
+    ({
+      blocking: "No blocked sessions visible to this account.",
+      transactions:
+        "No transactions older than one minute visible to this account.",
+      mutations: "No unfinished mutations.",
+      merges: "No running merges.",
+      replicas: "No replicated tables are visible on this server.",
+    })[section.value],
+);
+
+async function refresh() {
+  if (loading.value) return;
+  const version = ++generation;
+  loading.value = true;
+  error.value = "";
+  try {
+    const result = await databaseDiagnostics(
+      props.profile.id,
+      props.profile.targetKey ?? "",
+      section.value,
+    );
+    if (version !== generation) return;
+    snapshot.value = result;
+    refreshedAt.value = new Date().toLocaleTimeString();
+  } catch (cause) {
+    if (version !== generation) return;
+    snapshot.value = null;
+    refreshedAt.value = "";
+    error.value = errorText(cause);
+  } finally {
+    if (version === generation) loading.value = false;
+  }
+}
+watch(section, () => {
+  generation++;
+  loading.value = false;
+  snapshot.value = null;
+  refreshedAt.value = "";
+  void refresh();
+});
+function select(id: string) {
+  section.value = id as DiagnosticSection;
+}
+function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+onMounted(() => {
+  void refresh();
+  timer = setInterval(() => {
+    if (automatic.value && document.visibilityState === "visible")
+      void refresh();
+  }, 5000);
+});
+onBeforeUnmount(() => {
+  generation++;
+  clearInterval(timer);
+});
+</script>
+<template>
+  <section role="tabpanel" aria-label="Diagnostics">
+    <MonitorTabs
+      label="Diagnostic sections"
+      :selected="section"
+      :options="options"
+      @change="select"
+    />
+    <p class="session-monitor-hint">
+      {{
+        profile.engine === "postgresql"
+          ? "Server-wide sessions visible to this account. Long transactions have been open for at least one minute."
+          : "Reads system tables on this server. Visibility depends on this account’s privileges; cluster-wide coverage is not implied."
+      }}
+    </p>
+    <div class="session-monitor-controls">
+      <label class="monitor-auto"
+        ><input v-model="automatic" type="checkbox" />Auto-refresh every 5
+        seconds</label
+      >
+      <span v-if="refreshedAt && !loading"
+        >Last refreshed: {{ refreshedAt }}</span
+      >
+      <button class="secondary-button" :disabled="loading" @click="refresh">
+        {{ loading ? "Refreshing…" : "Refresh" }}
+      </button>
+    </div>
+    <p v-if="error" class="history-error" role="alert">{{ error }}</p>
+    <p
+      v-if="snapshot?.limitedVisibility"
+      class="session-monitor-hint"
+      role="status"
+    >
+      Limited visibility: other users’ sessions may be hidden. Results cover
+      only sessions this account can inspect.
+    </p>
+    <p v-if="snapshot?.truncated" class="session-monitor-hint" role="status">
+      More rows are available. Showing the first 100.
+    </p>
+    <div class="history-scroll session-monitor-scroll">
+      <p v-if="loading && !snapshot" class="history-empty" role="status">
+        Loading diagnostics…
+      </p>
+      <template v-else-if="data && !error">
+        <p v-if="!data.rows.length" class="history-empty">{{ emptyText }}</p>
+        <ul
+          v-else-if="data.kind === 'blocking' || data.kind === 'transactions'"
+          class="session-monitor-list"
+        >
+          <li
+            v-for="session in sessions"
+            :key="session.pid"
+            class="session-monitor-entry"
+          >
+            <div class="session-monitor-meta">
+              <strong>{{ session.user || "Unknown user" }}</strong
+              ><span>{{ session.database }}</span
+              ><span>{{ session.application }}</span
+              ><span>{{ session.state }}</span
+              ><code>PID {{ session.pid }}</code>
+            </div>
+            <div class="monitor-metrics">
+              <span v-if="session.transactionAgeMs !== null"
+                >Transaction age: {{ duration(session.transactionAgeMs) }}</span
+              >
+              <span v-if="session.queryAgeMs !== null"
+                >{{
+                  session.state === "active" ? "Query age" : "Last query age"
+                }}: {{ duration(session.queryAgeMs) }}</span
+              >
+              <span v-if="session.waitEventType"
+                >{{ session.waitEventType
+                }}<template v-if="session.waitEvent">
+                  · {{ session.waitEvent }}</template
+                ></span
+              >
+              <span v-if="session.client">{{ session.client }}</span>
+            </div>
+            <pre class="session-monitor-sql">{{
+              session.query || "Query text unavailable"
+            }}</pre>
+            <div
+              v-for="blocker in session.blockers"
+              :key="blocker.pid"
+              class="monitor-blocker"
+            >
+              <strong
+                >Blocked by PID {{ blocker.pid }} ·
+                {{ blocker.user || "Unknown user" }} ·
+                {{ blocker.state }}</strong
+              >
+              <pre v-if="blocker.query" class="session-monitor-sql">{{
+                blocker.query
+              }}</pre>
+            </div>
+            <p
+              v-if="session.blockerCount > session.blockers.length"
+              class="session-monitor-hint"
+            >
+              Showing {{ session.blockers.length }} of
+              {{ session.blockerCount }} blockers.
+            </p>
+            <p
+              v-if="data.kind === 'blocking' && !session.blockerCount"
+              class="session-monitor-hint"
+            >
+              The blocking session may have finished since this snapshot began.
+            </p>
+          </li>
+        </ul>
+        <ul v-else-if="data.kind === 'mutations'" class="session-monitor-list">
+          <li
+            v-for="mutation in data.rows"
+            :key="`${mutation.database}:${mutation.table}:${mutation.id}`"
+            class="session-monitor-entry"
+          >
+            <div class="session-monitor-meta">
+              <strong>{{ mutation.database }}.{{ mutation.table }}</strong
+              ><span>{{ mutation.createdAt }}</span
+              ><code>{{ mutation.id }}</code>
+            </div>
+            <p class="monitor-metrics">
+              Parts remaining: {{ formatCount(mutation.partsToDo) }}
+            </p>
+            <pre class="session-monitor-sql">{{ mutation.command }}</pre>
+            <p v-if="mutation.partsToDo === '0'" class="session-monitor-hint">
+              Mutation is not finished, even when no parts remain.
+            </p>
+            <p v-if="mutation.latestFailedPart" class="session-monitor-hint">
+              Last failed part: {{ mutation.latestFailedPart }}
+            </p>
+            <pre v-if="mutation.latestFailReason" class="monitor-issue">{{
+              mutation.latestFailReason
+            }}</pre>
+          </li>
+        </ul>
+        <ul v-else-if="data.kind === 'merges'" class="session-monitor-list">
+          <li
+            v-for="merge in data.rows"
+            :key="`${merge.database}:${merge.table}:${merge.resultPart}`"
+            class="session-monitor-entry"
+          >
+            <div class="session-monitor-meta">
+              <strong>{{ merge.database }}.{{ merge.table }}</strong
+              ><span>{{ merge.isMutation ? "Part mutation" : "Merge" }}</span
+              ><span>{{ duration(merge.elapsedMs) }}</span
+              ><code>{{ merge.resultPart }}</code>
+            </div>
+            <div class="monitor-progress">
+              <progress
+                :value="merge.progress"
+                max="1"
+                aria-label="Merge progress"
+              /><span>{{ (merge.progress * 100).toFixed(1) }}%</span>
+            </div>
+            <div class="monitor-metrics">
+              <span>Parts: {{ formatCount(merge.parts) }}</span
+              ><span
+                >Compressed size: {{ formatCount(merge.sizeBytes) }} bytes</span
+              ><span>Memory: {{ formatCount(merge.memoryBytes) }} bytes</span>
+            </div>
+          </li>
+        </ul>
+        <ul v-else-if="data.kind === 'replicas'" class="session-monitor-list">
+          <li
+            v-for="replica in data.rows"
+            :key="`${replica.database}:${replica.table}:${replica.replica}`"
+            class="session-monitor-entry"
+          >
+            <div class="session-monitor-meta">
+              <strong>{{ replica.database }}.{{ replica.table }}</strong
+              ><span>{{ replica.replica }}</span
+              ><span :class="{ 'monitor-issue-text': replica.readOnly }">{{
+                replica.readOnly ? "Read-only replica" : "Writable replica"
+              }}</span
+              ><span v-if="replica.sessionExpired" class="monitor-issue-text"
+                >Keeper session expired</span
+              >
+            </div>
+            <div class="monitor-metrics">
+              <span>Queue size: {{ formatCount(replica.queueSize) }}</span
+              ><span
+                >Replication delay:
+                {{ formatCount(replica.delaySeconds) }}s</span
+              ><span
+                >Active replicas: {{ formatCount(replica.activeReplicas) }} /
+                {{ formatCount(replica.totalReplicas) }}</span
+              >
+            </div>
+            <pre v-if="replica.lastQueueError" class="monitor-issue">{{
+              replica.lastQueueError
+            }}</pre>
+            <pre v-if="replica.keeperError" class="monitor-issue">{{
+              replica.keeperError
+            }}</pre>
+          </li>
+        </ul>
+      </template>
+    </div>
+  </section>
+</template>

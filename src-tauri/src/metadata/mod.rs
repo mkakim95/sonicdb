@@ -1,6 +1,7 @@
 mod cache;
 mod clickhouse;
 mod ddl;
+pub mod diagnostics;
 pub(crate) mod model;
 pub mod monitor;
 #[cfg(test)]

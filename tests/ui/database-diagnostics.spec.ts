@@ -1,0 +1,421 @@
+import { expect, test, type Page } from "@playwright/test";
+import { connectionAction } from "./rowMenu";
+
+async function setup(page: Page, engine: "postgresql" | "clickhouse") {
+  await page.addInitScript((engine) => {
+    const state = {
+      calls: [] as string[],
+      fail: false,
+      rowCount: 1,
+      limitedVisibility: false,
+      holdSection: "",
+      release: null as (() => void) | null,
+    };
+    const session = {
+      pid: "742",
+      user: "reporter",
+      database: "analytics",
+      application: "billing",
+      client: "10.0.0.8",
+      state: "active",
+      query: "UPDATE invoices SET paid = true WHERE id = 1",
+      queryAgeMs: 90000,
+      transactionAgeMs: 120000,
+      waitEventType: "Lock",
+      waitEvent: "transactionid",
+      blockers: [
+        {
+          pid: "741",
+          user: "writer",
+          state: "idle in transaction",
+          query: "UPDATE invoices SET total = 100 WHERE id = 1",
+        },
+      ],
+      blockerCount: 1,
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __diagnosticsTest: state,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === "plugin:event|listen") return 1;
+          if (command === "list_connections")
+            return [
+              {
+                id: "profile-1",
+                name: "Warehouse",
+                engine,
+                host: "db.example.test",
+                port: engine === "postgresql" ? 5432 : 8123,
+                database: "analytics",
+                username: "analyst",
+                tlsMode: "disable",
+                caCertificatePem: null,
+                connectTimeoutSeconds: 10,
+                queryTimeoutSeconds: 30,
+                ssh: null,
+                historyEnabled: false,
+                readOnly: true,
+                databases: [],
+                folder: "",
+                hasPassword: true,
+                targetKey: "route-1",
+              },
+            ].flatMap((profile) => [
+              profile,
+              {
+                ...profile,
+                id: "profile-2",
+                name: "Secondary",
+                targetKey: "route-2",
+              },
+            ]);
+          if (command === "list_active_queries") return [];
+          if (command === "database_diagnostics") {
+            if (!(
+              (args.profileId === "profile-1" &&
+                args.targetKey === "route-1") ||
+              (args.profileId === "profile-2" && args.targetKey === "route-2")
+            ))
+              throw new Error("Wrong connection route");
+            const kind = args.section as string;
+            state.calls.push(kind);
+            if (state.fail || kind === "merges")
+              throw new Error("This account cannot read system.merges.");
+            const rows =
+              kind === "blocking"
+                ? Array.from({ length: state.rowCount }, (_, index) => ({
+                    ...session,
+                    pid: String(742 + index),
+                  }))
+                : kind === "transactions"
+                  ? Array.from({ length: state.rowCount }, (_, index) => ({
+                      ...session,
+                      pid: String(741 + index),
+                      state: "idle in transaction",
+                      blockers: [],
+                      blockerCount: 0,
+                    }))
+                  : kind === "mutations"
+                    ? [
+                        {
+                          database: "analytics",
+                          table: "events",
+                          id: "mutation_4.txt",
+                          command: "DELETE WHERE expired = 1",
+                          createdAt: "2026-10-25 10:00:00",
+                          partsToDo: "0",
+                          latestFailedPart: "all_1_4_1",
+                          latestFailReason: "Disk is full",
+                        },
+                      ]
+                    : [
+                        {
+                          database: "analytics",
+                          table: "events",
+                          replica: "replica-2",
+                          readOnly: true,
+                          sessionExpired: false,
+                          queueSize: "18446744073709551615",
+                          delaySeconds: "90",
+                          totalReplicas: "3",
+                          activeReplicas: "2",
+                          lastQueueError: "Cannot fetch part",
+                          keeperError: "",
+                        },
+                      ];
+            if (state.holdSection === kind)
+              await new Promise<void>((resolve) => {
+                state.release = resolve;
+              });
+            if (args.profileId === "profile-2") {
+              for (const row of rows)
+                if ("query" in row) row.query = "SELECT 'second target'";
+            }
+            return {
+              data: { kind, rows },
+              truncated: kind === "replicas",
+              limitedVisibility: state.limitedVisibility,
+            };
+          }
+          if (command === "metadata_children")
+            return {
+              nodes: [],
+              truncated: false,
+              source: "server",
+              loadedAtMs: Date.now(),
+              warning: null,
+            };
+          return null;
+        },
+      },
+    });
+  }, engine);
+  await page.goto("/");
+  await connectionAction(page, "Warehouse", "Database monitor…");
+  return page.getByRole("dialog", { name: "Database monitor" });
+}
+
+test("PostgreSQL diagnostics show blockers and idle long transactions, loading only the selected section", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls),
+  ).toEqual([]);
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByText("Lock · transactionid", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Blocked by PID 741 · writer · idle in transaction", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("UPDATE invoices SET total = 100 WHERE id = 1", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.screenshot({ path: "/tmp/sonicdb-postgres-diagnostics.png" });
+  await dialog
+    .getByRole("tab", { name: "Long transactions", exact: true })
+    .click();
+  await expect(
+    dialog.getByText("Transaction age: 2m 0s", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("idle in transaction", { exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls),
+  ).toEqual(["blocking", "transactions"]);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+});
+
+test("ClickHouse diagnostics distinguish unfinished mutations, unavailable merges and replica failures", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "clickhouse");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(dialog.getByText("Disk is full", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByText("Parts remaining: 0", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Mutation is not finished, even when no parts remain.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await dialog.getByRole("tab", { name: "Merges", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "This account cannot read system.merges.",
+  );
+  await expect(
+    dialog.getByText("No running merges.", { exact: true }),
+  ).not.toBeVisible();
+  await dialog.getByRole("tab", { name: "Replicas", exact: true }).click();
+  await expect(
+    dialog.getByText("Read-only replica", { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: "/tmp/sonicdb-clickhouse-diagnostics.png" });
+  await expect(
+    dialog.getByText("Cannot fetch part", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(
+      /18[\s,.]?446[\s,.]?744[\s,.]?073[\s,.]?709[\s,.]?551[\s,.]?615/,
+    ),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("More rows are available. Showing the first 100.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.fail = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(
+    dialog.getByText("replica-2", { exact: true }),
+  ).not.toBeVisible();
+});
+
+test("diagnostic polling pauses, stops when hidden and ignores a late response from another section", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await page.clock.install();
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByText("Lock · transactionid", { exact: true }),
+  ).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+    )
+    .toBe(2);
+  await dialog
+    .getByRole("checkbox", { name: "Auto-refresh every 5 seconds" })
+    .uncheck();
+  await page.clock.fastForward(15000);
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+  ).toBe(2);
+  await dialog
+    .getByRole("checkbox", { name: "Auto-refresh every 5 seconds" })
+    .check();
+  await page.evaluate(() =>
+    Object.defineProperty(document, "visibilityState", {
+      value: "hidden",
+      configurable: true,
+    }),
+  );
+  await page.clock.fastForward(10000);
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+  ).toBe(2);
+  await page.evaluate(() =>
+    Object.defineProperty(document, "visibilityState", {
+      value: "visible",
+      configurable: true,
+    }),
+  );
+  await dialog
+    .getByRole("checkbox", { name: "Auto-refresh every 5 seconds" })
+    .uncheck();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.holdSection = "blocking";
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+    )
+    .toBe(3);
+  await dialog
+    .getByRole("tab", { name: "Long transactions", exact: true })
+    .click();
+  await expect(
+    dialog.getByText("idle in transaction", { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.release();
+  });
+  await expect(
+    dialog.getByText("Blocked by PID 741 · writer · idle in transaction", {
+      exact: true,
+    }),
+  ).not.toBeVisible();
+  await dialog
+    .getByRole("tab", { name: "Active queries", exact: true })
+    .click();
+  await page.clock.fastForward(15000);
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+  ).toBe(4);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.clock.fastForward(15000);
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+  ).toBe(4);
+});
+
+test("large diagnostic lists scroll within the dialog and keep Close reachable", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.rowCount = 100;
+  });
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(dialog.locator(".session-monitor-entry")).toHaveCount(100);
+  await expect(
+    dialog.getByRole("button", { name: "Close", exact: true }),
+  ).toBeInViewport();
+  const scroll = dialog.locator(".session-monitor-scroll");
+  expect(
+    await scroll.evaluate((node) => node.scrollHeight > node.clientHeight),
+  ).toBe(true);
+  await dialog
+    .locator(".session-monitor-entry")
+    .last()
+    .scrollIntoViewIfNeeded();
+  await expect(
+    dialog.locator(".session-monitor-entry").last(),
+  ).toBeInViewport();
+  await expect(
+    dialog.getByRole("button", { name: "Close", exact: true }),
+  ).toBeInViewport();
+  await dialog
+    .getByRole("tab", { name: "Blocking sessions", exact: true })
+    .focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    dialog.getByRole("tab", { name: "Long transactions", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+});
+
+test("PostgreSQL names restricted visibility even when its diagnostic list is empty", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.limitedVisibility = true;
+    (window as any).__diagnosticsTest.rowCount = 0;
+  });
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByText(
+      "Limited visibility: other users’ sessions may be hidden. Results cover only sessions this account can inspect.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("No blocked sessions visible to this account.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test("reopening the monitor on another connection ignores an old diagnostic response", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.holdSection = "blocking";
+  });
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__diagnosticsTest.calls.length),
+    )
+    .toBe(1);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.holdSection = "";
+  });
+  await connectionAction(page, "Secondary", "Database monitor…");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByText("SELECT 'second target'", { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.release();
+  });
+  await expect(
+    dialog.getByText("SELECT 'second target'", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("UPDATE invoices SET paid = true WHERE id = 1", {
+      exact: true,
+    }),
+  ).not.toBeVisible();
+});

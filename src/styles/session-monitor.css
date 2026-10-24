@@ -1,6 +1,81 @@
 .session-monitor-dialog {
   width: min(840px, calc(var(--ui-viewport-width) - 32px));
 }
+.session-monitor-dialog > [role="tabpanel"] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.monitor-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 14px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.monitor-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 12px;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.monitor-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.monitor-auto {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.monitor-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 10px 0;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.monitor-blocker {
+  margin-top: 10px;
+  padding: 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--editor);
+  font-size: 12px;
+}
+.monitor-issue {
+  margin: 8px 0 0;
+  color: var(--danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.monitor-issue-text {
+  color: var(--danger);
+}
+.monitor-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.monitor-progress progress {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
 .session-monitor-target {
   margin: 0;
   color: var(--secondary);
@@ -13,6 +88,7 @@
 }
 .session-monitor-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
