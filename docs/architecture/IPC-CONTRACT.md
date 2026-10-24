@@ -25,7 +25,7 @@ re-export; a different re-export shape must be added explicitly.
 The generator also removes trailing whitespace from payload declarations so
 Git whitespace checks and repeatable generation agree without manual edits.
 
-Local and CI checks generate both layers before checking TypeScript, and
+`npm run check:all` generates both layers before checking TypeScript, and
 reject changes or new files in the committed generated directory. Generated
 files must be reviewed and committed with the corresponding Rust change.
 They are not edited or formatted manually.

@@ -153,7 +153,7 @@ IPC viewport transfer bytes and latency
 
 ## 9. Performance Regression Policy
 
-CI gates deterministic counters and memory accounting where possible:
+The automated test suites (`npm run check:all`) gate deterministic counters and memory accounting where possible:
 
 ```text
 ResultManager retained bytes
@@ -165,7 +165,7 @@ open result handles
 open database sessions
 ```
 
-Wall-clock startup, memory, scrolling and paint latency are measured on dedicated reference machines because shared CI runners are too noisy for reliable hard gates.
+Wall-clock startup, memory, scrolling and paint latency are measured on dedicated reference machines because shared or virtualized runners are too noisy for reliable hard gates.
 
 Each reference benchmark records:
 
