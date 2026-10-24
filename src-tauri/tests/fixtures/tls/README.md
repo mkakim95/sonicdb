@@ -1,5 +1,3 @@
 # Local TLS test fixtures
 
-These certificates and the deliberately public `localhost-key.pem` are generated test data, never production credentials. The self-signed localhost certificate names only `localhost`; the unrelated certificate must not authenticate it. They expire in September 2036.
-
-Tests use loopback TCP and the ordinary verified native-TLS connector. They do not connect to AWS or require an external PostgreSQL instance. The two roots exercise CA-bundle order; a single root must still work, and untrusted roots and a different hostname must still fail.
+These certificates are generated public test data for parsing tests: the CA-bundle size bound, certificate counting and a root that must not authenticate localhost. They are valid until September 2036. TLS handshake tests do not use them as a server certificate, because macOS refuses a TLS server certificate valid for more than 825 days; each handshake test generates a two-day localhost certificate with the openssl command instead. Tests use loopback TCP and the ordinary verified native-TLS connector, and never connect to AWS or an external PostgreSQL.

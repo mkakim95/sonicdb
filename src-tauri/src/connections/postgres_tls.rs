@@ -39,18 +39,61 @@ pub(crate) fn verified_connector(
 mod tests {
     use super::*;
 
+    // No server presents these. The localhost one is valid for ten years, which
+    // macOS refuses for a TLS server, so handshakes use a certificate made per run.
     const LOCALHOST_CA: &str = include_str!("../../tests/fixtures/tls/localhost-cert.pem");
     const UNRELATED_CA: &str = include_str!("../../tests/fixtures/tls/unrelated-cert.pem");
-    const LOCALHOST_KEY: &[u8] = include_bytes!("../../tests/fixtures/tls/localhost-key.pem");
 
-    fn handshake(pem: Option<&str>, hostname: &str) -> bool {
+    /// A self-signed localhost certificate and its key, made for one test run.
+    /// macOS refuses a TLS server certificate valid for more than 825 days, and
+    /// a committed short-lived one would expire in the repository.
+    struct Localhost {
+        _directory: tempfile::TempDir,
+        certificate: String,
+        key: Vec<u8>,
+    }
+
+    impl Localhost {
+        fn generate() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let certificate = directory.path().join("cert.pem");
+            let key = directory.path().join("key.pem");
+            let status = std::process::Command::new("openssl")
+                .args([
+                    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                ])
+                .args(["-subj", "/CN=localhost"])
+                .args(["-addext", "subjectAltName=DNS:localhost"])
+                .args(["-addext", "basicConstraints=critical,CA:TRUE"])
+                .args(["-addext", "extendedKeyUsage=serverAuth"])
+                .arg("-keyout")
+                .arg(&key)
+                .arg("-out")
+                .arg(&certificate)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("the openssl command generates the test certificate");
+            assert!(
+                status.success(),
+                "openssl could not generate the test certificate"
+            );
+            Self {
+                certificate: std::fs::read_to_string(&certificate).unwrap(),
+                key: std::fs::read(&key).unwrap(),
+                _directory: directory,
+            }
+        }
+    }
+
+    fn handshake(server: &Localhost, pem: Option<&str>, hostname: &str) -> bool {
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
         use std::time::Duration;
 
         let connector = verified_connector(pem).unwrap();
         let identity =
-            native_tls::Identity::from_pkcs8(LOCALHOST_CA.as_bytes(), LOCALHOST_KEY).unwrap();
+            native_tls::Identity::from_pkcs8(server.certificate.as_bytes(), &server.key).unwrap();
         let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -83,20 +126,24 @@ mod tests {
 
     #[test]
     fn a_bundle_trusts_the_matching_root_in_either_position() {
+        let server = Localhost::generate();
+        let root = &server.certificate;
         for pem in [
-            format!("{UNRELATED_CA}{LOCALHOST_CA}"),
-            format!("{LOCALHOST_CA}{UNRELATED_CA}"),
+            format!("{UNRELATED_CA}{root}"),
+            format!("{root}{UNRELATED_CA}"),
         ] {
-            assert!(handshake(Some(&pem), "localhost"));
+            assert!(handshake(&server, Some(&pem), "localhost"));
         }
     }
 
     #[test]
     fn single_roots_still_work_and_tls_rejects_untrusted_roots_and_wrong_hostnames() {
-        assert!(handshake(Some(LOCALHOST_CA), "localhost"));
-        assert!(!handshake(Some(UNRELATED_CA), "localhost"));
-        assert!(!handshake(None, "localhost"));
-        assert!(!handshake(Some(LOCALHOST_CA), "wrong.example.test"));
+        let server = Localhost::generate();
+        let root = server.certificate.as_str();
+        assert!(handshake(&server, Some(root), "localhost"));
+        assert!(!handshake(&server, Some(UNRELATED_CA), "localhost"));
+        assert!(!handshake(&server, None, "localhost"));
+        assert!(!handshake(&server, Some(root), "wrong.example.test"));
     }
 
     #[test]
