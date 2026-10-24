@@ -32,7 +32,7 @@ The installer downloads the latest release, checks it against its published SHA-
 
 To uninstall, move `SonicDB.app` to the Trash. Profiles, history and settings stay in `~/Library/Application Support/com.sonicdb.app`, and saved passwords stay in Keychain under `com.sonicdb.app.connections`. Delete those as well to remove everything.
 
-To publish a release, set the version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`, commit, and run `bash scripts/release-macos.sh`. It builds a universal app, verifies both architectures and the signature, and writes the archive, its checksum and `install.sh` to `src-tauri/target/sonicdb-release/v<version>/`. Attach those three files to a release tagged `v<version>` in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases).
+To publish a release, set the version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`, commit, and run `bash scripts/release-macos.sh --publish`. It refuses a version that is already released and builds a universal app. It then verifies both architectures, the version and the signature, writes the archive, its checksum and `install.sh` to `src-tauri/target/sonicdb-release/v<version>/`, and creates release `v<version>` in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). Publishing needs the GitHub CLI, signed in (`brew install gh`, then `gh auth login`). Without `--publish`, the files are only written locally.
 
 ## Develop
 
