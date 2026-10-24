@@ -20,6 +20,20 @@ macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so
 - **Explorer:** a lazy, virtualized tree with server-side search, **Go to Table** and object menus. It shows databases, schemas, tables, views and columns, plus PostgreSQL keys, foreign keys and indexes, and database objects such as routines, sequences, types, triggers, extensions, roles and ClickHouse functions, dictionaries, users and roles. Each object opens its definition or prepares Create, Edit and Drop SQL in a console.
 - **History and monitoring:** searchable query history for each connection, live session indicators, and a monitor that lists active queries and can cancel them.
 
+## Install
+
+On a Mac with Apple Silicon or Intel, run this in Terminal:
+
+```sh
+curl -fsSL https://github.com/mkakim95/sonicdb-releases/releases/latest/download/install.sh | bash
+```
+
+The installer downloads the latest release, checks it against its published SHA-256, and puts `SonicDB.app` in `/Applications`, or in `~/Applications` when `/Applications` is not writable. It does not use `sudo`. Run the same command to update; quit SonicDB first. The app has no Developer ID signature. A download made with `curl` is not quarantined, so macOS opens it without the unidentified-developer warning. After an update, macOS may ask once per saved password before SonicDB can read it from Keychain.
+
+To uninstall, move `SonicDB.app` to the Trash. Profiles, history and settings stay in `~/Library/Application Support/com.sonicdb.app`, and saved passwords stay in Keychain under `com.sonicdb.app.connections`. Delete those as well to remove everything.
+
+To publish a release, set the version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`, commit, and run `bash scripts/release-macos.sh`. It builds a universal app, verifies both architectures and the signature, and writes the archive, its checksum and `install.sh` to `src-tauri/target/sonicdb-release/v<version>/`. Attach those three files to a release tagged `v<version>` in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases).
+
 ## Develop
 
 Prerequisites: Node.js 24 or newer, npm, stable Rust/Cargo, and the native Tauri prerequisites for your OS. On macOS this project uses Xcode Command Line Tools. Dependencies are locked in `package-lock.json` and `src-tauri/Cargo.lock`.
