@@ -1,0 +1,408 @@
+//! Remove password literals from the copy kept for history, never from execution.
+use super::sql_scan::{scan, Token};
+use crate::connections::model::Engine;
+use std::ops::Range;
+
+pub(crate) const REMOVED: &str = "/* password removed by SonicDB */";
+pub(crate) const UNREADABLE: &str =
+    "-- SonicDB did not keep this statement: it mentions a password and could not be read.";
+
+pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
+    let lower = sql.to_ascii_lowercase();
+    // A connection keyword can itself be split across continued literals.
+    let continued_strings = *engine == Engine::PostgreSql
+        && sql.contains(['\n', '\r'])
+        && sql.bytes().filter(|byte| *byte == b'\'').take(4).count() == 4;
+    if !continued_strings
+        && !["password", "identified", "://"]
+            .iter()
+            .any(|word| lower.contains(word))
+    {
+        return sql.to_string();
+    }
+    let Ok(tokens) = scan(sql, engine) else {
+        return UNREADABLE.to_string();
+    };
+    let mut ranges = Vec::new();
+    let mut identified = false;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if matches!(token, Token::Symbol(b';')) {
+            identified = false;
+        } else if token.is_word("IDENTIFIED") {
+            identified = true;
+        }
+        let password = token.is_word("PASSWORD")
+            || matches!(token, Token::Identifier(name) if name.eq_ignore_ascii_case("password"));
+        let sensitive = password || (identified && token.is_word("BY"));
+        let mut value_index = index + 1;
+        if password && matches!(tokens.get(value_index), Some(Token::Symbol(b'='))) {
+            value_index += 1;
+        }
+        let value_index = if sensitive {
+            literal_index(&tokens, value_index)
+        } else if matches!(token, Token::Value(_)) {
+            Some(index)
+        } else {
+            None
+        };
+        if let Some(value_index) = value_index {
+            let group = literal_group(sql, &tokens, value_index, engine);
+            if sensitive || contains_credentials(&group.value) {
+                ranges.push(group.range);
+            }
+            index = group.next;
+        } else {
+            index += 1;
+        }
+    }
+    let mut result = sql.to_string();
+    for range in ranges.into_iter().rev() {
+        result.replace_range(range, REMOVED);
+    }
+    result
+}
+
+/// Prefixes are separate scanner tokens, not part of the borrowed value.
+fn literal_index(tokens: &[Token<'_>], index: usize) -> Option<usize> {
+    match tokens.get(index)? {
+        Token::Value(_) => Some(index),
+        token if token.is_word("E") => literal_index_value(tokens, index + 1),
+        token
+            if token.is_word("U") && matches!(tokens.get(index + 1), Some(Token::Symbol(b'&'))) =>
+        {
+            literal_index_value(tokens, index + 2)
+        }
+        _ => None,
+    }
+}
+
+fn literal_index_value(tokens: &[Token<'_>], index: usize) -> Option<usize> {
+    matches!(tokens.get(index), Some(Token::Value(_))).then_some(index)
+}
+
+struct LiteralGroup {
+    range: Range<usize>,
+    value: String,
+    next: usize,
+}
+
+fn literal_range(sql: &str, value: &str) -> (Range<usize>, bool) {
+    // The scanner borrows raw contents from this exact input, including escapes.
+    let start = value.as_ptr() as usize - sql.as_ptr() as usize;
+    let end = start + value.len();
+    if sql.as_bytes()[start - 1] == b'\'' {
+        (start - 1..end + 1, true)
+    } else {
+        let opening = sql[..start - 1]
+            .rfind('$')
+            .expect("a scanned dollar delimiter");
+        (opening..end + start - opening, false)
+    }
+}
+
+fn literal_group(sql: &str, tokens: &[Token<'_>], index: usize, engine: &Engine) -> LiteralGroup {
+    let Token::Value(value) = tokens[index] else {
+        unreachable!()
+    };
+    let (mut range, single_quoted) = literal_range(sql, value);
+    let mut value = value.to_string();
+    if single_quoted && range.start > 0 {
+        if tokens
+            .get(index.wrapping_sub(1))
+            .is_some_and(|token| token.is_word("E"))
+            && matches!(sql.as_bytes()[range.start - 1], b'e' | b'E')
+        {
+            range.start -= 1;
+        } else if range.start >= 2
+            && matches!(sql.as_bytes()[range.start - 2], b'u' | b'U')
+            && sql.as_bytes()[range.start - 1] == b'&'
+            && tokens
+                .get(index.wrapping_sub(2))
+                .is_some_and(|token| token.is_word("U"))
+        {
+            range.start -= 2;
+        }
+    }
+    let mut next = index + 1;
+    if *engine == Engine::PostgreSql && single_quoted {
+        // PostgreSQL concatenates these segments before interpreting PASSWORD.
+        // Retaining a suffix would create a valid command setting a new secret.
+        while let Some(Token::Value(segment)) = tokens.get(next) {
+            let (segment_range, quoted) = literal_range(sql, segment);
+            if !quoted || !sql[range.end..segment_range.start].contains(['\n', '\r']) {
+                break;
+            }
+            value.push_str(segment);
+            range.end = segment_range.end;
+            next += 1;
+        }
+        if tokens
+            .get(next)
+            .is_some_and(|token| token.is_word("UESCAPE"))
+        {
+            if let Some(Token::Value(escape)) = tokens.get(next + 1) {
+                range.end = literal_range(sql, escape).0.end;
+                next += 2;
+            }
+        }
+    }
+    LiteralGroup { range, value, next }
+}
+
+fn contains_credentials(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.match_indices("password").any(|(start, word)| {
+        lower[start + word.len()..]
+            .trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .starts_with('=')
+    }) || url_has_password(value)
+}
+
+fn url_has_password(value: &str) -> bool {
+    value.match_indices("://").any(|(start, _)| {
+        let authority = value[start + 3..].split('/').next().unwrap_or_default();
+        authority
+            .split_once('@')
+            .is_some_and(|(user, _)| user.contains(':'))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    macro_rules! redacts {
+        ($name:ident, $engine:ident, $sql:expr, $expected:expr, $secret:expr) => {
+            #[test]
+            fn $name() {
+                let result = for_history($sql, &Engine::$engine);
+                assert_eq!(result, $expected);
+                assert!(
+                    !result.contains($secret),
+                    "a password must not survive: {result}"
+                );
+                assert_eq!(for_history(&result, &Engine::$engine), result);
+            }
+        };
+    }
+
+    redacts!(
+        role_password,
+        PostgreSql,
+        "CREATE ROLE app LOGIN PASSWORD 'hunter2'",
+        format!("CREATE ROLE app LOGIN PASSWORD {REMOVED}"),
+        "hunter2"
+    );
+    redacts!(
+        doubled_quotes,
+        PostgreSql,
+        "ALTER USER app WITH ENCRYPTED PASSWORD 'it''s'",
+        format!("ALTER USER app WITH ENCRYPTED PASSWORD {REMOVED}"),
+        "it''s"
+    );
+    redacts!(
+        dollar_quotes,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD $$p1$$",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "p1"
+    );
+    redacts!(
+        tagged_dollar_quotes,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD $k$p2$k$",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "p2"
+    );
+    redacts!(
+        unicode_dollar_tag,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD $é$tag-secret$é$",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "tag-secret"
+    );
+    redacts!(
+        mapping_password,
+        PostgreSql,
+        "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'u', password 'p3')",
+        format!("CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'u', password {REMOVED})"),
+        "p3"
+    );
+    redacts!(
+        connection_password,
+        PostgreSql,
+        "CREATE SUBSCRIPTION s CONNECTION 'host=h dbname=d password=p4' PUBLICATION p",
+        format!("CREATE SUBSCRIPTION s CONNECTION {REMOVED} PUBLICATION p"),
+        "p4"
+    );
+    redacts!(
+        spaced_connection_password,
+        PostgreSql,
+        "SELECT 'host=h PASSWORD \t= spaced-secret'",
+        format!("SELECT {REMOVED}"),
+        "spaced-secret"
+    );
+    redacts!(
+        url_password,
+        PostgreSql,
+        "SELECT dblink_connect('postgresql://u:p5@h/db')",
+        format!("SELECT dblink_connect({REMOVED})"),
+        "p5"
+    );
+    redacts!(
+        column_password,
+        PostgreSql,
+        "UPDATE accounts SET password = 'p6' WHERE id = 1",
+        format!("UPDATE accounts SET password = {REMOVED} WHERE id = 1"),
+        "p6"
+    );
+    redacts!(
+        quoted_column_password,
+        PostgreSql,
+        "UPDATE accounts SET \"password\" = 'quoted-secret'",
+        format!("UPDATE accounts SET \"password\" = {REMOVED}"),
+        "quoted-secret"
+    );
+    redacts!(
+        escape_prefix,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD E'escape-secret'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "escape-secret"
+    );
+    redacts!(
+        lowercase_escape_prefix,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD e'escaped\\'secret'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "secret"
+    );
+    redacts!(
+        unicode_prefix,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD U&'unicode-secret'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "unicode-secret"
+    );
+    redacts!(
+        unicode_escape_clause,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD U&'unicode!002Dsecret' UESCAPE '!'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "secret"
+    );
+    redacts!(
+        continued_password,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD 'first-part'\n'second-part'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "second-part"
+    );
+    redacts!(
+        commented_continuation,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD 'first-part' /* gap\n */ 'second-part'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "second-part"
+    );
+    redacts!(
+        escaped_continuation,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD E'first-part'\n'second\\'part'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "part"
+    );
+    redacts!(
+        continued_connection_password,
+        PostgreSql,
+        "SELECT 'host=h password='\n'continued-secret'",
+        format!("SELECT {REMOVED}"),
+        "continued-secret"
+    );
+    redacts!(
+        split_connection_keyword,
+        PostgreSql,
+        "SELECT 'host=h pass'\n'word = split-secret'",
+        format!("SELECT {REMOVED}"),
+        "split-secret"
+    );
+    redacts!(
+        clickhouse_method,
+        ClickHouse,
+        "CREATE USER u IDENTIFIED WITH sha256_password BY 'p7'",
+        format!("CREATE USER u IDENTIFIED WITH sha256_password BY {REMOVED}"),
+        "p7"
+    );
+    redacts!(
+        clickhouse_escaped_quote,
+        ClickHouse,
+        "ALTER USER u IDENTIFIED BY 'p8\\'q'",
+        format!("ALTER USER u IDENTIFIED BY {REMOVED}"),
+        "p8"
+    );
+    redacts!(
+        clickhouse_statement_boundary,
+        ClickHouse,
+        "CREATE USER a IDENTIFIED BY 'p9'; SELECT 'by'",
+        format!("CREATE USER a IDENTIFIED BY {REMOVED}; SELECT 'by'"),
+        "p9"
+    );
+    redacts!(clickhouse_multiple_methods, ClickHouse, "CREATE USER u IDENTIFIED WITH sha256_password BY 'first-secret', plaintext_password BY 'second-secret'", format!("CREATE USER u IDENTIFIED WITH sha256_password BY {REMOVED}, plaintext_password BY {REMOVED}"), "secret");
+    redacts!(two_passwords, PostgreSql, "CREATE USER MAPPING FOR a SERVER s OPTIONS (password 'x1'); ALTER ROLE b PASSWORD 'x2'", format!("CREATE USER MAPPING FOR a SERVER s OPTIONS (password {REMOVED}); ALTER ROLE b PASSWORD {REMOVED}"), "x2");
+    redacts!(
+        overlapping_rules,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD 'password=overlap-secret'",
+        format!("ALTER ROLE app PASSWORD {REMOVED}"),
+        "overlap-secret"
+    );
+    redacts!(
+        unclosed_quote,
+        PostgreSql,
+        "ALTER ROLE app PASSWORD 'unterminated",
+        UNREADABLE,
+        "unterminated"
+    );
+    redacts!(
+        unclosed_url,
+        PostgreSql,
+        "SELECT 'postgresql://u:url-secret@h",
+        UNREADABLE,
+        "url-secret"
+    );
+
+    #[test]
+    fn ordinary_sql_stays_byte_identical() {
+        for engine in [Engine::PostgreSql, Engine::ClickHouse] {
+            for sql in [
+                "ALTER ROLE app PASSWORD NULL",
+                "SELECT password FROM accounts",
+                "SELECT 'password reset'",
+                "SELECT 'password help: https://example.test/a:b@c'",
+                "SELECT 'https://example.test/'",
+                "CREATE USER u IDENTIFIED WITH no_password",
+                "SELECT 'café ✓'",
+                "SELECT 1",
+                "-- password in a comment is outside lexical redaction\nSELECT 1",
+                "SELECT 'password' AS label, 'not-a-secret'",
+            ] {
+                assert_eq!(for_history(sql, &engine), sql, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_password_literals_are_removed_without_invalid_offsets() {
+        for literal in ["''", "E''", "$$$$", "$tag$$tag$"] {
+            assert_eq!(
+                for_history(
+                    &format!("ALTER ROLE app PASSWORD {literal}"),
+                    &Engine::PostgreSql
+                ),
+                format!("ALTER ROLE app PASSWORD {REMOVED}")
+            );
+        }
+    }
+}

@@ -12,6 +12,7 @@ mod full_export;
 pub mod model;
 mod postgres;
 mod read_only;
+pub(crate) mod redact;
 pub mod results;
 mod safety;
 mod simple_select;

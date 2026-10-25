@@ -369,6 +369,8 @@ Search covers these objects too, reports a group or database it could not search
 
 Every submission is recorded in a durable history for its connection, unless **Record query history for this connection** is unticked in the profile. **History** in the toolbar searches the statements, opens one in a new tab, and clears the history. History recall binds the new tab automatically only when the recorded server, database, user, TLS configuration and SSH route still match the saved profile. Older entries without a recorded target, and entries whose target changed, open without a connection selected. Deleting a profile also deletes its history.
 
+Password literals after `PASSWORD` or `IDENTIFIED … BY`, and strings containing a `password = …` setting or a URL password, are replaced by `/* password removed by SonicDB */` before recording. PostgreSQL escape strings and every segment of continued literals are removed together. Review redacted statements and retype their passwords before reuse. An unreadable statement that may contain credentials is replaced by an explanatory comment. Existing history is cleaned when first opened by this version; older builds cannot read the upgraded history file. This is lexical protection: passwords in SQL comments, positional arguments to table functions, or arbitrary encryption functions are not detected.
+
 Each connection in the sidebar shows whether it holds a live session and what that session is doing, and the header aggregates them. The indicators report the last known state, so a backend that the server kills while idle is still shown as connected.
 
 ## Settings

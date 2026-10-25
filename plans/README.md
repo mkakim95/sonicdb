@@ -19,7 +19,7 @@ row when done.
 | [006](006-ipc-contract-spike.md) | Spike: check one IPC type across Rust and TypeScript | P3 | M | 002, 003 | DONE (commit 6f703d6) |
 | [007](007-refresh-planning-docs.md) | Remove the duplicate roadmap, mark shipped M3 candidates, finish the SonicDB rename | P3 | S | — | DONE (commit d578d9e) |
 | [008](008-land-rds-ca-bundle-and-linux-test-fix.md) | Land the stranded RDS CA-bundle fix and the Linux test-compile fix on `main` | P1 | S | — | DONE (branch advisor/008-rds-ca-bundle, not pushed; Linux: deferred to CI) |
-| [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | IN PROGRESS |
+| [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | DONE (local; validation below) |
 | [010](010-tls-require-and-verify-ca-modes.md) | Add the `require` and `verify-ca` TLS modes | P2 | M | — | TODO |
 | [011](011-tls-client-certificates.md) | Authenticate with a TLS client certificate (mTLS) | P2 | M | 010 | TODO |
 | [012](012-ssh-agent-authentication.md) | Log in to an SSH bastion through ssh-agent | P2 | M | — (run after 010–011: shared files) | TODO |
@@ -220,3 +220,21 @@ and spaces in connection password settings; 011 distinguishes TLS identity
 from ClickHouse certificate login and requires live authentication coverage;
 012 decides credential removal before validation; 013 preserves source
 target fingerprints and the active database.
+
+Plan 009 implementation (2026-10-25, branch `advisor/plans-009-013`):
+
+- Password redaction applies only to the history copy, using the submission's
+  engine. Prefixes, continued literals, connection-setting whitespace, quoted
+  password columns and repeated ClickHouse authentication clauses are covered.
+- History versions 1 and 2 migrate to version 3; tests verify row metadata
+  survives and old password bytes disappear from the SQLite file. Older builds
+  refuse the upgraded file, as documented in README.
+- Validation: 556 Rust tests passed with `--test-threads=1`, 155 live tests
+  ignored; 963 Vitest tests passed; both frontend type checks and production
+  build passed; rustfmt, clippy and Prettier passed; IPC generation is unchanged.
+  The first parallel Rust run hit the existing Keychain policy test race; that
+  test passed alone and the complete serial run passed after the final fix.
+- A fresh review found the edited-profile engine mismatch. Its regression was
+  observed failing and then passing after the fix. No additional blocking
+  findings remained. Docker/live-server and WebKit suites were not run for
+  this backend-only change.

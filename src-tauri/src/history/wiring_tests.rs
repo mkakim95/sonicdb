@@ -88,6 +88,98 @@ async fn a_submission_that_never_connected_is_recorded_with_its_profile_and_data
 }
 
 #[tokio::test]
+async fn recorded_passwords_are_removed_from_preview_and_full_text() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        unreachable_draft(),
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.unwrap();
+    let outcome = run(&app, &profile, "ALTER ROLE probe PASSWORD E'wiring-secret'").await;
+    assert_eq!(outcome.status, QueryStatus::Failed);
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+        .await
+        .unwrap();
+    let [entry] = &page.entries[..] else {
+        panic!("expected one history entry")
+    };
+    let sql = super::query_history_sql(app.clone(), app.state(), entry.id)
+        .await
+        .unwrap();
+    for text in [&entry.sql_preview, &sql] {
+        assert!(!text.contains("wiring-secret"));
+        assert!(text.contains(crate::queries::redact::REMOVED));
+    }
+}
+
+#[tokio::test]
+async fn history_redaction_uses_the_submission_engine_after_a_profile_edit() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        unreachable_draft(),
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.clone().unwrap();
+    let outcome = run(&app, &profile, "SELECT 1").await;
+    assert_eq!(
+        outcome.session.engine,
+        crate::connections::model::Engine::PostgreSql
+    );
+
+    let mut edited = saved.profile.draft;
+    edited.engine = crate::connections::model::Engine::ClickHouse;
+    crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        edited,
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    super::record(
+        &app,
+        &profile,
+        "ALTER ROLE app PASSWORD 'first-part'\n'suffix-secret'".into(),
+        super::now_ms(),
+        &outcome,
+        Some("original_database".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+        .await
+        .unwrap();
+    let entry = &page.entries[0];
+    assert_eq!(
+        entry.sql_preview,
+        format!(
+            "ALTER ROLE app PASSWORD {}",
+            crate::queries::redact::REMOVED
+        )
+    );
+    assert!(
+        !super::query_history_sql(app.clone(), app.state(), entry.id)
+            .await
+            .unwrap()
+            .contains("suffix-secret")
+    );
+}
+
+#[tokio::test]
 async fn a_profile_with_history_off_records_nothing_and_deleting_a_profile_takes_its_entries() {
     let mock = mock_app();
     let app = mock.handle();

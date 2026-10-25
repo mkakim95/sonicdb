@@ -448,15 +448,15 @@ in-scope files.
 
 ## Done criteria
 
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml --locked` exits 0, and
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml --locked` exits 0, and
       `cargo test … redact` runs at least 20 tests
-- [ ] `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` exits 0
-- [ ] `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check` exits 0
-- [ ] `npm run check` and `npm run format:check` exit 0
-- [ ] `git diff 3425db4 -- src-tauri/src/queries/sql_scan.rs src-tauri/src/queries/completion.rs src-tauri/src/queries/commands.rs` is empty
-- [ ] `git status --short src/ipc/generated` is empty
-- [ ] `grep -n "for_history" src-tauri/src/history/mod.rs` → execution-engine redaction plus the never-connected fallback
-- [ ] `plans/README.md` status row updated
+- [x] `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` exits 0
+- [x] `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check` exits 0
+- [x] `npm run check` and `npm run format:check` exit 0
+- [x] `git diff 3425db4 -- src-tauri/src/queries/sql_scan.rs src-tauri/src/queries/completion.rs src-tauri/src/queries/commands.rs` is empty
+- [x] `git status --short src/ipc/generated` is empty
+- [x] `grep -n "for_history" src-tauri/src/history/mod.rs` → execution-engine redaction plus the never-connected fallback
+- [x] `plans/README.md` status row updated
 
 ## STOP conditions
 

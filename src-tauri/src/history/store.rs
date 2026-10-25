@@ -98,7 +98,7 @@ database TEXT NOT NULL, sql TEXT NOT NULL, started_at_ms INTEGER NOT NULL, \
 duration_ms INTEGER NOT NULL, status TEXT NOT NULL, rows_seen INTEGER NOT NULL, \
 error_summary TEXT, target_key TEXT);\
 CREATE INDEX query_history_recent ON query_history (profile, id DESC);\
-PRAGMA user_version = 2;\
+PRAGMA user_version = 3;\
 COMMIT;";
 
 /// Drop everything past the newest entries that fit both bounds. The newest
@@ -161,8 +161,12 @@ impl HistoryStore {
             .map_err(|_| STORAGE_ERROR)?;
         match version {
             0 => db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?,
-            1 => db.execute_batch("BEGIN IMMEDIATE; ALTER TABLE query_history ADD COLUMN target_key TEXT; PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?,
-            2 => (),
+            1 => {
+                db.execute_batch("BEGIN IMMEDIATE; ALTER TABLE query_history ADD COLUMN target_key TEXT; PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?;
+                redact_stored(&db)?;
+            }
+            2 => redact_stored(&db)?,
+            3 => (),
             // A file a later version wrote is left alone rather than rewritten
             // under a schema this build happens to expect.
             _ => return Err(STORAGE_ERROR.into()),
@@ -339,6 +343,51 @@ impl HistoryStore {
     }
 }
 
+/// Old rows have no engine. Clean conservatively under both lexical rules,
+/// keeping the migration atomic and leaving unrelated row metadata intact.
+fn redact_stored(db: &Connection) -> Result<(), String> {
+    use crate::{connections::model::Engine, queries::redact::for_history};
+    let transaction =
+        rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR)?;
+    let mut changed = false;
+    {
+        // Do not prefilter by SQL keywords: even "password" can be split
+        // across PostgreSQL continuation segments. The redactor owns that test.
+        let mut statement = transaction
+            .prepare("SELECT id, sql FROM query_history")
+            .map_err(|_| STORAGE_ERROR)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| STORAGE_ERROR)?;
+        for row in rows {
+            let (id, sql) = row.map_err(|_| STORAGE_ERROR)?;
+            let cleaned = for_history(&for_history(&sql, &Engine::PostgreSql), &Engine::ClickHouse);
+            if cleaned != sql {
+                transaction
+                    .execute(
+                        "UPDATE query_history SET sql = ?1 WHERE id = ?2",
+                        params![cleaned, id],
+                    )
+                    .map_err(|_| STORAGE_ERROR)?;
+                changed = true;
+            }
+        }
+    }
+    transaction
+        .pragma_update(None, "user_version", 3)
+        .map_err(|_| STORAGE_ERROR)?;
+    transaction.commit().map_err(|_| STORAGE_ERROR)?;
+    if changed {
+        // secure_delete is enabled before migration; vacuum also rewrites any
+        // free pages rather than leaving old credential bytes in the file.
+        db.execute_batch("VACUUM").map_err(|_| STORAGE_ERROR)?;
+    }
+    Ok(())
+}
+
 /// One stored row, before its text is cut down to a preview.
 struct Raw {
     id: i64,
@@ -427,20 +476,109 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_opens_at_version_two_and_a_later_version_is_refused() {
+    fn a_new_file_opens_at_version_three_and_a_later_version_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         let version: i64 = store
             .db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
-        store.db.execute_batch("PRAGMA user_version = 3").unwrap();
+        assert_eq!(version, 3);
+        store.db.execute_batch("PRAGMA user_version = 4").unwrap();
         drop(store);
         assert!(
             HistoryStore::open(directory.path(), NOW).is_err(),
             "a file written by a later version must be refused, not rewritten"
         );
+    }
+
+    #[test]
+    fn upgrading_old_history_removes_passwords_and_preserves_other_fields() {
+        for version in [1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("history.sqlite3");
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            if version == 1 {
+                db.execute_batch("ALTER TABLE query_history DROP COLUMN target_key")
+                    .unwrap();
+            }
+            db.pragma_update(None, "user_version", version).unwrap();
+            let cases = [
+                ("CREATE ROLE a PASSWORD 'old-secret'", "old-secret"),
+                ("CREATE USER b IDENTIFIED BY 'old\\'secret'", "old\\'secret"),
+                ("ALTER ROLE a PASSWORD E'escape-secret'", "escape-secret"),
+                (
+                    "ALTER ROLE a PASSWORD 'prefix'\n'suffix-secret'",
+                    "suffix-secret",
+                ),
+                ("SELECT 'host=h password = conn-secret'", "conn-secret"),
+                ("SELECT 42", ""),
+            ];
+            for (index, (sql, _)) in cases.iter().enumerate() {
+                db.execute("INSERT INTO query_history (id, profile, database, sql, started_at_ms, duration_ms, status, rows_seen, error_summary) VALUES (?1, ?2, 'analytics', ?3, ?4, 17, 'completed', 9, NULL)", params![index + 1, PROFILE, sql, NOW as i64]).unwrap();
+            }
+            if version == 2 {
+                db.execute("UPDATE query_history SET target_key = 'original-route'", [])
+                    .unwrap();
+            }
+            drop(db);
+
+            let store = store(&directory);
+            assert_eq!(
+                store
+                    .db
+                    .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                3
+            );
+            let page = store.page(None, "", None).unwrap();
+            assert_eq!(page.entries.len(), cases.len());
+            for (index, (original, secret)) in cases.iter().enumerate() {
+                let id = index as i64 + 1;
+                let cleaned = store.sql(id).unwrap();
+                if secret.is_empty() {
+                    assert_eq!(cleaned, *original);
+                } else {
+                    assert!(!cleaned.contains(secret), "{cleaned}");
+                    assert!(
+                        cleaned.contains(crate::queries::redact::REMOVED)
+                            || cleaned == crate::queries::redact::UNREADABLE
+                    );
+                }
+                let entry = page.entries.iter().find(|entry| entry.id == id).unwrap();
+                assert_eq!(entry.profile_id, PROFILE);
+                assert_eq!(entry.database, "analytics");
+                assert_eq!(entry.duration_ms, 17);
+                assert_eq!(entry.rows_seen, "9");
+                assert_eq!(
+                    entry.target_key.as_deref(),
+                    (version == 2).then_some("original-route")
+                );
+            }
+            drop(store);
+            let bytes = std::fs::read(&path).unwrap();
+            for (_, secret) in &cases {
+                if !secret.is_empty() {
+                    assert!(
+                        !bytes
+                            .windows(secret.len())
+                            .any(|window| window == secret.as_bytes()),
+                        "the old password survived in SQLite pages"
+                    );
+                }
+            }
+            // A second open has no migration left to run and preserves the result.
+            assert_eq!(
+                HistoryStore::open(directory.path(), NOW)
+                    .unwrap()
+                    .page(None, "", None)
+                    .unwrap()
+                    .entries
+                    .len(),
+                cases.len()
+            );
+        }
     }
 
     #[test]

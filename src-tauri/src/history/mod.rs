@@ -72,6 +72,17 @@ pub(crate) async fn record<R: tauri::Runtime>(
     if !draft.history_enabled {
         return Ok(());
     }
+    // The server received the original submission; only the durable recall copy
+    // is cleaned, so a history secret can never change what was executed.
+    let sql = crate::queries::redact::for_history(&sql, &outcome.session.engine);
+    // A credential failure can precede the session learning its engine. With
+    // no reached database, a differing saved engine is also cleaned rather
+    // than trusting either account of a submission that never connected.
+    let sql = if database.is_none() && draft.engine != outcome.session.engine {
+        crate::queries::redact::for_history(&sql, &draft.engine)
+    } else {
+        sql
+    };
     let entry = store::NewEntry {
         profile: profile_id.to_string(),
         target_key,
