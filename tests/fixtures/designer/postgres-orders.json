@@ -185,10 +185,15 @@
           "column": "note"
         }
       ],
+      "options": [
+        {
+          "operatorClass": "text_pattern_ops"
+        }
+      ],
       "predicate": null,
       "granularity": null,
       "definition": "CREATE INDEX orders_note_pattern_idx ON designer_fixture.orders USING btree (note text_pattern_ops)",
-      "editable": false
+      "editable": true
     },
     {
       "name": "orders_status_lower_idx",
@@ -292,5 +297,23 @@
       "automatic": true,
       "description": "index designer_fixture.orders_status_lower_idx"
     }
+  ],
+  "relationNames": [
+    "bookings",
+    "bookings_during_excl",
+    "customers",
+    "customers_id_seq",
+    "customers_pkey",
+    "events",
+    "events_2026",
+    "order_lines",
+    "order_view",
+    "orders",
+    "orders_created_idx",
+    "orders_id_seq",
+    "orders_note_pattern_idx",
+    "orders_note_unique",
+    "orders_pkey",
+    "orders_status_lower_idx"
   ]
 }

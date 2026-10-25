@@ -170,5 +170,28 @@
       "automatic": true,
       "description": "constraint invoices_order_fkey on table designer_fixture.invoices"
     }
+  ],
+  "relationNames": [
+    "bookings",
+    "bookings_during_excl",
+    "customers",
+    "customers_id_seq",
+    "customers_pkey",
+    "events",
+    "events_2026",
+    "invoices",
+    "invoices_id_seq",
+    "invoices_issued_idx",
+    "invoices_number_key",
+    "invoices_pkey",
+    "order_lines",
+    "order_view",
+    "orders",
+    "orders_created_idx",
+    "orders_id_seq",
+    "orders_note_pattern_idx",
+    "orders_note_unique",
+    "orders_pkey",
+    "orders_status_lower_idx"
   ]
 }

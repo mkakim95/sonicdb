@@ -81,7 +81,8 @@ export function columnDependencies(
       index.parts.some((p) =>
         "column" in p ? p.column === column.uid : mention(p.expression),
       ) ||
-      mention(index.predicate)
+      mention(index.predicate) ||
+      index.include.includes(column.uid)
     )
       add(
         "indexes",

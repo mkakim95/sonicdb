@@ -66,13 +66,15 @@ onBeforeUnmount(() => {
 const heading = computed(() =>
   props.mode.kind === "create"
     ? `New table in ${props.mode.namespace}`
-    : props.mode.kind === "addColumn"
-      ? `Add column to ${props.mode.name}`
-      : props.mode.kind === "dropColumn"
-        ? `Drop column ${props.mode.column} from ${props.mode.name}`
-        : props.mode.kind === "editColumn"
-          ? `Edit column ${props.mode.column} in ${props.mode.name}`
-          : `Modify table ${props.mode.name}`,
+    : props.mode.kind === "addIndex"
+      ? `Add index to ${props.mode.name}`
+      : props.mode.kind === "addColumn"
+        ? `Add column to ${props.mode.name}`
+        : props.mode.kind === "dropColumn"
+          ? `Drop column ${props.mode.column} from ${props.mode.name}`
+          : props.mode.kind === "editColumn"
+            ? `Edit column ${props.mode.column} in ${props.mode.name}`
+            : `Modify table ${props.mode.name}`,
 );
 const preview = computed(() => {
   if (designer.problems.value.length)
@@ -122,6 +124,7 @@ function closed() {
     class="table-designer"
     :class="{
       'add-column-dialog':
+        mode.kind === 'addIndex' ||
         mode.kind === 'addColumn' ||
         mode.kind === 'editColumn' ||
         mode.kind === 'dropColumn',
@@ -144,7 +147,15 @@ function closed() {
       <button @click="designer.load()">Try again</button>
     </p>
     <template v-else>
-      <AddColumnForm v-if="mode.kind === 'addColumn'" :designer="designer" />
+      <DesignerIndexes
+        v-if="mode.kind === 'addIndex'"
+        :designer="designer"
+        :only-uid="designer.indexTarget.value"
+      />
+      <AddColumnForm
+        v-else-if="mode.kind === 'addColumn'"
+        :designer="designer"
+      />
       <DropColumnForm
         v-else-if="mode.kind === 'dropColumn'"
         :designer="designer"
@@ -222,6 +233,7 @@ function closed() {
       <section class="designer-output">
         <h3
           v-if="
+            mode.kind === 'addIndex' ||
             mode.kind === 'addColumn' ||
             mode.kind === 'editColumn' ||
             mode.kind === 'dropColumn'

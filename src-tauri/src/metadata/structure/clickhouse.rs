@@ -96,6 +96,9 @@ pub async fn read(
             unique: false,
             method,
             parts: vec![IndexPart::Expression(expression)],
+            options: None,
+            include: None,
+            valid: None,
             predicate: None,
             granularity,
             editable: true,
@@ -116,6 +119,7 @@ pub async fn read(
         indexes,
         partition_key: None,
         column_dependencies: None,
+        relation_names: None,
         clickhouse: Some(ClickHouseTable {
             engine_name,
             engine_clause: text(&table, 1)?,

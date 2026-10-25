@@ -101,6 +101,7 @@ export function objectMenu(
       if (caps.designTable)
         items.push(
           { id: "design:add-column", label: "Add column…", glyph: "+" },
+          { id: "design:add-index", label: "Add index…", glyph: "+" },
           { id: "design:modify", label: "Modify Table…", glyph: "✎" },
         );
       if (caps.editSql)

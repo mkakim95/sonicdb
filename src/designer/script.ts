@@ -10,7 +10,9 @@ export type WarningKind =
   | "mutation"
   | "nonAtomic"
   | "identityStart"
-  | "codec";
+  | "codec"
+  | "indexBuild"
+  | "duplicateIndex";
 
 export interface DesignWarning {
   kind: WarningKind;

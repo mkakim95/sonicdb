@@ -21,4 +21,4 @@ owned: boolean, columns: Array<StructureColumn>, keys: Array<StructureKey>, fore
 /**
  * `pg_get_partkeydef` of a partitioned parent.
  */
-partitionKey: string | null, clickhouse: ClickHouseTable | null, columnDependencies?: Array<ColumnDependency>, };
+partitionKey: string | null, clickhouse: ClickHouseTable | null, columnDependencies?: Array<ColumnDependency>, relationNames?: Array<string>, };

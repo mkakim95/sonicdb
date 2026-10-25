@@ -1100,3 +1100,71 @@ test("Drop column blocks generated dependencies until explicitly selected", asyn
   ).toBeEnabled();
   expect(await calls(page, "execute_query")).toEqual([]);
 });
+
+test("Add index focuses a proposed name and previews advanced concurrent PostgreSQL SQL", async ({
+  page,
+}) => {
+  await native(page);
+  await openSchema(page);
+  await row(page, "orders").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add index…", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Add index to orders",
+    exact: true,
+  });
+  const name = dialog.getByRole("textbox", { name: "Index name", exact: true });
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("orders_idx");
+  await dialog
+    .getByLabel("Add column to index", { exact: true })
+    .selectOption({ label: "Status" });
+  await dialog.getByLabel("Key order 1", { exact: true }).selectOption("DESC");
+  await dialog.getByLabel("Key nulls 1", { exact: true }).selectOption("LAST");
+  await dialog
+    .getByLabel("Operator class 1", { exact: true })
+    .fill("text_pattern_ops");
+  await dialog
+    .getByLabel("Add INCLUDE column", { exact: true })
+    .selectOption({ label: "note" });
+  await dialog.getByLabel("Concurrently", { exact: true }).check();
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    'CREATE INDEX CONCURRENTLY "orders_idx" ON "designer_fixture"."orders" USING btree ("Status" text_pattern_ops DESC NULLS LAST) INCLUDE ("note");',
+  );
+  await dialog
+    .getByRole("button", { name: "Open in Console", exact: true })
+    .click();
+  await expect(dialog).not.toBeVisible();
+  expect(await calls(page, "execute_query")).toHaveLength(0);
+});
+
+test("Add index prevents unsupported method combinations and retains a failed build", async ({
+  page,
+}) => {
+  await native(page, { failFirst: "server" });
+  await openSchema(page);
+  await row(page, "orders").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add index…", exact: true }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Add index to orders",
+    exact: true,
+  });
+  await dialog.getByLabel("Method", { exact: true }).selectOption("hash");
+  await expect(dialog.getByLabel("Unique", { exact: true })).toBeDisabled();
+  await dialog
+    .getByLabel("Add column to index", { exact: true })
+    .selectOption({ label: "id" });
+  await expect(
+    dialog.getByLabel("Add column to index", { exact: true }),
+  ).toBeDisabled();
+  await expect(
+    dialog.getByRole("button", { name: "Add expression part", exact: true }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Your changes have been kept",
+  );
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    'USING hash ("id")',
+  );
+});

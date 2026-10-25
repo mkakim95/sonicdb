@@ -300,6 +300,7 @@ describe("ALTER TABLE on PostgreSQL", () => {
     expect(script.warnings.map((warning) => warning.kind)).toEqual([
       "dropColumn",
       "typeChange",
+      "indexBuild",
     ]);
     expectGolden("postgres-orders-alter.sql", script.sql);
   });

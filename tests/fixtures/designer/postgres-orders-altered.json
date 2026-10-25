@@ -288,5 +288,22 @@
       "automatic": true,
       "description": "index designer_fixture.orders_status_lower_idx"
     }
+  ],
+  "relationNames": [
+    "bookings",
+    "bookings_during_excl",
+    "customers",
+    "customers_id_seq",
+    "customers_pkey",
+    "events",
+    "events_2026",
+    "order_lines",
+    "order_view",
+    "orders",
+    "orders_created_at_idx",
+    "orders_customer_idx",
+    "orders_id_seq",
+    "orders_pkey",
+    "orders_status_lower_idx"
   ]
 }

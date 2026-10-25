@@ -131,8 +131,8 @@ async fn live_designer_postgres_reads_columns_keys_and_indexes_exactly() {
     assert!(index("orders_status_lower_idx").predicate.is_some());
     assert!(index("orders_status_lower_idx").editable);
     assert!(
-        !index("orders_note_pattern_idx").editable,
-        "an operator class is not expressible"
+        index("orders_note_pattern_idx").editable,
+        "operator classes are editable and preserved"
     );
     assert!(
         orders.indexes.iter().all(|i| i.name != "orders_pkey"),
@@ -311,4 +311,33 @@ async fn live_designer_postgres_column_drop_dependencies() {
     assert!(has("total", "columns", "total_cents", false));
     assert!(has("total", "external", "orders_view", false));
     assert!(has("id", "external", "order_lines_order_id_fkey", false));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_reads_advanced_index_options_and_schema_names() {
+    let mut catalog = postgres_fixture().await;
+    catalog.client(None).await.unwrap().batch_execute("CREATE INDEX CONCURRENTLY orders_advanced_idx ON designer_fixture.orders (lower(\"Status\") text_pattern_ops DESC NULLS LAST) INCLUDE (created_at)").await.unwrap();
+    let structure = catalog.table_structure(&relation("orders")).await.unwrap();
+    let index = structure
+        .indexes
+        .iter()
+        .find(|i| i.name == "orders_advanced_idx")
+        .unwrap();
+    assert!(index.editable);
+    assert_eq!(
+        index.parts,
+        [IndexPart::Expression("lower(\"Status\")".into())]
+    );
+    let options = &index.options.as_ref().unwrap()[0];
+    assert_eq!(options.order.as_deref(), Some("DESC"));
+    assert_eq!(options.nulls.as_deref(), Some("LAST"));
+    assert_eq!(options.operator_class.as_deref(), Some("text_pattern_ops"));
+    assert_eq!(index.include.as_ref().unwrap(), &["created_at"]);
+    let names = structure.relation_names.as_ref().unwrap();
+    assert!(
+        names.contains(&"orders".into())
+            && names.contains(&"orders_advanced_idx".into())
+            && names.contains(&"customers_pkey".into())
+    );
 }

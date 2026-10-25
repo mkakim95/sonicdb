@@ -286,3 +286,43 @@
 .column-drop-impact button {
   margin-left: 8px;
 }
+
+.designer-indexes fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  margin: 8px 0;
+}
+.designer-indexes ol,
+.designer-indexes ul,
+.designer-indexes .designer-hint {
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.designer-indexes ol {
+  padding: 0;
+  list-style-position: inside;
+}
+.designer-indexes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.designer-indexes label {
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+.designer-indexes input:not([type="checkbox"]),
+.designer-indexes select {
+  min-width: 0;
+  max-width: 100%;
+}
+.designer-hint {
+  color: var(--secondary);
+  font-size: 12px;
+}

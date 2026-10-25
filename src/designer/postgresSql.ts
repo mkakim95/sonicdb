@@ -1,3 +1,4 @@
+import { indexParts } from "./indexes";
 import { orderedColumnDrops } from "./dependencies";
 import { quoteIdentifier } from "../metadata/tableData";
 import { literal } from "../queries/tableEdits";
@@ -79,16 +80,26 @@ export function createIndex(
 ): string {
   const parts = index.parts
     .map((part) =>
-      "column" in part
-        ? q(columnName(draft, part.column))
-        : `(${part.expression.trim()})`,
+      [
+        "column" in part
+          ? q(columnName(draft, part.column))
+          : `(${part.expression.trim()})`,
+        part.operatorClass?.trim(),
+        part.order,
+        part.nulls ? `NULLS ${part.nulls}` : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
     )
     .join(", ");
   const name = index.name ? `${q(index.name)} ` : "";
   const where = index.predicate.trim()
     ? ` WHERE ${index.predicate.trim()}`
     : "";
-  return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${name}ON ${table} USING ${index.method} (${parts})${where};`;
+  const include = index.include.length
+    ? ` INCLUDE (${columnList(draft, index.include)})`
+    : "";
+  return `CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${index.concurrently ? "CONCURRENTLY " : ""}${name}ON ${table} USING ${index.method} (${parts})${include}${where};`;
 }
 
 const live = <T extends { dropped: boolean }>(items: T[]) =>
@@ -189,7 +200,23 @@ export function alterPostgresTable(
       index.method !== before.method ||
       index.predicate.trim() !== (before.predicate ?? "") ||
       index.parts.length !== before.parts.length ||
-      index.parts.some((part, at) => !samePart(part, before.parts[at]!))
+      index.parts.some(
+        (part, at) =>
+          !samePart(part, before.parts[at]!) ||
+          JSON.stringify(indexParts([part])[0]) !==
+            JSON.stringify(
+              indexParts([
+                {
+                  ...part,
+                  order: undefined,
+                  nulls: undefined,
+                  operatorClass: undefined,
+                  ...(before.options?.[at] ?? {}),
+                } as IndexPartDraft,
+              ])[0],
+            ),
+      ) ||
+      !sameList(index.include, uids(before.include ?? []))
     );
   };
   /** Dropped, or edited beyond its name: either way the old one goes. */
@@ -384,8 +411,15 @@ export function alterPostgresTable(
     if (added(fk, fkChanged))
       statements.push(alter(`ADD ${foreignKeyClause(draft, fk)}`));
   for (const index of draft.indexes)
-    if (added(index, indexChanged))
+    if (added(index, indexChanged)) {
       statements.push(createIndex(draft, table, index));
+      warn(
+        "indexBuild",
+        index.concurrently
+          ? `Index "${index.name}" is built concurrently without blocking writes. Run outside a transaction; failure can leave an invalid index requiring cleanup.`
+          : `Building index "${index.name}" blocks writes until it finishes. Choose Concurrently for a busy table.`,
+      );
+    }
 
   // 5. Comments, then the table's own name.
   if (draft.comment !== (original.comment ?? ""))

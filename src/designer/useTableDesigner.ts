@@ -1,3 +1,4 @@
+import { suggestedIndexName } from "./indexes";
 import { removalObjects } from "./dependencies";
 import { recoverDraft } from "./recover";
 import { computed, ref, shallowRef } from "vue";
@@ -11,6 +12,7 @@ import type { MetadataNode } from "../metadata/types";
 import { designScript } from "./generate";
 import {
   addColumn,
+  addIndex,
   removeColumn,
   blankDraft,
   draftFromStructure,
@@ -33,7 +35,7 @@ export type DesignerMode =
       name: string;
       nodeId: string;
     } & (
-      | { kind: "modify" | "addColumn" }
+      | { kind: "modify" | "addColumn" | "addIndex" }
       | { kind: "editColumn" | "dropColumn"; column: string }
     ));
 /** What the dialog gives the console: the script, its tab, and whether to run it. */
@@ -71,6 +73,7 @@ export function useTableDesigner(
   const busy = ref(false);
   const recovery = ref<string[]>([]);
   const recoveryConflicts = ref<string[]>([]);
+  const indexTarget = ref<number | null>(null);
   const original = shallowRef<TableStructure | null>(null);
   const draft = ref<TableDraft>(
     blankDraft(profile.engine, mode.database, mode.namespace),
@@ -110,6 +113,12 @@ export function useTableDesigner(
         original.value = structure;
         draft.value = draftFromStructure(structure);
         if (mode.kind === "addColumn") addColumn(draft.value);
+        if (mode.kind === "addIndex") {
+          const name = suggestedIndexName(draft.value, structure);
+          const index = addIndex(draft.value);
+          index.name = name;
+          indexTarget.value = index.uid;
+        }
         if (
           (mode.kind === "editColumn" || mode.kind === "dropColumn") &&
           !draft.value.columns.some((column) => column.original === mode.column)
@@ -143,7 +152,15 @@ export function useTableDesigner(
     try {
       if (mode.kind !== "create") {
         const fresh = await api.tableStructure(profile.id, mode.nodeId);
-        if (JSON.stringify(fresh) !== JSON.stringify(original.value)) {
+        const errors = validateDraft(draft.value, fresh);
+        if (errors.length) {
+          applyError.value = errors.map((p) => p.message).join(" ");
+          return null;
+        }
+        if (
+          JSON.stringify({ ...fresh, relationNames: undefined }) !==
+          JSON.stringify({ ...original.value, relationNames: undefined })
+        ) {
           stale.value = true;
           applyError.value = STALE_TABLE;
           return null;
@@ -159,13 +176,15 @@ export function useTableDesigner(
         title:
           mode.kind === "create"
             ? `Create table ${draft.value.name}`
-            : mode.kind === "addColumn"
-              ? `Add column to ${mode.name}`
-              : mode.kind === "dropColumn"
-                ? `Drop column ${mode.column} from ${mode.name}`
-                : mode.kind === "editColumn"
-                  ? `Edit column ${mode.column} in ${mode.name}`
-                  : `Modify table ${mode.name}`,
+            : mode.kind === "addIndex"
+              ? `Add index to ${mode.name}`
+              : mode.kind === "addColumn"
+                ? `Add column to ${mode.name}`
+                : mode.kind === "dropColumn"
+                  ? `Drop column ${mode.column} from ${mode.name}`
+                  : mode.kind === "editColumn"
+                    ? `Edit column ${mode.column} in ${mode.name}`
+                    : `Modify table ${mode.name}`,
         database: mode.database,
         run,
         ...(draft.value.columns.some((c) => c.dropped)
@@ -205,7 +224,13 @@ export function useTableDesigner(
         return;
       }
       original.value = fresh;
+      const targetName = wanted.indexes.find(
+        (i) => i.uid === indexTarget.value,
+      )?.name;
       draft.value = result.draft;
+      if (targetName)
+        indexTarget.value =
+          result.draft.indexes.find((i) => i.name === targetName)?.uid ?? null;
       initial = JSON.stringify(draftFromStructure(fresh));
       stale.value = false;
       recoveryConflicts.value = [];
@@ -224,6 +249,7 @@ export function useTableDesigner(
   }
 
   return {
+    indexTarget,
     recovery,
     recoveryConflicts,
     recoverExecution,

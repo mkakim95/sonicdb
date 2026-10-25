@@ -1,3 +1,4 @@
+import { indexParts, indexDefinitionKey } from "./indexes";
 import {
   draftFromStructure,
   removeColumn,
@@ -65,9 +66,11 @@ export function recoverDraft(
     const value = structuredClone(item) as Record<string, unknown>;
     if (Array.isArray(value.columns))
       value.columns = value.columns.map((id) => uidMap.get(id as number) ?? -1);
+    if (Array.isArray(value.include))
+      value.include = value.include.map((id) => uidMap.get(id as number) ?? -1);
     if (Array.isArray(value.parts))
       value.parts = value.parts.map((p) =>
-        "column" in p ? { column: uidMap.get(p.column) ?? -1 } : p,
+        "column" in p ? { ...p, column: uidMap.get(p.column) ?? -1 } : p,
       );
     return value;
   };
@@ -126,7 +129,27 @@ export function recoverDraft(
         target.push(added);
         continue;
       }
+      if (
+        list === "indexes" &&
+        !item.dropped &&
+        (!before ||
+          indexDefinitionKey(item as import("./model").IndexDraft) !==
+            indexDefinitionKey(before as import("./model").IndexDraft)) &&
+        fresh.indexes.some((i) => i.name === item.name && i.valid === false)
+      ) {
+        conflicts.push(
+          `Index "${item.name}" is invalid after an interrupted build. Drop the invalid index or rebuild it in Console, then refresh before retrying.`,
+        );
+        continue;
+      }
       const wanted = remap(item);
+      const sameField = (field: string, a: unknown, b: unknown) =>
+        field === "parts" && list === "indexes"
+          ? equal(
+              indexParts(a as import("./model").IndexPartDraft[]),
+              indexParts(b as import("./model").IndexPartDraft[]),
+            )
+          : equal(a, b);
       const was = before ? remap(before) : undefined;
       if (before && current.original !== item.original) {
         conflicts.push(
@@ -138,7 +161,9 @@ export function recoverDraft(
         !before &&
         Object.entries(wanted).some(
           ([field, value]) =>
-            !ignored.has(field) && !equal(current[field], value),
+            !ignored.has(field) &&
+            !["materialize", "concurrently"].includes(field) &&
+            !sameField(field, current[field], value),
         )
       ) {
         conflicts.push(
@@ -147,15 +172,17 @@ export function recoverDraft(
         continue;
       }
       for (const [field, value] of Object.entries(wanted)) {
-        if (ignored.has(field) || (was && equal(was[field], value))) continue;
-        if (equal(current[field], value)) {
+        if (list === "indexes" && field === "concurrently") continue;
+        if (ignored.has(field) || (was && sameField(field, was[field], value)))
+          continue;
+        if (sameField(field, current[field], value)) {
           if (was)
             applied.push(
               `Applied ${list === "columns" ? "column" : "object"} "${item.original}": ${field}.`,
             );
           continue;
         }
-        if (was && !equal(current[field], was[field])) {
+        if (was && !sameField(field, current[field], was[field])) {
           conflicts.push(
             `"${item.original ?? item.name}": ${field} changed on the server; review before retrying.`,
           );

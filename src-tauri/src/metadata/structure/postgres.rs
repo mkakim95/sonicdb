@@ -3,8 +3,9 @@
 //! Catalog columns that PostgreSQL 15 added are read only from 15 on.
 
 use super::{
-    ColumnDependency, ForeignKeyAction, IdentityKind, IndexPart, StructureCheck, StructureColumn,
-    StructureConstraint, StructureForeignKey, StructureIndex, StructureKey, TableStructure,
+    ColumnDependency, ForeignKeyAction, IdentityKind, IndexKeyOptions, IndexPart, StructureCheck,
+    StructureColumn, StructureConstraint, StructureForeignKey, StructureIndex, StructureKey,
+    TableStructure,
 };
 use crate::connections::model::Engine;
 use crate::metadata::objects::postgres_catalog::server_version;
@@ -100,8 +101,8 @@ FROM pg_catalog.pg_constraint k \
 WHERE k.conrelid = $1 AND k.contype IN ('x','t') AND k.conparentid = 0 ORDER BY k.conname";
 
 /// Indexes no constraint owns. An index is editable only when the form can
-/// express all of it: no INCLUDE, storage options, ordering options or
-/// operator class other than the default, and no collation beyond the key's
+/// express all of it: no storage options, operator class parameters,
+/// or collation beyond the key's
 /// own (the database default, 100, for an expression).
 macro_rules! indexes_sql {
     ($nulls:literal) => {
@@ -114,15 +115,16 @@ macro_rules! indexes_sql {
             "FROM pg_catalog.unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, ord) WHERE u.ord <= i.indnkeyatts ORDER BY u.ord), ",
             "pg_catalog.pg_get_expr(i.indpred, i.indrelid, true), ",
             "pg_catalog.pg_get_indexdef(i.indexrelid), ",
-            "(i.indnatts = i.indnkeyatts AND ic.reloptions IS NULL",
+            "(ic.reloptions IS NULL",
             $nulls,
-            " AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indoption::int2[]) o WHERE o <> 0)",
-            " AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indclass::oid[]) oc ",
-            "JOIN pg_catalog.pg_opclass op ON op.oid = oc WHERE NOT op.opcdefault)",
+            " AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute ia WHERE ia.attrelid = i.indexrelid AND ia.attoptions IS NOT NULL)",
             " AND NOT EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest(i.indcollation::oid[]), pg_catalog.unnest(i.indkey::int2[])) WITH ORDINALITY x(coll, attnum, ord) ",
             "LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = x.attnum AND x.attnum > 0 ",
             "WHERE x.ord <= i.indnkeyatts AND x.coll <> 0 ",
-            "AND x.coll <> CASE WHEN x.attnum = 0 THEN 100 ELSE a.attcollation END)) ",
+            "AND x.coll <> CASE WHEN x.attnum = 0 THEN 100 ELSE a.attcollation END)), ",
+            "i.indoption::int2[], ",
+            "ARRAY(SELECT CASE WHEN op.opcdefault THEN '' ELSE CASE WHEN ns.nspname = 'pg_catalog' THEN pg_catalog.quote_ident(op.opcname) ELSE pg_catalog.quote_ident(ns.nspname) || '.' || pg_catalog.quote_ident(op.opcname) END END FROM pg_catalog.unnest(i.indclass::oid[]) WITH ORDINALITY oc(oid, ord) JOIN pg_catalog.pg_opclass op ON op.oid = oc.oid JOIN pg_catalog.pg_namespace ns ON ns.oid = op.opcnamespace ORDER BY oc.ord), ",
+            "ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, ord) JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum WHERE u.ord > i.indnkeyatts ORDER BY u.ord), i.indisvalid ",
             "FROM pg_catalog.pg_index i ",
             "JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid ",
             "JOIN pg_catalog.pg_am am ON am.oid = ic.relam ",
@@ -256,7 +258,32 @@ pub async fn read(
         .map(|row| {
             let names: Vec<String> = row.get(3);
             let expressions: Vec<String> = row.get(4);
+            let flags: Vec<i16> = row.get(8);
+            let classes: Vec<String> = row.get(9);
+            let included: Vec<String> = row.get(10);
+            let valid: bool = row.get(11);
+            let options: Vec<IndexKeyOptions> = flags
+                .into_iter()
+                .zip(classes)
+                .map(|(flag, class)| IndexKeyOptions {
+                    order: (flag & 1 != 0).then(|| "DESC".into()),
+                    nulls: if flag & 2 != 0 {
+                        Some("FIRST".into())
+                    } else if flag & 1 != 0 {
+                        Some("LAST".into())
+                    } else {
+                        None
+                    },
+                    operator_class: (!class.is_empty()).then_some(class),
+                })
+                .collect();
+            let has_options = options
+                .iter()
+                .any(|o| o.order.is_some() || o.nulls.is_some() || o.operator_class.is_some());
             StructureIndex {
+                options: has_options.then_some(options),
+                include: (!included.is_empty()).then_some(included),
+                valid: (!valid).then_some(false),
                 name: row.get(0),
                 unique: row.get(1),
                 method: row.get(2),
@@ -305,6 +332,7 @@ pub async fn read(
         partition_key: table.get(5),
         clickhouse: None,
         column_dependencies: Some(column_dependencies),
+        relation_names: Some(query(client, "SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 ORDER BY c.relname", &[&namespace]).await?.into_iter().map(|r| r.get(0)).collect()),
     })
 }
 

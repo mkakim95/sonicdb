@@ -182,14 +182,21 @@ export function alterClickHouseTable(
     });
   }
   for (const index of draft.indexes) {
-    if (index.dropped || (index.original !== null && !indexChanged(index)))
-      continue;
-    statements.push(alter(`ADD ${indexDefinition(index)}`));
+    if (index.dropped) continue;
+    const adding = index.original === null || indexChanged(index);
+    if (adding) statements.push(alter(`ADD ${indexDefinition(index)}`));
+    if (adding && !index.materialize)
+      warnings.push({
+        kind: "indexBuild",
+        message: `Index "${index.name}" is added as metadata. Historical parts are not built immediately; select Build for existing data to materialize them.`,
+      });
     if (index.materialize) {
-      statements.push(alter(`MATERIALIZE INDEX ${q(index.name)}`));
+      statements.push(
+        alter(`MATERIALIZE INDEX ${q(index.name)} SETTINGS mutations_sync = 1`),
+      );
       warnings.push({
         kind: "mutation",
-        message: `ClickHouse builds index "${index.name}" for stored rows in the background.`,
+        message: `ClickHouse builds index "${index.name}" for stored rows. Execution waits for the local mutation to finish; cancellation or a timeout can leave it running. Check mutation progress in Server diagnostics before retrying.`,
       });
     }
   }

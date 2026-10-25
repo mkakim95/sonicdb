@@ -1,3 +1,4 @@
+import { designScript } from "./generate";
 import { blockingDependencies } from "./dependencies";
 import type { Engine } from "../connections/types";
 import type { TableStructure } from "../ipc/generated/TableStructure";
@@ -291,7 +292,76 @@ export function validateDraft(
         "ClickHouse cannot rename an existing skipping index. Drop it and add a new index explicitly.",
       );
     if (!pg && !index.name) add(`${field}.name`, "Name the index.");
+    if (
+      pg &&
+      index.name !== index.original &&
+      [draft.name, ...(original?.relationNames ?? [])].includes(index.name) &&
+      ![...draft.indexes, ...draft.keys].some(
+        (i) =>
+          i.original === index.name && (i.dropped || i.name !== i.original),
+      )
+    )
+      add(
+        `${field}.name`,
+        `Relation "${index.name}" already exists in this schema. Choose another index name.`,
+      );
     if (!index.editable) continue;
+    if (pg) {
+      const method = index.method.toLowerCase();
+      if (index.unique && method !== "btree")
+        add(`${field}.unique`, "Unique indexes require the btree method.");
+      if (["hash", "spgist"].includes(method) && index.parts.length > 1)
+        add(
+          `${field}.parts`,
+          `${method} supports only one key column or expression.`,
+        );
+      if (index.concurrently && (!original || original.partitionKey))
+        add(
+          `${field}.concurrently`,
+          "Concurrent builds require an existing non-partitioned table; partitioned parents are not supported.",
+        );
+      if (index.concurrently && index.original !== null)
+        add(
+          `${field}.concurrently`,
+          "Concurrent builds are supported for new indexes only; rebuild an existing index explicitly in Console.",
+        );
+      if (index.include.length && !["btree", "gist", "spgist"].includes(method))
+        add(`${field}.include`, `${method} does not support INCLUDE columns.`);
+      const included = new Set<number>();
+      for (const id of index.include) {
+        if (
+          !live(id) ||
+          included.has(id) ||
+          index.parts.some((p) => "column" in p && p.column === id)
+        )
+          add(
+            `${field}.include`,
+            "INCLUDE must contain distinct live columns that are not index keys.",
+          );
+        included.add(id);
+      }
+      for (const part of index.parts) {
+        if ((part.order || part.nulls) && method !== "btree")
+          add(
+            `${field}.parts`,
+            "Ordering and NULLS options require the btree method.",
+          );
+        if (part.order && !["ASC", "DESC"].includes(part.order))
+          add(`${field}.parts`, "Choose ASC or DESC.");
+        if (part.nulls && !["FIRST", "LAST"].includes(part.nulls))
+          add(`${field}.parts`, "Choose FIRST or LAST for NULLS.");
+        if (
+          part.operatorClass &&
+          !/^(?:[a-zA-Z_][a-zA-Z_0-9$]*|"(?:[^"\0]|"")+")(?:\.(?:[a-zA-Z_][a-zA-Z_0-9$]*|"(?:[^"\0]|"")+"))?$/.test(
+            part.operatorClass.trim(),
+          )
+        )
+          add(
+            `${field}.parts`,
+            "Use an operator class name, optionally schema-qualified.",
+          );
+      }
+    }
     if (!index.parts.length)
       add(`${field}.parts`, "Choose at least one column or expression.");
     for (const part of index.parts)
@@ -328,5 +398,15 @@ export function validateDraft(
     ] as const)
       expression(`clickhouse.${key}`, options[key]);
   }
+  if (
+    !problems.length &&
+    draft.engine === "postgresql" &&
+    draft.indexes.some((i) => !i.dropped && i.concurrently) &&
+    designScript(original, draft).statements.length > 1
+  )
+    add(
+      "indexes",
+      "A concurrent index build must be the only change in this script. Apply other changes separately.",
+    );
   return problems;
 }

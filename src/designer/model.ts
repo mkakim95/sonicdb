@@ -71,9 +71,17 @@ export interface CheckDraft extends Item {
   definition: string;
   editable: boolean;
 }
-export type IndexPartDraft = { column: number } | { expression: string };
+export interface IndexKeyOptions {
+  order?: "ASC" | "DESC";
+  nulls?: "FIRST" | "LAST";
+  operatorClass?: string;
+}
+export type IndexPartDraft = ({ column: number } | { expression: string }) &
+  IndexKeyOptions;
 export interface IndexDraft extends Item {
   unique: boolean;
+  include: number[];
+  concurrently: boolean;
   /** PostgreSQL access method, or a ClickHouse skipping index TYPE. */
   method: string;
   parts: IndexPartDraft[];
@@ -267,6 +275,8 @@ export function addIndex(draft: TableDraft): IndexDraft {
     name: "",
     dropped: false,
     unique: false,
+    include: [],
+    concurrently: false,
     method: clickhouse ? "minmax" : "btree",
     parts: clickhouse ? [{ expression: "" }] : [],
     predicate: "",
@@ -385,12 +395,15 @@ export function draftFromStructure(structure: TableStructure): TableDraft {
       name: index.name,
       dropped: false,
       unique: index.unique,
+      include: (index.include ?? []).map(ref),
+      concurrently: false,
       method: index.method,
-      parts: index.parts.map((part) =>
-        "column" in part
+      parts: index.parts.map((part, position) => ({
+        ...("column" in part
           ? { column: ref(part.column) }
-          : { expression: part.expression },
-      ),
+          : { expression: part.expression }),
+        ...((index.options?.[position] ?? {}) as IndexKeyOptions),
+      })),
       predicate: index.predicate ?? "",
       granularity: index.granularity ?? 1,
       materialize: false,
@@ -455,10 +468,12 @@ export function removeColumn(draft: TableDraft, uid: number) {
   if (column.original === null) {
     for (const item of [...draft.keys, ...draft.foreignKeys])
       item.columns = item.columns.filter((value) => value !== uid);
-    for (const item of draft.indexes)
+    for (const item of draft.indexes) {
       item.parts = item.parts.filter(
         (p) => !("column" in p) || p.column !== uid,
       );
+      item.include = item.include.filter((id) => id !== uid);
+    }
     draft.columns.splice(draft.columns.indexOf(column), 1);
   } else column.dropped = true;
   syncColumnDrops(draft);
