@@ -2,12 +2,14 @@
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import {
   addColumn,
+  isPrimaryColumn,
   canMoveColumn,
   moveColumn,
   removeColumn,
   restoreColumn,
   type ColumnDraft,
 } from "../designer/model";
+import ColumnEditOptions from "./ColumnEditOptions.vue";
 import type { TableDesigner } from "../designer/useTableDesigner";
 
 const props = defineProps<{ designer: TableDesigner }>();
@@ -23,14 +25,19 @@ const invalid = (column: ColumnDraft, key: string) =>
   props.designer.problems.value.some(
     (problem) => problem.field === `columns.${column.uid}.${key}`,
   );
-const before = (column: ColumnDraft) =>
-  props.designer.original.value?.columns.find(
+const options =
+  useTemplateRef<InstanceType<typeof ColumnEditOptions>>("options");
+const typeChanged = (column: ColumnDraft) => {
+  const before = props.designer.original.value?.columns.find(
     (item) => item.name === column.original,
   );
-const typeChanged = (column: ColumnDraft) => {
-  const server = before(column);
-  return !!server && column.dataType.trim() !== server.dataType;
+  return !!before && before.dataType !== column.dataType.trim();
 };
+async function conversion(column: ColumnDraft) {
+  selected.value = column.uid;
+  await nextTick();
+  options.value?.focusConversion();
+}
 async function add() {
   const anchor = draft.value.columns.findIndex(
     (item) => item.uid === selected.value,
@@ -47,10 +54,6 @@ async function add() {
   columnsTable.value
     ?.querySelector<HTMLInputElement>(`[data-column-uid="${column.uid}"] input`)
     ?.focus();
-}
-function setIdentity(column: ColumnDraft, value: string) {
-  column.identity = value === "always" || value === "byDefault" ? value : null;
-  if (column.identity) column.notNull = true;
 }
 </script>
 
@@ -97,13 +100,24 @@ function setIdentity(column: ColumnDraft, value: string) {
             autocapitalize="off"
             autocorrect="off"
           />
+          <button
+            v-if="typeChanged(column)"
+            :aria-label="`Conversion options for ${column.name}`"
+            @click="conversion(column)"
+          >
+            Conversion options…
+          </button>
         </td>
         <td v-if="pg">
           <input
             v-model="column.notNull"
             type="checkbox"
             :aria-label="`Column ${index + 1} not null`"
-            :disabled="column.dropped || !!column.identity"
+            :disabled="
+              column.dropped ||
+              !!column.identity ||
+              isPrimaryColumn(draft, column)
+            "
           />
         </td>
         <td>
@@ -161,46 +175,10 @@ function setIdentity(column: ColumnDraft, value: string) {
       Move column down
     </button>
   </div>
-  <div v-if="current && !current.dropped" class="designer-detail">
-    <template v-if="pg">
-      <label
-        >Identity
-        <select
-          :value="current.identity ?? ''"
-          @change="
-            setIdentity(current, ($event.target as HTMLSelectElement).value)
-          "
-        >
-          <option value="">None</option>
-          <option value="always">Always</option>
-          <option value="byDefault">By default</option>
-        </select>
-      </label>
-      <label
-        >Generated expression
-        <input
-          v-model="current.generated"
-          :readonly="current.original !== null"
-          spellcheck="false"
-      /></label>
-      <label
-        >Collation <input v-model="current.collation" spellcheck="false"
-      /></label>
-      <label v-if="typeChanged(current)"
-        >USING expression <input v-model="current.using" spellcheck="false"
-      /></label>
-    </template>
-    <template v-else>
-      <label
-        >Default kind
-        <select v-model="current.defaultKind">
-          <option>DEFAULT</option>
-          <option>MATERIALIZED</option>
-          <option>ALIAS</option>
-          <option>EPHEMERAL</option>
-        </select>
-      </label>
-      <label>Codec <input v-model="current.codec" spellcheck="false" /></label>
-    </template>
-  </div>
+  <ColumnEditOptions
+    ref="options"
+    v-if="current && !current.dropped"
+    :designer="designer"
+    :column="current"
+  />
 </template>

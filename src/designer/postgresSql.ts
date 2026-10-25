@@ -325,7 +325,7 @@ export function alterPostgresTable(
       );
       warn(
         "typeChange",
-        `Changing the type of "${column.name}" rewrites the table and fails if a value cannot be converted.`,
+        `Changing the type of "${column.name}" may rewrite the table and fails if a value cannot be converted.`,
       );
     }
     // A default goes before an identity arrives; NOT NULL arrives before an
@@ -338,11 +338,17 @@ export function alterPostgresTable(
       );
     }
     if (column.identity && column.identity !== before.identity) {
-      if (!before.identity)
+      if (!before.identity) {
         statements.push(
-          alter(`ALTER COLUMN ${name} ADD ${identityClause(column)}`),
+          alter(
+            `ALTER COLUMN ${name} ADD ${identityClause(column)} (START WITH ${column.identityStart.trim()})`,
+          ),
         );
-      else
+        warn(
+          "identityStart",
+          `The new identity for "${column.name}" does not inspect existing values. Start above every existing ID and coordinate concurrent writers to avoid duplicates.`,
+        );
+      } else
         statements.push(
           alter(
             `ALTER COLUMN ${name} SET GENERATED ${column.identity === "always" ? "ALWAYS" : "BY DEFAULT"}`,

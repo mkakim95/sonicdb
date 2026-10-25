@@ -162,3 +162,16 @@ describe("the table designer", () => {
     expect(designer.typeNames.value.length).toBeGreaterThan(0);
   });
 });
+
+it("refuses to edit a column that disappeared before the dialog loaded", async () => {
+  const designer = useTableDesigner(
+    api(),
+    profile,
+    { ...modify, kind: "editColumn", column: "removed_column" },
+    guard(),
+  );
+  await designer.load();
+  expect(designer.status.value).toBe("failed");
+  expect(designer.loadError.value).toContain("column no longer exists");
+  expect(designer.canApply.value).toBe(false);
+});

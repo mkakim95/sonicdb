@@ -19,6 +19,7 @@ import DesignerColumns from "./DesignerColumns.vue";
 import DesignerConstraints from "./DesignerConstraints.vue";
 import DesignerIndexes from "./DesignerIndexes.vue";
 import DesignerClickHouse from "./DesignerClickHouse.vue";
+import EditColumnForm from "./EditColumnForm.vue";
 import AddColumnForm from "./AddColumnForm.vue";
 
 const props = defineProps<{
@@ -65,7 +66,9 @@ const heading = computed(() =>
     ? `New table in ${props.mode.namespace}`
     : props.mode.kind === "addColumn"
       ? `Add column to ${props.mode.name}`
-      : `Modify table ${props.mode.name}`,
+      : props.mode.kind === "editColumn"
+        ? `Edit column ${props.mode.column} in ${props.mode.name}`
+        : `Modify table ${props.mode.name}`,
 );
 const preview = computed(() => {
   if (designer.problems.value.length)
@@ -113,7 +116,10 @@ function closed() {
   <dialog
     ref="dialog"
     class="table-designer"
-    :class="{ 'add-column-dialog': mode.kind === 'addColumn' }"
+    :class="{
+      'add-column-dialog':
+        mode.kind === 'addColumn' || mode.kind === 'editColumn',
+    }"
     :aria-label="heading"
     @close="closed"
     @cancel.prevent="requestClose"
@@ -133,6 +139,11 @@ function closed() {
     </p>
     <template v-else>
       <AddColumnForm v-if="mode.kind === 'addColumn'" :designer="designer" />
+      <EditColumnForm
+        v-else-if="mode.kind === 'editColumn'"
+        :designer="designer"
+        :name="mode.column"
+      />
       <template v-else>
         <fieldset class="designer-table" :disabled="designer.busy.value">
           <label
@@ -197,7 +208,10 @@ function closed() {
         </fieldset>
       </template>
       <section class="designer-output">
-        <h3 v-if="mode.kind === 'addColumn'" class="add-column-preview-title">
+        <h3
+          v-if="mode.kind === 'addColumn' || mode.kind === 'editColumn'"
+          class="add-column-preview-title"
+        >
           SQL preview
         </h3>
         <ul

@@ -98,6 +98,16 @@ async function native(
               capabilities: caps,
             },
           ];
+        if (parent === id("t", "sonicdb", "designer_fixture", "orders"))
+          return orders.columns.map(
+            (column: { name: string; dataType: string }) => ({
+              id: id("c", "sonicdb", "designer_fixture", "orders", column.name),
+              kind: "column",
+              name: column.name,
+              detail: column.dataType,
+              expandable: false,
+            }),
+          );
         return [];
       };
       const session = (profileId: unknown) => ({
@@ -631,6 +641,16 @@ async function nativeClickHouse(page: Page) {
               capabilities: caps,
             },
           ];
+        if (parent === id("t", "designer_fixture", "events"))
+          return events.columns.map(
+            (column: { name: string; dataType: string }) => ({
+              id: id("c", "designer_fixture", "events", column.name),
+              kind: "column",
+              name: column.name,
+              detail: column.dataType,
+              expandable: false,
+            }),
+          );
         return [];
       };
       Object.assign(window, {
@@ -786,4 +806,200 @@ test("ClickHouse Add column previews its type, expression, comment and position"
   await dialog.getByRole("button", { name: "Open in Console" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("Add column to events");
   expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+async function editColumn(
+  page: Page,
+  name: string,
+  options: Parameters<typeof native>[1] = {},
+) {
+  await native(page, options);
+  await openSchema(page);
+  await row(page, "orders").click();
+  await tree(page)
+    .getByRole("treeitem", { name: new RegExp(`^${name} `) })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit column…" }).click();
+  return page.getByRole("dialog", { name: `Edit column ${name} in orders` });
+}
+
+test("Edit column shows current values, type conversion and per-field reset without executing", async ({
+  page,
+}) => {
+  const dialog = await editColumn(page, "note");
+  await expect(dialog.getByLabel("Column name", { exact: true })).toBeFocused();
+  await expect(dialog.getByLabel("Column type", { exact: true })).toHaveValue(
+    "text",
+  );
+  await dialog.getByLabel("Column type", { exact: true }).fill("integer");
+  const conversion = dialog.getByRole("region", { name: "Type conversion" });
+  await expect(conversion).toContainText("text → New type: integer");
+  await conversion.getByLabel("USING expression").fill('"note"::integer');
+  await dialog.getByLabel("Collation", { exact: true }).fill("");
+  await dialog.getByLabel("Column comment").fill("A number");
+  await expect(
+    dialog.getByRole("table", { name: "Column changes" }),
+  ).toContainText("A number");
+  await dialog
+    .getByRole("button", { name: "Reset Comment", exact: true })
+    .click();
+  await expect(dialog.getByLabel("Column comment")).not.toHaveValue("A number");
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    'TYPE integer USING "note"::integer',
+  );
+  await dialog.getByRole("button", { name: "Open in Console" }).click();
+  await expect(activeTab(page)).toHaveAccessibleName(
+    "Edit column note in orders",
+  );
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Edit column requires identity start and keeps primary key non-null", async ({
+  page,
+}) => {
+  const dialog = await editColumn(page, "customer_id");
+  await dialog
+    .getByRole("combobox", { name: "Identity", exact: true })
+    .selectOption("byDefault");
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeDisabled();
+  await dialog
+    .getByRole("textbox", { name: "Identity start", exact: true })
+    .fill("1000");
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    "START WITH 1000",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  await row(page, "id bigint").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit column…" }).click();
+  const key = page.getByRole("dialog", { name: "Edit column id in orders" });
+  await key
+    .getByRole("combobox", { name: "Identity", exact: true })
+    .selectOption("");
+  await expect(
+    key.getByRole("checkbox", { name: "Not null", exact: true }),
+  ).toBeDisabled();
+  await expect(key).toContainText("A primary key requires NOT NULL");
+});
+
+test("Edit column retains changes on execution failure and supports retry", async ({
+  page,
+}) => {
+  const dialog = await editColumn(page, "note", { failFirst: "server" });
+  await dialog.getByLabel("Column comment").fill("Retry comment");
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Your changes have been kept",
+  );
+  await expect(dialog.getByLabel("Column comment")).toHaveValue(
+    "Retry comment",
+  );
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(await calls(page, "execute_query")).toHaveLength(2);
+});
+
+test("Edit column checks the current structure before opening a console", async ({
+  page,
+}) => {
+  const dialog = await editColumn(page, "note", { changedOnApply: true });
+  await dialog.getByLabel("Column comment").fill("Stale comment");
+  await dialog.getByRole("button", { name: "Open in Console" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("The table changed");
+  await expect(dialog.getByLabel("Column comment")).toHaveValue(
+    "Stale comment",
+  );
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("ClickHouse Edit column separates codec metadata from explicit materialization", async ({
+  page,
+}) => {
+  await nativeClickHouse(page);
+  await tree(page)
+    .locator(".connection-node")
+    .filter({ has: page.locator("strong", { hasText: /^Clicks$/ }) })
+    .click();
+  await row(page, "designer_fixture").click();
+  await row(page, "events MergeTree").click();
+  await row(page, "payload String").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit column…" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Edit column payload in events",
+  });
+  await dialog.getByRole("textbox", { name: "Codec", exact: true }).fill("LZ4");
+  await expect(
+    dialog.getByLabel("Warnings", { exact: true }),
+  ).not.toContainText("may rewrite");
+  await expect(
+    dialog.getByRole("checkbox", {
+      name: "Materialize existing values",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  await dialog.getByLabel("Default expression", { exact: true }).fill("'new'");
+  await expect(
+    dialog.getByLabel("SQL preview", { exact: true }),
+  ).not.toContainText("MATERIALIZE COLUMN");
+  await dialog
+    .getByRole("checkbox", { name: "Materialize existing values", exact: true })
+    .check();
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    "MATERIALIZE COLUMN `payload`",
+  );
+  await dialog
+    .getByRole("combobox", { name: "Default kind", exact: true })
+    .selectOption("ALIAS");
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeDisabled();
+  await dialog
+    .getByRole("checkbox", { name: "Materialize existing values", exact: true })
+    .uncheck();
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeEnabled();
+});
+
+test("Modify Table makes conversion options reachable from the changed type", async ({
+  page,
+}) => {
+  const dialog = await modify(page);
+  await dialog.getByLabel("Column 5 type", { exact: true }).fill("integer");
+  await dialog
+    .getByRole("button", { name: "Conversion options for note" })
+    .click();
+  await expect(
+    dialog.getByLabel("USING expression", { exact: true }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByRole("region", { name: "Type conversion" }),
+  ).toBeInViewport();
+});
+
+test("Edit column remains usable in a narrow window", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 640, height: 720 });
+  const dialog = await editColumn(page, "note");
+  await dialog.getByLabel("Column type", { exact: true }).fill("integer");
+  await dialog.getByLabel("Collation", { exact: true }).fill("");
+  await dialog
+    .getByLabel("USING expression", { exact: true })
+    .fill('"note"::integer');
+  await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
+    'TYPE integer USING "note"::integer',
+  );
+  expect(
+    await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+  ).toBe(true);
+  await dialog.getByLabel("Column name", { exact: true }).focus();
+  await page.screenshot({
+    path: testInfo.outputPath("edit-column-narrow.png"),
+  });
 });

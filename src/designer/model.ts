@@ -27,6 +27,10 @@ export interface ColumnDraft extends Item {
   defaultKind: DefaultKind;
   defaultExpression: string;
   identity: IdentityKind | null;
+  /** Explicit start when enabling identity on an existing column. */
+  identityStart: string;
+  /** ClickHouse: explicitly materialize the expression for stored rows. */
+  materialize: boolean;
   generated: string;
   collation: string;
   comment: string;
@@ -181,6 +185,8 @@ export function addColumn(draft: TableDraft): ColumnDraft {
     defaultKind: "DEFAULT",
     defaultExpression: "",
     identity: null,
+    identityStart: "",
+    materialize: false,
     generated: "",
     collation: "",
     comment: "",
@@ -303,6 +309,8 @@ export function draftFromStructure(structure: TableStructure): TableDraft {
       defaultKind: (column.defaultKind ?? "DEFAULT") as DefaultKind,
       defaultExpression: column.defaultExpression ?? "",
       identity: column.identity,
+      identityStart: "",
+      materialize: false,
       generated: column.generated ?? "",
       collation: column.collation ?? "",
       comment: column.comment ?? "",
@@ -462,3 +470,9 @@ export function moveColumn(draft: TableDraft, uid: number, delta: -1 | 1) {
   const [column] = draft.columns.splice(index, 1);
   draft.columns.splice(index + delta, 0, column!);
 }
+
+/** A primary key that remains in the draft requires every member to be non-null. */
+export const isPrimaryColumn = (draft: TableDraft, column: ColumnDraft) =>
+  draft.keys.some(
+    (key) => !key.dropped && key.primary && key.columns.includes(column.uid),
+  );

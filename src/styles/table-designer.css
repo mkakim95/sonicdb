@@ -203,3 +203,64 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.edit-column-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.column-edit-options {
+  margin-top: 12px;
+}
+.column-edit-options .add-column-help {
+  flex-basis: 100%;
+}
+.column-type-change {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.column-type-change p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+.column-type-change label {
+  display: grid;
+  gap: 4px;
+}
+.column-changes {
+  width: 100%;
+  margin-top: 12px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.column-changes th,
+.column-changes td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.column-changes td:nth-child(3) {
+  background: var(--selection);
+}
+
+.column-edit-options label {
+  min-width: 0;
+  max-width: 100%;
+}
+.column-edit-options input:not([type="checkbox"]),
+.column-edit-options select {
+  min-width: 0;
+  max-width: 100%;
+}
+.column-edit-options .add-column-wide {
+  flex-basis: 100%;
+}
+.column-type-change {
+  box-sizing: border-box;
+}

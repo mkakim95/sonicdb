@@ -148,12 +148,17 @@ export function alterClickHouseTable(
         statements.push(
           alter(`COMMENT COLUMN ${name} ${clickhouseString(column.comment)}`),
         );
-      if (typeChanged || codecChanged)
+      if (typeChanged)
         warnings.push({
           kind: "mutation",
-          message: `ClickHouse rewrites data parts in the background to change "${column.name}".`,
+          message: `ClickHouse may rewrite data parts in the background to change "${column.name}".`,
         });
     }
+    if (codecChanged)
+      warnings.push({
+        kind: "codec",
+        message: `The new codec for "${column.name}" applies to newly written parts. Changing the codec alone does not immediately rewrite existing parts.`,
+      });
     if (fillChanged && !fillAfter)
       statements.push(
         alter(
@@ -166,6 +171,14 @@ export function alterClickHouseTable(
       statements.push(
         alter(`COMMENT COLUMN ${name} ${clickhouseString(column.comment)}`),
       );
+  }
+  for (const column of live) {
+    if (!column.materialize || column.original === null) continue;
+    statements.push(alter(`MATERIALIZE COLUMN ${q(column.name)}`));
+    warnings.push({
+      kind: "mutation",
+      message: `Materializing "${column.name}" runs a background mutation over stored rows and can be expensive. MATERIALIZED expressions are recomputed; DEFAULT behavior for explicitly supplied values depends on the server version.`,
+    });
   }
   for (const index of draft.indexes) {
     if (index.dropped || (index.original !== null && !indexChanged(index)))

@@ -24,13 +24,14 @@ export interface DesignerApi {
 }
 export type DesignerMode =
   | { kind: "create"; database: string; namespace: string }
-  | {
-      kind: "modify" | "addColumn";
+  | ({
       database: string;
       namespace: string;
       name: string;
       nodeId: string;
-    };
+    } & (
+      { kind: "modify" | "addColumn" } | { kind: "editColumn"; column: string }
+    ));
 /** What the dialog gives the console: the script, its tab, and whether to run it. */
 export interface DesignerHandoff {
   sql: string;
@@ -99,6 +100,13 @@ export function useTableDesigner(
         original.value = structure;
         draft.value = draftFromStructure(structure);
         if (mode.kind === "addColumn") addColumn(draft.value);
+        if (
+          mode.kind === "editColumn" &&
+          !draft.value.columns.some((column) => column.original === mode.column)
+        )
+          throw new Error(
+            "The column no longer exists. Refresh the table and try again.",
+          );
       } else {
         original.value = null;
         draft.value = blankDraft(profile.engine, mode.database, mode.namespace);
@@ -137,7 +145,9 @@ export function useTableDesigner(
             ? `Create table ${draft.value.name}`
             : mode.kind === "addColumn"
               ? `Add column to ${mode.name}`
-              : `Modify table ${mode.name}`,
+              : mode.kind === "editColumn"
+                ? `Edit column ${mode.column} in ${mode.name}`
+                : `Modify table ${mode.name}`,
         database: mode.database,
         run,
       };

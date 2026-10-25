@@ -8,7 +8,9 @@ export type WarningKind =
   | "dropReferencedKey"
   | "notOwner"
   | "mutation"
-  | "nonAtomic";
+  | "nonAtomic"
+  | "identityStart"
+  | "codec";
 
 export interface DesignWarning {
   kind: WarningKind;

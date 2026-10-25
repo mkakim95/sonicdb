@@ -13,7 +13,25 @@ export function designerMode(
   engine: Engine,
   node: MetadataNode,
   menuId: string,
+  parent?: MetadataNode,
 ): DesignerMode | null {
+  if (menuId === "design:edit-column") {
+    const parentId = columnTableId(node);
+    if (
+      !parentId ||
+      parent?.id !== parentId ||
+      !parent.capabilities?.designTable
+    )
+      return null;
+    const mode = designerMode(engine, parent, DESIGN_MODIFY);
+    return mode && mode.kind !== "create"
+      ? {
+          ...mode,
+          kind: "editColumn",
+          column: node.id.split(SEPARATOR).slice(-1)[0]!,
+        }
+      : null;
+  }
   const [tag, ...parts] = node.id.split(SEPARATOR);
   if (menuId === DESIGN_NEW) {
     if (engine === "postgresql" && tag === "n" && parts.length === 2)
@@ -36,4 +54,17 @@ export function designerMode(
     namespace: relation.namespace,
     name: relation.relation,
   };
+}
+
+/** Resolve the table encoded in a column ID without trusting its display name. */
+export function columnTableId(node: MetadataNode): string | null {
+  const [tag, ...parts] = node.id.split(SEPARATOR);
+  if (
+    node.kind !== "column" ||
+    tag !== "c" ||
+    ![3, 4].includes(parts.length) ||
+    parts.some((part) => !part)
+  )
+    return null;
+  return ["t", ...parts.slice(0, -1)].join(SEPARATOR);
 }

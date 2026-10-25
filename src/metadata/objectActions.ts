@@ -1,3 +1,4 @@
+import { columnTableId } from "../designer/entry";
 import type { ConnectionProfile, Engine } from "../connections/types";
 import type { TreeMenuItem } from "../components/TreeMenu.vue";
 import type { MetadataKind, MetadataNode, ObjectSql } from "./types";
@@ -83,6 +84,7 @@ function createItems(kinds: MetadataKind[]): TreeMenuItem[] {
 export function objectMenu(
   node: MetadataNode,
   readOnly: boolean,
+  parent?: MetadataNode,
 ): TreeMenuItem[] {
   const copy: TreeMenuItem = { id: "copy", label: "Copy Name", glyph: "⎘" };
   const caps = node.capabilities;
@@ -115,6 +117,16 @@ export function objectMenu(
     items.push({ ...copy, separated: true });
     return items;
   }
+  if (
+    node.kind === "column" &&
+    !readOnly &&
+    parent?.id === columnTableId(node) &&
+    parent?.capabilities?.designTable
+  )
+    return [
+      { id: "design:edit-column", label: "Edit column…", glyph: "✎" },
+      { ...copy, separated: true },
+    ];
   if (!caps) return [copy];
   const items: TreeMenuItem[] = [];
   if (caps.showDdl)

@@ -1,6 +1,6 @@
 import type { Engine } from "../connections/types";
 import type { TableStructure } from "../ipc/generated/TableStructure";
-import type { TableDraft } from "./model";
+import { isPrimaryColumn, type TableDraft } from "./model";
 
 /** A reason the dialog shows no SQL, tied to the field that holds it. */
 export interface DesignProblem {
@@ -115,7 +115,8 @@ export function validateDraft(
       before &&
       (column.dropped ||
         column.name !== before.name ||
-        column.dataType.trim() !== before.dataType)
+        column.dataType.trim() !== before.dataType ||
+        column.collation.trim() !== (before.collation ?? ""))
     )
       add(field, column.locked);
     if (column.dropped) continue;
@@ -139,6 +140,44 @@ export function validateDraft(
     expression(`${field}.collation`, column.collation);
     expression(`${field}.using`, column.using);
     expression(`${field}.codec`, column.codec);
+    if (
+      pg &&
+      !column.notNull &&
+      (column.identity || (before?.notNull && isPrimaryColumn(draft, column)))
+    )
+      add(
+        `${field}.notNull`,
+        `Column "${column.name}" must stay NOT NULL while it is an identity or part of a primary key.`,
+      );
+    if (pg && before && column.identity && !before.identity) {
+      const start = column.identityStart.trim();
+      const max = /^(smallint|int2)$/i.test(column.dataType.trim())
+        ? 32767n
+        : /^(integer|int|int4)$/i.test(column.dataType.trim())
+          ? 2147483647n
+          : 9223372036854775807n;
+      if (
+        !/^[1-9][0-9]*$/.test(start) ||
+        start.length > 19 ||
+        BigInt(start) > max
+      )
+        add(
+          `${field}.identityStart`,
+          `Choose a positive identity start within the column's range, above all existing values.`,
+        );
+    }
+    if (
+      column.materialize &&
+      (pg ||
+        !before ||
+        column.locked ||
+        !["DEFAULT", "MATERIALIZED"].includes(column.defaultKind) ||
+        !column.defaultExpression.trim())
+    )
+      add(
+        `${field}.materialize`,
+        "Materialization requires an existing non-key column with a DEFAULT or MATERIALIZED expression.",
+      );
     if (column.identity && !INTEGER.test(column.dataType.trim()))
       add(
         `${field}.identity`,

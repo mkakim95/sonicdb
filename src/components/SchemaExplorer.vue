@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import TableDesigner from "./TableDesigner.vue";
-import { designerMode } from "../designer/entry";
+import { designerMode, columnTableId } from "../designer/entry";
 import type {
   DesignerMode,
   DesignerHandoff,
@@ -249,7 +249,7 @@ function objectItems(
       },
     ];
   }
-  return objectMenu(node, profile.readOnly);
+  return objectMenu(node, profile.readOnly, columnParent(profile, node));
 }
 
 function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
@@ -375,6 +375,12 @@ async function prepareScript(
   }
 }
 
+function columnParent(profile: ConnectionProfile, node: MetadataNode) {
+  const id = columnTableId(node);
+  return id
+    ? (tree.profiles[profile.id]?.nodes[id]?.node ?? undefined)
+    : undefined;
+}
 let designerGeneration = 0;
 const designer = ref<{
   generation: number;
@@ -386,7 +392,12 @@ function openDesigner(
   node: MetadataNode,
   id: string,
 ) {
-  const mode = designerMode(profile.engine, node, id);
+  const mode = designerMode(
+    profile.engine,
+    node,
+    id,
+    columnParent(profile, node),
+  );
   if (mode && !profile.readOnly)
     designer.value = { generation: ++designerGeneration, profile, mode };
   return !!mode;
