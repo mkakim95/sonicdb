@@ -264,3 +264,25 @@
 .column-type-change {
   box-sizing: border-box;
 }
+
+.column-drop-impact {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.column-drop-impact h3 {
+  font-size: 13px;
+  margin: 12px 0 6px;
+}
+.column-drop-impact ul {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+.column-drop-impact li {
+  margin: 6px 0;
+}
+.column-drop-impact button {
+  margin-left: 8px;
+}

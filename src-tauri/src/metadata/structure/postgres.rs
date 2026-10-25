@@ -3,7 +3,7 @@
 //! Catalog columns that PostgreSQL 15 added are read only from 15 on.
 
 use super::{
-    ForeignKeyAction, IdentityKind, IndexPart, StructureCheck, StructureColumn,
+    ColumnDependency, ForeignKeyAction, IdentityKind, IndexPart, StructureCheck, StructureColumn,
     StructureConstraint, StructureForeignKey, StructureIndex, StructureKey, TableStructure,
 };
 use crate::connections::model::Engine;
@@ -278,6 +278,17 @@ pub async fn read(
             }
         })
         .collect();
+    let column_dependencies = query(client, include_str!("column_dependencies.sql"), &[&oid])
+        .await?
+        .into_iter()
+        .map(|row| ColumnDependency {
+            column: row.get(0),
+            kind: row.get(1),
+            name: row.get(2),
+            automatic: row.get(3),
+            description: row.get(4),
+        })
+        .collect();
     Ok(TableStructure {
         engine: Engine::PostgreSql,
         database: database.to_string(),
@@ -293,6 +304,7 @@ pub async fn read(
         indexes,
         partition_key: table.get(5),
         clickhouse: None,
+        column_dependencies: Some(column_dependencies),
     })
 }
 

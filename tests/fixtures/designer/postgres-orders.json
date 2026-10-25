@@ -206,5 +206,91 @@
     }
   ],
   "partitionKey": null,
-  "clickhouse": null
+  "clickhouse": null,
+  "columnDependencies": [
+    {
+      "column": "Status",
+      "kind": "indexes",
+      "name": "orders_status_lower_idx",
+      "automatic": true,
+      "description": "index designer_fixture.orders_status_lower_idx"
+    },
+    {
+      "column": "created_at",
+      "kind": "indexes",
+      "name": "orders_created_idx",
+      "automatic": true,
+      "description": "index designer_fixture.orders_created_idx"
+    },
+    {
+      "column": "customer_id",
+      "kind": "foreignKeys",
+      "name": "orders_customer_fkey",
+      "automatic": true,
+      "description": "constraint orders_customer_fkey on table designer_fixture.orders"
+    },
+    {
+      "column": "id",
+      "kind": "external",
+      "name": "order_lines_order_id_fkey",
+      "automatic": false,
+      "description": "constraint order_lines_order_id_fkey on table designer_fixture.order_lines"
+    },
+    {
+      "column": "id",
+      "kind": "external",
+      "name": "order_view",
+      "automatic": false,
+      "description": "view designer_fixture.order_view"
+    },
+    {
+      "column": "id",
+      "kind": "keys",
+      "name": "orders_pkey",
+      "automatic": true,
+      "description": "constraint orders_pkey on table designer_fixture.orders"
+    },
+    {
+      "column": "id",
+      "kind": "other",
+      "name": "sequence designer_fixture.orders_id_seq",
+      "automatic": true,
+      "description": "sequence designer_fixture.orders_id_seq"
+    },
+    {
+      "column": "note",
+      "kind": "indexes",
+      "name": "orders_note_pattern_idx",
+      "automatic": true,
+      "description": "index designer_fixture.orders_note_pattern_idx"
+    },
+    {
+      "column": "note",
+      "kind": "keys",
+      "name": "orders_note_unique",
+      "automatic": true,
+      "description": "constraint orders_note_unique on table designer_fixture.orders"
+    },
+    {
+      "column": "total",
+      "kind": "checks",
+      "name": "orders_total_check",
+      "automatic": true,
+      "description": "constraint orders_total_check on table designer_fixture.orders"
+    },
+    {
+      "column": "total",
+      "kind": "columns",
+      "name": "total_cents",
+      "automatic": false,
+      "description": "generated column total_cents"
+    },
+    {
+      "column": "total",
+      "kind": "indexes",
+      "name": "orders_status_lower_idx",
+      "automatic": true,
+      "description": "index designer_fixture.orders_status_lower_idx"
+    }
+  ]
 }

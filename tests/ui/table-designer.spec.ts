@@ -472,7 +472,9 @@ test("declining dangerous SQL restores the edited draft without running it", asy
   await dialog.getByLabel("Column 5 name").click();
   await dialog.getByRole("button", { name: "Remove column" }).click();
   await dialog.getByRole("button", { name: "Execute", exact: true }).click();
-  const confirmation = page.getByRole("dialog", { name: "Run dangerous SQL?" });
+  const confirmation = page.getByRole("dialog", {
+    name: 'Drop column "note"?',
+  });
   await confirmation
     .getByRole("button", { name: "Cancel", exact: true })
     .click();
@@ -532,10 +534,12 @@ test("dropping a column asks before it runs", async ({ page }) => {
     'Dropping column "note" deletes its data.',
   );
   await dialog.getByRole("button", { name: "Execute" }).click();
-  const confirm = page.getByRole("dialog", { name: "Run dangerous SQL?" });
+  const confirm = page.getByRole("dialog", { name: 'Drop column "note"?' });
   await expect(confirm).toContainText("ALTER TABLE … DROP");
   expect(await calls(page, "execute_query")).toEqual([]);
-  await confirm.getByRole("button", { name: "Run anyway" }).click();
+  await confirm
+    .getByRole("button", { name: "Drop column", exact: true })
+    .click();
   await expect.poll(() => calls(page, "execute_query")).toHaveLength(1);
   expect((await calls(page, "execute_query"))[0]).toMatchObject({
     dangerousConfirmed: true,
@@ -1002,4 +1006,97 @@ test("Edit column remains usable in a narrow window", async ({
   await page.screenshot({
     path: testInfo.outputPath("edit-column-narrow.png"),
   });
+});
+
+test("Drop column previews dependencies and uses a targeted confirmation", async ({
+  page,
+}) => {
+  await native(page, { dropWarnings: true });
+  await openSchema(page);
+  await row(page, "orders").click();
+  await tree(page)
+    .getByRole("treeitem", { name: /^note / })
+    .click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Drop column…" }),
+  ).toBeVisible();
+  await page.getByRole("menuitem", { name: "Drop column…" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Drop column note from orders",
+  });
+  await expect(dialog.getByRole("tablist")).toHaveCount(0);
+  await expect(dialog.getByLabel("Objects to remove")).toContainText(
+    "orders_note_unique",
+  );
+  await expect(dialog.getByLabel("Objects to remove")).toContainText(
+    "orders_note_pattern_idx",
+  );
+  await dialog
+    .getByRole("button", { name: "Drop column", exact: true })
+    .click();
+  const confirm = page.getByRole("dialog", { name: 'Drop column "note"?' });
+  await expect(confirm).toContainText("designer_fixture.orders");
+  await expect(confirm).toContainText("orders_note_unique");
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await dialog
+    .getByRole("button", { name: "Drop column", exact: true })
+    .click();
+  await confirm
+    .getByRole("button", { name: "Drop column", exact: true })
+    .click();
+  await expect.poll(() => calls(page, "execute_query")).toHaveLength(1);
+});
+test("Restore column removes automatically planned drops from the preview", async ({
+  page,
+}) => {
+  const dialog = await modify(page);
+  await dialog.getByLabel("Column 5 name").click();
+  await dialog.getByRole("button", { name: "Remove column" }).click();
+  await dialog
+    .getByRole("button", { name: "Restore column", exact: true })
+    .click();
+  await expect(dialog.getByLabel("SQL preview")).toHaveText("-- No changes.");
+  await expect(
+    dialog.getByRole("button", { name: "Execute", exact: true }),
+  ).toBeDisabled();
+});
+
+test("Drop column blocks generated dependencies until explicitly selected", async ({
+  page,
+}) => {
+  await native(page);
+  await openSchema(page);
+  await row(page, "orders").click();
+  await tree(page)
+    .getByRole("treeitem", { name: /^total numeric/ })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Drop column…" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Drop column total from orders",
+  });
+  await expect(dialog.getByLabel("Blocking dependencies")).toContainText(
+    "total_cents",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Drop column", exact: true }),
+  ).toBeDisabled();
+  await dialog
+    .getByRole("button", { name: "Drop dependent column total_cents" })
+    .click();
+  const sql = await dialog.getByLabel("SQL preview").textContent();
+  expect(sql!.indexOf('DROP COLUMN "total_cents"')).toBeLessThan(
+    sql!.indexOf('DROP COLUMN "total"'),
+  );
+  await expect(dialog.getByLabel("Objects to remove")).toContainText(
+    "orders_total_check",
+  );
+  await expect(dialog.getByLabel("Objects to remove")).toContainText(
+    "orders_status_lower_idx",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Drop column", exact: true }),
+  ).toBeEnabled();
+  expect(await calls(page, "execute_query")).toEqual([]);
 });

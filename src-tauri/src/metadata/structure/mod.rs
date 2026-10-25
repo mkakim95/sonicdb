@@ -159,6 +159,18 @@ pub struct ClickHouseTable {
     pub sampling_key: String,
 }
 
+/// Objects affected by removing one column. Catalog names, never executable SQL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ColumnDependency {
+    pub column: String,
+    pub kind: String,
+    pub name: String,
+    pub automatic: bool,
+    pub description: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -180,4 +192,7 @@ pub struct TableStructure {
     /// `pg_get_partkeydef` of a partitioned parent.
     pub partition_key: Option<String>,
     pub clickhouse: Option<ClickHouseTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub column_dependencies: Option<Vec<ColumnDependency>>,
 }

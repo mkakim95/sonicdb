@@ -1,3 +1,4 @@
+import { orderedColumnDrops } from "./dependencies";
 import { quoteIdentifier } from "../metadata/tableData";
 import { literal } from "../queries/tableEdits";
 import {
@@ -272,9 +273,9 @@ export function alterPostgresTable(
       );
 
   // 3. Columns: free removed names, rename, add, then change in place.
-  for (const column of existing(draft.columns))
+  for (const column of orderedColumnDrops(draft))
     if (column.dropped) {
-      statements.push(alter(`DROP COLUMN ${q(column.original)}`));
+      statements.push(alter(`DROP COLUMN ${q(column.original!)}`));
       warn(
         "dropColumn",
         `Dropping column "${column.original}" deletes its data.`,

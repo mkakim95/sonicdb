@@ -40,8 +40,25 @@ defineExpose({ confirm });
     @close="resolve(false)"
   >
     <template v-if="request">
-      <h2 id="query-safety-title">Run dangerous SQL?</h2>
+      <h2 id="query-safety-title">
+        {{
+          request.dropContext
+            ? `Drop ${request.dropContext.columnCount && request.dropContext.columnCount > 1 ? request.dropContext.columnCount + " columns" : 'column "' + request.dropContext.column + '"'}?`
+            : "Run dangerous SQL?"
+        }}
+      </h2>
       <p class="query-safety-target">{{ request.target }}</p>
+      <template v-if="request.dropContext">
+        <p>
+          Table: {{ request.dropContext.table }}. Stored column values will be
+          permanently deleted.
+        </p>
+        <ul aria-label="Objects to remove">
+          <li v-for="object in request.dropContext.objects" :key="object">
+            {{ object }}
+          </li>
+        </ul>
+      </template>
       <ul class="query-safety-reasons">
         <li v-for="warning in request.warnings" :key="warning">
           {{ warningText[warning] }}
@@ -59,7 +76,9 @@ defineExpose({ confirm });
         >
           Cancel
         </button>
-        <button class="danger-button" @click="resolve(true)">Run anyway</button>
+        <button class="danger-button" @click="resolve(true)">
+          {{ request.dropContext ? "Drop column" : "Run anyway" }}
+        </button>
       </div>
     </template>
   </dialog>

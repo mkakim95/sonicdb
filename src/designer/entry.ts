@@ -15,7 +15,7 @@ export function designerMode(
   menuId: string,
   parent?: MetadataNode,
 ): DesignerMode | null {
-  if (menuId === "design:edit-column") {
+  if (menuId === "design:edit-column" || menuId === "design:drop-column") {
     const parentId = columnTableId(node);
     if (
       !parentId ||
@@ -27,7 +27,7 @@ export function designerMode(
     return mode && mode.kind !== "create"
       ? {
           ...mode,
-          kind: "editColumn",
+          kind: menuId === "design:drop-column" ? "dropColumn" : "editColumn",
           column: node.id.split(SEPARATOR).slice(-1)[0]!,
         }
       : null;

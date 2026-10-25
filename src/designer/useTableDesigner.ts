@@ -1,3 +1,5 @@
+import { removalObjects } from "./dependencies";
+import { recoverDraft } from "./recover";
 import { computed, ref, shallowRef } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
@@ -9,6 +11,7 @@ import type { MetadataNode } from "../metadata/types";
 import { designScript } from "./generate";
 import {
   addColumn,
+  removeColumn,
   blankDraft,
   draftFromStructure,
   fallbackTypes,
@@ -30,7 +33,8 @@ export type DesignerMode =
       name: string;
       nodeId: string;
     } & (
-      { kind: "modify" | "addColumn" } | { kind: "editColumn"; column: string }
+      | { kind: "modify" | "addColumn" }
+      | { kind: "editColumn" | "dropColumn"; column: string }
     ));
 /** What the dialog gives the console: the script, its tab, and whether to run it. */
 export interface DesignerHandoff {
@@ -40,6 +44,7 @@ export interface DesignerHandoff {
   run: boolean;
   /** Return to the retained form when its console cannot finish the script. */
   onExecuted?: (error: string | null) => void;
+  dropContext?: import("../queries/safety").ColumnDropContext;
 }
 
 export const STALE_TABLE =
@@ -64,6 +69,8 @@ export function useTableDesigner(
   const applyError = ref("");
   const stale = ref(false);
   const busy = ref(false);
+  const recovery = ref<string[]>([]);
+  const recoveryConflicts = ref<string[]>([]);
   const original = shallowRef<TableStructure | null>(null);
   const draft = ref<TableDraft>(
     blankDraft(profile.engine, mode.database, mode.namespace),
@@ -80,10 +87,13 @@ export function useTableDesigner(
       status.value === "ready" &&
       !busy.value &&
       !stale.value &&
+      !recoveryConflicts.value.length &&
       !!script.value?.statements.length,
   );
 
   async function load() {
+    recovery.value = [];
+    recoveryConflicts.value = [];
     status.value = "loading";
     loadError.value = "";
     applyError.value = "";
@@ -101,7 +111,7 @@ export function useTableDesigner(
         draft.value = draftFromStructure(structure);
         if (mode.kind === "addColumn") addColumn(draft.value);
         if (
-          mode.kind === "editColumn" &&
+          (mode.kind === "editColumn" || mode.kind === "dropColumn") &&
           !draft.value.columns.some((column) => column.original === mode.column)
         )
           throw new Error(
@@ -110,6 +120,12 @@ export function useTableDesigner(
       } else {
         original.value = null;
         draft.value = blankDraft(profile.engine, mode.database, mode.namespace);
+      }
+      if (mode.kind === "dropColumn") {
+        const column = draft.value.columns.find(
+          (c) => c.original === mode.column,
+        );
+        if (column) removeColumn(draft.value, column.uid);
       }
       initial = JSON.stringify(draft.value);
       status.value = "ready";
@@ -145,11 +161,27 @@ export function useTableDesigner(
             ? `Create table ${draft.value.name}`
             : mode.kind === "addColumn"
               ? `Add column to ${mode.name}`
-              : mode.kind === "editColumn"
-                ? `Edit column ${mode.column} in ${mode.name}`
-                : `Modify table ${mode.name}`,
+              : mode.kind === "dropColumn"
+                ? `Drop column ${mode.column} from ${mode.name}`
+                : mode.kind === "editColumn"
+                  ? `Edit column ${mode.column} in ${mode.name}`
+                  : `Modify table ${mode.name}`,
         database: mode.database,
         run,
+        ...(draft.value.columns.some((c) => c.dropped)
+          ? {
+              dropContext: {
+                column: draft.value.columns
+                  .filter((c) => c.dropped)
+                  .map((c) => c.original)
+                  .join(", "),
+                columnCount: draft.value.columns.filter((c) => c.dropped)
+                  .length,
+                table: `${draft.value.namespace}.${draft.value.originalName ?? draft.value.name}`,
+                objects: removalObjects(draft.value),
+              },
+            }
+          : {}),
       };
     } catch (error) {
       applyError.value = `Could not check the table before applying: ${errorText(error)}`;
@@ -159,7 +191,42 @@ export function useTableDesigner(
     }
   }
 
+  async function recoverExecution(error: string) {
+    applyError.value = `${error} Your changes have been kept. Earlier statements may have succeeded; review the table before retrying.`;
+    if (mode.kind === "create" || !original.value) return;
+    busy.value = true;
+    try {
+      // Vue proxies are deliberately stripped at the recovery boundary.
+      const wanted = JSON.parse(JSON.stringify(draft.value)) as TableDraft;
+      const fresh = await api.tableStructure(profile.id, mode.nodeId);
+      const result = recoverDraft(original.value, wanted, fresh);
+      if (result.conflicts.length) {
+        recoveryConflicts.value = result.conflicts;
+        return;
+      }
+      original.value = fresh;
+      draft.value = result.draft;
+      initial = JSON.stringify(draftFromStructure(fresh));
+      stale.value = false;
+      recoveryConflicts.value = [];
+      recovery.value = result.applied.length
+        ? result.applied
+        : [
+            "The current structure was checked. Review the remaining SQL before retrying.",
+          ];
+    } catch (error) {
+      recoveryConflicts.value = [
+        `Could not refresh the remaining changes: ${errorText(error)}`,
+      ];
+    } finally {
+      busy.value = false;
+    }
+  }
+
   return {
+    recovery,
+    recoveryConflicts,
+    recoverExecution,
     status,
     loadError,
     applyError,

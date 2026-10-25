@@ -20,6 +20,8 @@ import DesignerConstraints from "./DesignerConstraints.vue";
 import DesignerIndexes from "./DesignerIndexes.vue";
 import DesignerClickHouse from "./DesignerClickHouse.vue";
 import EditColumnForm from "./EditColumnForm.vue";
+import ColumnDropImpact from "./ColumnDropImpact.vue";
+import DropColumnForm from "./DropColumnForm.vue";
 import AddColumnForm from "./AddColumnForm.vue";
 
 const props = defineProps<{
@@ -66,9 +68,11 @@ const heading = computed(() =>
     ? `New table in ${props.mode.namespace}`
     : props.mode.kind === "addColumn"
       ? `Add column to ${props.mode.name}`
-      : props.mode.kind === "editColumn"
-        ? `Edit column ${props.mode.column} in ${props.mode.name}`
-        : `Modify table ${props.mode.name}`,
+      : props.mode.kind === "dropColumn"
+        ? `Drop column ${props.mode.column} from ${props.mode.name}`
+        : props.mode.kind === "editColumn"
+          ? `Edit column ${props.mode.column} in ${props.mode.name}`
+          : `Modify table ${props.mode.name}`,
 );
 const preview = computed(() => {
   if (designer.problems.value.length)
@@ -98,7 +102,7 @@ async function apply(run: boolean) {
         emit("close");
         return;
       }
-      designer.applyError.value = `${error} Your changes have been kept. Earlier statements may have succeeded; review the table before retrying.`;
+      await designer.recoverExecution(error);
       await nextTick();
       if (!disposed) dialog.value?.showModal();
     };
@@ -118,7 +122,9 @@ function closed() {
     class="table-designer"
     :class="{
       'add-column-dialog':
-        mode.kind === 'addColumn' || mode.kind === 'editColumn',
+        mode.kind === 'addColumn' ||
+        mode.kind === 'editColumn' ||
+        mode.kind === 'dropColumn',
     }"
     :aria-label="heading"
     @close="closed"
@@ -139,6 +145,11 @@ function closed() {
     </p>
     <template v-else>
       <AddColumnForm v-if="mode.kind === 'addColumn'" :designer="designer" />
+      <DropColumnForm
+        v-else-if="mode.kind === 'dropColumn'"
+        :designer="designer"
+        :name="mode.column"
+      />
       <EditColumnForm
         v-else-if="mode.kind === 'editColumn'"
         :designer="designer"
@@ -207,9 +218,14 @@ function closed() {
           />
         </fieldset>
       </template>
+      <ColumnDropImpact :designer="designer" />
       <section class="designer-output">
         <h3
-          v-if="mode.kind === 'addColumn' || mode.kind === 'editColumn'"
+          v-if="
+            mode.kind === 'addColumn' ||
+            mode.kind === 'editColumn' ||
+            mode.kind === 'dropColumn'
+          "
           class="add-column-preview-title"
         >
           SQL preview
@@ -248,6 +264,23 @@ function closed() {
           Reload
         </button>
       </p>
+      <ul
+        v-if="designer.recovery.value.length"
+        aria-label="Execution recovery"
+        role="status"
+      >
+        <li v-for="message in designer.recovery.value" :key="message">
+          {{ message }}
+        </li>
+      </ul>
+      <div v-if="designer.recoveryConflicts.value.length" role="alert">
+        <p v-for="message in designer.recoveryConflicts.value" :key="message">
+          {{ message }}
+        </p>
+        <button @click="designer.recoverExecution(designer.applyError.value)">
+          Refresh remaining changes
+        </button>
+      </div>
       <div class="dialog-actions">
         <button @click="requestClose">Cancel</button>
         <button :disabled="!designer.canApply.value" @click="apply(false)">
@@ -258,7 +291,7 @@ function closed() {
           :disabled="!designer.canApply.value"
           @click="apply(true)"
         >
-          Execute
+          {{ mode.kind === "dropColumn" ? "Drop column" : "Execute" }}
         </button>
       </div>
     </template>

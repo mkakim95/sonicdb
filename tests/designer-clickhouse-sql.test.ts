@@ -94,6 +94,7 @@ describe("ClickHouse scripts", () => {
     removeColumn(draft, named(draft, "payload").uid);
     named(draft, "kind").name = "payload";
     expect(designScript(original, draft).statements).toEqual([
+      "ALTER TABLE `designer_fixture`.`events` DROP INDEX `payload_tokens`;",
       "ALTER TABLE `designer_fixture`.`events` DROP COLUMN `payload`;",
       "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `kind` TO `payload`;",
     ]);

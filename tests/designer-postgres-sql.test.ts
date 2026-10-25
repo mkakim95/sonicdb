@@ -292,7 +292,6 @@ describe("ALTER TABLE on PostgreSQL", () => {
     const note = named(draft, "note");
     removeColumn(draft, note.uid);
     restoreColumn(draft, note.uid);
-    for (const item of [...draft.keys, ...draft.indexes]) item.dropped = false;
     expect(designScript(ordersStructure(), draft).statements).toEqual([]);
   });
 

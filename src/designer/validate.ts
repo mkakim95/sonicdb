@@ -1,3 +1,4 @@
+import { blockingDependencies } from "./dependencies";
 import type { Engine } from "../connections/types";
 import type { TableStructure } from "../ipc/generated/TableStructure";
 import { isPrimaryColumn, type TableDraft } from "./model";
@@ -119,7 +120,14 @@ export function validateDraft(
         column.collation.trim() !== (before.collation ?? ""))
     )
       add(field, column.locked);
-    if (column.dropped) continue;
+    if (column.dropped) {
+      for (const dep of blockingDependencies(draft, column))
+        add(
+          field,
+          `Cannot drop "${column.original}": ${dep.description} depends on it.`,
+        );
+      continue;
+    }
     named(`${field}.name`, column.name, "column");
     if (seen.has(column.name))
       add(`${field}.name`, `Another column is named "${column.name}".`);

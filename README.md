@@ -308,6 +308,21 @@ For a single addition, right-click a supported table and choose **Add column…*
 
 For an existing column, expand its table and choose **Edit column…** from the column's context menu. The compact form starts with current values and shows a **Before / After** summary with per-field **Reset** buttons. Type changes show the original and proposed types, plus a PostgreSQL **USING expression** and a cast example. SQL preview, stale-structure checks and draft recovery use the same path as the full designer.
 
+Column deletion is available from a column's **Drop column…** context menu or
+**Modify Table…**. Review the SQL preview, objects to remove, and blocking
+dependencies before executing. PostgreSQL catalog dependencies include checks,
+indexes, generated columns, foreign keys and views. ClickHouse expression
+references keep skipping indexes and dependent columns visible; dependent
+columns require explicit selection. SonicDB never adds `CASCADE` automatically.
+**Restore column** also restores objects selected automatically by that removal,
+while keeping separately requested removals.
+
+After an execution error, the designer reads the current structure and retains
+remaining changes. Already removed objects are excluded from the next script.
+Concurrent edits or name collisions block retry until reviewed; the original
+draft is retained when recovery cannot safely reconcile the changes. ClickHouse
+statements apply independently, so earlier successful statements remain applied.
+
 PostgreSQL primary-key columns must stay **Not null** while their key remains in the draft. Enabling identity on an existing column requires an explicit positive **Identity start** within its integer type's range. Choose a start above every existing ID and coordinate concurrent writers; SonicDB does not inspect row values or automatically synchronize the sequence. Changing a PostgreSQL default affects future inserts and updates using DEFAULT, not existing rows.
 
 ClickHouse codec changes apply to newly written parts and do not immediately recompress old parts. **Materialize existing values** is a separate, opt-in background mutation for existing non-key columns with DEFAULT or MATERIALIZED expressions. It runs after expression changes. MATERIALIZED expressions are recomputed for stored rows; DEFAULT behavior depends on the server version (24.2+ preserves explicitly supplied values). Review the SQL and mutation cost before executing. See the [ClickHouse column alteration documentation](https://clickhouse.com/docs/reference/statements/alter/column#materialize-column).

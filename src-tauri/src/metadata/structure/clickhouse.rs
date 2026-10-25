@@ -115,6 +115,7 @@ pub async fn read(
         constraints: Vec::new(),
         indexes,
         partition_key: None,
+        column_dependencies: None,
         clickhouse: Some(ClickHouseTable {
             engine_name,
             engine_clause: text(&table, 1)?,

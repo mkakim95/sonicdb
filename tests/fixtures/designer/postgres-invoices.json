@@ -126,5 +126,49 @@
     }
   ],
   "partitionKey": null,
-  "clickhouse": null
+  "clickhouse": null,
+  "columnDependencies": [
+    {
+      "column": "id",
+      "kind": "keys",
+      "name": "invoices_pkey",
+      "automatic": true,
+      "description": "constraint invoices_pkey on table designer_fixture.invoices"
+    },
+    {
+      "column": "id",
+      "kind": "other",
+      "name": "sequence designer_fixture.invoices_id_seq",
+      "automatic": true,
+      "description": "sequence designer_fixture.invoices_id_seq"
+    },
+    {
+      "column": "issued_on",
+      "kind": "checks",
+      "name": "invoices_issued_check",
+      "automatic": true,
+      "description": "constraint invoices_issued_check on table designer_fixture.invoices"
+    },
+    {
+      "column": "issued_on",
+      "kind": "indexes",
+      "name": "invoices_issued_idx",
+      "automatic": true,
+      "description": "index designer_fixture.invoices_issued_idx"
+    },
+    {
+      "column": "number",
+      "kind": "keys",
+      "name": "invoices_number_key",
+      "automatic": true,
+      "description": "constraint invoices_number_key on table designer_fixture.invoices"
+    },
+    {
+      "column": "order_id",
+      "kind": "foreignKeys",
+      "name": "invoices_order_fkey",
+      "automatic": true,
+      "description": "constraint invoices_order_fkey on table designer_fixture.invoices"
+    }
+  ]
 }

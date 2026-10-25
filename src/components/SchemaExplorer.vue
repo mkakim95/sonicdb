@@ -84,6 +84,7 @@ const emit = defineEmits<{
 export interface ConsoleRequest {
   /** Run the whole tab once it opens, as Run All would. */
   run?: boolean;
+  dropContext?: DesignerHandoff["dropContext"];
   onExecuted?: DesignerHandoff["onExecuted"];
   profile: ConnectionProfile;
   database: string;
@@ -413,6 +414,7 @@ function handoff(request: DesignerHandoff) {
       title: request.title,
       run: request.run,
       onExecuted: request.onExecuted,
+      dropContext: request.dropContext,
     });
 }
 

@@ -1,3 +1,4 @@
+import { orderedColumnDrops } from "./dependencies";
 import { quoteIdentifier } from "../metadata/tableData";
 import type {
   ColumnDraft,
@@ -103,7 +104,7 @@ export function alterClickHouseTable(
   for (const index of draft.indexes)
     if (index.original !== null && (index.dropped || indexChanged(index)))
       statements.push(alter(`DROP INDEX ${q(index.original)}`));
-  for (const column of draft.columns)
+  for (const column of orderedColumnDrops(draft))
     if (column.original !== null && column.dropped) {
       statements.push(alter(`DROP COLUMN ${q(column.original)}`));
       warnings.push({

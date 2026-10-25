@@ -125,6 +125,12 @@ export function objectMenu(
   )
     return [
       { id: "design:edit-column", label: "Edit column…", glyph: "✎" },
+      {
+        id: "design:drop-column",
+        label: "Drop column…",
+        glyph: "✕",
+        danger: true,
+      },
       { ...copy, separated: true },
     ];
   if (!caps) return [copy];

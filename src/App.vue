@@ -145,6 +145,10 @@ const settingsDialog =
   useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
 const showDiagnostics = ref(false);
 const profiles = ref<ConnectionProfile[]>([]);
+const designerSafety = new Map<
+  string,
+  { sql: string; context: NonNullable<ConsoleRequest["dropContext"]> }
+>();
 const querySafetyDialog =
   useTemplateRef<InstanceType<typeof QuerySafetyDialog>>("querySafetyDialog");
 const {
@@ -175,8 +179,15 @@ const {
       tab.snapshot?.currentDatabase ?? (tab.database || profile?.database);
     const target = [profile?.name, database].filter(Boolean).join(" · ");
     return (
-      querySafetyDialog.value?.confirm({ sql, warnings, target }) ??
-      Promise.resolve(false)
+      querySafetyDialog.value?.confirm({
+        sql,
+        warnings,
+        target,
+        dropContext:
+          designerSafety.get(id)?.sql === sql
+            ? designerSafety.get(id)?.context
+            : undefined,
+      }) ?? Promise.resolve(false)
     );
   },
 });
@@ -384,6 +395,11 @@ function openConsole(request: ConsoleRequest) {
   );
   // A designer's Execute: the whole tab, once, through the ordinary Run path
   // with its confirmation, read-only refusal, history and Messages.
+  if (request.run && request.sql && request.dropContext)
+    designerSafety.set(tab.id, {
+      sql: request.sql,
+      context: request.dropContext,
+    });
   if (request.run && request.sql)
     void nextTick(async () => {
       try {
@@ -397,6 +413,8 @@ function openConsole(request: ConsoleRequest) {
         );
       } catch {
         request.onExecuted?.("The script could not be executed.");
+      } finally {
+        designerSafety.delete(tab.id);
       }
     });
 }

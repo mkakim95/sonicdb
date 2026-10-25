@@ -285,3 +285,30 @@ pub(crate) mod clickhouse_live {
             .any(|name| name == "LowCardinality"));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_postgres_column_drop_dependencies() {
+    let mut catalog = postgres_fixture().await;
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE VIEW designer_fixture.orders_view AS SELECT total FROM designer_fixture.orders",
+        )
+        .await
+        .unwrap();
+    let structure = catalog.table_structure(&relation("orders")).await.unwrap();
+    let deps = structure.column_dependencies.unwrap();
+    let has = |column: &str, kind: &str, name: &str, automatic| {
+        deps.iter().any(|d| {
+            d.column == column && d.kind == kind && d.name == name && d.automatic == automatic
+        })
+    };
+    assert!(has("total", "checks", "orders_total_check", true));
+    assert!(has("total", "indexes", "orders_status_lower_idx", true));
+    assert!(has("total", "columns", "total_cents", false));
+    assert!(has("total", "external", "orders_view", false));
+    assert!(has("id", "external", "order_lines_order_id_fkey", false));
+}

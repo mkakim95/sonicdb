@@ -1,3 +1,8 @@
+import {
+  columnDependencies,
+  dependencyItem,
+  type ColumnDependency,
+} from "./dependencies";
 import type { Engine } from "../connections/types";
 import { builtinsFor } from "../editor/sqlBuiltins";
 import type { ForeignKeyAction } from "../ipc/generated/ForeignKeyAction";
@@ -20,6 +25,9 @@ interface Item {
   original: string | null;
   name: string;
   dropped: boolean;
+  /** Column removals that automatically selected this object. */
+  dropSources?: number[];
+  manualDrop?: boolean;
 }
 export interface ColumnDraft extends Item {
   dataType: string;
@@ -106,6 +114,7 @@ export interface TableDraft {
   /** A clause shown and never changed: a partition key, an engine clause. */
   fixed: string | null;
   nextUid: number;
+  columnDependencies: ColumnDependency[];
 }
 export type ItemList =
   "keys" | "foreignKeys" | "checks" | "indexes" | "constraints";
@@ -169,6 +178,7 @@ function emptyDraft(
     },
     fixed: null,
     nextUid: 1,
+    columnDependencies: [],
   };
 }
 
@@ -295,6 +305,7 @@ export function draftFromStructure(structure: TableStructure): TableDraft {
     structure.database,
     structure.namespace,
   );
+  draft.columnDependencies = structure.columnDependencies ?? [];
   draft.originalName = structure.name;
   draft.name = structure.name;
   draft.comment = structure.comment ?? "";
@@ -389,48 +400,74 @@ export function draftFromStructure(structure: TableStructure): TableDraft {
   draft.fixed =
     structure.clickhouse?.engineClause ??
     (structure.partitionKey ? `PARTITION BY ${structure.partitionKey}` : null);
+  if (!structure.columnDependencies)
+    draft.columnDependencies = draft.columns.flatMap((column) =>
+      columnDependencies(draft, column),
+    );
   return draft;
 }
 
 export const columnName = (draft: TableDraft, uid: number) =>
   draft.columns.find((item) => item.uid === uid)?.name ?? "";
 
-const usesColumn = (
-  item: KeyDraft | ForeignKeyDraft | IndexDraft,
-  uid: number,
-) =>
-  "parts" in item
-    ? item.parts.some((part) => "column" in part && part.column === uid)
-    : item.columns.includes(uid);
+/** Recompute automatic drops without changing separately requested removals. */
+function syncColumnDrops(draft: TableDraft) {
+  const objects = [
+    ...draft.keys,
+    ...draft.foreignKeys,
+    ...draft.indexes,
+    ...draft.checks,
+    ...draft.constraints,
+  ];
+  for (const item of objects) {
+    if (!item.dropSources?.length && item.dropped) item.manualDrop = true;
+    item.dropSources = [];
+  }
+  for (const column of draft.columns.filter((c) => c.dropped))
+    for (const dep of columnDependencies(draft, column)) {
+      if (!dep.automatic) continue;
+      const item = dependencyItem(draft, dep);
+      // The old definition still goes, but an edited replacement may survive.
+      const current = columnDependencies(
+        { ...draft, columnDependencies: [] },
+        column,
+      );
+      if (
+        item &&
+        "editable" in item &&
+        item.editable &&
+        item.original !== null &&
+        !current.some((d) => d.kind === dep.kind && d.name === dep.name)
+      )
+        continue;
+      if (item) item.dropSources?.push(column.uid);
+    }
+  for (const item of objects) {
+    item.dropped = !!item.manualDrop || !!item.dropSources?.length;
+    if (!item.dropSources?.length) delete item.dropSources;
+    if (!item.manualDrop) delete item.manualDrop;
+  }
+}
 
-/**
- * A new column goes, and leaves the new items that named it; an existing one
- * is marked dropped along with the keys, foreign keys and indexes using it,
- * which PostgreSQL would drop with it anyway — the script says so explicitly.
- */
 export function removeColumn(draft: TableDraft, uid: number) {
   const column = draft.columns.find((item) => item.uid === uid);
   if (!column) return;
-  for (const list of [draft.keys, draft.foreignKeys, draft.indexes] as (
-    KeyDraft | ForeignKeyDraft | IndexDraft
-  )[][])
-    for (const item of list) {
-      if (!usesColumn(item, uid)) continue;
-      if (item.original !== null) item.dropped = true;
-      else if ("parts" in item)
-        item.parts = item.parts.filter(
-          (part) => !("column" in part && part.column === uid),
-        );
-      else item.columns = item.columns.filter((value) => value !== uid);
-    }
-  if (column.original === null)
+  if (column.original === null) {
+    for (const item of [...draft.keys, ...draft.foreignKeys])
+      item.columns = item.columns.filter((value) => value !== uid);
+    for (const item of draft.indexes)
+      item.parts = item.parts.filter(
+        (p) => !("column" in p) || p.column !== uid,
+      );
     draft.columns.splice(draft.columns.indexOf(column), 1);
-  else column.dropped = true;
+  } else column.dropped = true;
+  syncColumnDrops(draft);
 }
 
 export function restoreColumn(draft: TableDraft, uid: number) {
   const column = draft.columns.find((item) => item.uid === uid);
   if (column) column.dropped = false;
+  syncColumnDrops(draft);
 }
 
 export function removeItem(draft: TableDraft, list: ItemList, uid: number) {
@@ -438,12 +475,18 @@ export function removeItem(draft: TableDraft, list: ItemList, uid: number) {
   const item = items.find((entry) => entry.uid === uid);
   if (!item) return;
   if (item.original === null) items.splice(items.indexOf(item), 1);
-  else item.dropped = true;
+  else {
+    item.dropped = true;
+    item.manualDrop = true;
+  }
 }
 
 export function restoreItem(draft: TableDraft, list: ItemList, uid: number) {
   const item = (draft[list] as Item[]).find((entry) => entry.uid === uid);
-  if (item) item.dropped = false;
+  if (item) {
+    delete item.manualDrop;
+    item.dropped = !!item.dropSources?.length;
+  }
 }
 
 /**

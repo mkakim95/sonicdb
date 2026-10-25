@@ -10,7 +10,14 @@ export const warningText = {
 } as const;
 
 export type QueryWarning = keyof typeof warningText;
+export interface ColumnDropContext {
+  column: string;
+  columnCount?: number;
+  table: string;
+  objects: string[];
+}
 export interface QuerySafetyRequest {
+  dropContext?: ColumnDropContext;
   sql: string;
   warnings: QueryWarning[];
   target: string;
