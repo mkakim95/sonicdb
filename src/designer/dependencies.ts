@@ -145,17 +145,27 @@ export function orderedColumnDrops(draft: TableDraft): ColumnDraft[] {
   return result;
 }
 
-/** Every affected object, including catalog-only implicit removals. */
+/**
+ * Every affected object once, including catalog-only implicit removals. An
+ * object a dependency describes is not listed again under its bare name.
+ */
 export function removalObjects(draft: TableDraft): string[] {
   const dropped = draft.columns.filter((c) => c.dropped);
+  const described = new Set<object>();
+  const dependencies = dropped.flatMap((c) =>
+    columnDependencies(draft, c).filter((d) => {
+      if (!d.automatic) return false;
+      const item = dependencyItem(draft, d);
+      if (!item) return true;
+      if (described.has(item)) return false;
+      described.add(item);
+      return true;
+    }),
+  );
   return [
     ...new Set([
       ...dropped.map((c) => `Column ${c.original}`),
-      ...dropped.flatMap((c) =>
-        columnDependencies(draft, c)
-          .filter((d) => d.automatic)
-          .map((d) => d.description),
-      ),
+      ...dependencies.map((d) => d.description),
       ...[
         ...draft.keys,
         ...draft.foreignKeys,
@@ -163,8 +173,8 @@ export function removalObjects(draft: TableDraft): string[] {
         ...draft.checks,
         ...draft.constraints,
       ]
-        .filter((i) => i.dropped)
-        .map((i) => i.name),
+        .filter((i) => i.dropped && !described.has(i))
+        .map((i) => i.original ?? i.name),
     ]),
   ];
 }

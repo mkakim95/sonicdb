@@ -325,6 +325,13 @@ export function validateDraft(
           `${field}.concurrently`,
           "Concurrent builds are supported for new indexes only; rebuild an existing index explicitly in Console.",
         );
+      // A failed concurrent build leaves an invalid index behind. Only its
+      // name lets recovery find it instead of building a second one.
+      if (index.concurrently && !index.name)
+        add(
+          `${field}.name`,
+          "Name a concurrent index so an interrupted build can be found and cleaned up.",
+        );
       if (index.include.length && !["btree", "gist", "spgist"].includes(method))
         add(`${field}.include`, `${method} does not support INCLUDE columns.`);
       const included = new Set<number>();

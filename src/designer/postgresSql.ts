@@ -16,6 +16,7 @@ import {
 } from "./model";
 import { script, type DesignScript, type DesignWarning } from "./script";
 import { columnRenames } from "./columnRenames";
+import { orderRenames, type Rename } from "./renames";
 
 export const q = (name: string) => quoteIdentifier("postgresql", name);
 export const commentLiteral = (text: string) =>
@@ -271,33 +272,55 @@ export function alterPostgresTable(
     !item.dropped &&
     item.name !== item.original &&
     !(item.editable && changed(item));
+  // Constraint names are unique in the table; keys, exclusion constraints and
+  // indexes also name a relation in the schema. A chain or swap of names is
+  // ordered so each destination is free, through a temporary name if needed.
+  const renames: (Rename & { index: boolean })[] = [];
+  const rename = (
+    item: { original: string; name: string },
+    spaces: string[],
+    index = false,
+  ) => renames.push({ from: item.original, to: item.name, spaces, index });
   for (const fk of existing(draft.foreignKeys))
-    if (renamed(fk, fkChanged))
-      statements.push(
-        alter(`RENAME CONSTRAINT ${q(fk.original)} TO ${q(fk.name)}`),
-      );
+    if (renamed(fk, fkChanged)) rename(fk, ["constraints"]);
   for (const key of existing(draft.keys))
-    if (renamed(key, keyChanged))
-      statements.push(
-        alter(`RENAME CONSTRAINT ${q(key.original)} TO ${q(key.name)}`),
-      );
+    if (renamed(key, keyChanged)) rename(key, ["constraints", "relations"]);
   for (const check of existing(draft.checks))
-    if (renamed(check, checkChanged))
-      statements.push(
-        alter(`RENAME CONSTRAINT ${q(check.original)} TO ${q(check.name)}`),
-      );
+    if (renamed(check, checkChanged)) rename(check, ["constraints"]);
   for (const constraint of existing(draft.constraints))
     if (!constraint.dropped && constraint.name !== constraint.original)
-      statements.push(
-        alter(
-          `RENAME CONSTRAINT ${q(constraint.original)} TO ${q(constraint.name)}`,
-        ),
+      rename(
+        constraint,
+        /^EXCLUDE\b/i.test(constraint.definition)
+          ? ["constraints", "relations"]
+          : ["constraints"],
       );
   for (const index of existing(draft.indexes))
-    if (renamed(index, indexChanged))
-      statements.push(
-        `ALTER INDEX ${q(original.namespace)}.${q(index.original)} RENAME TO ${q(index.name)};`,
-      );
+    if (renamed(index, indexChanged)) rename(index, ["relations"], true);
+  const reserved = [
+    draft.name,
+    original.name,
+    ...(original.relationNames ?? []),
+    ...[
+      ...draft.keys,
+      ...draft.foreignKeys,
+      ...draft.checks,
+      ...draft.constraints,
+      ...draft.indexes,
+    ].flatMap((item) => [item.name, item.original ?? item.name]),
+  ];
+  // Validation reports names that stay; the server is the last word on them.
+  for (const { from, to, index } of orderRenames(
+    renames,
+    {},
+    reserved,
+    "A rename conflicts with a name that stays.",
+  ))
+    statements.push(
+      index
+        ? `ALTER INDEX ${q(original.namespace)}.${q(from)} RENAME TO ${q(to)};`
+        : alter(`RENAME CONSTRAINT ${q(from)} TO ${q(to)}`),
+    );
 
   // 3. Columns: free removed names, rename, add, then change in place.
   for (const column of orderedColumnDrops(draft))

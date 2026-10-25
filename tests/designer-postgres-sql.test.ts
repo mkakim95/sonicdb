@@ -253,6 +253,69 @@ describe("ALTER TABLE on PostgreSQL", () => {
     ]);
   });
 
+  it("renames a chain of indexes after freeing each destination", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    const index = (name: string) =>
+      draft.indexes.find((item) => item.original === name)!;
+    index("orders_created_idx").name = "orders_note_pattern_idx";
+    index("orders_note_pattern_idx").name = "orders_note_idx";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER INDEX "designer_fixture"."orders_note_pattern_idx" RENAME TO "orders_note_idx";',
+      'ALTER INDEX "designer_fixture"."orders_created_idx" RENAME TO "orders_note_pattern_idx";',
+    ]);
+  });
+
+  it("swaps index names through a name unused in the schema", () => {
+    const original = ordersStructure();
+    original.relationNames = [
+      ...(original.relationNames ?? []),
+      "__sonicdb_rename_1",
+    ];
+    const draft = draftFromStructure(original);
+    const index = (name: string) =>
+      draft.indexes.find((item) => item.original === name)!;
+    index("orders_created_idx").name = "orders_note_pattern_idx";
+    index("orders_note_pattern_idx").name = "orders_created_idx";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER INDEX "designer_fixture"."orders_created_idx" RENAME TO "__sonicdb_rename_2";',
+      'ALTER INDEX "designer_fixture"."orders_note_pattern_idx" RENAME TO "orders_created_idx";',
+      'ALTER INDEX "designer_fixture"."__sonicdb_rename_2" RENAME TO "orders_note_pattern_idx";',
+    ]);
+  });
+
+  it("renames a key into an index name only after the index moves away", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    draft.keys.find((item) => item.primary)!.name = "orders_created_idx";
+    draft.indexes.find((item) => item.original === "orders_created_idx")!.name =
+      "orders_created_at_idx";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER INDEX "designer_fixture"."orders_created_idx" RENAME TO "orders_created_at_idx";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME CONSTRAINT "orders_pkey" TO "orders_created_idx";',
+    ]);
+  });
+
+  it("swaps constraint names but keeps unrelated namespaces independent", () => {
+    const original = ordersStructure();
+    const draft = draftFromStructure(original);
+    draft.checks[0]!.name = "orders_customer_fkey";
+    draft.foreignKeys[0]!.name = "orders_total_check";
+    // A check and an index may share a name: only constraints collide.
+    draft.indexes.find((item) => item.original === "orders_created_idx")!.name =
+      "orders_total_check";
+    expect(validateDraft(draft, original)).toEqual([]);
+    expect(designScript(original, draft).statements).toEqual([
+      'ALTER INDEX "designer_fixture"."orders_created_idx" RENAME TO "orders_total_check";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME CONSTRAINT "orders_customer_fkey" TO "__sonicdb_rename_1";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME CONSTRAINT "orders_total_check" TO "orders_customer_fkey";',
+      'ALTER TABLE "designer_fixture"."orders" RENAME CONSTRAINT "__sonicdb_rename_1" TO "orders_total_check";',
+    ]);
+  });
+
   it("orders column changes so identity and NOT NULL never conflict", () => {
     const draft = draftFromStructure(ordersStructure());
     const total = named(draft, "total");

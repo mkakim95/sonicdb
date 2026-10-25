@@ -8,6 +8,35 @@ import {
 } from "../src/designer/model";
 import { designScript } from "../src/designer/generate";
 import { validateDraft } from "../src/designer/validate";
+import { removalObjects } from "../src/designer/dependencies";
+
+it("lists each object removed with a column once", () => {
+  const original = designerStructure("postgres-orders.json");
+  const draft = draftFromStructure(original);
+  removeColumn(draft, draft.columns.find((c) => c.name === "note")!.uid);
+  expect(removalObjects(draft)).toEqual([
+    "Column note",
+    "index designer_fixture.orders_note_pattern_idx",
+    "constraint orders_note_unique on table designer_fixture.orders",
+  ]);
+  removeItem(draft, "indexes", draft.indexes[0]!.uid);
+  expect(removalObjects(draft)).toEqual([
+    "Column note",
+    "index designer_fixture.orders_note_pattern_idx",
+    "constraint orders_note_unique on table designer_fixture.orders",
+    "orders_created_idx",
+  ]);
+});
+it("lists ClickHouse expression dependencies once", () => {
+  const original = designerStructure("clickhouse-events.json");
+  const draft = draftFromStructure(original);
+  removeColumn(draft, draft.columns.find((c) => c.name === "payload")!.uid);
+  const objects = removalObjects(draft);
+  const dropped = draft.indexes.filter((i) => i.dropped);
+  expect(dropped.length).toBeGreaterThan(0);
+  for (const index of dropped)
+    expect(objects.filter((o) => o.includes(index.original!))).toHaveLength(1);
+});
 
 it("restores only dependencies removed with a column", () => {
   const original = designerStructure("postgres-orders.json");

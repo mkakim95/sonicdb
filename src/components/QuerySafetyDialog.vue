@@ -77,7 +77,13 @@ defineExpose({ confirm });
           Cancel
         </button>
         <button class="danger-button" @click="resolve(true)">
-          {{ request.dropContext ? "Drop column" : "Run anyway" }}
+          {{
+            request.dropContext
+              ? (request.dropContext.columnCount ?? 1) > 1
+                ? "Drop columns"
+                : "Drop column"
+              : "Run anyway"
+          }}
         </button>
       </div>
     </template>

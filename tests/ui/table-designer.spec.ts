@@ -546,6 +546,31 @@ test("dropping a column asks before it runs", async ({ page }) => {
   });
 });
 
+test("dropping two columns lists each removed object once", async ({
+  page,
+}) => {
+  const dialog = await modify(page, { dropWarnings: true });
+  for (const label of ["Column 5 name", "Column 6 name"]) {
+    await dialog.getByLabel(label).click();
+    await dialog.getByRole("button", { name: "Remove column" }).click();
+  }
+  await dialog.getByRole("button", { name: "Execute", exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Drop 2 columns?" });
+  await expect(
+    confirm.getByLabel("Objects to remove").getByRole("listitem"),
+  ).toHaveText([
+    "Column note",
+    "Column created_at",
+    "index designer_fixture.orders_note_pattern_idx",
+    "constraint orders_note_unique on table designer_fixture.orders",
+    "index designer_fixture.orders_created_idx",
+  ]);
+  await confirm
+    .getByRole("button", { name: "Drop columns", exact: true })
+    .click();
+  await expect.poll(() => calls(page, "execute_query")).toHaveLength(1);
+});
+
 test("a table that changed since the dialog read it opens nothing", async ({
   page,
 }) => {

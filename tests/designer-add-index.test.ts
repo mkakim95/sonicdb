@@ -148,6 +148,39 @@ it("recognizes a completed concurrent build after losing its response", () => {
   expect(designScript(fresh, result.draft).statements).toEqual([]);
 });
 
+it("requires a name for a concurrent build so recovery can find a failed one", () => {
+  const { original, draft, index } = pg();
+  index.name = "";
+  expect(validateDraft(draft, original)).toEqual([]);
+  index.concurrently = true;
+  expect(validateDraft(draft, original)).toEqual([
+    {
+      field: `indexes.${index.uid}.name`,
+      message:
+        "Name a concurrent index so an interrupted build can be found and cleaned up.",
+    },
+  ]);
+});
+it("blocks a retry while a failed concurrent build left its index invalid", () => {
+  const { original, draft, index } = pg();
+  index.concurrently = true;
+  const fresh = structuredClone(original);
+  fresh.indexes.push({
+    name: index.name,
+    unique: false,
+    method: "btree",
+    parts: [{ column: "id" }],
+    valid: false,
+    predicate: null,
+    granularity: null,
+    definition: "CREATE INDEX qa_index ON orders(id)",
+    editable: true,
+  });
+  expect(recoverDraft(original, draft, fresh).conflicts).toEqual([
+    'Index "qa_index" is invalid after an interrupted build. Drop the invalid index or rebuild it in Console, then refresh before retrying.',
+  ]);
+});
+
 it("allows recovery and removal of an unrelated pre-existing invalid index", () => {
   const { original, draft } = pg();
   draft.indexes.pop();
