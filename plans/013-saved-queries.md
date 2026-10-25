@@ -53,8 +53,9 @@ feature. Read these files before starting:
     `PRAGMA user_version`, and refusal of a later version.
   - `PREVIEW_BYTES = 4096` (line 13): pages carry a preview, and the full text
     is fetched by id (`sql(id)`).
-  - Search with a bounded filter (`MAX_FILTER = 256`, line 17). Read the
-    `page()` implementation for how `LIKE` wildcards are escaped and copy it.
+  - Search with a bounded filter (`MAX_FILTER = 256`, line 17). `page()`
+    compares Unicode-lowercased strings with `contains`; `%` and `_` are
+    ordinary characters. Reuse that behavior for the bounded saved-query list.
   - Tests at lines 403+ (`tempfile::tempdir()`, a fixed `NOW`, profile ids as
     UUID strings).
 - `src-tauri/src/lib.rs:169-176` — state registration
@@ -172,6 +173,7 @@ CREATE TABLE saved_queries (
   name TEXT NOT NULL,
   sql TEXT NOT NULL,
   profile TEXT,                      -- NULL: any connection
+  target_key TEXT,                   -- original route; NULL: unknown/unbound
   database TEXT NOT NULL,            -- '' : the connection's default database
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
@@ -183,9 +185,9 @@ Types (all `Serialize`, `#[serde(rename_all = "camelCase")]`,
 `#[cfg_attr(test, derive(ts_rs::TS), ts(export))]`; numeric `u64` fields get
 `#[cfg_attr(test, ts(type = "number"))]` as in `history/store.rs:59-71`):
 
-- `SavedQuerySummary { id, name, profile_id: Option<String>, database, sql_preview, sql_truncated, created_at_ms, updated_at_ms }`
+- `SavedQuerySummary { id, name, profile_id: Option<String>, target_key: Option<String>, database, sql_preview, sql_truncated, created_at_ms, updated_at_ms }`
 - `SavedQueryDraft` (`Deserialize`, `deny_unknown_fields`):
-  `{ id: Option<String>, name, sql, profile_id: Option<String>, database }`
+  `{ id: Option<String>, name, sql, profile_id: Option<String>, target_key: Option<String>, database }`
 
 Constants: `PREVIEW_BYTES = 4096`, `MAX_FILTER = 256`, `MAX_QUERIES = 1_000`,
 `MAX_SQL_BYTES = 1024 * 1024` (the same 1 MiB a submission may have), and
@@ -202,8 +204,8 @@ specific.
 - `list(profile: Option<&str>, filter: &str) -> Result<Vec<SavedQuerySummary>, String>`:
   with a profile, return rows where `profile IS NULL OR profile = ?`; without
   one, return all rows. A non-empty filter matches `name` or `sql`,
-  case-insensitively, with `LIKE` wildcards escaped exactly as `history`
-  does. Order by `name COLLATE NOCASE, updated_at_ms DESC`. Previews are cut
+  case-insensitively using Unicode lowercase plus `contains`, as History
+  does, so `%` and `_` remain literal. Order by `name COLLATE NOCASE, updated_at_ms DESC`. Previews are cut
   on a character boundary (reuse the logic of history's `cut()`; copy it,
   do not import a private function).
 - `sql(id: &str) -> Result<String, String>` — the full text, or
@@ -215,6 +217,11 @@ specific.
     `MAX_SQL_BYTES`. A `profile_id` is a valid UUID (`validate_id`). The
     database is at most 256 bytes with no control characters (it may be
     empty).
+  - A connection-bound save captures the source target fingerprint. Saving
+    from History preserves `entry.targetKey`, including `null` for legacy
+    entries, rather than substituting the current profile target. Saving from
+    the editor uses the tab's confirmed binding target. Any-connection saves
+    carry no target key. Preserve the key on rename.
   - `id: None` → insert with a new `uuid::Uuid::new_v4()` and
     `created_at_ms = updated_at_ms = now_ms`. Refuse when the table already
     has `MAX_QUERIES` rows:
@@ -294,8 +301,11 @@ Create `src/components/SavedQueries.vue`, modelled on `QueryHistory.vue`
 classes where they fit, or add a small scoped block):
 
 - Props: `profiles: ConnectionProfile[]`, `profileId: string` (the active
-  tab's connection, empty when none), `database: string`.
-- Exposed: `open()` (list mode) and `openToSave(sql: string, profileId: string, database: string)`
+  tab's connection, empty when none), `database: string`,
+  `targetKey: string | null` (from `getBinding(activeId.value)`, never from a
+  newly edited profile). Snapshot these props into local source state in
+  `open()`. `openToSave` sets the same source state from its arguments.
+- Exposed: `open()` (list mode) and `openToSave(sql: string, profileId: string, database: string, targetKey: string | null)`
   (opens with the save form pre-filled).
 - Emits: `open: [sql: string, query: SavedQuerySummary]`.
 - Top section, **Save current query**: a "Name" input, a checkbox
@@ -303,7 +313,7 @@ classes where they fit, or add a small scoped block):
   hidden when it is not), and a **Save** button. The SQL comes from the
   `sql` passed to `openToSave`, or from a `currentSql` prop when the user
   opened the dialog with the toolbar. Add `currentSql: string` to the props.
-  Saving calls `savedQueriesApi.save({ id: null, name, sql, profileId: only ? profileId : null, database: only ? database : "" })`,
+  Saving calls `savedQueriesApi.save({ id: null, name, sql, profileId: only ? profileId : null, database: only ? database : "", targetKey: only ? sourceTargetKey : null })`,
   shows `"Saved."` in the notice line, and reloads the list.
 - Below: a scope select ("This connection" / "All connections", the history
   dialog's control), a debounced search (180 ms, as history), and the list.
@@ -313,7 +323,7 @@ classes where they fit, or add a small scoped block):
 - Row actions: **Open** (fetch the full SQL with `sql(id)`, emit `open`,
   close), **Copy** (`writeClipboardText(savedQueriesApi.sql(id))`; pass the
   promise, as `QueryHistory.vue`'s `copy` does), **Rename** (an inline text
-  input, saved with `save({ id, name, sql: await sql(id), profileId, database })`),
+  input, saved with `save({ id, name, sql: await sql(id), profileId, targetKey, database })`),
   and **Delete** (a confirm step in the row, as history's "Clear" uses
   `confirming`).
 - When `!savedQueriesAvailable()`, show "Saved queries are available in the
@@ -339,21 +349,26 @@ classes where they fit, or add a small scoped block):
      next to `<QueryHistory>`. For the database, use the same source that
      `sessions.select` receives elsewhere in `App.vue`. Search for
      `session.value.database` or the snapshot's database. If there is no
-     single obvious field, pass `""`, which means the connection's default.
+     single obvious field, resolve it from the session snapshot; never silently
+     substitute the connection default for a known active database.
    - add `openSavedQuery(sql, query)`, modelled on `recallIntoNewTab`:
      `const tab = add(sql, query.name);` then:
-     - for `query.profileId` set and present in `profiles` →
+     - for `query.profileId` set and present in `profiles`, bind only when
+       `query.targetKey` is non-null and equals the current profile target;
+       otherwise leave the tab unbound with the same route-mismatch notice
+       as History. Do not replace an unknown historic target at save time;
+     - for a matching target, use
        `sessions.select(tab.id, query.profileId, query.database)`;
      - for `query.profileId` set but missing →
        `sessions.note(tab.id, "The connection this query was saved for has been removed. Choose one before running it.")`;
      - for an any-connection query, if the previously active tab had a
-       connection (capture `session.value.profileId` **before** `add`), bind
-       the new tab to that connection with an empty database. Otherwise
-       leave it unbound.
+       connection, capture its profile, effective database and target
+       **before** `add`. Bind the new tab to that same database only while
+       its route still matches the profile; otherwise leave it unbound.
 3. `QueryHistory.vue`: add a **Save…** row action next to Copy. It fetches
    `history.sql(entry.id)` and emits `save: [sql: string, entry: HistoryEntry]`.
    In `App.vue`, handle it with
-   `@save="(sql, entry) => savedQueriesDialog?.openToSave(sql, entry.profileId, entry.database)"`.
+   `@save="(sql, entry) => savedQueriesDialog?.openToSave(sql, entry.profileId, entry.database, entry.targetKey)"`.
    Close the history dialog first (it already closes itself on recall; do
    the same on save).
 
@@ -376,6 +391,12 @@ Tests:
    connection.
 3. Rename, then delete with confirmation. The list is empty.
 4. Search narrows the list (assert the `filter` the mock received).
+5. Edit a profile's server after saving: Open leaves the query unbound.
+6. Save an old History entry after its profile target changes: the original
+   fingerprint survives save/rename/open and the query remains unbound.
+7. Legacy History entries with no target stay unbound after saving.
+8. Open an any-connection query from a tab using a non-default database:
+   profile and database are preserved. A stale active route is not rebound.
 
 In `tests/ui/history.spec.ts`, add one test: the **Save…** action on a history
 row opens the saved-queries dialog with the name field focused, and saving

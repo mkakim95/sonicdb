@@ -250,8 +250,9 @@ In `connections/store.rs::CredentialPlan::prepare`, in the
 next to the existing SSH credential tests (search the file for
 `ssh_passphrase`).
 
-**Verify**: `cargo test --manifest-path src-tauri/Cargo.toml --locked -- ssh:: connections::`
-→ all pass. Several filters go after `--`. Then `node scripts/generate-ipc.mjs`.
+**Verify**: `cargo test --manifest-path src-tauri/Cargo.toml --locked ssh::` and
+`cargo test --manifest-path src-tauri/Cargo.toml --locked connections::`
+→ all pass. Run the filters separately. Then `node scripts/generate-ipc.mjs`.
 
 ### Step 2: Authenticate through the agent
 
@@ -351,7 +352,11 @@ and `SshSettings.ts` modified.
      passphrase or password, as DESIGN section 12 requires.
    - Wherever a new SSH settings object is created (search for
      `privateKeyPath: ""`), add `agentSocketPath: ""`.
-3. `useConnectionForm.ts`: in `changeSshAuth`, put the key path aside when
+3. `useConnectionForm.ts`: make `sshPassphraseMode` return `"forget"` for
+   `sshAuth === "agent"` **before validation**, not just in the request builder.
+   This bypasses the existing changed-identity check that otherwise demands
+   re-entering the saved secret while the input is hidden. Keep the existing
+   saved secret untouched until a successful save. In `changeSshAuth`, put the key path aside when
    switching to any method other than `"privateKey"` (`auth !== "privateKey"`),
    and give it back when switching to `"privateKey"`.
 4. `ConnectionForm.vue`:
@@ -379,10 +384,14 @@ and `SshSettings.ts` modified.
   and `sshPassphrase: { action: "forget" }`; `connectionSshTargetChanged` is
   true when only the socket changes.
 - `tests/use-connection-form.test.ts`: switching key → agent → key restores
-  the key path.
+  the key path. Start with existing password and key profiles containing a
+  saved SSH secret, switch each to Agent, and verify validation succeeds and
+  save sends `forget`. Cancelling does not delete the existing credential.
 - `tests/ui/connections.spec.ts`: enable SSH, choose "SSH agent", and expect
   the key path and secret fields hidden and "Agent socket" visible. Save and
-  assert that the mocked `save_connection` received `auth: "agent"`. Copy
+  assert that the mocked `save_connection` received `auth: "agent"`. Add
+  a regression that edits an existing profile with a saved SSH password,
+  switches to Agent and saves without requesting a hidden credential. Copy
   the pattern of the existing SSH password test in that file (search for
   `"password"` near `changeSshAuth` or the Authentication select).
 

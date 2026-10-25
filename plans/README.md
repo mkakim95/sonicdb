@@ -19,7 +19,7 @@ row when done.
 | [006](006-ipc-contract-spike.md) | Spike: check one IPC type across Rust and TypeScript | P3 | M | 002, 003 | DONE (commit 6f703d6) |
 | [007](007-refresh-planning-docs.md) | Remove the duplicate roadmap, mark shipped M3 candidates, finish the SonicDB rename | P3 | S | — | DONE (commit d578d9e) |
 | [008](008-land-rds-ca-bundle-and-linux-test-fix.md) | Land the stranded RDS CA-bundle fix and the Linux test-compile fix on `main` | P1 | S | — | DONE (branch advisor/008-rds-ca-bundle, not pushed; Linux: deferred to CI) |
-| [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | TODO |
+| [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | IN PROGRESS |
 | [010](010-tls-require-and-verify-ca-modes.md) | Add the `require` and `verify-ca` TLS modes | P2 | M | — | TODO |
 | [011](011-tls-client-certificates.md) | Authenticate with a TLS client certificate (mTLS) | P2 | M | 010 | TODO |
 | [012](012-ssh-agent-authentication.md) | Log in to an SSH bastion through ssh-agent | P2 | M | — (run after 010–011: shared files) | TODO |
@@ -125,8 +125,8 @@ not on observed UI behaviour. No baseline test run was made for this batch.
   `verify-full`. Weaker modes are only ever chosen in the form. This is
   deliberate (DESIGN section 11: no silent loss of verification).
 - 009 replaces the literal with `/* password removed by SonicDB */` rather
-  than a placeholder string, so a recalled statement fails instead of setting
-  a real password to a placeholder. It bumps the history file to
+  than a placeholder string, and removes complete continued literals to avoid
+  retaining a password suffix. It bumps the history file to
   `user_version = 3`, and older builds will refuse that file.
 - The 2026-10-24 finding "Query history stores password-bearing statements
   verbatim" below is now plan 009.
@@ -214,3 +214,9 @@ Added on 2026-09-27:
 - **809 KB main JS bundle.** It is loaded from local disk, and startup is
   covered by `npm run bench:startup`.
 - **Read-only ClickHouse grids.** This is a decision recorded in ADR-008.
+
+Review corrections (2026-10-25): 009 covers prefixed and continued SQL strings
+and spaces in connection password settings; 011 distinguishes TLS identity
+from ClickHouse certificate login and requires live authentication coverage;
+012 decides credential removal before validation; 013 preserves source
+target fingerprints and the active database.

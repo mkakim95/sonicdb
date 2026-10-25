@@ -41,8 +41,10 @@ solves the same problem with a default history-ignore pattern
 
 After this plan, history keeps every statement, but each string literal in a
 password position is replaced by the comment `/* password removed by SonicDB */`.
-A recalled statement therefore fails with a syntax error instead of silently
-setting the password to a placeholder value. Entries already stored are
+All segments of a continued password literal are removed together, so recall
+cannot silently set a password to a surviving suffix or a placeholder value.
+The marker is a comment, not a replacement credential; review and retype
+redacted statements before running them again. Entries already stored are
 cleaned once, when the history file is upgraded.
 
 ## Current state
@@ -193,7 +195,7 @@ Create `src-tauri/src/queries/redact.rs` and register it in
 `src-tauri/src/queries/mod.rs` with `pub(crate) mod redact;` next to the other
 module declarations.
 
-Public surface (exactly these two items, both `pub(crate)`):
+Public surface (all three items are `pub(crate)`):
 
 ```rust
 use super::sql_scan::{scan, Token};
@@ -214,38 +216,50 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String
 Behaviour of `for_history`, in this order:
 
 1. **Fast path.** If `sql` contains none of `password`, `identified` and
-   `://` (ASCII case-insensitive: lowercase once with
-   `sql.to_ascii_lowercase()`, then `contains(…)`), return `sql.to_string()`
-   unchanged. Most statements take this path, and a 1 MiB script must not be
-   tokenized for nothing. `://` is needed because a URL password
+   `://` (ASCII case-insensitive), and cannot contain PostgreSQL continued
+   strings (no newline or fewer than four single quotes), return
+   `sql.to_string()` unchanged. Continued literals must still be scanned: a
+   connection keyword itself can be split as `'pass'\n'word=secret'`. Most statements take this path; only
+   statements that can hold credentials need tokenization. `://` is needed because a URL password
    (`postgresql://u:secret@h`) contains neither keyword.
 2. Call `scan(sql, engine)`. On `Err(())`, return `UNREADABLE.to_string()`.
 3. Walk the tokens and collect the `Value` tokens to remove:
    - **Rule A, `PASSWORD` literal:** a `Word` equal to `PASSWORD` followed by a
-     `Value`, optionally with one `Symbol(b'=')` in between. This covers
+     string-literal group, optionally with one `Symbol(b'=')` in between.
+     Recognize an adjacent PostgreSQL `E` or `U&` prefix before the `Value`;
+     the scanner emits these prefixes as separate tokens. A group includes
+     all single-quoted continuation segments separated only by whitespace
+     or comments containing a newline, and an optional `UESCAPE` clause.
+     Quoted column names equal to `password` are sensitive too. This covers
      PostgreSQL `[ENCRYPTED] PASSWORD '…'`, `OPTIONS (password '…')`,
      ClickHouse named collections (`password = '…'`), and an application
      column named `password` (`SET password = '…'`). Removing the last one is
      intended: such a column holds a secret too.
    - **Rule B, `IDENTIFIED … BY` literal:** after a `Word` equal to
      `IDENTIFIED`, the first `Word` equal to `BY` in the same statement, when
-     followed directly by a `Value`. A `Symbol(b';')` ends the statement and
-     clears the pending `IDENTIFIED`. This covers ClickHouse
+     followed by a string-literal group. Keep recognizing later `BY` groups
+     in that statement too (multiple authentication methods/passwords). A
+     `Symbol(b';')` ends the statement and clears the pending `IDENTIFIED`.
+     This covers ClickHouse
      `IDENTIFIED BY '…'` and `IDENTIFIED WITH <method> BY '…'`.
    - **Rule C, credentials inside a literal:** any `Value` whose text contains
-     `password=` (ASCII case-insensitive), as in libpq connection strings
+     a `password` key followed by optional ASCII whitespace and `=`
+     (ASCII case-insensitive), as in libpq connection strings
      (`CREATE SUBSCRIPTION … CONNECTION 'host=… password=…'`), or a URL with
      a password, meaning `://`, then `user:secret@`, before the next `/`.
      Write a small private helper `url_has_password(value: &str) -> bool`:
      find `://`. In the text after it, up to the first `/` or the end, look
      for `@`. Return true when the part before that `@` contains `:`.
 4. Build the result by copying `sql` and replacing each collected literal
-   **including its delimiters** with `REMOVED`:
+   group **including its delimiters and every continuation segment** with
+   `REMOVED`. Redact the whole group when any segment matches Rule C too:
    - Compute `start = value.as_ptr() as usize - sql.as_ptr() as usize` and
      `end = start + value.len()`.
    - If `sql.as_bytes()[start - 1] == b'\''`, the literal is
-     `start - 1 .. end + 1`. Keep a preceding `E` (PostgreSQL escape string):
-     `E/* … */` is still a syntax error, which is the point.
+     `start - 1 .. end + 1`. Include an adjacent `E` or `U&` prefix in the
+     range. Merge continued single-quoted segments before replacing: removing
+     only `'first'` from `PASSWORD 'first'\n'second'` would otherwise leave
+     a valid command that sets the password to `second`.
    - Otherwise it is dollar-quoted. `sql.as_bytes()[start - 1]` is `b'$'`.
      Walk backwards from `start - 2` over tag bytes (ASCII alphanumeric, `_`
      or ≥128) to the opening `$`. The marker is that `$` through `start - 1`,
@@ -262,6 +276,11 @@ Use `Engine::PostgreSql` unless the case says ClickHouse.
 |---|---|
 | `CREATE ROLE app LOGIN PASSWORD 'hunter2'` | `CREATE ROLE app LOGIN PASSWORD /* password removed by SonicDB */` |
 | `ALTER USER app WITH ENCRYPTED PASSWORD 'it''s'` | `ALTER USER app WITH ENCRYPTED PASSWORD /* password removed by SonicDB */` |
+| `ALTER ROLE app PASSWORD E'escape-secret'` | `ALTER ROLE app PASSWORD /* password removed by SonicDB */` |
+| `ALTER ROLE app PASSWORD U&'unicode-secret'` | `ALTER ROLE app PASSWORD /* password removed by SonicDB */` |
+| `ALTER ROLE app PASSWORD 'first-part'\n'second-part'` | `ALTER ROLE app PASSWORD /* password removed by SonicDB */` (neither segment survives) |
+| `CREATE SUBSCRIPTION s CONNECTION 'host=h password = spaced-secret' PUBLICATION p` | the entire connection literal is replaced |
+| `SELECT 'host=h password='\n'continued-secret'` | the entire continued literal is replaced |
 | `ALTER ROLE app PASSWORD NULL` | unchanged |
 | `ALTER ROLE app PASSWORD $$p1$$` | `ALTER ROLE app PASSWORD /* password removed by SonicDB */` |
 | `ALTER ROLE app PASSWORD $k$p2$k$` | `ALTER ROLE app PASSWORD /* password removed by SonicDB */` |
@@ -281,6 +300,10 @@ Use `Engine::PostgreSql` unless the case says ClickHouse.
 | `SELECT 'café ✓'` | unchanged (byte-identical) |
 | `SELECT 1` | unchanged |
 
+Also cover comments between continuation segments, lowercase `e`, Unicode
+escapes with `UESCAPE`, repeated ClickHouse `BY` groups, quoted password
+column names, empty/dollar-quoted values, and idempotence of redaction.
+
 Also add one test that two literals in one statement are both removed and the
 text between them is preserved:
 `CREATE USER MAPPING FOR a SERVER s OPTIONS (password 'x1'); ALTER ROLE b PASSWORD 'x2'`.
@@ -297,13 +320,17 @@ with:
 ```rust
 // History is for recall, and a recalled password is a leaked one. The server
 // received the statement exactly as written; only this copy is redacted.
-sql: crate::queries::redact::for_history(&sql, &draft.engine),
+sql: crate::queries::redact::for_history(&sql, &outcome.session.engine),
 ```
 
-`draft.database` is moved by the line above it (`database.unwrap_or(draft.database)`).
-If the compiler reports a use after move, compute
-`let sql = crate::queries::redact::for_history(&sql, &draft.engine);` before
-the `let entry = …` and keep `sql,` in the literal.
+Compute the cleaned SQL before constructing the entry and keep `sql,` in
+the literal. The current saved profile may have been edited while an existing
+session was running, so its engine is not the submission engine. Use
+`outcome.session.engine`; when no database was reached and the saved engine
+differs, also clean under that engine conservatively (credential failure can
+precede the session learning the attempted engine). Add a wiring regression
+that retains a PostgreSQL outcome, edits the profile to ClickHouse, records
+a PostgreSQL continued password, and verifies no suffix survives.
 
 Add a wiring test in `src-tauri/src/history/wiring_tests.rs` modelled on
 `a_submission_that_never_connected_is_recorded_with_its_profile_and_database`:
@@ -351,9 +378,9 @@ In `src-tauri/src/history/store.rs`:
 3. Add a private `fn redact_stored(db: &Connection) -> Result<(), String>`:
    - Start `rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)`,
      the same way `append` does at line 201.
-   - `SELECT id, sql FROM query_history WHERE sql LIKE '%password%' OR sql LIKE '%identified%' OR sql LIKE '%://%'`.
-     SQLite `LIKE` is ASCII case-insensitive, which matches the fast path in
-     Step 1.
+   - Stream `SELECT id, sql FROM query_history` and let the redactor own
+     the fast path. A SQL keyword prefilter would miss a connection keyword
+     split across continuation segments.
    - Stored rows do not record their engine. For each row, compute
      `let pg = for_history(&sql, &Engine::PostgreSql);` then
      `let cleaned = for_history(&pg, &Engine::ClickHouse);`. Each pass removes
@@ -371,7 +398,8 @@ In `src-tauri/src/history/store.rs`:
    following the hand-built file in
    `upgrading_legacy_history_preserves_sql_without_inventing_a_target`: create
    a version-2 table (the `SCHEMA` columns, including `target_key`), insert
-   three rows, `CREATE ROLE a PASSWORD 'old-secret'`, ClickHouse-style
+   rows including prefix, continuation and spaced-connection cases,
+   `CREATE ROLE a PASSWORD 'old-secret'`, ClickHouse-style
    `CREATE USER b IDENTIFIED BY 'old\'secret'` and `SELECT 42`, then open the
    store. Assert that neither secret appears in `store.sql(id)`, that
    `SELECT 42` is byte-identical, and that the version is now 3.
@@ -383,13 +411,15 @@ In `src-tauri/src/history/store.rs`:
 
 ### Step 4: Document it
 
-In `README.md`, in the paragraph that says what history records, add two
-sentences in the README's plain style:
+In `README.md`, in the paragraph that says what history records, describe redaction in the README's plain style:
 
 > String literals in password positions (`PASSWORD '…'`, `IDENTIFIED … BY '…'`,
-> and literals that contain `password=` or a URL password) are replaced by
+> and literals that contain a `password = …` setting or a URL password)
+> are replaced by
 > `/* password removed by SonicDB */` before a statement is recorded. Such a
-> statement must be retyped before it can run again. Passwords inside SQL
+> statement should be reviewed and its password retyped before reuse.
+> PostgreSQL escape strings and all segments of continued literals are covered.
+> Passwords inside SQL
 > comments are not detected.
 
 **Verify**: `grep -n "password removed by SonicDB" README.md` → one match.
@@ -406,8 +436,9 @@ in-scope files.
 
 ## Test plan
 
-- `src-tauri/src/queries/redact.rs`: the table in Step 1 (20 cases plus the
-  two-literal case), each asserting the exact output and the secret's absence.
+- `src-tauri/src/queries/redact.rs`: the table in Step 1 plus the prefix, continuation,
+  whitespace, repeated-authentication, idempotence and two-literal cases, each
+  asserting the exact output and the secret's absence.
 - `src-tauri/src/history/wiring_tests.rs`: one end-to-end test that a recorded
   statement is redacted in both the page preview and the full text.
 - `src-tauri/src/history/store.rs`: the version test moved to 3/4, and one
@@ -424,7 +455,7 @@ in-scope files.
 - [ ] `npm run check` and `npm run format:check` exit 0
 - [ ] `git diff 3425db4 -- src-tauri/src/queries/sql_scan.rs src-tauri/src/queries/completion.rs src-tauri/src/queries/commands.rs` is empty
 - [ ] `git status --short src/ipc/generated` is empty
-- [ ] `grep -n "for_history" src-tauri/src/history/mod.rs` → one match
+- [ ] `grep -n "for_history" src-tauri/src/history/mod.rs` → execution-engine redaction plus the never-connected fallback
 - [ ] `plans/README.md` status row updated
 
 ## STOP conditions

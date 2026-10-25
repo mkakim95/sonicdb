@@ -116,7 +116,7 @@ them.
 
 Every `cargo test` rewrites `src/ipc/generated/`; follow it with
 `node scripts/generate-ipc.mjs`. Expected generated changes in this plan:
-`ConnectionDraft.ts` (two fields) and `commands.ts` (one command). Nothing
+`ConnectionDraft.ts` (three fields) and `commands.ts` (one command). Nothing
 else.
 
 ## Scope
@@ -138,7 +138,10 @@ else.
 - `src/components/ConnectionForm.vue`
 - `tests/connection-form.test.ts`, `tests/use-connection-form.test.ts`,
   `tests/ui/connections.spec.ts`, plus any test fixture that
-  `npm run typecheck:tests` flags for the two new required fields
+  `npm run typecheck:tests` flags for the three new required fields
+- `src-tauri/src/queries/clickhouse.rs`, `src-tauri/src/metadata/clickhouse.rs`,
+  diagnostics/export request sites (authentication headers only), and
+  `scripts/test-connections-live.sh` plus its TLS fixtures
 - `README.md` (TLS paragraph), `docs/architecture/IPC-CONTRACT.md` (command count)
 - `plans/README.md`
 
@@ -175,11 +178,17 @@ pub client_certificate_path: String,
 /// Set together with the certificate or not at all.
 #[serde(default)]
 pub client_key_path: String,
+/// ClickHouse HTTP certificate login, distinct from a transport-only identity.
+#[serde(default)]
+pub client_certificate_auth: bool,
 ```
 
-Add both to `example()` as empty strings.
+Add the paths to `example()` as empty strings and the auth flag as false.
+Include the flag in `same_target` and the optional identity part of `target_key`.
 
-`validate()`: if both are empty, nothing to check. Otherwise:
+`validate()`: a true auth flag requires ClickHouse and both identity files;
+otherwise report `"Certificate login requires a ClickHouse client identity."`.
+If both paths are empty and the flag is false, nothing to check. Otherwise:
 
 - both must be set: `"Choose both the client certificate and its private key."`;
 - each passes `validate_identity("Client certificate path" / "Client key path", value, 4096)`
@@ -194,14 +203,16 @@ make the profile disappear from the list.
 
 `target_key()`: after the existing `format!`, when
 `!self.client_certificate_path.is_empty()`, append
-`format!("|client|{}|{}", part(&self.client_certificate_path), part(&self.client_key_path))`.
+`format!("|client|{}|{}|{}", part(&self.client_certificate_path), part(&self.client_key_path), if self.client_certificate_auth { "certificate" } else { "password" })`.
 Comment: a client certificate is an identity, like the username, and
 appending it only when set leaves every existing key unchanged.
 
-`same_target()`: add `&& self.client_certificate_path == other.client_certificate_path && self.client_key_path == other.client_key_path`.
+`same_target()`: compare `client_certificate_path`, `client_key_path` and
+`client_certificate_auth` for equality.
 
-Tests (same file): an old profile JSON without the fields decodes with both
-empty; one set without the other is rejected; relative paths are rejected;
+Tests (same file): an old profile JSON without the fields decodes with paths empty and certificate auth false; one set without the other is rejected; relative paths are rejected;
+certificate login without an identity or on PostgreSQL is refused; toggling
+certificate login changes the target key and `same_target`;
 `Disable` with a certificate is rejected; `example().target_key()` is
 unchanged by this plan (assert against the string computed before your
 edit, captured in the test as a literal); a profile with a certificate has a
@@ -209,7 +220,7 @@ different key and `!same_target`.
 
 **Verify**: `cargo test --manifest-path src-tauri/Cargo.toml --locked connections::model`
 → all pass. This `cargo test` regenerates `src/ipc/generated/ConnectionDraft.ts`
-with the two new required fields, so `npm run typecheck:tests` fails until
+with the three new required fields, so `npm run typecheck:tests` fails until
 Step 5 adds them to the frontend. That is expected. Keep Steps 1–5 on the
 branch and run the frontend gates from Step 5 on.
 
@@ -265,19 +276,36 @@ the module), then pass `identity.as_ref()`.
 ClickHouse: in `clickhouse_client`, when `client_identity::read(draft)?` is
 `Some(id)`, call `builder = builder.identity(reqwest::Identity::from_pkcs8_pem(&id.certificate, &id.key).map_err(|_| "The client certificate and key do not match or could not be loaded.")?)`.
 
+ClickHouse HTTP authentication must be explicit: presenting a client
+certificate can be required by the transport while the database still uses a
+password. Add a defaulted `client_certificate_auth: bool` profile field and
+matching frontend checkbox **Use certificate to log in to ClickHouse**, shown
+only for ClickHouse with an identity. Validate that it requires an identity;
+include it in target identity comparisons and serialization fixtures. When
+true, every ClickHouse request (probe, metadata, queries, cancellation,
+diagnostics and export) sends `X-ClickHouse-SSL-Certificate-Auth: on` and the
+username, and omits the password header. When false, keep password
+authentication even when presenting an identity. Reuse the shared transport
+builder for the certificate-auth header and audit every per-request
+`X-ClickHouse-Key` assignment. Include these request sites in scope.
+
 Test in `postgres_tls.rs`: extend the local handshake harness with a server
 that **requires** a client certificate. With native-tls on macOS this may not
 be possible, because `TlsAcceptor` has no client-auth option. If it is not,
 skip the handshake test, keep only a unit test that `connector(…, Some(&id))`
 builds without error for a matching pair and errors for a mismatched pair
 (the certificate from one `Localhost::generate()` with the key from another),
-and record that the handshake is covered by the live test below.
+and record that this verifies identity loading, not authentication.
 
-Live test (ignored, Docker): in the live runner's PostgreSQL, client
-certificates would need `pg_hba.conf` changes. Do **not** change
-`scripts/test-connections-live.sh` in this plan. Say in the commit's
-Validation paragraph that the handshake against a real server is not
-automated.
+Add disposable live fixtures and ignored tests for PostgreSQL `cert`
+authentication and ClickHouse `IDENTIFIED WITH ssl_certificate`. Changes to
+`scripts/test-connections-live.sh` and its fixture configuration are in scope.
+For each engine, a trusted matching identity succeeds; missing/untrusted
+identities fail. ClickHouse also verifies certificate login without a password
+and password login with a transport identity. Mock request tests must assert
+the header decision for probe, metadata, editor and export paths. Run the
+live fixtures before marking authentication verified; if unavailable, report
+the missing coverage and leave that done criterion unchecked.
 
 **Verify**: `cargo test --manifest-path src-tauri/Cargo.toml --locked` → all pass.
 
@@ -309,15 +337,18 @@ then `git status --short src/ipc/generated` → only `ConnectionDraft.ts` and
 ### Step 5: Frontend
 
 1. `types.ts`: add `clientCertificatePath: string; clientKeyPath: string;` to
-   `ConnectionDraft`, with a one-line comment each.
-2. `form.ts`: `emptyDraft()` → both `""`. `draftFromProfile()` →
+   `ConnectionDraft`, plus `clientCertificateAuth: boolean`, with comments.
+2. `form.ts`: `emptyDraft()` → paths `""`, auth flag `false`. `draftFromProfile()` →
    `profile.clientCertificatePath ?? ""` and `profile.clientKeyPath ?? ""`.
-   Add both keys to the list in `connectionTargetChanged()`. In the request
-   builder, send both trimmed. In the draft validation, next to the SSH key
-   checks: both or neither, each starting with `/`, and TLS on (messages as in
+   Add all three keys to `connectionTargetChanged()` and default the auth flag
+   with `profile.clientCertificateAuth ?? false` in `draftFromProfile()`. In the request
+   builder, send both paths trimmed and the auth flag unchanged. In the draft validation, next to the SSH key
+   checks: both or neither, each starting with `/`, TLS on, and certificate
+   login requiring ClickHouse plus an identity (messages as in
    Step 1, without the final period, matching the existing form messages).
    When TLS is turned off in `enableSsl(false)` (`useConnectionForm.ts`),
-   clear both paths, as the CA is cleared.
+   clear both paths and the auth flag, as the CA is cleared. Switching to
+   PostgreSQL clears the ClickHouse-only auth flag too.
 3. `api.ts`: `chooseClientTlsFile()` → `invoke("choose_client_tls_file")`,
    modelled on `chooseSshPrivateKey`.
 4. `useConnectionForm.ts`: `openClientCertificatePicker()` and
@@ -327,9 +358,11 @@ then `git status --short src/ipc/generated` → only `ConnectionDraft.ts` and
    "Choose…" button, copying the SSH key path markup (lines 414-438), with
    placeholders `/Users/you/.postgresql/postgresql.crt` and
    `/Users/you/.postgresql/postgresql.key`. Below them, one help line:
-   "Optional. Both files are read when connecting and never copied."
-6. Run `npm run typecheck:tests`. Add `clientCertificatePath: ""` and
-   `clientKeyPath: ""` to each fixture it flags.
+   "Optional. Both files are read when connecting and never copied." Add the
+   ClickHouse certificate-login checkbox described in Step 3; when disabled,
+   explain that the identity is used only for the TLS connection.
+6. Run `npm run typecheck:tests`. Add `clientCertificatePath: ""`,
+   `clientKeyPath: ""` and `clientCertificateAuth: false` to each fixture it flags.
 
 **Verify**: `npm run typecheck:tests && npm run build && npm run test` → exit 0.
 
@@ -364,12 +397,12 @@ In the README TLS paragraph (after the sentence about **Use SSL** that plan
 
 - Rust: model validation, fingerprint and decoding tests; `client_identity`
   file-rule tests with `openssl`-generated files; connector build tests.
-- Vitest: form validation, target change, clearing on TLS off, picker.
+- Vitest: form validation, target change, clearing on TLS off, picker and
+  the certificate-login flag; mock HTTP tests cover authentication headers.
 - WebKit: picker buttons fill both fields.
-- Not automated: a real server that requires a client certificate. Before
-  calling this done, test it by hand against a PostgreSQL with `hostssl all
-  all 0.0.0.0/0 cert` if one is available, and say in the Validation
-  paragraph whether that happened.
+- Live: real PostgreSQL certificate authentication and ClickHouse certificate
+  login, including failures for missing/untrusted identities and the
+  transport-identity plus password combination.
 
 ## Done criteria
 
@@ -381,6 +414,7 @@ In the README TLS paragraph (after the sentence about **Use SSL** that plan
       `clickhouse_transport.rs` and the four PostgreSQL connect sites
 - [ ] `grep -n "fs::" src-tauri/src/connections/model.rs` → no new match
       (validation never touches the filesystem)
+- [ ] Both live certificate-authentication tests pass; missing coverage stays explicit
 - [ ] An old profile without the new fields still loads (Step 1 test)
 - [ ] `plans/README.md` status row updated
 
@@ -400,7 +434,6 @@ In the README TLS paragraph (after the sentence about **Use SSL** that plan
   on each connect. If profiling ever shows connect latency from it, cache the
   parsed identity per `target_key`.
 - Follow-ups intentionally deferred: encrypted keys (needs a passphrase in the
-  credential store), PKCS#12, the `sslcert`/`sslkey` URL keys, and a live
-  runner PostgreSQL with `cert` authentication in `pg_hba.conf`.
+  credential store), PKCS#12, and the `sslcert`/`sslkey` URL keys.
 - Reviewers: check that no error message contains a path, and that
   `validate()` stays filesystem-free.
