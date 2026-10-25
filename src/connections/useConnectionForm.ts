@@ -24,6 +24,7 @@ import type {
   SaveConnectionResult,
   SshAuth,
   SshSettings,
+  TlsMode,
 } from "./types";
 
 export function useConnectionForm(options: {
@@ -77,7 +78,7 @@ export function useConnectionForm(options: {
   // Switching method is how a user compares the two, not a decision to retype
   // the key path, so it waits here for as long as the form is open.
   const sshKeyPathAside = ref("");
-  const useSsl = computed(() => draft.value.tlsMode === "verify-full");
+  const useSsl = computed(() => draft.value.tlsMode !== "disable");
   const passwordSaved = computed(() => Boolean(original.value?.hasPassword));
   const sshPassphraseSaved = computed(() =>
     Boolean(original.value?.hasSshPassphrase),
@@ -139,7 +140,7 @@ export function useConnectionForm(options: {
     const scheme =
       current.engine === "postgresql"
         ? "postgresql"
-        : current.tlsMode === "verify-full"
+        : current.tlsMode !== "disable"
           ? "https"
           : "http";
     const username = current.username.trim();
@@ -157,6 +158,10 @@ export function useConnectionForm(options: {
   // DESIGN section 11 forbids disabling verification silently. The tick box is
   // the choice; this line is the form saying out loud what the choice means.
   const transportNote = computed(() => {
+    if (draft.value.tlsMode === "require")
+      return "This connection is encrypted, but the server's identity is not verified.";
+    if (draft.value.tlsMode === "verify-ca")
+      return "The server certificate is verified, but its hostname is not checked.";
     if (useSsl.value) return "";
     return sshEnabled.value
       ? "The SSH tunnel encrypts this connection."
@@ -239,6 +244,18 @@ export function useConnectionForm(options: {
       draft.value.port === defaultPort("clickhouse", previous)
     )
       draft.value.port = defaultPort("clickhouse", draft.value.tlsMode);
+  }
+
+  function chooseTlsMode(mode: Exclude<TlsMode, "disable">) {
+    const previous = draft.value.tlsMode;
+    urlNotices.value = [];
+    draft.value.tlsMode = mode;
+    if (mode === "require") draft.value.caCertificatePem = null;
+    if (
+      draft.value.engine === "clickhouse" &&
+      draft.value.port === defaultPort("clickhouse", previous)
+    )
+      draft.value.port = defaultPort("clickhouse", mode);
   }
 
   function enableSsh(enabled: boolean) {
@@ -537,6 +554,7 @@ export function useConnectionForm(options: {
     loadDatabases,
     changeEngine,
     enableSsl,
+    chooseTlsMode,
     enableSsh,
     changeSshAuth,
     enableHistory,

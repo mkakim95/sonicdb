@@ -1,8 +1,10 @@
 use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
 use super::full_export::{formats::pg_column, ExportSink};
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
-use crate::connections::model::{ConnectionDraft, TlsMode};
-use crate::connections::postgres_tls::verified_connector;
+use crate::connections::model::ConnectionDraft;
+#[cfg(test)]
+use crate::connections::model::TlsMode;
+use crate::connections::postgres_tls::connector;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::{
@@ -558,13 +560,12 @@ impl PostgresSession {
                 )
             });
         let observer = Arc::new(Mutex::new(Observer::default()));
-        let tls = if draft.tls_mode == TlsMode::VerifyFull {
-            config.ssl_mode(tokio_postgres::config::SslMode::Require);
-            Some(verified_connector(draft.ca_certificate_pem.as_deref())?)
+        let tls = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())?;
+        config.ssl_mode(if tls.is_some() {
+            tokio_postgres::config::SslMode::Require
         } else {
-            config.ssl_mode(tokio_postgres::config::SslMode::Disable);
-            None
-        };
+            tokio_postgres::config::SslMode::Disable
+        });
         let operation = async {
             let (socket, route) = match &tunnel {
                 Some(session) => (

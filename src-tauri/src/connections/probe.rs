@@ -2,7 +2,7 @@ use super::model::*;
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
-use crate::connections::postgres_tls::verified_connector;
+use crate::connections::postgres_tls::connector;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -88,21 +88,21 @@ async fn postgres(
             let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
             return Ok((client, ConnectionTask(task)));
         }
-        if draft.tls_mode == TlsMode::Disable {
+        if let Some(tls) = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())? {
+            config.ssl_mode(SslMode::Require);
+
+            let (client, connection) = config
+                .connect(postgres_native_tls::MakeTlsConnector::new(tls))
+                .await
+                .map_err(pg_error)?;
+            Ok((client, ConnectionTask(tokio::spawn(connection))))
+        } else {
             config.ssl_mode(SslMode::Disable);
             let (client, connection) = config
                 .connect(tokio_postgres::NoTls)
                 .await
                 .map_err(pg_error)?;
             Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
-        } else {
-            config.ssl_mode(SslMode::Require);
-            let tls = verified_connector(draft.ca_certificate_pem.as_deref())?;
-            let (client, connection) = config
-                .connect(postgres_native_tls::MakeTlsConnector::new(tls))
-                .await
-                .map_err(pg_error)?;
-            Ok((client, ConnectionTask(tokio::spawn(connection))))
         }
     };
     let (client, task) = tokio::time::timeout_at(deadline, connect)
@@ -393,7 +393,16 @@ mod tests {
             .await
             .unwrap();
         draft.host = "127.0.0.1".into(); // Test certificate names only localhost.
-        assert!(test(draft, "sonicdb-test-only".into()).await.is_err());
+        assert!(test(draft.clone(), "sonicdb-test-only".into())
+            .await
+            .is_err());
+        draft.tls_mode = TlsMode::VerifyCa;
+        test(draft.clone(), "sonicdb-test-only".into())
+            .await
+            .unwrap();
+        draft.tls_mode = TlsMode::Require;
+        draft.ca_certificate_pem = None;
+        test(draft, "sonicdb-test-only".into()).await.unwrap();
     }
 
     #[tokio::test]
@@ -405,16 +414,20 @@ mod tests {
             native_tls::Identity::from_pkcs8(&certificate, &key).unwrap(),
         )
         .unwrap();
-        for (trust, host, succeeds) in [
-            (false, "localhost", false),
-            (true, "localhost", true),
-            (true, "127.0.0.1", false),
+        for (mode, trust, host, succeeds) in [
+            (TlsMode::VerifyFull, false, "localhost", false),
+            (TlsMode::VerifyFull, true, "localhost", true),
+            (TlsMode::VerifyFull, true, "127.0.0.1", false),
+            (TlsMode::Require, false, "127.0.0.1", true),
+            (TlsMode::VerifyCa, true, "127.0.0.1", true),
+            (TlsMode::VerifyCa, false, "localhost", false),
         ] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let mut draft = example();
             draft.engine = Engine::ClickHouse;
             draft.port = listener.local_addr().unwrap().port();
             draft.host = host.into();
+            draft.tls_mode = mode;
             if trust {
                 draft.ca_certificate_pem = Some(String::from_utf8(certificate.clone()).unwrap());
             }

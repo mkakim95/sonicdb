@@ -13,7 +13,7 @@ export type PasswordMode = PasswordChange["action"];
 /// different ports, so the transport picks it rather than the user.
 export function defaultPort(engine: Engine, tlsMode: TlsMode): number {
   if (engine === "postgresql") return 5432;
-  return tlsMode === "verify-full" ? 8443 : 8123;
+  return tlsMode === "disable" ? 8123 : 8443;
 }
 
 /// What a connection is called when the user has not named it: `user@host`,

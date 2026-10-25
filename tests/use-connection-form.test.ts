@@ -728,3 +728,28 @@ describe("choosing which databases the explorer shows", () => {
     expect(view.draft.value.databases).toEqual(["analytics"]);
   });
 });
+
+describe("explicit TLS verification modes", () => {
+  it("clears an unused CA, explains weaker modes and returns to full verification on enable", async () => {
+    const view = form();
+    await view.open(undefined, "clickhouse");
+    view.draft.value.caCertificatePem = "custom CA";
+    view.enableSsl(true);
+    view.chooseTlsMode("verify-ca");
+    expect(view.draft.value.caCertificatePem).toBe("custom CA");
+    expect(view.transportNote.value).toBe(
+      "The server certificate is verified, but its hostname is not checked.",
+    );
+    view.chooseTlsMode("require");
+    expect(view.useSsl.value).toBe(true);
+    expect(view.draft.value.caCertificatePem).toBeNull();
+    expect(view.draft.value.port).toBe(8443);
+    expect(view.transportNote.value).toBe(
+      "This connection is encrypted, but the server's identity is not verified.",
+    );
+    view.enableSsl(false);
+    view.enableSsl(true);
+    expect(view.draft.value.tlsMode).toBe("verify-full");
+    expect(view.transportNote.value).toBe("");
+  });
+});

@@ -558,3 +558,8 @@ describe("connection form rules", () => {
     );
   });
 });
+
+it("uses HTTPS ports for every encrypted ClickHouse mode", () => {
+  expect(defaultPort("clickhouse", "verify-ca")).toBe(8443);
+  expect(defaultPort("clickhouse", "require")).toBe(8443);
+});

@@ -1,5 +1,5 @@
 export type Engine = "postgresql" | "clickhouse";
-export type TlsMode = "verify-full" | "disable";
+export type TlsMode = "verify-full" | "verify-ca" | "require" | "disable";
 
 export type SshAuth = "privateKey" | "password";
 

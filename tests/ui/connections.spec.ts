@@ -1375,3 +1375,24 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Delete folder" }).click();
   await expect(empty).toHaveCount(0);
 });
+
+test("TLS verification modes explain their guarantees and hide unused CA settings", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await page.getByLabel("Use SSL").check();
+  await page.getByLabel("Certificate check").selectOption("require");
+  await expect(
+    page.getByText(
+      "This connection is encrypted, but the server's identity is not verified.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "CA certificate (PEM)" }),
+  ).toBeHidden();
+  await page.getByLabel("Certificate check").selectOption("verify-ca");
+  await expect(
+    page.getByRole("textbox", { name: "CA certificate (PEM)" }),
+  ).toBeVisible();
+});

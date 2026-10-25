@@ -20,7 +20,7 @@ row when done.
 | [007](007-refresh-planning-docs.md) | Remove the duplicate roadmap, mark shipped M3 candidates, finish the SonicDB rename | P3 | S | — | DONE (commit d578d9e) |
 | [008](008-land-rds-ca-bundle-and-linux-test-fix.md) | Land the stranded RDS CA-bundle fix and the Linux test-compile fix on `main` | P1 | S | — | DONE (branch advisor/008-rds-ca-bundle, not pushed; Linux: deferred to CI) |
 | [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | DONE (local; validation below) |
-| [010](010-tls-require-and-verify-ca-modes.md) | Add the `require` and `verify-ca` TLS modes | P2 | M | — | TODO |
+| [010](010-tls-require-and-verify-ca-modes.md) | Add the `require` and `verify-ca` TLS modes | P2 | M | — | DONE (local; validation below) |
 | [011](011-tls-client-certificates.md) | Authenticate with a TLS client certificate (mTLS) | P2 | M | 010 | TODO |
 | [012](012-ssh-agent-authentication.md) | Log in to an SSH bastion through ssh-agent | P2 | M | — (run after 010–011: shared files) | TODO |
 | [013](013-saved-queries.md) | Saved queries: name a query, find it again, open it in a tab | P3 | L | — | TODO |
@@ -238,3 +238,10 @@ Plan 009 implementation (2026-10-25, branch `advisor/plans-009-013`):
   observed failing and then passing after the fix. No additional blocking
   findings remained. Docker/live-server and WebKit suites were not run for
   this backend-only change.
+
+Plan 010 implementation (2026-10-25): all PostgreSQL routes and cancellation
+use one TLS decision; ClickHouse honors the same verification modes. Secure
+defaults and URL import strengthening are preserved. Validation: the full
+`check:all` gate passed with serial Rust tests, including 336 WebKit tests and
+CSP; eight local TLS tests and the disposable PostgreSQL TLS/cancellation/SSH
+tests passed. Fresh review found no blockers.

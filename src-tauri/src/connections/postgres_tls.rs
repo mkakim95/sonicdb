@@ -35,6 +35,33 @@ pub(crate) fn verified_connector(
         .map_err(|_| "Could not initialize verified TLS.".into())
 }
 
+/// One TLS decision shared by queries, cancellation, metadata and probes.
+pub(crate) fn connector(
+    mode: &super::model::TlsMode,
+    ca: Option<&str>,
+) -> Result<Option<native_tls::TlsConnector>, String> {
+    use super::model::TlsMode;
+    match mode {
+        TlsMode::Disable => Ok(None),
+        TlsMode::VerifyFull => verified_connector(ca).map(Some),
+        TlsMode::VerifyCa | TlsMode::Require => {
+            let mut builder = native_tls::TlsConnector::builder();
+            builder.danger_accept_invalid_hostnames(true);
+            if *mode == TlsMode::Require {
+                builder.danger_accept_invalid_certs(true);
+            } else if let Some(pem) = ca {
+                for certificate in ca_certificates(pem)? {
+                    builder.add_root_certificate(certificate);
+                }
+            }
+            builder
+                .build()
+                .map(Some)
+                .map_err(|_| "Could not initialize verified TLS.".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,12 +113,11 @@ mod tests {
         }
     }
 
-    fn handshake(server: &Localhost, pem: Option<&str>, hostname: &str) -> bool {
+    fn handshake(server: &Localhost, connector: native_tls::TlsConnector, hostname: &str) -> bool {
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
         use std::time::Duration;
 
-        let connector = verified_connector(pem).unwrap();
         let identity =
             native_tls::Identity::from_pkcs8(server.certificate.as_bytes(), &server.key).unwrap();
         let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
@@ -132,7 +158,11 @@ mod tests {
             format!("{UNRELATED_CA}{root}"),
             format!("{root}{UNRELATED_CA}"),
         ] {
-            assert!(handshake(&server, Some(&pem), "localhost"));
+            assert!(handshake(
+                &server,
+                verified_connector(Some(&pem)).unwrap(),
+                "localhost"
+            ));
         }
     }
 
@@ -140,10 +170,26 @@ mod tests {
     fn single_roots_still_work_and_tls_rejects_untrusted_roots_and_wrong_hostnames() {
         let server = Localhost::generate();
         let root = server.certificate.as_str();
-        assert!(handshake(&server, Some(root), "localhost"));
-        assert!(!handshake(&server, Some(UNRELATED_CA), "localhost"));
-        assert!(!handshake(&server, None, "localhost"));
-        assert!(!handshake(&server, Some(root), "wrong.example.test"));
+        assert!(handshake(
+            &server,
+            verified_connector(Some(root)).unwrap(),
+            "localhost"
+        ));
+        assert!(!handshake(
+            &server,
+            verified_connector(Some(UNRELATED_CA)).unwrap(),
+            "localhost"
+        ));
+        assert!(!handshake(
+            &server,
+            verified_connector(None).unwrap(),
+            "localhost"
+        ));
+        assert!(!handshake(
+            &server,
+            verified_connector(Some(root)).unwrap(),
+            "wrong.example.test"
+        ));
     }
 
     #[test]
@@ -179,5 +225,51 @@ mod tests {
         );
         assert_eq!(ca_certificates(&at_limit).unwrap().len(), 1);
         assert!(ca_certificates(&format!("{at_limit}\n")).is_err());
+    }
+
+    fn mode(value: &str) -> super::super::model::TlsMode {
+        serde_json::from_value(serde_json::json!(value)).unwrap()
+    }
+    #[test]
+    fn require_encrypts_without_trusting_the_certificate() {
+        let server = Localhost::generate();
+        assert!(handshake(
+            &server,
+            connector(&mode("require"), None).unwrap().unwrap(),
+            "wrong.example.test"
+        ));
+    }
+    #[test]
+    fn verify_ca_checks_the_chain_but_not_the_hostname() {
+        let server = Localhost::generate();
+        for (ca, accepted) in [
+            (Some(server.certificate.as_str()), true),
+            (Some(UNRELATED_CA), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                handshake(
+                    &server,
+                    connector(&mode("verify-ca"), ca).unwrap().unwrap(),
+                    "wrong.example.test"
+                ),
+                accepted
+            );
+        }
+    }
+    #[test]
+    fn verify_full_still_checks_the_hostname() {
+        let server = Localhost::generate();
+        assert!(!handshake(
+            &server,
+            connector(&mode("verify-full"), Some(&server.certificate))
+                .unwrap()
+                .unwrap(),
+            "wrong.example.test"
+        ));
+    }
+    #[test]
+    fn disable_has_no_connector() {
+        assert!(connector(&mode("disable"), None).unwrap().is_none());
     }
 }

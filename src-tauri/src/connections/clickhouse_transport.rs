@@ -14,7 +14,7 @@ pub(crate) fn clickhouse_url(
     database: &str,
     query_id: &str,
 ) -> Result<reqwest::Url, String> {
-    let scheme = if draft.tls_mode == crate::connections::model::TlsMode::Disable {
+    let scheme = if !draft.tls_mode.encrypts() {
         "http"
     } else {
         "https"
@@ -61,6 +61,18 @@ pub(crate) fn clickhouse_client(
             reqwest::Certificate::from_pem(pem.as_bytes())
                 .map_err(|_| "Invalid CA certificate.")?,
         );
+    }
+
+    match draft.tls_mode {
+        crate::connections::model::TlsMode::VerifyCa => {
+            builder = builder.danger_accept_invalid_hostnames(true)
+        }
+        crate::connections::model::TlsMode::Require => {
+            builder = builder
+                .danger_accept_invalid_certs(true)
+                .danger_accept_invalid_hostnames(true)
+        }
+        _ => {}
     }
 
     if let Some(forwarder) = forwarder {

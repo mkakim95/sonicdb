@@ -5,8 +5,10 @@ use super::objects::{
 };
 #[cfg(test)]
 use super::objects::{postgres_catalog::PgObject, ObjectIdentity};
-use crate::connections::model::{ConnectionDraft, TlsMode};
-use crate::connections::postgres_tls::verified_connector;
+use crate::connections::model::ConnectionDraft;
+#[cfg(test)]
+use crate::connections::model::TlsMode;
+use crate::connections::postgres_tls::connector;
 use std::time::Duration;
 use tokio_postgres::{config::SslMode, Client, Config};
 
@@ -524,21 +526,21 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
                 return Ok((client, ConnectionTask(task)));
             }
-            if draft.tls_mode == TlsMode::Disable {
+            if let Some(tls) = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())? {
+                config.ssl_mode(SslMode::Require);
+
+                let (client, connection) = config
+                    .connect(postgres_native_tls::MakeTlsConnector::new(tls))
+                    .await
+                    .map_err(catalog_error)?;
+                Ok((client, ConnectionTask(tokio::spawn(connection))))
+            } else {
                 config.ssl_mode(SslMode::Disable);
                 let (client, connection) = config
                     .connect(tokio_postgres::NoTls)
                     .await
                     .map_err(catalog_error)?;
                 Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
-            } else {
-                config.ssl_mode(SslMode::Require);
-                let tls = verified_connector(draft.ca_certificate_pem.as_deref())?;
-                let (client, connection) = config
-                    .connect(postgres_native_tls::MakeTlsConnector::new(tls))
-                    .await
-                    .map_err(catalog_error)?;
-                Ok((client, ConnectionTask(tokio::spawn(connection))))
             }
         };
         let (client, task) =

@@ -73,6 +73,7 @@ const {
   loadDatabases,
   changeEngine,
   enableSsl,
+  chooseTlsMode,
   enableSsh,
   changeSshAuth,
   enableHistory,
@@ -483,7 +484,26 @@ defineExpose({ open: openDialog });
                 />
                 Use SSL
               </label>
-              <label v-if="useSsl" class="connection-wide connection-nested"
+              <label v-if="useSsl" class="connection-wide connection-nested">
+                Certificate check<select
+                  :value="draft.tlsMode"
+                  @change="
+                    chooseTlsMode(
+                      ($event.target as HTMLSelectElement).value as
+                        'verify-full' | 'verify-ca' | 'require',
+                    )
+                  "
+                >
+                  <option value="verify-full">
+                    Verify certificate and hostname
+                  </option>
+                  <option value="verify-ca">Verify certificate only</option>
+                  <option value="require">Encrypt only, no verification</option>
+                </select>
+              </label>
+              <label
+                v-if="useSsl && draft.tlsMode !== 'require'"
+                class="connection-wide connection-nested"
                 >CA certificate (PEM)<textarea
                   v-model="draft.caCertificatePem"
                   rows="3"

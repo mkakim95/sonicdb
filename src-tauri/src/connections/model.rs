@@ -12,8 +12,19 @@ pub enum Engine {
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum TlsMode {
+    /// Certificate chain and hostname verified.
     VerifyFull,
+    /// Certificate chain verified without checking the hostname.
+    VerifyCa,
+    /// Encryption without verifying the server identity.
+    Require,
     Disable,
+}
+
+impl TlsMode {
+    pub fn encrypts(&self) -> bool {
+        *self != Self::Disable
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -121,6 +132,8 @@ impl ConnectionDraft {
         };
         let tls = match draft.tls_mode {
             TlsMode::VerifyFull => "verify-full",
+            TlsMode::VerifyCa => "verify-ca",
+            TlsMode::Require => "require",
             TlsMode::Disable => "disable",
         };
         let route = match &draft.ssh {
@@ -191,7 +204,7 @@ impl ConnectionDraft {
             validate_identity("Database", database, 256)?;
         }
         if let Some(pem) = &self.ca_certificate_pem {
-            if self.tls_mode == TlsMode::Disable {
+            if matches!(self.tls_mode, TlsMode::Disable | TlsMode::Require) {
                 return Err("A CA certificate requires verified TLS.".into());
             }
             if self.engine == Engine::PostgreSql {
@@ -468,5 +481,45 @@ mod tests {
         let mut json = serde_json::to_value(example()).unwrap();
         json["password"] = "must-not-persist".into();
         assert!(serde_json::from_value::<ConnectionDraft>(json).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tls_mode_tests {
+    use super::*;
+    #[test]
+    fn every_tls_mode_round_trips_and_has_a_distinct_target() {
+        let original = example().target_key();
+        let mut keys = std::collections::HashSet::new();
+        for wire in ["verify-full", "verify-ca", "require", "disable"] {
+            let mut draft = example();
+            draft.tls_mode = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            assert_eq!(serde_json::to_value(&draft.tls_mode).unwrap(), wire);
+            assert!(keys.insert(draft.target_key()));
+        }
+        assert_eq!(example().target_key(), original);
+        assert!(original.contains("11:verify-full"));
+    }
+    #[test]
+    fn only_verified_modes_accept_a_custom_ca() {
+        for (wire, accepted) in [
+            ("require", false),
+            ("disable", false),
+            ("verify-ca", true),
+            ("verify-full", true),
+        ] {
+            let mut draft = example();
+            draft.tls_mode = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            draft.ca_certificate_pem =
+                Some(include_str!("../../tests/fixtures/tls/localhost-cert.pem").into());
+            if accepted {
+                draft.validate().unwrap();
+            } else {
+                assert_eq!(
+                    draft.validate().unwrap_err(),
+                    "A CA certificate requires verified TLS."
+                );
+            }
+        }
     }
 }
