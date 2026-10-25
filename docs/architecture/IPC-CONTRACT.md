@@ -1,9 +1,9 @@
 # IPC Contract Check
 
-Status: command coverage and generated structured response coverage, 2026-10-04.
-All 54 commands registered in `src-tauri/src/lib.rs` have generated argument
+Status: command coverage and generated structured response coverage, 2026-10-25.
+All 64 commands registered in `src-tauri/src/lib.rs` have generated argument
 and result contracts. Application IPC calls in connections, metadata, queries,
-SQL files and desktop lifecycle use `invokeCommand`.
+SQL files, saved queries and desktop lifecycle use `invokeCommand`.
 
 ## Generation and checks
 

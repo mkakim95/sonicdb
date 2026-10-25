@@ -64,6 +64,7 @@ async function native(
         calls: [] as Record<string, unknown>[],
         cleared: [] as (string | null)[],
         entries: newest,
+        saves: [] as Record<string, unknown>[],
       };
       Object.assign(window, { __historyTest: state, isTauri: true });
       Object.assign(window, {
@@ -75,6 +76,18 @@ async function native(
             if (command === "save_connection") {
               Object.assign(only, args.draft, { targetKey: "changed-target" });
               return { profile: { ...only }, warning: null };
+            }
+            if (command === "saved_query_list") return [];
+            if (command === "saved_query_save") {
+              state.saves.push(args.draft);
+              return {
+                ...args.draft,
+                id: "saved-history",
+                sqlPreview: args.draft.sql,
+                sqlTruncated: false,
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+              };
             }
             if (command === "query_history_page") {
               state.calls.push({ ...args });
@@ -329,3 +342,30 @@ for (const legacy of [false, true]) {
     await expect(page.locator(".query-notice")).toBeVisible();
   });
 }
+
+test("saving history focuses a name and keeps the full recorded statement", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save…", exact: true })
+    .first()
+    .click();
+  const saved = page.getByRole("dialog", { name: "Saved queries" });
+  await expect(saved.getByLabel("Name", { exact: true })).toBeFocused();
+  await saved.getByLabel("Name", { exact: true }).fill("Recorded orders");
+  await saved.getByRole("button", { name: "Save", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__historyTest.saves))
+    .toEqual([
+      {
+        id: null,
+        name: "Recorded orders",
+        sql: "SELECT * FROM the whole statement 30",
+        profileId: "profile-1",
+        targetKey: "original-target",
+        database: "analytics",
+      },
+    ]);
+});

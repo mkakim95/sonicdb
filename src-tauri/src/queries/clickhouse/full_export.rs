@@ -2,6 +2,7 @@ use super::{
     drain_tagged_exception, exception_tag, replace_params, summary_result_rows, ClickHouseSession,
     ExceptionScanner, Reply,
 };
+use crate::connections::clickhouse_transport::RequestAuth;
 use crate::queries::full_export::ExportSink;
 
 impl ClickHouseSession {
@@ -48,8 +49,7 @@ impl ClickHouseSession {
         let mut response = self
             .client
             .post(url)
-            .header("X-ClickHouse-User", &self.draft.username)
-            .header("X-ClickHouse-Key", &self.password)
+            .sonicdb_auth(&self.draft, &self.password)
             .body(sql.to_owned())
             .send()
             .await

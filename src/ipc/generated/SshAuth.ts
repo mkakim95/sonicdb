@@ -5,4 +5,4 @@
  * same place — the profile's one SSH credential — because a profile logs in
  * one way at a time, and the way it logs in is part of its identity.
  */
-export type SshAuth = "privateKey" | "password";
+export type SshAuth = "privateKey" | "password" | "agent";

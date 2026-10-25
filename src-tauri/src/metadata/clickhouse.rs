@@ -1,4 +1,5 @@
 use super::model::*;
+use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
@@ -247,8 +248,7 @@ impl ClickHouseCatalog {
         let request = self
             .client
             .post(self.url(params, settings, limit, query_id)?)
-            .header("X-ClickHouse-User", &self.draft.username)
-            .header("X-ClickHouse-Key", &self.password)
+            .sonicdb_auth(&self.draft, &self.password)
             .body(sql.to_string());
         let operation = async {
             let mut response = request.send().await.map_err(|error| {

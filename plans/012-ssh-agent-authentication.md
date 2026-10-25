@@ -358,7 +358,9 @@ and `SshSettings.ts` modified.
    re-entering the saved secret while the input is hidden. Keep the existing
    saved secret untouched until a successful save. In `changeSshAuth`, put the key path aside when
    switching to any method other than `"privateKey"` (`auth !== "privateKey"`),
-   and give it back when switching to `"privateKey"`.
+   and give it back when switching to `"privateKey"`. Compare only each method
+   's active key/socket fields when checking credential identity, so returning
+   to the original method does not require an unchanged secret again.
 4. `ConnectionForm.vue`:
    - Add `<option value="agent">SSH agent</option>` to the Authentication
      select, and widen the cast to `'password' | 'privateKey' | 'agent'`.
@@ -420,13 +422,13 @@ say so).
 
 ## Done criteria
 
-- [ ] `npm run check:all` exits 0 (or all but WebKit, stated)
-- [ ] `cargo test … ssh::` includes the new unit tests, all passing
-- [ ] Live test passed, or its absence is stated in the Validation paragraph
-- [ ] `git status --short src/ipc/generated` clean after commit; only
+- [x] `npm run check:all` exits 0 (or all but WebKit, stated)
+- [x] `cargo test … ssh::` includes the new unit tests, all passing
+- [x] Live test passed, or its absence is stated in the Validation paragraph
+- [x] `git status --short src/ipc/generated` clean after commit; only
       `SshAuth.ts` and `SshSettings.ts` changed in this plan
-- [ ] `grep -n '"agent"' src/connections/types.ts` → one match
-- [ ] `plans/README.md` status row updated
+- [x] `grep -n '"agent"' src/connections/types.ts` → one match
+- [x] `plans/README.md` status row updated
 
 ## STOP conditions
 
@@ -435,7 +437,8 @@ say so).
   not enable.
 - Any existing SSH live or unit test changes behaviour (key and password
   logins must be untouched).
-- A generated file other than the two named changes.
+- A generated file other than the two named changes (unless another plan
+  implemented in the same batch owns it).
 - A step's verification fails twice after a reasonable fix attempt.
 
 ## Maintenance notes
@@ -445,6 +448,8 @@ say so).
   The fix, deferred here, is an optional "use this public key" field that
   filters the agent's identities, like OpenSSH `IdentitiesOnly`. Add it if
   users report "Too many authentication failures".
+- Agent-held SSH user certificates are not supported by this public-key login
+  path; retaining certificate metadata needs a separate authentication mode.
 - Never enable agent forwarding: the bastion would gain the user's keys.
 - Reviewers: check that switching a saved key or password profile to the
   agent removes the stored SSH secret (`forget`), and that the agent socket

@@ -526,7 +526,11 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
                 return Ok((client, ConnectionTask(task)));
             }
-            if let Some(tls) = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())? {
+            if let Some(tls) = connector(
+                &draft.tls_mode,
+                draft.ca_certificate_pem.as_deref(),
+                crate::connections::client_identity::read(draft)?.as_ref(),
+            )? {
                 config.ssl_mode(SslMode::Require);
 
                 let (client, connection) = config

@@ -30,7 +30,7 @@ curl -fsSL https://github.com/mkakim95/sonicdb-releases/releases/latest/download
 
 The installer downloads the latest release, checks it against its published SHA-256, and puts `SonicDB.app` in `/Applications`, or in `~/Applications` when `/Applications` is not writable. It does not use `sudo`. Run the same command to update; quit SonicDB first. The app has no Developer ID signature. A download made with `curl` is not quarantined, so macOS opens it without the unidentified-developer warning. After an update, macOS may ask once per saved password before SonicDB can read it from Keychain.
 
-To uninstall, move `SonicDB.app` to the Trash. Profiles, history and settings stay in `~/Library/Application Support/com.sonicdb.app`, and saved passwords stay in Keychain under `com.sonicdb.app.connections`. Delete those as well to remove everything.
+To uninstall, move `SonicDB.app` to the Trash. Profiles, history, saved queries and settings stay in `~/Library/Application Support/com.sonicdb.app`, and saved passwords stay in Keychain under `com.sonicdb.app.connections`. Delete those as well to remove everything.
 
 To publish a release, set the version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`, commit, and run `bash scripts/release-macos.sh --publish`. It refuses a version that is already released and builds a universal app. It then verifies both architectures, the version and the signature, writes the archive, its checksum and `install.sh` to `src-tauri/target/sonicdb-release/v<version>/`, and creates release `v<version>` in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). Publishing needs the GitHub CLI, signed in (`brew install gh`, then `gh auth login`). Without `--publish`, the files are only written locally.
 
@@ -164,7 +164,7 @@ https://demo:example@localhost:8443/?database=default
 
 PostgreSQL import accepts `postgresql://` and `postgres://` URLs with one TCP host, percent encoding and IPv6 in brackets. It accepts the query keys `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `ssl=true` and `connect_timeout`. ClickHouse import accepts HTTP(S) endpoint URLs whose path is empty or `/`, with only the query keys `database`, `user` and `password`. An HTTP(S) URL without a port uses 80 or 443; explicit ports stay unchanged. Other query keys, native ClickHouse URLs, JDBC URLs and multi-host URLs are refused rather than silently ignored.
 
-Imported PostgreSQL URLs use verified TLS by default. `sslmode=disable` uses plaintext, and `verify-full` is used as supplied. `require`, `verify-ca` and `ssl=true` are strengthened to certificate and hostname verification, with a visible notice. `allow`, `prefer` and `ssl=false` are not imported. ClickHouse HTTP uses plaintext, and HTTPS verifies the certificate and hostname. Manual profiles keep their own TLS controls. Selecting **Use SSL** verifies the certificate and hostname. **Certificate check** can relax this to **Verify certificate only**, which skips the hostname, or **Encrypt only, no verification**, which trusts any certificate. The form says what each weaker choice skips. ClickHouse connects over its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000. Import is a limited convenience, not a full libpq, JDBC or ClickHouse native URL parser.
+Imported PostgreSQL URLs use verified TLS by default. `sslmode=disable` uses plaintext, and `verify-full` is used as supplied. `require`, `verify-ca` and `ssl=true` are strengthened to certificate and hostname verification, with a visible notice. `allow`, `prefer` and `ssl=false` are not imported. ClickHouse HTTP uses plaintext, and HTTPS verifies the certificate and hostname. Manual profiles keep their own TLS controls. Selecting **Use SSL** verifies the certificate and hostname. **Certificate check** can relax this to **Verify certificate only**, which skips the hostname, or **Encrypt only, no verification**, which trusts any certificate. The form says what each weaker choice skips. A profile can also present a client certificate: choose its PEM certificate and unencrypted PKCS#8 key under **Use SSL**. Both files are read when connecting, the key must be readable only by its owner, and neither file is copied into the profile. **Use certificate to log in to ClickHouse** enables certificate authentication instead of a password; leave it off when the identity is required only for TLS. ClickHouse connects over its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000. Import is a limited convenience, not a full libpq, JDBC or ClickHouse native URL parser.
 
 **Read-only connection** disables SQL writes, table editing and CSV import for that profile. SonicDB only accepts statements that start with `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`, `EXISTS`, `EXPLAIN` without `ANALYZE`, or `USE`, plus bare `BEGIN`, `COMMIT` and `ROLLBACK`. The database itself is the second barrier, for writes hidden behind a read verb such as a data-modifying CTE or a function: PostgreSQL sessions start with `default_transaction_read_only=on`, and ClickHouse sessions send `readonly=1`. Changing the mode closes the profile's open sessions.
 
@@ -188,7 +188,9 @@ CA-bundle regression tests cover local verified TLS, both certificate orderings,
 
 ### SSH tunnel
 
-A profile can reach a database that is only routable through a bastion. The SSH section of the connection form takes the bastion's host, port and user, and logs in either by password or by private key. A private key can be chosen in a native panel or typed as a full path, with an optional passphrase. The SSH password or key passphrase gets its own Keychain entry beside the database password.
+A profile can reach a database that is only routable through a bastion. The SSH section of the connection form takes the bastion's host, port and user, and logs in by password, private key or **SSH agent**. A private key can be chosen in a native panel or typed as a full path, with an optional passphrase. The SSH password or key passphrase gets its own Keychain entry beside the database password.
+
+**SSH agent** asks the system agent, or the agent at the socket you enter, to sign with its keys in order. Leave **Agent socket** empty to use `SSH_AUTH_SOCK`. No private key or passphrase is read or saved, and changing to agent login removes any saved SSH credential.
 
 Each profile opens one authenticated session, shared by everything that profile does. The editor tabs, the object browser and Test Connection each open their own channel on it, so the bastion sees one login rather than one per tab. PostgreSQL uses a forwarded channel as its stream, so there is no local port for another process to reach. ClickHouse uses HTTP, so it is served by an authenticated loopback SOCKS5h listener locked to that one target. Cancelling a query opens a second channel on the same session. It never logs in again and never uses the channel the query is running on.
 
@@ -198,7 +200,7 @@ A tunnel session closes when its last consumer drops it and five idle minutes pa
 
 The cost is measured in [the SSH latency reference](docs/benchmarks/2026-09-14-m2-ssh.md). The bastion login takes about 45 ms and a profile pays it once. After that, a tunnelled connection behaves like a direct one, and on loopback the tunnel adds nothing measurable per query. Known limits:
 
-- There is no `ssh-agent` support.
+- Agent-held SSH user certificates and agent forwarding are not supported. An agent with many keys can reach the bastion's authentication-attempt limit before the right key is tried.
 - The tunnel has no indicator of its own. A tunnelled session shows the same connection state as a direct one, because the tunnel's health is only observable through the session it carries. "The bastion is up but the database is not" calls for the same reconnect either way.
 
 ## Query sessions
@@ -364,6 +366,12 @@ Definitions are read from the server on demand and are never cached. Dependencie
 Configuration dictionaries retain their server scope in the tree and search, so a same-named SQL dictionary in a database stays a different object. Dictionary-engine tables remain available as tables. Access-object actions use the actual storage type and read-only setting, including directories with custom names.
 
 Search covers these objects too, reports a group or database it could not search beside the hits it did find, and Go to Table still lists tables and views only. Committed DDL, including role and membership changes, refreshes the affected groups. Live acceptance fixtures target disposable PostgreSQL 16 and ClickHouse 26.3 servers. PostgreSQL role memberships use the options PostgreSQL 16 records (admin, inherit, set); earlier servers use legacy membership syntax and omit unavailable options. A separate PostgreSQL 15 membership replay test accepts `SONICDB_TEST_PG15_PORT`.
+
+## Saved queries
+
+**Saved** keeps a query under a name, for one connection or for any connection. A selection is saved when present, otherwise the whole tab. Search covers names and SQL. **Open** creates a tab and never executes SQL. The original server route must still match before a connection is selected automatically; an unknown ClickHouse database also requires an explicit connection choice. An any-connection query inherits the active tab's confirmed connection and database. **Save…** in History preserves the entry's original route. Rename, copy and delete are available in the list.
+
+Saved queries live in the private `saved-queries` application data directory beside history. They are kept when a connection is deleted and are never automatically evicted. The store accepts at most 1,000 entries and 1 MiB of SQL per entry.
 
 ## Query history and status
 

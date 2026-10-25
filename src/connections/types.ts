@@ -1,7 +1,7 @@
 export type Engine = "postgresql" | "clickhouse";
 export type TlsMode = "verify-full" | "verify-ca" | "require" | "disable";
 
-export type SshAuth = "privateKey" | "password";
+export type SshAuth = "privateKey" | "password" | "agent";
 
 export interface SshSettings {
   host: string;
@@ -11,6 +11,8 @@ export interface SshSettings {
   auth: SshAuth;
   /** Empty for a password login; Rust refuses a path it would not use. */
   privateKeyPath: string;
+  /** Empty uses SSH_AUTH_SOCK. */
+  agentSocketPath: string;
 }
 
 export interface ConnectionDraft {
@@ -23,6 +25,11 @@ export interface ConnectionDraft {
   username: string;
   tlsMode: TlsMode;
   caCertificatePem: string | null;
+  /** Identity files are read on connect and are never copied into a profile. */
+  clientCertificatePath: string;
+  clientKeyPath: string;
+  /** ClickHouse certificate login, distinct from a transport identity. */
+  clientCertificateAuth: boolean;
   connectTimeoutSeconds: number;
   queryTimeoutSeconds: number;
   ssh: SshSettings | null;

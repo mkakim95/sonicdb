@@ -266,6 +266,7 @@ SSH support is required before production validation.
 
 Expected capabilities:
 
+- ssh-agent (system socket or an explicit one; ordinary public keys);
 - bastion host;
 - private key;
 - passphrase;

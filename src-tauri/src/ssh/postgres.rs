@@ -18,7 +18,11 @@ pub async fn connect(
     let failed = |_| {
         "Could not connect to PostgreSQL through SSH. Check database credentials, permissions and TLS settings.".to_string()
     };
-    if let Some(tls) = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())? {
+    if let Some(tls) = connector(
+        &draft.tls_mode,
+        draft.ca_certificate_pem.as_deref(),
+        crate::connections::client_identity::read(draft)?.as_ref(),
+    )? {
         config.ssl_mode(tokio_postgres::config::SslMode::Require);
 
         let (client, connection) = config

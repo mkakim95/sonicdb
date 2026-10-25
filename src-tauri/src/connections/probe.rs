@@ -1,4 +1,5 @@
 use super::model::*;
+use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
@@ -88,7 +89,11 @@ async fn postgres(
             let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
             return Ok((client, ConnectionTask(task)));
         }
-        if let Some(tls) = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())? {
+        if let Some(tls) = connector(
+            &draft.tls_mode,
+            draft.ca_certificate_pem.as_deref(),
+            crate::connections::client_identity::read(draft)?.as_ref(),
+        )? {
             config.ssl_mode(SslMode::Require);
 
             let (client, connection) = config
@@ -166,8 +171,7 @@ async fn clickhouse(
         .map_err(|_| "Could not initialize the HTTP/TLS client.")?;
     let request = client
         .post(url)
-        .header("X-ClickHouse-User", &draft.username)
-        .header("X-ClickHouse-Key", password)
+        .sonicdb_auth(draft, password)
         .body("SELECT 1 FORMAT TabSeparated");
     // The probe is deliberately bounded in wall time, including headers and body.
     let operation = async {

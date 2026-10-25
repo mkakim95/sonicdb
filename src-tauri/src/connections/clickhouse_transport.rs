@@ -75,6 +75,22 @@ pub(crate) fn clickhouse_client(
         _ => {}
     }
 
+    if let Some(id) = super::client_identity::read(draft)? {
+        builder = builder.identity(
+            reqwest::Identity::from_pkcs8_pem(&id.certificate, &id.key).map_err(|_| {
+                "The client certificate and key do not match or could not be loaded."
+            })?,
+        );
+    }
+    if draft.client_certificate_auth {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "X-ClickHouse-SSL-Certificate-Auth",
+            reqwest::header::HeaderValue::from_static("on"),
+        );
+        builder = builder.default_headers(headers);
+    }
+
     if let Some(forwarder) = forwarder {
         builder = forwarder.configure(builder)?;
     }
@@ -104,4 +120,56 @@ pub(crate) async fn open_clickhouse_forwarder(
         None => None,
     };
     Ok(forwarder)
+}
+
+/// Certificate login replaces the password header; a transport identity alone does not.
+pub(crate) fn authenticate(
+    request: reqwest::RequestBuilder,
+    draft: &ConnectionDraft,
+    password: &str,
+) -> reqwest::RequestBuilder {
+    let request = request.header("X-ClickHouse-User", &draft.username);
+    if draft.client_certificate_auth {
+        request.header("X-ClickHouse-SSL-Certificate-Auth", "on")
+    } else {
+        request.header("X-ClickHouse-Key", password)
+    }
+}
+
+/// Shared across editor, metadata, diagnostics, cancellation and exports.
+pub(crate) trait RequestAuth {
+    fn sonicdb_auth(self, draft: &ConnectionDraft, password: &str) -> Self;
+}
+impl RequestAuth for reqwest::RequestBuilder {
+    fn sonicdb_auth(self, draft: &ConnectionDraft, password: &str) -> Self {
+        authenticate(self, draft, password)
+    }
+}
+
+#[cfg(test)]
+mod identity_auth_tests {
+    use super::*;
+    #[test]
+    fn certificate_login_uses_the_certificate_header_and_never_the_password() {
+        let mut draft = super::super::model::example();
+        draft.engine = super::super::model::Engine::ClickHouse;
+        draft.client_certificate_auth = true;
+        let request = reqwest::Client::new()
+            .post("https://localhost/")
+            .sonicdb_auth(&draft, "private-password")
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["X-ClickHouse-SSL-Certificate-Auth"], "on");
+        assert!(!request.headers().contains_key("X-ClickHouse-Key"));
+        draft.client_certificate_auth = false;
+        let request = reqwest::Client::new()
+            .post("https://localhost/")
+            .sonicdb_auth(&draft, "private-password")
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["X-ClickHouse-Key"], "private-password");
+        assert!(!request
+            .headers()
+            .contains_key("X-ClickHouse-SSL-Certificate-Auth"));
+    }
 }

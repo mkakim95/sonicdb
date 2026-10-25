@@ -12,6 +12,8 @@ pub enum SshAuth {
     PrivateKey,
     /// The account's own password, which is the credential itself.
     Password,
+    /// The agent signs the login without exposing a private key or passphrase.
+    Agent,
 }
 
 /// Where a profile's database is reached through. No secret is persisted here:
@@ -33,6 +35,9 @@ pub struct SshSettings {
     /// deserializes under `deny_unknown_fields`.
     #[serde(default)]
     pub private_key_path: String,
+    /// Empty uses SSH_AUTH_SOCK; older profiles have no agent socket.
+    #[serde(default)]
+    pub agent_socket_path: String,
 }
 
 impl SshSettings {
@@ -45,6 +50,17 @@ impl SshSettings {
         }
         validate_identity("SSH user", &self.username, 256)?;
         match self.auth {
+            SshAuth::Agent => {
+                if !self.private_key_path.is_empty() {
+                    return Err("An agent login does not use a private key file.".into());
+                }
+                if !self.agent_socket_path.is_empty() {
+                    validate_identity("SSH agent socket", &self.agent_socket_path, 4096)?;
+                    if !std::path::Path::new(&self.agent_socket_path).is_absolute() {
+                        return Err("Enter the agent socket by its full path.".into());
+                    }
+                }
+            }
             SshAuth::PrivateKey => {
                 validate_identity("SSH private key path", &self.private_key_path, 4096)?;
                 if !std::path::Path::new(&self.private_key_path).is_absolute() {
@@ -59,6 +75,9 @@ impl SshSettings {
                     return Err("A password login does not use a private key.".into());
                 }
             }
+        }
+        if self.auth != SshAuth::Agent && !self.agent_socket_path.is_empty() {
+            return Err("Only an agent login uses an agent socket.".into());
         }
         Ok(())
     }
@@ -113,6 +132,7 @@ pub(crate) fn example() -> SshSettings {
         username: "tunnel".into(),
         auth: SshAuth::PrivateKey,
         private_key_path: "/Users/someone/.ssh/id_ed25519".into(),
+        agent_socket_path: String::new(),
     }
 }
 
@@ -249,5 +269,26 @@ mod tests {
     fn a_missing_key_is_reported_without_disclosing_the_filesystem() {
         let error = read_private_key("/var/empty/sonicdb-absent-key", None).unwrap_err();
         assert!(!error.contains("/var/empty"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod agent_model_tests {
+    use super::*;
+    #[test]
+    fn agent_settings_only_accept_an_optional_absolute_socket() {
+        let mut settings = example();
+        settings.auth = SshAuth::Agent;
+        settings.private_key_path.clear();
+        settings.validate().unwrap();
+        assert_eq!(serde_json::to_value(settings.auth).unwrap(), "agent");
+        settings.agent_socket_path = "relative.sock".into();
+        assert!(settings.validate().is_err());
+        settings.agent_socket_path = "/tmp/agent.sock".into();
+        settings.validate().unwrap();
+        settings.private_key_path = "/tmp/key".into();
+        assert!(settings.validate().is_err());
+        settings.auth = SshAuth::PrivateKey;
+        assert!(settings.validate().is_err());
     }
 }

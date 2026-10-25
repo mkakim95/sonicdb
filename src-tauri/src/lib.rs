@@ -4,6 +4,7 @@ mod history;
 mod lifecycle;
 mod metadata;
 mod queries;
+mod saved_queries;
 mod sql_files;
 mod ssh;
 #[cfg(test)]
@@ -172,6 +173,7 @@ pub fn run_with_native_main_start(
         .manage(queries::SessionManager::default())
         .manage(metadata::MetadataManager::default())
         .manage(history::HistoryState::default())
+        .manage(saved_queries::SavedQueriesState::default())
         .manage(ssh::SshManager::default())
         .manage(sql_files::SqlFileState::default());
     #[cfg(target_os = "macos")]
@@ -188,6 +190,7 @@ pub fn run_with_native_main_start(
             connections::test_connection,
             connections::list_databases,
             connections::choose_ssh_private_key,
+            connections::choose_client_tls_file,
             queries::execute_query,
             queries::reconnect_session,
             queries::query_safety,
@@ -234,6 +237,10 @@ pub fn run_with_native_main_start(
             history::query_history_page,
             history::query_history_sql,
             history::query_history_clear,
+            saved_queries::saved_query_list,
+            saved_queries::saved_query_sql,
+            saved_queries::saved_query_save,
+            saved_queries::saved_query_delete,
             sql_files::open_sql_file,
             sql_files::save_sql_file,
             sql_files::save_sql_file_as

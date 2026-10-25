@@ -54,12 +54,28 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -addext 'basicConstraints=critical,CA:TRUE' \
   -addext 'extendedKeyUsage=serverAuth' 2>"$task_dir/openssl.log"
 chmod 600 "$task_dir/server.key"
+# A separate CA signs client identities; server-only EKU certificates must not
+# accidentally be reused as client-auth trust anchors.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=SonicDB client CA' \
+  -addext 'basicConstraints=critical,CA:TRUE' \
+  -keyout "$task_dir/client-ca.key" -out "$task_dir/client-ca.crt" 2>>"$task_dir/openssl.log"
+openssl req -new -newkey rsa:2048 -nodes -subj '/CN=client_identity' \
+  -keyout "$task_dir/client.key" -out "$task_dir/client.csr" 2>>"$task_dir/openssl.log"
+printf 'extendedKeyUsage=clientAuth\n' > "$task_dir/client.ext"
+openssl x509 -req -in "$task_dir/client.csr" -CA "$task_dir/client-ca.crt" \
+  -CAkey "$task_dir/client-ca.key" -CAcreateserial -days 1 \
+  -extfile "$task_dir/client.ext" -out "$task_dir/client.crt" 2>>"$task_dir/openssl.log"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=client_identity' \
+  -addext 'extendedKeyUsage=clientAuth' -keyout "$task_dir/untrusted-client.key" \
+  -out "$task_dir/untrusted-client.crt" 2>>"$task_dir/openssl.log"
+chmod 600 "$task_dir/client.key" "$task_dir/untrusted-client.key"
+
 
 pg_id=$(docker run -d --rm --label sonicdb.test=connections \
   -p 127.0.0.1::5432 -e POSTGRES_USER=sonicdb \
   -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:16-alpine)
 ch_id=$(docker run -d --rm --label sonicdb.test=connections \
-  -p 127.0.0.1::8123 -e CLICKHOUSE_USER=sonicdb \
+  -p 127.0.0.1::8123 -p 127.0.0.1::8443 -e CLICKHOUSE_USER=sonicdb \
   -e CLICKHOUSE_PASSWORD=sonicdb-test-only \
   -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 --memory=2g --cpus=2 \
   clickhouse/clickhouse-server:26.3-alpine)
@@ -122,9 +138,10 @@ SONICDB_TEST_CH_IP=$(docker inspect "$ch_id" --format "{{(index .NetworkSettings
 # the loopback hop or the IP, so tests prove end-to-end hostname verification.
 docker cp "$task_dir/server.crt" "$ch_id:/tmp/server.crt"
 docker cp "$task_dir/server.key" "$ch_id:/tmp/server.key"
+docker cp "$task_dir/client-ca.crt" "$ch_id:/tmp/client-ca.crt"
 docker exec "$ch_id" chown clickhouse:clickhouse /tmp/server.crt /tmp/server.key
 cat > "$task_dir/clickhouse-ssl.xml" <<'XML'
-<clickhouse><https_port>8443</https_port><openSSL><server><certificateFile>/tmp/server.crt</certificateFile><privateKeyFile>/tmp/server.key</privateKeyFile><verificationMode>none</verificationMode><cacheSessions>true</cacheSessions></server></openSSL></clickhouse>
+<clickhouse><https_port>8443</https_port><openSSL><server><certificateFile>/tmp/server.crt</certificateFile><privateKeyFile>/tmp/server.key</privateKeyFile><caConfig>/tmp/client-ca.crt</caConfig><verificationMode>relaxed</verificationMode><cacheSessions>true</cacheSessions></server></openSSL></clickhouse>
 XML
 docker cp "$task_dir/clickhouse-ssl.xml" "$ch_id:/etc/clickhouse-server/config.d/test-ssl.xml"
 # Configuration-managed objects for the object-browser tests: an executable
@@ -211,12 +228,21 @@ export SONICDB_TEST_SSH_PASSWORD_USER=tunnelpw
 export SONICDB_TEST_SSH_PASSWORD="$ssh_password"
 export SONICDB_TEST_SSH_KNOWN_HOSTS="$task_dir/known_hosts"
 
+docker exec "$ch_id" clickhouse-client --user sonicdb --password sonicdb-test-only \
+  --query "CREATE USER client_identity IDENTIFIED WITH ssl_certificate CN 'client_identity'"
+docker exec "$ch_id" clickhouse-client --user sonicdb --password sonicdb-test-only \
+  --query "GRANT SELECT ON *.* TO client_identity"
+
+docker cp "$task_dir/client-ca.crt" "$pg_id:/tmp/client-ca.crt"
+docker exec "$pg_id" psql -U sonicdb -d sonicdb -c 'CREATE ROLE client_identity LOGIN' >/dev/null
+docker exec "$pg_id" sh -c 'sed -i "1i hostssl all client_identity 0.0.0.0/0 cert" "$PGDATA/pg_hba.conf"'
 docker cp "$task_dir/server.crt" "$pg_id:/tmp/server.crt"
 docker cp "$task_dir/server.key" "$pg_id:/tmp/server.key"
 docker exec "$pg_id" chown postgres:postgres /tmp/server.key /tmp/server.crt
 for sql in \
   "ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt'" \
   "ALTER SYSTEM SET ssl_key_file = '/tmp/server.key'" \
+  "ALTER SYSTEM SET ssl_ca_file = '/tmp/client-ca.crt'" \
   "ALTER SYSTEM SET ssl = 'on'" \
   'SELECT pg_reload_conf()'; do
   docker exec "$pg_id" psql -U sonicdb -d sonicdb -c "$sql" >/dev/null
@@ -226,6 +252,12 @@ export SONICDB_TEST_PG_PORT
 export SONICDB_TEST_CH_PORT
 export SONICDB_TEST_CA="$task_dir/server.crt"
 export SONICDB_TEST_TLS_KEY="$task_dir/server.key"
+export SONICDB_TEST_CLIENT_CERT="$task_dir/client.crt"
+export SONICDB_TEST_CLIENT_KEY="$task_dir/client.key"
+export SONICDB_TEST_UNTRUSTED_CLIENT_CERT="$task_dir/untrusted-client.crt"
+export SONICDB_TEST_UNTRUSTED_CLIENT_KEY="$task_dir/untrusted-client.key"
+export SONICDB_TEST_CH_TLS_PORT
+SONICDB_TEST_CH_TLS_PORT=$(docker port "$ch_id" 8443/tcp | sed 's/.*://')
 SONICDB_TEST_PG_PORT=$(docker port "$pg_id" 5432/tcp | sed 's/.*://')
 SONICDB_TEST_CH_PORT=$(docker port "$ch_id" 8123/tcp | sed 's/.*://')
 

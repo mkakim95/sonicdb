@@ -1,4 +1,5 @@
 pub mod clickhouse_transport;
+pub(crate) mod client_identity;
 mod credentials;
 mod key_picker;
 pub mod model;
@@ -145,6 +146,11 @@ pub async fn duplicate_connection<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn choose_ssh_private_key(app: tauri::AppHandle) -> Result<Option<String>, String> {
     key_picker::choose_private_key(&app).await
+}
+
+#[tauri::command]
+pub async fn choose_client_tls_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    key_picker::choose_tls_file(&app).await
 }
 
 #[tauri::command]

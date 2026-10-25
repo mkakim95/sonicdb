@@ -3,7 +3,15 @@ import type { Engine } from "./Engine";
 import type { SshSettings } from "./SshSettings";
 import type { TlsMode } from "./TlsMode";
 
-export type ConnectionProfile = { targetKey: string, hasPassword: boolean, hasSshPassphrase: boolean, id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, connectTimeoutSeconds: number, queryTimeoutSeconds: number,
+export type ConnectionProfile = { targetKey: string, hasPassword: boolean, hasSshPassphrase: boolean, id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null,
+/**
+ * Empty in old profiles; identity files are read only when connecting.
+ */
+clientCertificatePath: string, clientKeyPath: string,
+/**
+ * ClickHouse database login, distinct from a transport-only identity.
+ */
+clientCertificateAuth: boolean, connectTimeoutSeconds: number, queryTimeoutSeconds: number,
 /**
  * Absent in every profile stored before M2.2, which is a direct connection.
  */

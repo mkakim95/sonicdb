@@ -53,6 +53,9 @@ const profile = (over: Partial<ConnectionProfile> = {}): ConnectionProfile => ({
   username: "reader",
   tlsMode: "verify-full",
   caCertificatePem: null,
+  clientCertificatePath: "",
+  clientKeyPath: "",
+  clientCertificateAuth: false,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 60,
   ssh: null,
@@ -286,6 +289,9 @@ describe("object script routing", () => {
       { username: "writer" },
       { tlsMode: "disable" as const },
       { caCertificatePem: "pem" },
+      { clientCertificatePath: "/tmp/other.crt" },
+      { clientKeyPath: "/tmp/other.key" },
+      { clientCertificateAuth: true },
       { readOnly: true },
       { engine: "clickhouse" as const },
       {
@@ -295,6 +301,7 @@ describe("object script routing", () => {
           username: "tunnel",
           auth: "privateKey" as const,
           privateKeyPath: "/k",
+          agentSocketPath: "",
         },
       },
     ]) {
@@ -305,7 +312,14 @@ describe("object script routing", () => {
     }
     const ssh = (auth: "privateKey" | "password") =>
       profile({
-        ssh: { host: "b", port: 22, username: "t", auth, privateKeyPath: "" },
+        ssh: {
+          host: "b",
+          port: 22,
+          username: "t",
+          auth,
+          privateKeyPath: "",
+          agentSocketPath: "",
+        },
       });
     expect(objectProfileTarget(ssh("password"))).not.toBe(
       objectProfileTarget(ssh("privateKey")),
@@ -418,4 +432,20 @@ it("offers New Table on a writable ClickHouse database", () => {
     label: "New Table…",
   });
   expect(containerMenu(database, "clickhouse", true)).toEqual([]);
+});
+
+it("agent socket changes invalidate an object action route", () => {
+  const ssh = {
+    host: "bastion",
+    port: 22,
+    username: "tunnel",
+    auth: "agent" as const,
+    privateKeyPath: "",
+    agentSocketPath: "/tmp/a.sock",
+  };
+  expect(objectProfileTarget(profile({ ssh }))).not.toBe(
+    objectProfileTarget(
+      profile({ ssh: { ...ssh, agentSocketPath: "/tmp/b.sock" } }),
+    ),
+  );
 });

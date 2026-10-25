@@ -54,6 +54,7 @@ const emit = defineEmits<{
   disconnect: [];
   reconnect: [];
   history: [];
+  savedQueries: [];
   settings: [];
   mode: [mode: "auto" | "manual"];
   transaction: [action: "commit" | "rollback"];
@@ -476,6 +477,9 @@ const manualTransactions = computed(() =>
         @click="emit('history')"
       >
         History
+      </button>
+      <button class="secondary-button" @click="emit('savedQueries')">
+        Saved
       </button>
       <button
         v-if="session.bound && session.snapshot?.connected === false"

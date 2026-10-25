@@ -8,6 +8,7 @@ import type { ConnectionProfile, SshSettings } from "../src/connections/types";
 
 vi.mock("../src/connections/api", () => ({
   chooseSshPrivateKey: vi.fn(),
+  chooseClientTlsFile: vi.fn(),
 }));
 vi.mock("../src/queries/history", () => ({
   historyApi: { page: vi.fn(), sql: vi.fn(), clear: vi.fn() },
@@ -20,6 +21,7 @@ const settings: SshSettings = {
   username: "tunnel",
   auth: "privateKey",
   privateKeyPath: "/Users/me/.ssh/id_ed25519",
+  agentSocketPath: "",
 };
 
 const tunnelled: ConnectionProfile = {
@@ -263,6 +265,7 @@ describe("the SSH section of the connection form", () => {
       username: "operator",
       auth: "privateKey",
       privateKeyPath: "/Users/me/.ssh/other_key",
+      agentSocketPath: "",
     };
 
     view.enableSsh(false);
@@ -273,6 +276,7 @@ describe("the SSH section of the connection form", () => {
       username: "operator",
       auth: "privateKey",
       privateKeyPath: "/Users/me/.ssh/other_key",
+      agentSocketPath: "",
     });
   });
 
@@ -291,6 +295,7 @@ describe("the SSH section of the connection form", () => {
       username: "",
       auth: "password",
       privateKeyPath: "",
+      agentSocketPath: "",
     });
   });
 
@@ -752,4 +757,51 @@ describe("explicit TLS verification modes", () => {
     expect(view.draft.value.tlsMode).toBe("verify-full");
     expect(view.transportNote.value).toBe("");
   });
+});
+
+it("clears client identity and certificate login when TLS is disabled", async () => {
+  const view = form();
+  await view.open(undefined, "clickhouse");
+  Object.assign(view.draft.value, {
+    clientCertificatePath: "/tmp/client.crt",
+    clientKeyPath: "/tmp/client.key",
+    clientCertificateAuth: true,
+  });
+  view.enableSsl(false);
+  expect(view.draft.value.clientCertificatePath).toBe("");
+  expect(view.draft.value.clientKeyPath).toBe("");
+  expect(view.draft.value.clientCertificateAuth).toBe(false);
+});
+
+it("fills both client identity fields with native picker results", async () => {
+  const view = form();
+  await view.open();
+  view.enableSsl(true);
+  vi.mocked(api.chooseClientTlsFile)
+    .mockResolvedValueOnce("/tmp/client.crt")
+    .mockResolvedValueOnce("/tmp/client.key");
+  await view.openClientCertificatePicker();
+  await view.openClientKeyPicker();
+  expect(view.draft.value.clientCertificatePath).toBe("/tmp/client.crt");
+  expect(view.draft.value.clientKeyPath).toBe("/tmp/client.key");
+});
+
+it("can switch a profile with a saved SSH credential to an agent before validation", async () => {
+  const view = form();
+  await view.open(tunnelled);
+  view.changeSshAuth("agent");
+  expect(view.sshPassphraseMode.value).toBe("forget");
+  expect(view.validate()).toBe(true);
+  view.changeSshAuth("privateKey");
+  expect(view.draft.value.ssh?.privateKeyPath).toBe(settings.privateKeyPath);
+});
+
+it("returning from agent to the saved key identity does not require its secret again", async () => {
+  const view = form();
+  await view.open(tunnelled);
+  view.changeSshAuth("agent");
+  view.draft.value.ssh!.agentSocketPath = "/tmp/agent.sock";
+  view.changeSshAuth("privateKey");
+  expect(view.sshTargetChanged.value).toBe(false);
+  expect(view.validate()).toBe(true);
 });

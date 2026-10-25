@@ -19,47 +19,42 @@ pub(super) fn ca_certificates(pem: &str) -> Result<Vec<native_tls::Certificate>,
     Ok(certificates)
 }
 
-/// Keep native TLS certificate and hostname verification enabled, optionally
-/// extending the platform trust roots with all of the connection's custom CAs.
-pub(crate) fn verified_connector(
-    ca_certificate_pem: Option<&str>,
-) -> Result<native_tls::TlsConnector, String> {
-    let mut builder = native_tls::TlsConnector::builder();
-    if let Some(pem) = ca_certificate_pem {
-        for certificate in ca_certificates(pem)? {
-            builder.add_root_certificate(certificate);
-        }
-    }
-    builder
-        .build()
-        .map_err(|_| "Could not initialize verified TLS.".into())
+#[cfg(test)]
+fn verified_connector(ca: Option<&str>) -> Result<native_tls::TlsConnector, String> {
+    connector(&super::model::TlsMode::VerifyFull, ca, None)
+        .map(|tls| tls.expect("verified TLS has a connector"))
 }
 
 /// One TLS decision shared by queries, cancellation, metadata and probes.
 pub(crate) fn connector(
     mode: &super::model::TlsMode,
     ca: Option<&str>,
+    identity: Option<&super::client_identity::ClientIdentity>,
 ) -> Result<Option<native_tls::TlsConnector>, String> {
     use super::model::TlsMode;
-    match mode {
-        TlsMode::Disable => Ok(None),
-        TlsMode::VerifyFull => verified_connector(ca).map(Some),
-        TlsMode::VerifyCa | TlsMode::Require => {
-            let mut builder = native_tls::TlsConnector::builder();
-            builder.danger_accept_invalid_hostnames(true);
-            if *mode == TlsMode::Require {
-                builder.danger_accept_invalid_certs(true);
-            } else if let Some(pem) = ca {
-                for certificate in ca_certificates(pem)? {
-                    builder.add_root_certificate(certificate);
-                }
-            }
-            builder
-                .build()
-                .map(Some)
-                .map_err(|_| "Could not initialize verified TLS.".into())
+    if *mode == TlsMode::Disable {
+        return Ok(None);
+    }
+    let mut builder = native_tls::TlsConnector::builder();
+    if *mode == TlsMode::Require {
+        builder.danger_accept_invalid_certs(true);
+    } else if let Some(pem) = ca {
+        for certificate in ca_certificates(pem)? {
+            builder.add_root_certificate(certificate);
         }
     }
+    builder.danger_accept_invalid_hostnames(*mode != TlsMode::VerifyFull);
+    if let Some(id) = identity {
+        builder.identity(
+            native_tls::Identity::from_pkcs8(&id.certificate, &id.key).map_err(|_| {
+                "The client certificate and key do not match or could not be loaded."
+            })?,
+        );
+    }
+    builder
+        .build()
+        .map(Some)
+        .map_err(|_| "Could not initialize verified TLS.".into())
 }
 
 #[cfg(test)]
@@ -235,7 +230,7 @@ mod tests {
         let server = Localhost::generate();
         assert!(handshake(
             &server,
-            connector(&mode("require"), None).unwrap().unwrap(),
+            connector(&mode("require"), None, None).unwrap().unwrap(),
             "wrong.example.test"
         ));
     }
@@ -250,7 +245,7 @@ mod tests {
             assert_eq!(
                 handshake(
                     &server,
-                    connector(&mode("verify-ca"), ca).unwrap().unwrap(),
+                    connector(&mode("verify-ca"), ca, None).unwrap().unwrap(),
                     "wrong.example.test"
                 ),
                 accepted
@@ -262,7 +257,7 @@ mod tests {
         let server = Localhost::generate();
         assert!(!handshake(
             &server,
-            connector(&mode("verify-full"), Some(&server.certificate))
+            connector(&mode("verify-full"), Some(&server.certificate), None)
                 .unwrap()
                 .unwrap(),
             "wrong.example.test"
@@ -270,6 +265,6 @@ mod tests {
     }
     #[test]
     fn disable_has_no_connector() {
-        assert!(connector(&mode("disable"), None).unwrap().is_none());
+        assert!(connector(&mode("disable"), None, None).unwrap().is_none());
     }
 }

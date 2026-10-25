@@ -17,4 +17,8 @@ auth: SshAuth,
  * into `auth` so that a profile written before `auth` existed still
  * deserializes under `deny_unknown_fields`.
  */
-privateKeyPath: string, };
+privateKeyPath: string,
+/**
+ * Empty uses SSH_AUTH_SOCK; older profiles have no agent socket.
+ */
+agentSocketPath: string, };

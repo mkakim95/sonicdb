@@ -78,6 +78,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     };
     const edited = draftFromProfile(withPassphrase);
@@ -94,6 +95,7 @@ describe("connection form rules", () => {
       username: "",
       auth: "privateKey",
       privateKeyPath: "",
+      agentSocketPath: "",
     };
     expect(
       validateConnectionForm(edited, "keep", "", withPassphrase, "forget", ""),
@@ -107,6 +109,7 @@ describe("connection form rules", () => {
       username: "tunnel",
       auth: "privateKey" as const,
       privateKeyPath: "/Users/me/.ssh/id_ed25519",
+      agentSocketPath: "",
     };
     const withPassphrase: ConnectionProfile = {
       ...emptyDraft("postgresql"),
@@ -180,6 +183,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     };
     const draft = draftFromProfile(withPassphrase);
@@ -204,6 +208,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     };
     const draft = draftFromProfile(tunnelled);
@@ -228,6 +233,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     },
   ])(
@@ -258,6 +264,7 @@ describe("connection form rules", () => {
           username: "tunnel",
           auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
+          agentSocketPath: "",
         },
       },
     ],
@@ -270,6 +277,7 @@ describe("connection form rules", () => {
           username: "tunnel",
           auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
+          agentSocketPath: "",
         },
       },
     ],
@@ -282,6 +290,7 @@ describe("connection form rules", () => {
           username: "other",
           auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
+          agentSocketPath: "",
         },
       },
     ],
@@ -294,6 +303,7 @@ describe("connection form rules", () => {
           username: "tunnel",
           auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/other_key",
+          agentSocketPath: "",
         },
       },
     ],
@@ -309,6 +319,7 @@ describe("connection form rules", () => {
           username: "tunnel",
           auth: "privateKey",
           privateKeyPath: "/Users/me/.ssh/id_ed25519",
+          agentSocketPath: "",
         },
       };
       const draft = { ...draftFromProfile(tunnelled), ...change };
@@ -338,6 +349,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     };
     const draft = { ...draftFromProfile(tunnelled), name: "Renamed" };
@@ -361,6 +373,7 @@ describe("connection form rules", () => {
           username: "tunnel",
           auth: "privateKey" as const,
           privateKeyPath,
+          agentSocketPath: "",
         },
       };
       expect(
@@ -422,6 +435,7 @@ describe("connection form rules", () => {
         username: "root",
         auth: "password",
         privateKeyPath: "",
+        agentSocketPath: "",
       },
     };
     const draft = draftFromProfile(withPassword);
@@ -468,6 +482,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "privateKey",
         privateKeyPath: "/Users/me/.ssh/id_ed25519",
+        agentSocketPath: "",
       },
     };
     const switched = {
@@ -478,6 +493,7 @@ describe("connection form rules", () => {
         username: "tunnel",
         auth: "password" as const,
         privateKeyPath: "",
+        agentSocketPath: "",
       },
     };
     expect(connectionSshTargetChanged(switched, withKey)).toBe(true);
@@ -562,4 +578,32 @@ describe("connection form rules", () => {
 it("uses HTTPS ports for every encrypted ClickHouse mode", () => {
   expect(defaultPort("clickhouse", "verify-ca")).toBe(8443);
   expect(defaultPort("clickhouse", "require")).toBe(8443);
+});
+
+it("validates paired client identity paths and includes them in the connection target", () => {
+  const draft = emptyDraft("postgresql");
+  Object.assign(draft, {
+    host: "db.test",
+    database: "app",
+    username: "app",
+    tlsMode: "verify-full",
+    clientCertificatePath: "/tmp/client.crt",
+  });
+  expect(validateConnectionForm(draft, "forget", "", null)).toBe(
+    "Choose both the client certificate and its private key",
+  );
+  draft.clientKeyPath = "/tmp/client.key";
+  expect(validateConnectionForm(draft, "forget", "", null)).toBe("");
+  expect(
+    connectionTargetChanged(draft, {
+      ...draft,
+      id: "profile",
+      hasPassword: false,
+      clientKeyPath: "/tmp/other.key",
+    }),
+  ).toBe(true);
+  draft.clientKeyPath = "relative.key";
+  expect(validateConnectionForm(draft, "forget", "", null)).toBe(
+    "Choose the client certificate and key by their full paths",
+  );
 });

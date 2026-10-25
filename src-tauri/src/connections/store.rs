@@ -59,6 +59,13 @@ impl CredentialPlan {
                 if draft.ssh.is_none() {
                     return Err("Enable SSH before saving an SSH credential.".into());
                 }
+                if draft
+                    .ssh
+                    .as_ref()
+                    .is_some_and(|ssh| ssh.auth == crate::ssh::model::SshAuth::Agent)
+                {
+                    return Err("An SSH agent login does not use a saved SSH credential.".into());
+                }
                 validate_password(&value)?;
                 let reference = uuid::Uuid::new_v4().to_string();
                 (Some(reference.clone()), Some((reference, value)))
@@ -1083,6 +1090,32 @@ mod tests {
                 .mode()
                 & 0o777,
             0o600
+        );
+    }
+}
+
+#[cfg(test)]
+mod agent_credential_tests {
+    use super::*;
+    #[test]
+    fn an_agent_profile_cannot_store_an_ssh_credential() {
+        let mut draft = example();
+        let mut ssh = crate::ssh::model::example();
+        ssh.auth = crate::ssh::model::SshAuth::Agent;
+        ssh.private_key_path.clear();
+        draft.ssh = Some(ssh);
+        assert_eq!(
+            CredentialPlan::prepare(
+                &draft,
+                None,
+                PasswordChange::Forget,
+                PasswordChange::Replace {
+                    value: "unused-secret".into()
+                }
+            )
+            .err()
+            .unwrap(),
+            "An SSH agent login does not use a saved SSH credential."
         );
     }
 }

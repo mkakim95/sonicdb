@@ -59,6 +59,7 @@ const {
   sshTargetChanged,
   sshEnabled,
   sshUsesPassword,
+  sshAuth,
   sshSecretLabel,
   useSsl,
   clearHistoryOffered,
@@ -78,6 +79,8 @@ const {
   changeSshAuth,
   enableHistory,
   openSshKeyPicker,
+  openClientCertificatePicker,
+  openClientKeyPicker,
   open,
   closeForm,
   save,
@@ -405,16 +408,17 @@ defineExpose({ open: openDialog });
                     @change="
                       changeSshAuth(
                         ($event.target as HTMLSelectElement).value as
-                          'password' | 'privateKey',
+                          'password' | 'privateKey' | 'agent',
                       )
                     "
                   >
                     <option value="password">Password</option>
                     <option value="privateKey">Private key</option>
+                    <option value="agent">SSH agent</option>
                   </select></label
                 >
                 <label
-                  v-if="!sshUsesPassword"
+                  v-if="sshAuth === 'privateKey'"
                   class="connection-wide connection-nested"
                   >SSH private key
                   <div class="connection-inline-input">
@@ -437,7 +441,31 @@ defineExpose({ open: openDialog });
                     </button>
                   </div></label
                 >
-                <div class="connection-wide connection-row connection-nested">
+                <label
+                  v-if="sshAuth === 'agent'"
+                  class="connection-wide connection-nested"
+                  >Agent socket
+                  <input
+                    v-model="draft.ssh!.agentSocketPath"
+                    name="ssh-agent-socket"
+                    placeholder="Leave empty to use SSH_AUTH_SOCK"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck="false"
+                  />
+                </label>
+                <p
+                  v-if="sshAuth === 'agent'"
+                  class="connection-wide connection-help"
+                >
+                  SonicDB asks the agent to sign the login. No key or passphrase
+                  is read or saved.
+                </p>
+                <div
+                  v-if="sshAuth !== 'agent'"
+                  class="connection-wide connection-row connection-nested"
+                >
                   <label class="connection-grow"
                     >{{ sshSecretLabel
                     }}<input
@@ -461,7 +489,11 @@ defineExpose({ open: openDialog });
                   </button>
                 </div>
                 <p
-                  v-if="sshTargetChanged && sshPassphraseMode === 'keep'"
+                  v-if="
+                    sshAuth !== 'agent' &&
+                    sshTargetChanged &&
+                    sshPassphraseMode === 'keep'
+                  "
                   class="connection-wide connection-help"
                 >
                   Enter the
@@ -513,6 +545,75 @@ defineExpose({ open: openDialog });
                   placeholder="Optional — leave empty to use the system trust store"
                 ></textarea>
               </label>
+              <template v-if="useSsl">
+                <label class="connection-wide connection-nested"
+                  >Client certificate
+                  <div class="connection-inline-input">
+                    <input
+                      v-model="draft.clientCertificatePath"
+                      name="client-certificate"
+                      placeholder="/Users/you/.postgresql/postgresql.crt"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      autocorrect="off"
+                      spellcheck="false"
+                    />
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      :disabled="busy"
+                      @click="openClientCertificatePicker"
+                    >
+                      Choose…
+                    </button>
+                  </div>
+                </label>
+                <label class="connection-wide connection-nested"
+                  >Client key (PKCS#8)
+                  <div class="connection-inline-input">
+                    <input
+                      v-model="draft.clientKeyPath"
+                      name="client-key"
+                      placeholder="/Users/you/.postgresql/postgresql.key"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      autocorrect="off"
+                      spellcheck="false"
+                    />
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      :disabled="busy"
+                      @click="openClientKeyPicker"
+                    >
+                      Choose…
+                    </button>
+                  </div>
+                </label>
+                <p class="connection-wide connection-help">
+                  Optional. Both files are read when connecting and never
+                  copied.
+                </p>
+                <label
+                  v-if="draft.engine === 'clickhouse'"
+                  class="connection-wide connection-checkbox"
+                >
+                  <input
+                    v-model="draft.clientCertificateAuth"
+                    type="checkbox"
+                  />Use certificate to log in to ClickHouse
+                </label>
+                <p
+                  v-if="
+                    draft.engine === 'clickhouse' &&
+                    !draft.clientCertificateAuth
+                  "
+                  class="connection-wide connection-help"
+                >
+                  The identity is used for TLS; the database login uses your
+                  password.
+                </p>
+              </template>
               <p
                 v-if="transportNote"
                 class="connection-wide connection-transport-note"

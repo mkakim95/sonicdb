@@ -15,7 +15,10 @@ const props = defineProps<{
   profiles: ConnectionProfile[];
   profileId: string;
 }>();
-const emit = defineEmits<{ recall: [sql: string, entry: HistoryEntry] }>();
+const emit = defineEmits<{
+  recall: [sql: string, entry: HistoryEntry];
+  save: [sql: string, entry: HistoryEntry];
+}>();
 
 const desktop = historyAvailable();
 const history = new QueryHistory(historyApi);
@@ -27,8 +30,11 @@ const busy = ref(false);
 const notice = ref("");
 const confirming = ref(false);
 let debounce: ReturnType<typeof setTimeout> | undefined;
+let lifecycle = 0;
 
 async function open() {
+  lifecycle++;
+  busy.value = false;
   // The tab's own connection is the history a user is usually after; the
   // select widens it to every connection.
   scope.value = props.profileId;
@@ -53,10 +59,13 @@ function onFilter(event: Event) {
   debounce = setTimeout(() => void reload(), 180);
 }
 function close() {
+  lifecycle++;
+  busy.value = false;
   clearTimeout(debounce);
   dialog.value?.close();
 }
 async function recall(entry: HistoryEntry) {
+  const token = lifecycle;
   if (busy.value) return;
   busy.value = true;
   notice.value = "";
@@ -65,29 +74,50 @@ async function recall(entry: HistoryEntry) {
     // one that ran, read back in full. The whole entry travels with it: a
     // statement recalled against the wrong database is a trap, and the
     // connection cannot be checked against the entry from its id alone.
-    emit("recall", await history.sql(entry.id), entry);
+    const sql = await history.sql(entry.id);
+    if (token !== lifecycle) return;
+    emit("recall", sql, entry);
     close();
   } catch (error) {
-    notice.value = errorText(error);
+    if (token === lifecycle) notice.value = errorText(error);
   } finally {
-    busy.value = false;
+    if (token === lifecycle) busy.value = false;
+  }
+}
+async function save(entry: HistoryEntry) {
+  const token = lifecycle;
+  if (busy.value) return;
+  busy.value = true;
+  notice.value = "";
+  try {
+    const sql = await history.sql(entry.id);
+    if (token !== lifecycle) return;
+    close();
+    emit("save", sql, entry);
+  } catch (error) {
+    if (token === lifecycle) notice.value = errorText(error);
+  } finally {
+    if (token === lifecycle) busy.value = false;
   }
 }
 async function copy(entry: HistoryEntry) {
+  const token = lifecycle;
   if (busy.value) return;
   busy.value = true;
   notice.value = "";
   try {
     const text = history.sql(entry.id);
     await writeClipboardText(text);
+    if (token !== lifecycle) return;
     notice.value = "Statement copied.";
   } catch (error) {
-    notice.value = errorText(error);
+    if (token === lifecycle) notice.value = errorText(error);
   } finally {
-    busy.value = false;
+    if (token === lifecycle) busy.value = false;
   }
 }
 async function clear() {
+  const token = lifecycle;
   if (busy.value) return;
   busy.value = true;
   confirming.value = false;
@@ -95,7 +125,7 @@ async function clear() {
   try {
     await history.clear(scope.value || null);
   } finally {
-    busy.value = false;
+    if (token === lifecycle) busy.value = false;
   }
 }
 function profileName(id: string) {
@@ -107,7 +137,10 @@ function profileName(id: string) {
 function when(ms: number) {
   return new Date(ms).toLocaleString();
 }
-onBeforeUnmount(() => clearTimeout(debounce));
+onBeforeUnmount(() => {
+  lifecycle++;
+  clearTimeout(debounce);
+});
 defineExpose({ open });
 </script>
 
@@ -208,6 +241,13 @@ defineExpose({ open });
                 @click="copy(entry)"
               >
                 Copy
+              </button>
+              <button
+                class="secondary-button"
+                :disabled="busy"
+                @click="save(entry)"
+              >
+                Save…
               </button>
             </div>
           </li>

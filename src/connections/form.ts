@@ -44,6 +44,9 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     // so with one tick, and the form says in words when a route is plaintext.
     tlsMode: "disable",
     caCertificatePem: null,
+    clientCertificatePath: "",
+    clientKeyPath: "",
+    clientCertificateAuth: false,
     connectTimeoutSeconds: 10,
     queryTimeoutSeconds: 30,
     ssh: null,
@@ -80,6 +83,9 @@ export function draftFromProfile(
         username: profile.username,
         tlsMode: profile.tlsMode,
         caCertificatePem: profile.caCertificatePem,
+        clientCertificatePath: profile.clientCertificatePath ?? "",
+        clientKeyPath: profile.clientKeyPath ?? "",
+        clientCertificateAuth: profile.clientCertificateAuth ?? false,
         connectTimeoutSeconds: profile.connectTimeoutSeconds,
         queryTimeoutSeconds: profile.queryTimeoutSeconds,
         // A copy, not the profile's own object: the form edits the draft in
@@ -122,6 +128,9 @@ export function connectionTargetChanged(
         "caCertificatePem",
       ] as const
     ).some((key) => draft[key] !== previous[key]) ||
+    draft.clientCertificatePath !== (previous.clientCertificatePath ?? "") ||
+    draft.clientKeyPath !== (previous.clientKeyPath ?? "") ||
+    draft.clientCertificateAuth !== (previous.clientCertificateAuth ?? false) ||
     connectionSshTargetChanged(draft, previous)
   );
 }
@@ -169,7 +178,12 @@ export function connectionSshTargetChanged(
     // A key passphrase is not an account password: changing how the login is
     // made changes what the stored secret would be used for.
     previousSsh.auth !== currentSsh.auth ||
-    previousSsh.privateKeyPath !== currentSsh.privateKeyPath
+    (previousSsh.auth === "privateKey" ? previousSsh.privateKeyPath : "") !==
+      (currentSsh.auth === "privateKey" ? currentSsh.privateKeyPath : "") ||
+    (previousSsh.auth === "agent"
+      ? (previousSsh.agentSocketPath ?? "")
+      : "") !==
+      (currentSsh.auth === "agent" ? (currentSsh.agentSocketPath ?? "") : "")
   );
 }
 
@@ -206,6 +220,20 @@ export function validateConnectionForm(
   )
     return "Query timeout must be between 1 and 3600 seconds";
 
+  const certificate = (draft.clientCertificatePath ?? "").trim();
+  const key = (draft.clientKeyPath ?? "").trim();
+  if (
+    draft.clientCertificateAuth &&
+    (draft.engine !== "clickhouse" || !certificate || !key)
+  )
+    return "Certificate login requires a ClickHouse client identity";
+  if (certificate || key) {
+    if (!certificate || !key)
+      return "Choose both the client certificate and its private key";
+    if (!certificate.startsWith("/") || !key.startsWith("/"))
+      return "Choose the client certificate and key by their full paths";
+    if (draft.tlsMode === "disable") return "A client certificate requires TLS";
+  }
   if (draft.ssh) {
     if (!draft.ssh.host.trim()) return "SSH host is required";
     if (
@@ -226,12 +254,19 @@ export function validateConnectionForm(
       // A password login has one secret and no key, so a profile that has
       // neither stored nor typed one cannot connect and must not be saved as
       // though it could.
+      draft.ssh.auth === "password" &&
       !original?.hasSshPassphrase &&
       sshPassphraseMode !== "replace"
     ) {
       return "Enter the SSH password";
     }
 
+    if (
+      draft.ssh.auth === "agent" &&
+      draft.ssh.agentSocketPath?.trim() &&
+      !draft.ssh.agentSocketPath.trim().startsWith("/")
+    )
+      return "Enter the SSH agent socket by its full path";
     if (
       original?.hasSshPassphrase &&
       connectionSshTargetChanged(draft, original) &&
@@ -280,7 +315,13 @@ export function connectionPayload(
         // Rust refuses a key path a password login would not use, and the form
         // keeps one aside while the other method is selected.
         privateKeyPath:
-          draft.ssh.auth === "password" ? "" : draft.ssh.privateKeyPath.trim(),
+          draft.ssh.auth === "privateKey"
+            ? draft.ssh.privateKeyPath.trim()
+            : "",
+        agentSocketPath:
+          draft.ssh.auth === "agent"
+            ? (draft.ssh.agentSocketPath ?? "").trim()
+            : "",
       } as SshSettings)
     : null;
 
@@ -296,6 +337,9 @@ export function connectionPayload(
       ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,
+      clientCertificatePath: (draft.clientCertificatePath ?? "").trim(),
+      clientKeyPath: (draft.clientKeyPath ?? "").trim(),
+      clientCertificateAuth: draft.clientCertificateAuth ?? false,
       connectTimeoutSeconds: Number(draft.connectTimeoutSeconds),
       queryTimeoutSeconds: Number(draft.queryTimeoutSeconds),
     },
@@ -304,8 +348,10 @@ export function connectionPayload(
         ? { action: "replace", value: passwordValue }
         : { action: passwordMode },
     sshPassphrase:
-      sshPassphraseMode === "replace"
-        ? { action: "replace", value: sshPassphraseValue }
-        : { action: sshPassphraseMode },
+      draft.ssh?.auth === "agent"
+        ? { action: "forget" }
+        : sshPassphraseMode === "replace"
+          ? { action: "replace", value: sshPassphraseValue }
+          : { action: sshPassphraseMode },
   };
 }

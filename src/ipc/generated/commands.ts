@@ -35,6 +35,8 @@ import type { ResultProgress } from "./ResultProgress";
 import type { RowVersion } from "./RowVersion";
 import type { SaveConnectionResult } from "./SaveConnectionResult";
 import type { SaveOutcome } from "./SaveOutcome";
+import type { SavedQueryDraft } from "./SavedQueryDraft";
+import type { SavedQuerySummary } from "./SavedQuerySummary";
 import type { SessionSnapshot } from "./SessionSnapshot";
 import type { SqlFileBinding } from "./SqlFileBinding";
 import type { TableReadRequest } from "./TableReadRequest";
@@ -48,6 +50,7 @@ export interface CommandContract {
   "cancel_active_query": { args: { profileId: string; targetKey: string; id: string; startedAt: string; user: string; client: string; clientPort: number }; result: boolean };
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };
   "cancel_query_export": { args: { exportId: string }; result: void };
+  "choose_client_tls_file": { args: Record<string, never>; result: string | null };
   "choose_ssh_private_key": { args: Record<string, never>; result: string | null };
   "close_all_sessions": { args: Record<string, never>; result: void };
   "close_session": { args: { tabId: string }; result: void };
@@ -98,6 +101,10 @@ export interface CommandContract {
   "save_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: SaveConnectionResult };
   "save_sql_file": { args: { file: SqlFileBinding; text: string }; result: SaveOutcome };
   "save_sql_file_as": { args: { suggestedName: string; text: string; file?: SqlFileBinding | null; occupiedPaths: Array<string> }; result: SaveOutcome };
+  "saved_query_delete": { args: { id: string }; result: void };
+  "saved_query_list": { args: { profileId?: string | null; filter?: string | null }; result: Array<SavedQuerySummary> };
+  "saved_query_save": { args: { draft: SavedQueryDraft }; result: SavedQuerySummary };
+  "saved_query_sql": { args: { id: string }; result: string };
   "session_snapshot": { args: { tabId: string }; result: SessionSnapshot | null };
   "set_result_active": { args: { resultId: string; active: boolean }; result: void };
   "set_result_limits": { args: { limits: ResultLimits }; result: void };

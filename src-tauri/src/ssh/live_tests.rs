@@ -15,6 +15,7 @@ pub(crate) fn settings() -> SshSettings {
         username: env("SONICDB_TEST_SSH_USER"),
         auth: SshAuth::PrivateKey,
         private_key_path: env("SONICDB_TEST_SSH_KEY"),
+        agent_socket_path: String::new(),
     }
 }
 
@@ -28,6 +29,7 @@ pub(crate) fn password_settings() -> SshSettings {
         username: env("SONICDB_TEST_SSH_PASSWORD_USER"),
         auth: SshAuth::Password,
         private_key_path: String::new(),
+        agent_socket_path: String::new(),
     }
 }
 pub(crate) async fn session() -> SshSession {
@@ -328,4 +330,64 @@ async fn live_ssh_refuses_a_password_for_an_account_that_has_none() {
     .err()
     .expect("an account with no password must not open with one");
     assert!(error.contains("refused the password"), "{error}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable SSH bastion and local ssh-agent/ssh-add"]
+async fn live_ssh_agent_login_signs_with_the_agent_key() {
+    struct Agent(std::process::Child);
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    async fn start(path: &std::path::Path) -> Agent {
+        let child = std::process::Command::new("ssh-agent")
+            .args(["-D", "-a"])
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let agent = Agent(child);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        agent
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("sonic-agent-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("agent.sock");
+    let _agent = start(&socket).await;
+    assert!(std::process::Command::new("ssh-add")
+        .arg(env("SONICDB_TEST_SSH_KEY"))
+        .env("SSH_AUTH_SOCK", &socket)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    let mut settings = settings();
+    settings.auth = SshAuth::Agent;
+    settings.private_key_path.clear();
+    settings.agent_socket_path = socket.to_str().unwrap().into();
+    let session = SshSession::connect(&settings, None, &known_hosts(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    session.open("pg", 5432).await.unwrap();
+    let empty_socket = dir.path().join("empty.sock");
+    let _empty_agent = start(&empty_socket).await;
+    settings.agent_socket_path = empty_socket.to_str().unwrap().into();
+    let error = SshSession::connect(&settings, None, &known_hosts(), Duration::from_secs(10))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("has no keys"), "{error}");
 }

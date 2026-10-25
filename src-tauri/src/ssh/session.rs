@@ -120,6 +120,11 @@ fn refusal(settings: &SshSettings, offered: &[&str]) -> String {
                 "The SSH host {} refused the password for user {}.",
                 settings.host, settings.username
             )
+        } else if settings.auth == SshAuth::Agent {
+            format!(
+                "The SSH host {} refused every key the SSH agent offered for user {}.",
+                settings.host, settings.username
+            )
         } else {
             format!(
                 "The SSH host {} refused this key for user {}.",
@@ -153,7 +158,7 @@ impl SshSession {
     ) -> Result<Self, String> {
         settings.validate()?;
         let key = match settings.auth {
-            SshAuth::Password => None,
+            SshAuth::Password | SshAuth::Agent => None,
             SshAuth::PrivateKey => {
                 let path = settings.private_key_path.clone();
                 let passphrase = secret.map(str::to_string);
@@ -179,7 +184,7 @@ impl SshSession {
                     )
                 })?)
             }
-            SshAuth::PrivateKey => None,
+            SshAuth::PrivateKey | SshAuth::Agent => None,
         };
         let rejection = Arc::new(Mutex::new(None));
         let handler = Handler {
@@ -204,6 +209,24 @@ impl SshSession {
         // not one per hop: a tunnel must not silently double the wait the user
         // configured for reaching their database.
         let opening = async {
+            // Resolve the agent inside the same timeout budget, before touching
+            // the bastion, so a missing socket fails quickly and predictably.
+            let mut agent = if settings.auth == SshAuth::Agent {
+                let connected = if settings.agent_socket_path.is_empty() {
+                    russh::keys::agent::client::AgentClient::connect_env().await
+                } else {
+                    russh::keys::agent::client::AgentClient::connect_uds(
+                        &settings.agent_socket_path,
+                    )
+                    .await
+                };
+                Some(connected.map_err(|_| {
+                    "No SSH agent could be reached. Start one, or enter its socket path."
+                        .to_string()
+                })?)
+            } else {
+                None
+            };
             let mut handle =
                 russh::client::connect(config, (settings.host.as_str(), settings.port), handler)
                     .await
@@ -235,6 +258,41 @@ impl SshSession {
                     .await
                     .map_err(|_| attempt("password"))?,
                 // validate() has already settled which of the two this is.
+                (None, None) if settings.auth == SshAuth::Agent => {
+                    let agent = agent.as_mut().expect("agent login connected an agent");
+                    let identities = agent
+                        .request_identities()
+                        .await
+                        .map_err(|_| "The SSH agent did not list its keys.")?;
+                    if identities.is_empty() {
+                        return Err(
+                            "The SSH agent has no keys. Add one with ssh-add and try again.".into(),
+                        );
+                    }
+                    let hash = handle
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(|_| refused())?
+                        .flatten();
+                    let mut last = None;
+                    for identity in identities {
+                        let result = handle
+                            .authenticate_publickey_with(
+                                &settings.username,
+                                identity.public_key().into_owned(),
+                                hash,
+                                agent,
+                            )
+                            .await
+                            .map_err(|_| attempt("publickey"))?;
+                        let success = result.success();
+                        last = Some(result);
+                        if success {
+                            break;
+                        }
+                    }
+                    last.expect("the agent identity list was nonempty")
+                }
                 (None, None) => return Err(refused()),
             };
             if !authenticated.success() {
@@ -289,6 +347,7 @@ mod refusal_tests {
         SshSettings {
             auth: SshAuth::Password,
             private_key_path: String::new(),
+            agent_socket_path: String::new(),
             ..super::super::model::example()
         }
     }
@@ -435,5 +494,28 @@ mod host_key_tests {
         )
         .unwrap_err();
         assert!(error.contains("SHA256:"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+    #[tokio::test]
+    async fn an_unreachable_agent_is_reported_before_network_access_without_its_path() {
+        let mut settings = super::super::model::example();
+        settings.auth = SshAuth::Agent;
+        settings.private_key_path.clear();
+        settings.agent_socket_path = "/var/empty/sonicdb-no-agent.sock".into();
+        let error = SshSession::connect(
+            &settings,
+            None,
+            Path::new("/var/empty/known_hosts"),
+            Duration::from_millis(100),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.contains("No SSH agent could be reached"), "{error}");
+        assert!(!error.contains("/var/empty"));
     }
 }

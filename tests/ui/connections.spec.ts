@@ -13,6 +13,9 @@ const profile: ConnectionProfile & { id: string } = {
   username: "analyst",
   tlsMode: "verify-full",
   caCertificatePem: null,
+  clientCertificatePath: "",
+  clientKeyPath: "",
+  clientCertificateAuth: false,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
   hasPassword: true,
@@ -35,6 +38,9 @@ const tunnelProfile: ConnectionProfile & { id: string } = {
   username: "analyst",
   tlsMode: "verify-full",
   caCertificatePem: null,
+  clientCertificatePath: "",
+  clientKeyPath: "",
+  clientCertificateAuth: false,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
   hasPassword: true,
@@ -50,6 +56,7 @@ const tunnelProfile: ConnectionProfile & { id: string } = {
     username: "tunnel",
     auth: "privateKey",
     privateKeyPath: "/Users/me/.ssh/id_ed25519",
+    agentSocketPath: "",
   },
 };
 
@@ -101,6 +108,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         state.profiles = state.profiles.filter((item) => item.id !== id);
         return { warning: null };
       },
+      choose_client_tls_file: () => "/tmp/client.pem",
       choose_ssh_private_key: () => {
         if (state.keyPickerFailure) throw state.keyPickerFailure;
         return state.chosenKeyPath;
@@ -566,6 +574,7 @@ test("a tunnel can log in with a password and never asks for a key", async ({
     username: "root",
     auth: "password",
     privateKeyPath: "",
+    agentSocketPath: "",
   });
   expect(saved.hasSshPassphrase).toBe(true);
 
@@ -617,10 +626,9 @@ test("no typed field in the connection form is subject to WebKit correction", as
   const fields = page.locator(
     ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
-  // Ten: the form's nine, and the New folder dialog's name beside them —
-  // both dialogs are in the page, and the guard covers whatever is typed
-  // into either.
-  await expect(fields).toHaveCount(10);
+  // The client certificate and key add two fields to the existing ten.
+  // Include the New folder dialog's name, even while that dialog is closed.
+  await expect(fields).toHaveCount(12);
   const unguarded = await fields.evaluateAll((nodes) =>
     nodes
       .filter(
@@ -1395,4 +1403,66 @@ test("TLS verification modes explain their guarantees and hide unused CA setting
   await expect(
     page.getByRole("textbox", { name: "CA certificate (PEM)" }),
   ).toBeVisible();
+});
+
+test("client certificate and key can be chosen and are cleared when TLS is disabled", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await page.getByLabel("Use SSL").check();
+  await page
+    .locator("label")
+    .filter({ has: page.locator('input[name="client-certificate"]') })
+    .getByRole("button", { name: "Choose…" })
+    .click();
+  await page
+    .locator("label")
+    .filter({ has: page.locator('input[name="client-key"]') })
+    .getByRole("button", { name: "Choose…" })
+    .click();
+  await expect(page.locator('input[name="client-certificate"]')).toHaveValue(
+    "/tmp/client.pem",
+  );
+  await expect(page.locator('input[name="client-key"]')).toHaveValue(
+    "/tmp/client.pem",
+  );
+  await page.getByLabel("Use SSL").uncheck();
+  await page.getByLabel("Use SSL").check();
+  await expect(page.locator('input[name="client-key"]')).toHaveValue("");
+});
+
+test("a saved SSH password profile switches to agent without a hidden credential prompt", async ({
+  page,
+}) => {
+  await native(page, [
+    {
+      ...tunnelProfile,
+      hasPassword: false,
+      ssh: { ...tunnelProfile.ssh!, auth: "password", privateKeyPath: "" },
+    },
+  ]);
+  await connectionAction(page, "SSH Profile", "Edit…");
+  await page
+    .getByRole("combobox", { name: "Authentication" })
+    .selectOption("agent");
+  await expect(page.getByLabel("Agent socket")).toBeVisible();
+  await page.getByLabel("Show all databases in the explorer").uncheck();
+  await expect(
+    page.getByRole("button", { name: "Load from server", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Show all databases in the explorer").check();
+  await expect(page.getByLabel("SSH password", { exact: true })).toBeHidden();
+  await expect(
+    page.getByLabel("SSH private key", { exact: true }),
+  ).toBeHidden();
+  await page
+    .getByRole("button", { name: "Save connection", exact: true })
+    .click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  const saved = await page.evaluate(
+    () => (window as any).__connectionTest.profiles[0],
+  );
+  expect(saved.ssh.auth).toBe("agent");
+  expect(saved.hasSshPassphrase).toBe(false);
 });

@@ -65,6 +65,10 @@ export function chooseSshPrivateKey(): Promise<string | null> {
   if (!isTauri()) return desktopOnly();
   return invoke("choose_ssh_private_key");
 }
+export function chooseClientTlsFile(): Promise<string | null> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("choose_client_tls_file");
+}
 /**
  * The databases a draft's server offers. It connects, so it takes the same
  * secret decisions a test does; the reply is what the explorer's root would

@@ -21,9 +21,9 @@ row when done.
 | [008](008-land-rds-ca-bundle-and-linux-test-fix.md) | Land the stranded RDS CA-bundle fix and the Linux test-compile fix on `main` | P1 | S | — | DONE (branch advisor/008-rds-ca-bundle, not pushed; Linux: deferred to CI) |
 | [009](009-redact-passwords-in-query-history.md) | Keep passwords out of recorded query history | P1 | M | — | DONE (local; validation below) |
 | [010](010-tls-require-and-verify-ca-modes.md) | Add the `require` and `verify-ca` TLS modes | P2 | M | — | DONE (local; validation below) |
-| [011](011-tls-client-certificates.md) | Authenticate with a TLS client certificate (mTLS) | P2 | M | 010 | TODO |
-| [012](012-ssh-agent-authentication.md) | Log in to an SSH bastion through ssh-agent | P2 | M | — (run after 010–011: shared files) | TODO |
-| [013](013-saved-queries.md) | Saved queries: name a query, find it again, open it in a tab | P3 | L | — | TODO |
+| [011](011-tls-client-certificates.md) | Authenticate with a TLS client certificate (mTLS) | P2 | M | 010 | DONE (local; validation below) |
+| [012](012-ssh-agent-authentication.md) | Log in to an SSH bastion through ssh-agent | P2 | M | — (run after 010–011: shared files) | DONE (local; validation below) |
+| [013](013-saved-queries.md) | Saved queries: name a query, find it again, open it in a tab | P3 | L | — | DONE (local; validation below) |
 
 Implementation notes (2026-09-27, branch `advisor/plans-001-003`):
 
@@ -245,3 +245,36 @@ defaults and URL import strengthening are preserved. Validation: the full
 `check:all` gate passed with serial Rust tests, including 336 WebKit tests and
 CSP; eight local TLS tests and the disposable PostgreSQL TLS/cancellation/SSH
 tests passed. Fresh review found no blockers.
+
+Plans 011–013 implementation (2026-10-25):
+
+- 011: profiles keep certificate/key paths; connections read bounded regular
+  files without blocking on FIFOs. PostgreSQL and ClickHouse present the TLS
+  identity; ClickHouse certificate login is an explicit choice independent of
+  transport identity with password login. Existing profiles retain their target
+  keys when no identity is configured. Generated `ConnectionProfile.ts` changes
+  alongside `ConnectionDraft.ts` because it flattens that type.
+- 012: ssh-agent signs bastion authentication through `SSH_AUTH_SOCK` or an
+  explicit socket, inside the connection timeout. Switching to agent login
+  removes the saved SSH secret on successful save. Only active authentication
+  fields affect credential reuse. Ordinary public keys are supported; SSH user
+  certificates and agent forwarding remain unsupported.
+- 013: a private SQLite store keeps named SQL with search, rename, copy and
+  delete. Editor selections and History entries can be saved. Opening creates
+  a tab without executing it and preserves the source target fingerprint and
+  effective database; changed or unknown routes require a connection choice.
+  Dialog lifecycle checks discard late replies after cancellation or reopening.
+- Fresh independent reviews found FIFO blocking, inactive SSH fields affecting
+  secret reuse, stale tab bindings, unknown ClickHouse database fallback and
+  late dialog replies. Regression tests failed before their fixes and passed
+  afterward. The metadata action fingerprint also includes the new TLS and SSH
+  fields. `libc` moved from a development dependency to a runtime dependency
+  for nonblocking file opens; its locked version is unchanged.
+- Final validation: `RUST_TEST_THREADS=1 npm run check:all` passed: 592 Rust
+  tests (157 live tests ignored), 976 Vitest tests, 354 WebKit tests and one CSP
+  test, plus type checks, production build, formatting and clippy. IPC generation
+  covers 64 commands. Disposable-server runs passed certificate authentication
+  for both engines (including missing/untrusted identities and transport identity
+  with password login), all 12 SSH live tests including agent signing and an
+  empty agent, and the ClickHouse HTTPS verification matrix. The complete live
+  suite was not run. Changes are local and have not been pushed.

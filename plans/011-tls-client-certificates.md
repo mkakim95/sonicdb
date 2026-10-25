@@ -116,8 +116,8 @@ them.
 
 Every `cargo test` rewrites `src/ipc/generated/`; follow it with
 `node scripts/generate-ipc.mjs`. Expected generated changes in this plan:
-`ConnectionDraft.ts` (three fields) and `commands.ts` (one command). Nothing
-else.
+`ConnectionDraft.ts` and flattened `ConnectionProfile.ts` (three fields),
+plus `commands.ts` (one command).
 
 ## Scope
 
@@ -133,7 +133,8 @@ else.
   `src-tauri/src/ssh/postgres.rs`, `src-tauri/src/metadata/postgres.rs`
   (only the `connector(…)` call, if its signature changes)
 - `src-tauri/src/lib.rs` (register the command)
-- `src/ipc/generated/ConnectionDraft.ts`, `src/ipc/generated/commands.ts` (regenerated)
+- `src/ipc/generated/ConnectionDraft.ts`, `src/ipc/generated/ConnectionProfile.ts`,
+  `src/ipc/generated/commands.ts` (regenerated)
 - `src/connections/types.ts`, `form.ts`, `api.ts`, `useConnectionForm.ts`
 - `src/components/ConnectionForm.vue`
 - `tests/connection-form.test.ts`, `tests/use-connection-form.test.ts`,
@@ -249,6 +250,9 @@ Rules, copied in spirit from `ssh/model.rs::read_private_key`:
   `BEGIN ENCRYPTED PRIVATE KEY` → `"Encrypted client keys are not supported. Decrypt it with: openssl pkcs8 -topk8 -nocrypt -in <key> -out <new key>"`;
   `BEGIN RSA PRIVATE KEY` or `BEGIN EC PRIVATE KEY` → `"Convert the client key to PKCS#8 with: openssl pkcs8 -topk8 -nocrypt -in <key> -out <new key>"`;
   no `BEGIN PRIVATE KEY` → `"The client key is not a PEM private key."`.
+- Open files with `O_NONBLOCK` and validate metadata on the opened descriptor
+  before reading: a FIFO must be refused without waiting for a writer. Keep
+  reads bounded even if a regular file grows after its metadata was checked.
 - No error message contains the path (test it, as
   `a_missing_key_is_reported_without_disclosing_the_filesystem` does in
   `ssh/model.rs:248-252`).
@@ -330,7 +334,7 @@ it in `lib.rs` next to it. Regenerate IPC. Update the count in
 `generate_handler!` (count them; do not assume 55).
 
 **Verify**: `cargo test … export_bindings && node scripts/generate-ipc.mjs`,
-then `git status --short src/ipc/generated` → only `ConnectionDraft.ts` and
+then `git status --short src/ipc/generated` → only `ConnectionDraft.ts`, `ConnectionProfile.ts` and
 `commands.ts`. `grep -n "choose_client_tls_file" src/ipc/generated/commands.ts`
 → one match.
 
@@ -406,17 +410,18 @@ In the README TLS paragraph (after the sentence about **Use SSL** that plan
 
 ## Done criteria
 
-- [ ] `npm run check:all` exits 0 (or all but WebKit, stated)
-- [ ] `git status --short src/ipc/generated` clean after commit; the diff
-      since the plan-010 commit touches only `ConnectionDraft.ts` and
-      `commands.ts`
-- [ ] `grep -rn "client_identity::read" src-tauri/src` → matches in
+- [x] `npm run check:all` exits 0 (or all but WebKit, stated)
+- [x] `git status --short src/ipc/generated` clean after commit; this plan's
+      generated changes are `ConnectionDraft.ts`, `ConnectionProfile.ts` and
+      `commands.ts` (plans 012 and 013 own their additional contracts)
+- [x] `grep -rn "client_identity::read" src-tauri/src` → matches in
       `clickhouse_transport.rs` and the four PostgreSQL connect sites
-- [ ] `grep -n "fs::" src-tauri/src/connections/model.rs` → no new match
+- [x] `grep -n "fs::" src-tauri/src/connections/model.rs` → no new match
       (validation never touches the filesystem)
-- [ ] Both live certificate-authentication tests pass; missing coverage stays explicit
-- [ ] An old profile without the new fields still loads (Step 1 test)
-- [ ] `plans/README.md` status row updated
+- [x] Live certificate authentication passes for both engines, including
+      missing and untrusted identities and transport identity with password login
+- [x] An old profile without the new fields still loads (Step 1 test)
+- [x] `plans/README.md` status row updated
 
 ## STOP conditions
 
@@ -426,7 +431,8 @@ In the README TLS paragraph (after the sentence about **Use SSL** that plan
   path differs from what the existing `postgres_tls.rs` tests show.
 - Supporting the feature seems to need key contents stored anywhere, or a new
   credential-store slot.
-- A generated file other than the two named changes.
+- A generated file other than the three named changes (unless another plan
+  is being implemented in parallel and owns it).
 
 ## Maintenance notes
 

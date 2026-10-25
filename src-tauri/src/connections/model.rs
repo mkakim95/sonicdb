@@ -40,6 +40,14 @@ pub struct ConnectionDraft {
     pub username: String,
     pub tls_mode: TlsMode,
     pub ca_certificate_pem: Option<String>,
+    /// Empty in old profiles; identity files are read only when connecting.
+    #[serde(default)]
+    pub client_certificate_path: String,
+    #[serde(default)]
+    pub client_key_path: String,
+    /// ClickHouse database login, distinct from a transport-only identity.
+    #[serde(default)]
+    pub client_certificate_auth: bool,
     // Validated timeouts are at most 3,600 seconds and serialize as JSON numbers.
     #[cfg_attr(test, ts(type = "number"))]
     pub connect_timeout_seconds: u64,
@@ -144,16 +152,17 @@ impl ConnectionDraft {
                 ssh.port,
                 part(&ssh.username),
                 part(&ssh.private_key_path),
-                if ssh.uses_password() {
-                    "password"
-                } else {
-                    "privateKey"
+                match ssh.auth {
+                    crate::ssh::model::SshAuth::Password => "password".to_string(),
+                    crate::ssh::model::SshAuth::PrivateKey => "privateKey".to_string(),
+                    crate::ssh::model::SshAuth::Agent =>
+                        format!("agent|{}", part(&ssh.agent_socket_path)),
                 }
             ),
         };
         // The leading number is the fingerprint format itself: changing how a
         // target is described has to invalidate every entry written before it.
-        format!(
+        let mut key = format!(
             "3|{}|{}|{}|{}|{}|{}|{:016x}|{}",
             part(engine),
             part(&draft.host),
@@ -163,7 +172,21 @@ impl ConnectionDraft {
             part(tls),
             digest(draft.ca_certificate_pem.as_deref().unwrap_or_default()),
             route
-        )
+        );
+        // Identity-free profiles retain exactly the fingerprint they had before.
+        if !self.client_certificate_path.is_empty() {
+            key.push_str(&format!(
+                "|client|{}|{}|{}",
+                part(&self.client_certificate_path),
+                part(&self.client_key_path),
+                if self.client_certificate_auth {
+                    "certificate"
+                } else {
+                    "password"
+                }
+            ));
+        }
+        key
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -215,6 +238,30 @@ impl ConnectionDraft {
                 return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
             }
         }
+        if self.client_certificate_auth
+            && (self.engine != Engine::ClickHouse
+                || self.client_certificate_path.is_empty()
+                || self.client_key_path.is_empty())
+        {
+            return Err("Certificate login requires a ClickHouse client identity.".into());
+        }
+        if !self.client_certificate_path.is_empty() || !self.client_key_path.is_empty() {
+            if self.client_certificate_path.is_empty() || self.client_key_path.is_empty() {
+                return Err("Choose both the client certificate and its private key.".into());
+            }
+            for (name, path) in [
+                ("Client certificate path", &self.client_certificate_path),
+                ("Client key path", &self.client_key_path),
+            ] {
+                validate_identity(name, path, 4096)?;
+                if !std::path::Path::new(path).is_absolute() {
+                    return Err("Choose the client certificate and key by their full paths.".into());
+                }
+            }
+            if !self.tls_mode.encrypts() {
+                return Err("A client certificate requires TLS.".into());
+            }
+        }
         Ok(())
     }
 
@@ -225,6 +272,9 @@ impl ConnectionDraft {
             && self.database == other.database
             && self.username == other.username
             && self.tls_mode == other.tls_mode
+            && self.client_certificate_path == other.client_certificate_path
+            && self.client_key_path == other.client_key_path
+            && self.client_certificate_auth == other.client_certificate_auth
             && self.ca_certificate_pem == other.ca_certificate_pem
             && self.ssh == other.ssh
     }
@@ -283,6 +333,9 @@ pub(crate) fn example() -> ConnectionDraft {
         username: "postgres".into(),
         tls_mode: TlsMode::VerifyFull,
         ca_certificate_pem: None,
+        client_certificate_path: String::new(),
+        client_key_path: String::new(),
+        client_certificate_auth: false,
         connect_timeout_seconds: 5,
         query_timeout_seconds: 30,
         ssh: None,
@@ -521,5 +574,49 @@ mod tls_mode_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod client_identity_model_tests {
+    use super::*;
+    #[test]
+    fn identity_fields_are_compatible_with_old_profiles_and_part_of_the_target() {
+        let old = example();
+        let mut json = serde_json::to_value(&old).unwrap();
+        for key in [
+            "clientCertificatePath",
+            "clientKeyPath",
+            "clientCertificateAuth",
+        ] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let loaded: ConnectionDraft = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.target_key(), old.target_key());
+        assert!(loaded.client_certificate_path.is_empty());
+        let mut identity = old.clone();
+        identity.client_certificate_path = "/tmp/client.crt".into();
+        identity.client_key_path = "/tmp/client.key".into();
+        assert_ne!(identity.target_key(), old.target_key());
+        assert!(!identity.same_target(&old));
+        identity.client_key_path.clear();
+        assert!(identity.validate().is_err());
+    }
+    #[test]
+    fn certificate_login_requires_clickhouse_and_both_identity_paths() {
+        let mut draft = example();
+        draft.client_certificate_auth = true;
+        assert!(draft.validate().is_err());
+        draft.client_certificate_path = "/tmp/client.crt".into();
+        draft.client_key_path = "/tmp/client.key".into();
+        assert!(draft.validate().is_err());
+        draft.engine = Engine::ClickHouse;
+        draft.validate().unwrap();
+        let mut password = draft.clone();
+        password.client_certificate_auth = false;
+        assert!(!draft.same_target(&password));
+        assert_ne!(draft.target_key(), password.target_key());
+        draft.tls_mode = TlsMode::Disable;
+        assert!(draft.validate().is_err());
     }
 }

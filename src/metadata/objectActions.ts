@@ -226,6 +226,9 @@ export function objectProfileTarget(profile: ConnectionProfile): string {
     profile.username,
     profile.tlsMode,
     profile.caCertificatePem ?? null,
+    profile.clientCertificatePath ?? "",
+    profile.clientKeyPath ?? "",
+    profile.clientCertificateAuth ?? false,
     profile.ssh
       ? [
           profile.ssh.host,
@@ -233,6 +236,7 @@ export function objectProfileTarget(profile: ConnectionProfile): string {
           profile.ssh.username,
           profile.ssh.auth,
           profile.ssh.privateKeyPath,
+          profile.ssh.agentSocketPath ?? "",
         ]
       : null,
     profile.readOnly,

@@ -28,6 +28,8 @@ import {
 import SqlEditor from "./components/SqlEditor.vue";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
+import SavedQueries from "./components/SavedQueries.vue";
+import type { SavedQuerySummary } from "./queries/savedQueries";
 import SessionMonitor from "./components/SessionMonitor.vue";
 import RecentTabs from "./components/RecentTabs.vue";
 import type { ConsoleRequest } from "./components/SchemaExplorer.vue";
@@ -138,6 +140,8 @@ async function resolvePending(choice: "submit" | "discard" | "cancel") {
 }
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
+const savedQueriesDialog =
+  useTemplateRef<InstanceType<typeof SavedQueries>>("savedQueries");
 const sessionMonitor =
   useTemplateRef<InstanceType<typeof SessionMonitor>>("sessionMonitor");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
@@ -223,12 +227,26 @@ watch(
     Object.entries(sessions.states).map(
       ([id, tab]) => [id, tab.profileId, tab.database] as const,
     ),
-  (bindings) => {
+  (bindings, previous = []) => {
+    const before = new Map(
+      previous.map(([id, profileId, database]) => [
+        id,
+        { profileId, database },
+      ]),
+    );
     for (const [id, profileId, database] of bindings) {
       if (!profileId) continue;
+      const prior = before.get(id);
+      if (prior?.profileId === profileId && prior.database === database)
+        continue;
       const profile = profiles.value.find((item) => item.id === profileId);
-      if (profile?.targetKey)
-        setBinding(id, { profileId, database, targetKey: profile.targetKey });
+      const existing = getBinding(id);
+      // Another tab's activity cannot certify a changed server as this tab's route.
+      const targetKey =
+        existing?.profileId === profileId
+          ? existing.targetKey
+          : profile?.targetKey;
+      if (targetKey) setBinding(id, { profileId, database, targetKey });
     }
   },
 );
@@ -473,6 +491,25 @@ function addTab() {
   add();
 }
 const activeSql = computed(() => activeTab.value.state.doc.toString());
+const saveableSql = computed(() => {
+  // Keep the selection when present, otherwise the whole tab.
+  const state = activeTab.value.state;
+  const range = state.selection.main;
+  return range.empty
+    ? state.doc.toString()
+    : state.sliceDoc(range.from, range.to);
+});
+const saveableDatabase = computed(() => {
+  const snapshot = session.value.snapshot;
+  if (snapshot?.connected && snapshot.engine === "clickhouse")
+    return snapshot.currentDatabase ?? null;
+  return activeDatabase.value;
+});
+const saveableTargetKey = computed(() =>
+  saveableDatabase.value === null
+    ? null
+    : (getBinding(activeId.value)?.targetKey ?? null),
+);
 /**
  * The ordinary run action takes a selection or the cursor statement. Shift
  * runs the whole document explicitly; the highlight shows exactly what was
@@ -533,6 +570,35 @@ function recallIntoNewTab(sql: string, entry: HistoryEntry) {
       "The original server and connection route could not be matched. Choose a connection before running this statement.",
     );
   sessions.select(tab.id, entry.profileId, entry.database || "");
+}
+function openSavedQuery(sql: string, query: SavedQuerySummary) {
+  // Adding activates the new tab, so inherit the previous tab's confirmed route first.
+  const previous = {
+    profileId: session.value.profileId,
+    database: saveableDatabase.value,
+    targetKey: saveableTargetKey.value,
+  };
+  editor.value?.captureScroll();
+  const tab = add(sql, query.name);
+  const profileId = query.profileId ?? previous.profileId;
+  if (!profileId) return;
+  const profile = profiles.value.find(({ id }) => id === profileId);
+  if (!profile)
+    return sessions.note(
+      tab.id,
+      "The connection this query was saved for has been removed. Choose one before running it.",
+    );
+  const targetKey = query.profileId ? query.targetKey : previous.targetKey;
+  if (!targetKey || targetKey !== profile.targetKey)
+    return sessions.note(
+      tab.id,
+      "The original server and connection route could not be matched. Choose a connection before running this statement.",
+    );
+  sessions.select(
+    tab.id,
+    profileId,
+    query.profileId ? query.database : (previous.database ?? ""),
+  );
 }
 const {
   activePage,
@@ -764,6 +830,7 @@ const {
           @disconnect="disconnect"
           @reconnect="reconnect"
           @history="historyDialog?.open()"
+          @saved-queries="savedQueriesDialog?.open()"
           @settings="settingsDialog?.open()"
           @mode="sessions.setTransactionMode(activeId, $event)"
           @transaction="sessions.transaction(activeId, $event)"
@@ -952,6 +1019,24 @@ const {
       :profiles="profiles"
       :profile-id="session.profileId"
       @recall="recallIntoNewTab"
+      @save="
+        (sql, entry) =>
+          savedQueriesDialog?.openToSave(
+            sql,
+            entry.profileId,
+            entry.database,
+            entry.targetKey ?? null,
+          )
+      "
+    />
+    <SavedQueries
+      ref="savedQueries"
+      :profiles="profiles"
+      :profile-id="session.profileId"
+      :database="saveableDatabase ?? ''"
+      :target-key="saveableTargetKey"
+      :current-sql="saveableSql"
+      @open="openSavedQuery"
     />
     <SessionMonitor ref="sessionMonitor" />
     <dialog

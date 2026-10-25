@@ -1,5 +1,6 @@
 use super::ClickHouseSession;
 use crate::connections::clickhouse_transport::clickhouse_url;
+use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::model::ConnectionDraft;
 use crate::queries::model::{ClickHouseAnalysis, ClickHouseMetrics};
 use crate::ssh::forward::Forwarder;
@@ -99,8 +100,7 @@ impl DiagnosticTransport {
             let mut response = self
                 .client
                 .post(url)
-                .header("X-ClickHouse-User", &self.draft.username)
-                .header("X-ClickHouse-Key", &self.password)
+                .sonicdb_auth(&self.draft, &self.password)
                 .body(sql.to_owned())
                 .send()
                 .await

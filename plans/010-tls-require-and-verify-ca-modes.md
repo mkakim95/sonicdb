@@ -446,14 +446,14 @@ Validation paragraph.
 
 ## Done criteria
 
-- [ ] `npm run check:all` exits 0 (or every part except the WebKit suites,
+- [x] `npm run check:all` exits 0 (or every part except the WebKit suites,
       as stated in Step 8)
-- [ ] `cargo test … postgres_tls` shows the 4 new tests passing
-- [ ] `grep -n "== TlsMode::VerifyFull" src-tauri/src/queries/postgres.rs` → no match
-- [ ] `grep -rn "connector(" src-tauri/src/queries/postgres.rs src-tauri/src/connections/probe.rs src-tauri/src/ssh/postgres.rs src-tauri/src/metadata/postgres.rs` → at least one match per file
-- [ ] `git diff 3425db4 -- src/connections/connectionUrl.ts tests/connection-url.test.ts` is empty
-- [ ] `node scripts/check.mjs --ipc` exits 0 after committing
-- [ ] `plans/README.md` status row updated
+- [x] `cargo test … postgres_tls` shows the 4 new tests passing
+- [x] `grep -n "== TlsMode::VerifyFull" src-tauri/src/queries/postgres.rs` → no match
+- [x] `grep -rn "connector(" src-tauri/src/queries/postgres.rs src-tauri/src/connections/probe.rs src-tauri/src/ssh/postgres.rs src-tauri/src/metadata/postgres.rs` → at least one match per file
+- [x] `git diff 3425db4 -- src/connections/connectionUrl.ts tests/connection-url.test.ts` is empty
+- [x] `node scripts/check.mjs --ipc` exits 0 after committing
+- [x] `plans/README.md` status row updated
 
 ## STOP conditions
 

@@ -1,3 +1,4 @@
+use crate::connections::clickhouse_transport::RequestAuth;
 mod binary;
 mod diagnostics;
 mod full_export;
@@ -214,8 +215,7 @@ impl ClickHouseSession {
         let mut response = self
             .client
             .post(url)
-            .header("X-ClickHouse-User", &self.draft.username)
-            .header("X-ClickHouse-Key", &self.password)
+            .sonicdb_auth(&self.draft, &self.password)
             .body(sql.to_owned())
             .send()
             .await

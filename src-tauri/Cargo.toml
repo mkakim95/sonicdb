@@ -42,6 +42,9 @@ tempfile = "3"
 sha2 = "0.10"
 rust_xlsxwriter = { version = "0.99.1", features = ["constant_memory"] }
 
+# Nonblocking identity-file opens reject FIFOs without waiting for a writer.
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSURL"] }
@@ -51,7 +54,6 @@ security-framework = "3.7"
 
 [dev-dependencies]
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
-libc = "0.2"
 # Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
 # A dev-dependency feature, so a release build never carries it.
 tauri = { version = "2", features = ["test"] }

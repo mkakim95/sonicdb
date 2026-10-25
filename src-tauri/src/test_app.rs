@@ -38,6 +38,7 @@ pub fn mock_app_with_ssh(ssh: crate::ssh::SshManager) -> MockApp {
         .manage(crate::queries::SessionManager::default())
         .manage(crate::metadata::MetadataManager::default())
         .manage(crate::history::HistoryState::default())
+        .manage(crate::saved_queries::SavedQueriesState::default())
         .manage(ssh)
         .build(context)
         .unwrap();

@@ -560,7 +560,11 @@ impl PostgresSession {
                 )
             });
         let observer = Arc::new(Mutex::new(Observer::default()));
-        let tls = connector(&draft.tls_mode, draft.ca_certificate_pem.as_deref())?;
+        let tls = connector(
+            &draft.tls_mode,
+            draft.ca_certificate_pem.as_deref(),
+            crate::connections::client_identity::read(draft)?.as_ref(),
+        )?;
         config.ssl_mode(if tls.is_some() {
             tokio_postgres::config::SslMode::Require
         } else {

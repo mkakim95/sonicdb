@@ -326,6 +326,10 @@ classes where they fit, or add a small scoped block):
   input, saved with `save({ id, name, sql: await sql(id), profileId, targetKey, database })`),
   and **Delete** (a confirm step in the row, as history's "Clear" uses
   `confirming`).
+- Fence asynchronous actions with an open/close lifecycle token distinct from
+  list-request generations. A read completing after Close must not open a tab,
+  overwrite a newer save source, or close a reopened dialog. Apply the same
+  guard to History's **Save…** action.
 - When `!savedQueriesAvailable()`, show "Saved queries are available in the
   desktop app." and nothing else, as history does.
 
@@ -351,6 +355,11 @@ classes where they fit, or add a small scoped block):
      `session.value.database` or the snapshot's database. If there is no
      single obvious field, resolve it from the session snapshot; never silently
      substitute the connection default for a known active database.
+   - Preserve old tab bindings when another session changes: the binding
+     watcher must not certify a stale tab against a newly edited profile.
+   - For a connected ClickHouse session, preserve `currentDatabase: null` as
+     unknown; saved sources and inherited tabs stay unbound until a database
+     can be chosen explicitly.
    - add `openSavedQuery(sql, query)`, modelled on `recallIntoNewTab`:
      `const tab = add(sql, query.name);` then:
      - for `query.profileId` set and present in `profiles`, bind only when
@@ -432,14 +441,14 @@ rest and say so).
 
 ## Done criteria
 
-- [ ] `npm run check:all` exits 0 (or all but WebKit, stated)
-- [ ] `cargo test … saved_queries` passes with at least 12 tests
-- [ ] `grep -n "saved_queries::" src-tauri/src/lib.rs` shows the state and
+- [x] `npm run check:all` exits 0 (or all but WebKit, stated)
+- [x] `cargo test … saved_queries` passes with at least 12 tests
+- [x] `grep -n "saved_queries::" src-tauri/src/lib.rs` shows the state and
       four commands
-- [ ] `git diff 3425db4 -- src-tauri/src/history/` shows no change made by
+- [x] `git diff 3425db4 -- src-tauri/src/history/` shows no change made by
       this plan (plan 009 may have changed it before)
-- [ ] `node scripts/check.mjs --ipc` exits 0 after committing
-- [ ] `plans/README.md` status row updated
+- [x] `node scripts/check.mjs --ipc` exits 0 after committing
+- [x] `plans/README.md` status row updated
 
 ## STOP conditions
 

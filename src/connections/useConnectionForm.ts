@@ -1,5 +1,5 @@
 import { computed, nextTick, type Ref, ref, watch } from "vue";
-import { chooseSshPrivateKey } from "./api";
+import { chooseSshPrivateKey, chooseClientTlsFile } from "./api";
 import { useDatabasePicker } from "./useDatabasePicker";
 import { parseConnectionUrl } from "./connectionUrl";
 import { historyApi, profileHasHistory } from "../queries/history";
@@ -97,7 +97,7 @@ export function useConnectionForm(options: {
   // Saving without the tunnel has nothing to hold a passphrase for, so
   // unticking the box is itself the decision to drop it.
   const sshPassphraseMode = computed<PasswordMode>(() =>
-    !sshEnabled.value
+    !sshEnabled.value || sshAuth.value === "agent"
       ? "forget"
       : sshPassphraseValue.value
         ? "replace"
@@ -228,6 +228,8 @@ export function useConnectionForm(options: {
   );
 
   function changeEngine() {
+    if (draft.value.engine !== "clickhouse")
+      draft.value.clientCertificateAuth = false;
     draft.value.port = defaultPort(draft.value.engine, draft.value.tlsMode);
     urlNotices.value = [];
   }
@@ -236,7 +238,12 @@ export function useConnectionForm(options: {
     urlNotices.value = [];
     const previous = draft.value.tlsMode;
     draft.value.tlsMode = enabled ? "verify-full" : "disable";
-    if (!enabled) draft.value.caCertificatePem = null;
+    if (!enabled) {
+      draft.value.caCertificatePem = null;
+      draft.value.clientCertificatePath = "";
+      draft.value.clientKeyPath = "";
+      draft.value.clientCertificateAuth = false;
+    }
     // ClickHouse answers HTTP and HTTPS on different ports. Move the port only
     // when it is still the default for the mode being left, never a typed one.
     if (
@@ -271,6 +278,7 @@ export function useConnectionForm(options: {
               // that needs no file chosen before it can be tried.
               auth: "password",
               privateKeyPath: "",
+              agentSocketPath: "",
             };
       }
       // Restored settings are the profile's own again, so a saved passphrase
@@ -289,10 +297,10 @@ export function useConnectionForm(options: {
   function changeSshAuth(auth: SshAuth) {
     const ssh = draft.value.ssh;
     if (!ssh || ssh.auth === auth) return;
-    if (auth === "password") {
+    if (ssh.auth === "privateKey" && auth !== "privateKey") {
       sshKeyPathAside.value = ssh.privateKeyPath;
       ssh.privateKeyPath = "";
-    } else if (!ssh.privateKeyPath) {
+    } else if (auth === "privateKey" && !ssh.privateKeyPath) {
       ssh.privateKeyPath = sshKeyPathAside.value;
     }
     ssh.auth = auth;
@@ -333,6 +341,23 @@ export function useConnectionForm(options: {
       formError.value = errorText(error);
     }
   }
+
+  async function openClientFilePicker(
+    field: "clientCertificatePath" | "clientKeyPath",
+  ) {
+    if (options.busy.value || !options.desktop.value || !useSsl.value) return;
+    const generation = formGeneration;
+    try {
+      const chosen = await chooseClientTlsFile();
+      if (chosen && generation === formGeneration && useSsl.value)
+        draft.value[field] = chosen;
+    } catch (error) {
+      if (generation === formGeneration) formError.value = errorText(error);
+    }
+  }
+  const openClientCertificatePicker = () =>
+    openClientFilePicker("clientCertificatePath");
+  const openClientKeyPicker = () => openClientFilePicker("clientKeyPath");
 
   async function open(
     profile?: ConnectionProfile,
@@ -559,6 +584,8 @@ export function useConnectionForm(options: {
     changeSshAuth,
     enableHistory,
     openSshKeyPicker,
+    openClientCertificatePicker,
+    openClientKeyPicker,
     open,
     closeForm,
     validate,
