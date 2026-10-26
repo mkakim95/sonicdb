@@ -33,6 +33,21 @@ function generatedSnapshot() {
   return snapshot;
 }
 
+function regenerateAndCheck(expected) {
+  run(process.execPath, ["scripts/generate-ipc.mjs"]);
+  const actual = generatedSnapshot();
+  const changedFiles = [...new Set([...expected.keys(), ...actual.keys()])]
+    .filter((path) => expected.get(path) !== actual.get(path))
+    .sort();
+  if (changedFiles.length) {
+    console.error(
+      "Regeneration changed files in src/ipc/generated. Review the generated contracts and rerun the checks:\n" +
+        changedFiles.join("\n"),
+    );
+    process.exit(1);
+  }
+}
+
 if (process.argv.slice(2).some((argument) => argument !== "--ipc")) {
   console.error("Usage: node scripts/check.mjs [--ipc]");
   process.exit(2);
@@ -47,20 +62,7 @@ run("cargo", [
   "--locked",
   "export_bindings",
 ]);
-run(process.execPath, ["scripts/generate-ipc.mjs"]);
-const generatedAfter = generatedSnapshot();
-const changedFiles = [
-  ...new Set([...generatedBefore.keys(), ...generatedAfter.keys()]),
-]
-  .filter((path) => generatedBefore.get(path) !== generatedAfter.get(path))
-  .sort();
-if (changedFiles.length) {
-  console.error(
-    "Regeneration changed files in src/ipc/generated. Review the generated contracts and rerun the checks:\n" +
-      changedFiles.join("\n"),
-  );
-  process.exit(1);
-}
+regenerateAndCheck(generatedBefore);
 if (process.argv.includes("--ipc")) process.exit(0);
 
 for (const [file, args] of [
@@ -88,4 +90,8 @@ for (const [file, args] of [
   [npm, ["run", "test:csp"]],
 ]) {
   run(file, args);
+  // The full Rust suite runs ts-rs export tests again. Normalize its output
+  // and verify freshness before later checks can report a clean release.
+  if (file === "cargo" && args[0] === "test")
+    regenerateAndCheck(generatedBefore);
 }
