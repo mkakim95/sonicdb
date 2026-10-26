@@ -2,6 +2,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import type { TabSummary } from "../editor/useWorkspace";
 import {
   confirmAppClose,
+  confirmAppRestart,
   markEditorReady,
   registerCloseGuard,
   registerSqlFileActions,
@@ -112,6 +113,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   let closeQueue: string[] = [];
   const fileSkipped = new Set<string>();
   let appFilesResolved = false;
+  let restarting = false;
   const fileSaving = ref(false);
   let draining = false;
   const nativeCloseReady = ref(false);
@@ -184,7 +186,8 @@ export function useAppLifecycle(options: LifecycleOptions) {
   async function finishAppClose() {
     try {
       await options.closeSessions?.();
-      await confirmAppClose();
+      if (restarting) await confirmAppRestart();
+      else await confirmAppClose();
     } catch (error) {
       platformError.value = `Could not close the app: ${error}`;
     }
@@ -200,6 +203,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
   }
   function keepEditing() {
+    restarting = false;
     closeQueue = [];
     fileSkipped.clear();
     appFilesResolved = false;
@@ -207,6 +211,11 @@ export function useAppLifecycle(options: LifecycleOptions) {
     pendingClose.value = null;
     closeError.value = "";
     options.focusEditor();
+  }
+  async function requestAppRestart() {
+    if (pendingClose.value) return;
+    restarting = true;
+    await requestAppClose();
   }
   async function discard() {
     const pending = pendingClose.value;
@@ -456,5 +465,6 @@ export function useAppLifecycle(options: LifecycleOptions) {
     keepDraftsAndQuit,
     fileSaving,
     editorReady,
+    requestAppRestart,
   };
 }

@@ -1,0 +1,63 @@
+.updates-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: 6px;
+}
+.updates-toggle svg {
+  width: 18px;
+  height: 18px;
+}
+.updates-toggle:hover,
+.updates-toggle.has-update {
+  color: var(--accent);
+}
+.update-dot {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 5px;
+  height: 5px;
+  background: var(--accent);
+  border: 1px solid var(--surface);
+  border-radius: 50%;
+}
+.updates-dialog {
+  max-height: calc(var(--ui-viewport-height) - 40px);
+  overflow: auto;
+}
+.updates-dialog .update-version,
+.updates-dialog .update-hint {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.update-notes {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.5;
+}
+.updates-dialog progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.update-error {
+  color: var(--danger-strong);
+  overflow-wrap: anywhere;
+}
+.update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}

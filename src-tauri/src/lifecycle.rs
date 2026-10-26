@@ -195,6 +195,12 @@ pub fn confirm_app_close(app: tauri::AppHandle, state: tauri::State<'_, CloseGua
     app.exit(0);
 }
 
+#[tauri::command]
+pub fn confirm_app_restart(app: tauri::AppHandle, state: tauri::State<'_, CloseGuard>) {
+    state.confirm();
+    app.restart();
+}
+
 fn request_app_close(app: &tauri::AppHandle) {
     let state = app.state::<CloseGuard>();
     if state.begin_close_request() {

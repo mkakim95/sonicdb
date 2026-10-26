@@ -32,7 +32,51 @@ The installer downloads the latest release, checks it against its published SHA-
 
 To uninstall, move `SonicDB.app` to the Trash. Profiles, history, saved queries and settings stay in `~/Library/Application Support/com.sonicdb.app`, and saved passwords stay in Keychain under `com.sonicdb.app.connections`. Delete those as well to remove everything.
 
-To publish a release, set the version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`, commit, and run `bash scripts/release-macos.sh --publish`. It refuses a version that is already released and builds a universal app. It then verifies both architectures, the version and the signature, writes the archive, its checksum and `install.sh` to `src-tauri/target/sonicdb-release/v<version>/`, and creates release `v<version>` in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). Publishing needs the GitHub CLI, signed in (`brew install gh`, then `gh auth login`). Without `--publish`, the files are only written locally.
+### Update an installed app
+
+1. Launch the installed `SonicDB.app`. It checks for a newer published version at startup. You can also click the update icon in the **top-right corner** to check manually, including when the app was already open when a release was published.
+2. A dot on the icon means an update is available. Click it to see the version and release notes. If your version is current, the window says **You're up to date**.
+3. Click **Update and Restart**. SonicDB downloads the package, verifies its signature against the trusted public key, and installs it. Keep the app open until installation finishes. A download or verification failure appears in the update window and can be retried.
+4. Before restarting, SonicDB uses its usual SQL-file, table-edit and transaction protection. Resolve any prompts to save files, keep workspace drafts, apply table edits, or discard pending work. If you cancel the restart, the update stays installed; reopen the icon and choose **Restart SonicDB** when ready.
+
+Updates are offered only when the published version is newer. Debug builds, browser previews and executables outside a macOS `.app` bundle cannot install updates. The original **0.1.0** release has no updater: install the first release containing this feature manually using the Terminal command above. Later releases can be installed from the update icon.
+
+### Publish from your Mac
+
+Releases are built locally and hosted in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). This workflow uses no GitHub Actions or update server. Set up the GitHub CLI (`brew install gh`, then `gh auth login`) with write access to both `mkakim95/sonicdb` and `mkakim95/sonicdb-releases`. Install both Rust targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, and install the UI test browser with `npx playwright install webkit`.
+
+For each release, commit your source changes on `main` and make sure the working tree is clean, then run from the repository root:
+
+```sh
+npm run release
+```
+
+The command performs the release in this order:
+
+1. Check GitHub authentication and write access, the clean `main` checkout, remote branch state, both Rust targets, and the signing key.
+2. Increase the patch version in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`. For example, `0.1.0` becomes `0.1.1`; you do not need to edit the version manually.
+3. Run `npm run check:all`, then commit the version bump.
+4. Build a universal app for Apple Silicon and Intel on this Mac, sign the update package, and verify its signature against the public key embedded in SonicDB.
+5. Push the source commit to `mkakim95/sonicdb` on `main`.
+6. Upload all install and update assets to a draft in `mkakim95/sonicdb-releases`, then publish it as the latest release. Only then can installed apps discover the new version.
+
+A normal **`git push` does not publish an app update**. Use **`npm run release`** whenever you want to distribute a new build. Your Mac must remain awake and connected to the Internet while checks, the build and publication run. A failed check, build or source push stops publication.
+
+The updater private key is stored in the ignored `.release-keys/updater.key`, with owner-only permissions; its public key is embedded in `src-tauri/tauri.conf.json`. **Back up the private key securely.** Existing installations trust that key, so do not generate a replacement for subsequent releases. Another Mac can use the backed-up file at the same path, or set `TAURI_SIGNING_PRIVATE_KEY` to its path/content and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` when the key is encrypted. Tauri update signing is separate from Apple's Developer ID signing; this workflow continues to support an ad-hoc app signature.
+
+If a release stops, keep the existing version until you determine which stage failed:
+
+| Failure | Recovery |
+| --- | --- |
+| Authentication, access or prerequisites fail before the version bump | Fix the reported issue, then run `npm run release` again. Use `gh auth login` if authentication needs to be restored. |
+| Checks fail after the version bump | Fix the failure and commit the updated files, including the version files. Run `npm run release -- --resume` to check and build that version without another bump. |
+| The build fails after the version commit | Fix the build, commit any source changes, then run `npm run release -- --resume`. |
+| The build succeeds but push or upload fails | Restore connectivity/access and run `npm run release -- --publish`. This reuses the existing packages without rebuilding. |
+| Source changes after the packages were built | Commit the intended source and use `npm run release -- --resume`; packages from another source commit cannot be published. |
+
+The publisher verifies package checksums, the updater signature and the source commit before uploading. It can resume an unfinished draft and refuses to overwrite a published version. After a successful release, the next normal `npm run release` creates the next patch version.
+
+For a local package without publishing, run `bash scripts/release-macos.sh` from a clean committed checkout. It writes the install ZIP/checksum, `install.sh`, signed updater archive, `latest.json` and local build record to `src-tauri/target/sonicdb-release/v<version>/`. `bash scripts/release-macos.sh --publish` uses the checked release workflow for the current version.
 
 ## Develop
 

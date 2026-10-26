@@ -47,6 +47,7 @@ import type { Warning } from "./Warning";
 export interface CommandContract {
   "analyze_clickhouse_query": { args: { tabId: string; queryId: string }; result: ClickHouseAnalysis };
   "analyze_postgres_query": { args: { tabId: string; queryId: string }; result: unknown };
+  "app_updates_enabled": { args: Record<string, never>; result: boolean };
   "cancel_active_query": { args: { profileId: string; targetKey: string; id: string; startedAt: string; user: string; client: string; clientPort: number }; result: boolean };
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };
   "cancel_query_export": { args: { exportId: string }; result: void };
@@ -56,6 +57,7 @@ export interface CommandContract {
   "close_session": { args: { tabId: string }; result: void };
   "close_session_keep_results": { args: { tabId: string }; result: void };
   "confirm_app_close": { args: Record<string, never>; result: void };
+  "confirm_app_restart": { args: Record<string, never>; result: void };
   "database_diagnostics": { args: { profileId: string; targetKey: string; section: DiagnosticSection }; result: DatabaseDiagnostics };
   "delete_connection": { args: { id: string }; result: DeleteConnectionResult };
   "diagnostics_snapshot": { args: { tabCount: number }; result: DiagnosticSnapshot };

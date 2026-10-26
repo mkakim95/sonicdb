@@ -9,6 +9,7 @@ mod sql_files;
 mod ssh;
 #[cfg(test)]
 mod test_app;
+mod update_support;
 
 trait StartupWindow {
     type Error;
@@ -74,6 +75,13 @@ use diagnostics::{
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::Manager;
+
+#[tauri::command]
+fn app_updates_enabled() -> bool {
+    cfg!(target_os = "macos")
+        && !cfg!(debug_assertions)
+        && std::env::current_exe().is_ok_and(|path| update_support::is_macos_app_executable(&path))
+}
 
 #[tauri::command]
 async fn diagnostics_snapshot(
@@ -176,6 +184,11 @@ pub fn run_with_native_main_start(
         .manage(saved_queries::SavedQueriesState::default())
         .manage(ssh::SshManager::default())
         .manage(sql_files::SqlFileState::default());
+    let builder = if app_updates_enabled() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
     #[cfg(target_os = "macos")]
     let builder = builder.menu(lifecycle::create_protected_menu);
     let app = builder
@@ -183,6 +196,8 @@ pub fn run_with_native_main_start(
             editor_ready,
             diagnostics_snapshot,
             lifecycle::confirm_app_close,
+            lifecycle::confirm_app_restart,
+            app_updates_enabled,
             connections::list_connections,
             connections::save_connection,
             connections::delete_connection,

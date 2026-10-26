@@ -211,6 +211,9 @@ watch(
     >
       +
     </button>
+    <div v-if="$slots.actions" class="tab-bar-actions">
+      <slot name="actions" />
+    </div>
   </div>
   <Teleport to="body">
     <div

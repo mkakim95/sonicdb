@@ -3,6 +3,7 @@
 @import "./styles/workbench.css";
 @import "./styles/output.css";
 @import "./styles/status.css";
+@import "./styles/updates.css";
 @import "./styles/dialogs.css";
 @import "./styles/connections.css";
 @import "./styles/query-messages.css";

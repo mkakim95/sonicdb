@@ -1,103 +1,61 @@
 #!/usr/bin/env bash
-# Builds the universal macOS release and writes the three files a GitHub
-# release of mkakim95/sonicdb-releases carries:
-#
-#   SonicDB-macos-universal.zip         the app, packed with ditto
-#   SonicDB-macos-universal.zip.sha256  what scripts/install.sh checks
-#   install.sh                          the one-command installer
-#
-# The version comes from src-tauri/tauri.conf.json and the files land in
-# src-tauri/target/sonicdb-release/v<version>/. With --publish, the script
-# also creates the public release v<version> through an authenticated gh;
-# without it, nothing leaves this machine. Set APPLE_SIGNING_IDENTITY to sign
-# with a certificate from Keychain; otherwise the bundle gets an ad-hoc
-# signature.
-
+# Build a committed source tree locally. Sign the sealed universal app and
+# write installer and updater assets from the same bundle. Publishing is
+# handled by release.ts only after the source commit has been pushed.
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
-
-REPOSITORY="mkakim95/sonicdb-releases"
-ARCHIVE="SonicDB-macos-universal.zip"
-VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/SonicDB.app"
-OUT="src-tauri/target/sonicdb-release/v$VERSION"
 
 fail() {
   printf 'release: %s\n' "$1" >&2
   exit 1
 }
-
-PUBLISH=false
 case "${1:-}" in
   "") ;;
-  --publish) PUBLISH=true ;;
+  --publish) exec node scripts/release.ts --resume ;;
   *) fail "usage: bash scripts/release-macos.sh [--publish]" ;;
 esac
 [ "$#" -le 1 ] || fail "usage: bash scripts/release-macos.sh [--publish]"
-
 [ "$(uname -s)" = "Darwin" ] || fail "the macOS release is built on macOS."
-# A published version is never rebuilt under the same tag, so check before
-# spending minutes on a build.
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  if gh release view "v$VERSION" --repo "$REPOSITORY" >/dev/null 2>&1; then
-    fail "release v$VERSION already exists in $REPOSITORY. Raise the version first."
-  fi
-elif [ "$PUBLISH" = true ]; then
-  fail "--publish needs the GitHub CLI, signed in: brew install gh && gh auth login"
-fi
+[ -z "$(git status --porcelain)" ] || fail "commit or stash changes before building a release."
+
+VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+COMMIT="$(git rev-parse HEAD)"
+APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/SonicDB.app"
+OUT="src-tauri/target/sonicdb-release/v$VERSION"
+ARCHIVE="SonicDB-macos-universal.zip"
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-  rustup target list --installed | grep -qx "$target" ||
-    fail "missing Rust target $target. Run: rustup target add $target"
+  rustup target list --installed | grep -qx "$target" || fail "run rustup target add $target first."
 done
-git diff --quiet HEAD -- src src-tauri package.json package-lock.json ||
-  fail "src, src-tauri or the npm manifests have uncommitted changes; a release is built from a commit."
+
+if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  [ -f .release-keys/updater.key ] || fail "restore .release-keys/updater.key from your backup."
+  TAURI_SIGNING_PRIVATE_KEY="$(cat .release-keys/updater.key)"
+elif [ -f "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+  TAURI_SIGNING_PRIVATE_KEY="$(cat "$TAURI_SIGNING_PRIVATE_KEY")"
+fi
+export TAURI_SIGNING_PRIVATE_KEY
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
 printf 'Building SonicDB %s for Apple Silicon and Intel...\n' "$VERSION"
 npx tauri build --bundles app --target universal-apple-darwin
-
 EXECUTABLE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 ARCHS="$(lipo -archs "$EXECUTABLE")"
-case " $ARCHS " in
-  *" x86_64 "*) ;;
-  *) fail "$EXECUTABLE lacks x86_64 (has: $ARCHS)." ;;
-esac
-case " $ARCHS " in
-  *" arm64 "*) ;;
-  *) fail "$EXECUTABLE lacks arm64 (has: $ARCHS)." ;;
-esac
+case " $ARCHS " in *" x86_64 "*) ;; *) fail "the app lacks x86_64." ;; esac
+case " $ARCHS " in *" arm64 "*) ;; *) fail "the app lacks arm64." ;; esac
 BUNDLED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-[ "$BUNDLED" = "$VERSION" ] || fail "the bundle says $BUNDLED, tauri.conf.json says $VERSION."
+[ "$BUNDLED" = "$VERSION" ] || fail "the bundle version differs from tauri.conf.json."
 
-# Without a configured identity the linker signs only the executable. Sealing
-# the whole bundle keeps its resources covered and lets codesign verify it.
 if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   codesign --force --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
-
-rm -rf "$OUT"
 mkdir -p "$OUT"
 ditto -c -k --keepParent "$APP" "$OUT/$ARCHIVE"
 (cd "$OUT" && shasum -a 256 "$ARCHIVE" >"$ARCHIVE.sha256")
 cp scripts/install.sh "$OUT/install.sh"
-
-printf '\nSonicDB %s (%s) is ready in %s:\n' "$VERSION" "$ARCHS" "$OUT"
-ls -l "$OUT"
-if [ "$PUBLISH" = false ]; then
-  printf '\nTo publish, run again with --publish, or create release v%s in https://github.com/%s and attach all three files.\n' "$VERSION" "$REPOSITORY"
-  exit 0
-fi
-
-gh release create "v$VERSION" --repo "$REPOSITORY" --target main \
-  --title "SonicDB $VERSION" \
-  --notes "Universal macOS build for Apple Silicon and Intel, from source commit $(git rev-parse --short HEAD).
-
-Install or update:
-
-\`\`\`sh
-curl -fsSL https://github.com/$REPOSITORY/releases/latest/download/install.sh | bash
-\`\`\`
-
-SHA-256 of $ARCHIVE: $(cut -d' ' -f1 "$OUT/$ARCHIVE.sha256")" \
-  "$OUT/$ARCHIVE" "$OUT/$ARCHIVE.sha256" "$OUT/install.sh"
+# Package after codesign so manual installs and in-app updates carry the same
+# sealed app. macOS metadata is unnecessary in the updater tar archive.
+COPYFILE_DISABLE=1 tar -czf "$OUT/SonicDB.app.tar.gz" -C "$(dirname "$APP")" SonicDB.app
+npx tauri signer sign "$OUT/SonicDB.app.tar.gz"
+node scripts/release-artifacts.ts "$VERSION" "$COMMIT"
+printf '\nSonicDB %s (%s) is ready in %s.\nPublish with: npm run release -- --publish\n' "$VERSION" "$ARCHS" "$OUT"

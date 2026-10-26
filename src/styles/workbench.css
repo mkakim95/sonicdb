@@ -19,6 +19,13 @@
   scrollbar-width: thin;
   min-width: 0;
 }
+.tab-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 12px;
+}
 .tab-item {
   display: flex;
   align-items: center;

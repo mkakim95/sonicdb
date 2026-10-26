@@ -65,6 +65,9 @@ export async function registerSqlFileActions(
 export async function confirmAppClose(): Promise<void> {
   if (isTauri()) await invoke("confirm_app_close");
 }
+export async function confirmAppRestart(): Promise<void> {
+  if (isTauri()) await invoke("confirm_app_restart");
+}
 export async function markEditorReady(tabCount: number): Promise<void> {
   if (isTauri()) await invoke("editor_ready", { tabCount });
 }

@@ -47,6 +47,7 @@ import WorkspaceTabs from "./components/WorkspaceTabs.vue";
 import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import SettingsDialog from "./components/SettingsDialog.vue";
+import AppUpdates from "./components/AppUpdates.vue";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
 import "./style.css";
@@ -704,6 +705,7 @@ const {
   keepDraftsAndQuit,
   fileSaving,
   editorReady,
+  requestAppRestart,
 } = useAppLifecycle({
   tabs,
   activeId,
@@ -802,7 +804,11 @@ const {
           @open-file="openSqlFile()"
           @save-file="saveSqlFile($event)"
           @save-file-as="saveSqlFileAs($event)"
-        />
+        >
+          <template #actions>
+            <AppUpdates @restart="requestAppRestart" />
+          </template>
+        </WorkspaceTabs>
         <QueryControls
           :session="session"
           :color="colorOf(session.profileId)"
