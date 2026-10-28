@@ -5,7 +5,8 @@ import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { writeClipboardText } from "../platform/clipboard";
 import { formatCount } from "../formatCount";
 import type { CellValue } from "../queries/tableEdits";
-import { parseJsonDocument } from "../queries/jsonDocument";
+import { createJsonPreparer } from "../queries/jsonPreparation";
+import type { JsonTreeNode } from "../queries/jsonTreeSearch";
 import JsonValueTree from "./JsonValueTree.vue";
 const props = defineProps<{
   resultId: string;
@@ -25,6 +26,7 @@ const editReady = ref(false);
 let editReadGeneration = 0;
 let editDirty = false;
 function onEditInput() {
+  mode.value = "edit";
   editDirty = true;
   editReady.value = true;
 }
@@ -70,23 +72,45 @@ const jsonSource = computed(() => {
     ? chunk.data
     : null;
 });
-const jsonDocument = computed(() => {
+const jsonNodes = shallowRef<JsonTreeNode[] | null>(null);
+const preparingJson = ref(false);
+const jsonPreparer = createJsonPreparer();
+let preparationGeneration = 0;
+const jsonEligible = computed(() => {
   const source = jsonSource.value;
-  if (source === null || (!isJsonType.value && !/^[\s]*[\[{]/.test(source)))
-    return null;
-  const document = parseJsonDocument(source);
-  return document &&
-    (isJsonType.value ||
-      document.kind === "object" ||
-      document.kind === "array")
-    ? document
-    : null;
+  return source !== null && (isJsonType.value || /^[\s]*[\[{]/.test(source));
 });
+watch(
+  [jsonSource, isJsonType, mode],
+  async () => {
+    const token = ++preparationGeneration;
+    if (preparingJson.value) jsonPreparer.cancel();
+    jsonNodes.value = null;
+    preparingJson.value = false;
+    jsonError.value = "";
+    const source = jsonSource.value;
+    // Editing stays local. Rebuild the preview only when the user requests JSON.
+    if (
+      !jsonEligible.value ||
+      source === null ||
+      mode.value === "edit" ||
+      mode.value === "text"
+    )
+      return;
+    preparingJson.value = true;
+    const result = await jsonPreparer.prepare(source);
+    if (token !== preparationGeneration || !result) return;
+    preparingJson.value = false;
+    jsonError.value = result.error ?? "";
+    jsonNodes.value = result.nodes;
+  },
+  { immediate: true },
+);
 const activeMode = computed(() => {
-  if (mode.value === "json" && jsonDocument.value) return "json";
+  if (mode.value === "json" && jsonNodes.value) return "json";
   if (mode.value === "edit" && props.editable) return "edit";
   if (mode.value === "text" && !props.editable) return "text";
-  if (mode.value === "auto" && jsonDocument.value) return "json";
+  if (mode.value === "auto" && jsonNodes.value) return "json";
   return props.editable ? "edit" : "text";
 });
 let generation = 0;
@@ -199,6 +223,8 @@ watch(
 onBeforeUnmount(() => {
   generation++;
   editReadGeneration++;
+  preparationGeneration++;
+  jsonPreparer.cancel();
 });
 function next() {
   if (!page.value || loading.value) return;
@@ -253,7 +279,7 @@ async function copy() {
     </p>
     <p v-if="error" class="query-error" role="alert">{{ error }}</p>
     <div
-      v-if="jsonDocument || canLoadJson"
+      v-if="jsonEligible || canLoadJson"
       class="inspector-view-switch"
       role="group"
       aria-label="Value view"
@@ -261,10 +287,10 @@ async function copy() {
       <button
         :aria-pressed="activeMode === 'json'"
         :disabled="loadingJson"
-        @click="jsonDocument ? (mode = 'json') : loadFullJson()"
+        @click="jsonEligible ? (mode = 'json') : loadFullJson()"
       >
         {{
-          loadingJson ? "Loading JSON…" : jsonDocument ? "JSON" : "Load JSON"
+          loadingJson ? "Loading JSON…" : jsonEligible ? "JSON" : "Load JSON"
         }}
       </button>
       <button
@@ -281,10 +307,13 @@ async function copy() {
     >
       JSON view supports values up to 1 MiB. Use text parts for this value.
     </p>
+    <p v-if="preparingJson" role="status" aria-label="JSON preparation">
+      Preparing JSON…
+    </p>
     <JsonValueTree
-      v-if="activeMode === 'json' && jsonDocument"
+      v-if="activeMode === 'json' && jsonNodes"
       :key="`${resultId}:${setIndex}:${row}:${column}`"
-      :document="jsonDocument"
+      :nodes="jsonNodes"
     />
     <textarea
       v-else-if="editable"
@@ -296,7 +325,7 @@ async function copy() {
       spellcheck="false"
     />
     <pre
-      v-else-if="page"
+      v-else-if="page && !preparingJson"
       :class="{ 'null-value': page.isNull }"
       tabindex="0"
       aria-label="Exact cell value"

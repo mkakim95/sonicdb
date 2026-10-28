@@ -7,23 +7,17 @@ import {
   shallowRef,
   watch,
 } from "vue";
-import type { JsonDocumentNode } from "../queries/jsonDocument";
+import { createJsonTreeLayout } from "../queries/jsonTreeLayout";
 import {
-  buildJsonTree,
   expandJsonAncestors,
   findJsonMatches,
   type JsonTreeNode as JsonNode,
 } from "../queries/jsonTreeSearch";
 
-const props = defineProps<{ document: JsonDocumentNode }>();
-
-interface VisibleRow {
-  kind: "node" | "close";
-  node: JsonNode;
-}
+const props = defineProps<{ nodes: readonly JsonNode[] }>();
 const PAGE_SIZE = 400;
 
-const nodes = computed(() => buildJsonTree(props.document));
+const nodes = computed(() => props.nodes);
 const expanded = shallowRef<ReadonlySet<number>>(new Set([0]));
 const query = ref("");
 const matches = shallowRef<number[]>([]);
@@ -46,7 +40,7 @@ function cancelSearch() {
 }
 onBeforeUnmount(cancelSearch);
 watch(
-  () => props.document,
+  () => props.nodes,
   () => {
     cancelSearch();
     expanded.value = new Set([0]);
@@ -70,37 +64,17 @@ function toggle(node: JsonNode) {
   else next.add(node.id);
   expanded.value = next;
 }
-const allRows = computed(() => {
-  const rows: VisibleRow[] = [];
-  const root = nodes.value[0];
-  if (!root) return rows;
-  const pending: VisibleRow[] = [{ kind: "node", node: root }];
-  while (pending.length) {
-    const row = pending.pop()!;
-    rows.push(row);
-    if (
-      row.kind !== "node" ||
-      !isExpanded(row.node) ||
-      !row.node.children.length
-    )
-      continue;
-    pending.push({ kind: "close", node: row.node });
-    for (let index = row.node.children.length - 1; index >= 0; index--)
-      pending.push({
-        kind: "node",
-        node: nodes.value[row.node.children[index]!]!,
-      });
-  }
-  return rows;
-});
+const layout = computed(() =>
+  createJsonTreeLayout(nodes.value, expanded.value),
+);
 const safeStart = computed(() =>
   Math.min(
     windowStart.value,
-    Math.max(0, Math.floor((allRows.value.length - 1) / PAGE_SIZE) * PAGE_SIZE),
+    Math.max(0, Math.floor((layout.value.total - 1) / PAGE_SIZE) * PAGE_SIZE),
   ),
 );
 const visibleRows = computed(() =>
-  allRows.value.slice(safeStart.value, safeStart.value + PAGE_SIZE),
+  layout.value.rows(safeStart.value, PAGE_SIZE),
 );
 
 async function focusMatch() {
@@ -110,9 +84,7 @@ async function focusMatch() {
   expanded.value = expandJsonAncestors(nodes.value, id, expanded.value);
   await nextTick();
   if (token !== focusGeneration) return;
-  const position = allRows.value.findIndex(
-    (row) => row.kind === "node" && row.node.id === id,
-  );
+  const position = layout.value.position(id);
   if (position < 0) return;
   windowStart.value = Math.floor(position / PAGE_SIZE) * PAGE_SIZE;
   await nextTick();
@@ -303,18 +275,18 @@ function opening(node: JsonNode): string {
       </template>
     </div>
   </div>
-  <div v-if="allRows.length > PAGE_SIZE" class="json-page-controls">
+  <div v-if="layout.total > PAGE_SIZE" class="json-page-controls">
     <button :disabled="safeStart === 0" @click="pageLines(-1)">
       Previous lines
     </button>
     <span class="inspector-meta"
       >Lines {{ safeStart + 1 }}–{{
-        Math.min(safeStart + PAGE_SIZE, allRows.length)
+        Math.min(safeStart + PAGE_SIZE, layout.total)
       }}
-      of {{ allRows.length }}</span
+      of {{ layout.total }}</span
     >
     <button
-      :disabled="safeStart + PAGE_SIZE >= allRows.length"
+      :disabled="safeStart + PAGE_SIZE >= layout.total"
       @click="pageLines(1)"
     >
       Next lines

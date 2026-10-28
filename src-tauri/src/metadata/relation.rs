@@ -289,8 +289,19 @@ pub async fn read_relation(
     let relkind: String = row.try_get(1).map_err(pg_error)?;
     let inherited_rows: bool = row.try_get(2).map_err(pg_error)?;
 
+    let [column_rows, constraint_rows, index_rows, reference_rows] = super::postgres::pipeline(
+        [
+            super::postgres::query_for_pipeline(client, COLUMN_INFO_SQL, &[&oid]),
+            super::postgres::query_for_pipeline(client, CONSTRAINTS_SQL, &[&oid]),
+            super::postgres::query_for_pipeline(client, INDEXES_SQL, &[&oid]),
+            super::postgres::query_for_pipeline(client, REFERENCED_BY_SQL, &[&oid]),
+        ],
+        "Reading the table's keys timed out.",
+    )
+    .await;
+
     let mut columns = Vec::new();
-    for row in rows(client, COLUMN_INFO_SQL, &[&oid]).await? {
+    for row in column_rows? {
         columns.push(RelationColumn {
             name: row.try_get(0).map_err(pg_error)?,
             data_type: row.try_get(1).map_err(pg_error)?,
@@ -303,7 +314,7 @@ pub async fn read_relation(
 
     let mut keys = Vec::new();
     let mut foreign_keys = Vec::new();
-    for row in rows(client, CONSTRAINTS_SQL, &[&oid]).await? {
+    for row in constraint_rows? {
         let name: String = row.try_get(0).map_err(pg_error)?;
         let kind: String = row.try_get(1).map_err(pg_error)?;
         let key_columns: Vec<String> = row.try_get(2).map_err(pg_error)?;
@@ -334,7 +345,7 @@ pub async fn read_relation(
     }
 
     let mut indexes = Vec::new();
-    for row in rows(client, INDEXES_SQL, &[&oid]).await? {
+    for row in index_rows? {
         indexes.push(Index {
             name: row.try_get(0).map_err(pg_error)?,
             columns: row.try_get(1).map_err(pg_error)?,
@@ -347,7 +358,7 @@ pub async fn read_relation(
     }
 
     let mut referenced_by = Vec::new();
-    for row in rows(client, REFERENCED_BY_SQL, &[&oid]).await? {
+    for row in reference_rows? {
         referenced_by.push(Reference {
             name: row.try_get(0).map_err(pg_error)?,
             source_namespace: row.try_get(1).map_err(pg_error)?,

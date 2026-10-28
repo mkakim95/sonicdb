@@ -707,6 +707,61 @@ describe("useTableEdits", () => {
     expect(h.edits.count("t")).toBe(1);
   });
 
+  it("bounds pending-key serialization when relocating a large page", async () => {
+    const h = bulkHarness(2_000);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const pending = Array.from({ length: 200 }, (_, row) => row);
+    await h.edits.prepareRows("t", "r", pending, COLUMNS, ["name"]);
+    let serializations = 0;
+    for (const row of pending) {
+      h.edits.set("t", row, "name", { text: `Changed ${row}` });
+      const key = h.edits.tabs.t!.rows[row]!.key;
+      Object.defineProperty(key, "toJSON", {
+        value: () => {
+          serializations++;
+          return [...key];
+        },
+      });
+    }
+
+    await h.edits.relocate("t", "new-result", h.page.length, COLUMNS);
+
+    expect(h.edits.count("t")).toBe(pending.length);
+    expect(h.edits.value("t", 199, "name")).toEqual({ text: "Changed 199" });
+    // A pending key's cost must not grow with the number of returned rows.
+    expect(serializations).toBeLessThanOrEqual(pending.length * 3);
+  });
+
+  it("keeps distinct composite keys for updates and deletions across pages", async () => {
+    const h = harness(
+      [
+        ["a,b", "c", "first"],
+        ["a", "b,c", "second"],
+      ],
+      {
+        ...info,
+        rowKey: { kind: "primary", name: "pk", columns: ["id", "name"] },
+      },
+    );
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["note"]);
+    h.edits.set("t", 0, "note", { text: "Pending" });
+    await h.edits.deleteRows("t", "r", [1], COLUMNS);
+    h.page.splice(0, 2, ["a", "b,c", "second"]);
+
+    await h.edits.relocate("t", "r2", 1, COLUMNS);
+
+    expect(h.edits.deleted("t", 0)).toBe(true);
+    expect(h.edits.value("t", 0, "note")).toBeUndefined();
+    expect(h.edits.tabs.t!.elsewhere[0]!.key).toEqual(["a,b", "c"]);
+    h.page.splice(0, 1, ["a,b", "c", "first"]);
+    await h.edits.relocate("t", "r3", 1, COLUMNS);
+    expect(h.edits.deleted("t", 0)).toBe(false);
+    expect(h.edits.value("t", 0, "note")).toEqual({ text: "Pending" });
+    expect(h.edits.tabs.t!.deletedElsewhere[0]!.key).toEqual(["a", "b,c"]);
+    expect(h.edits.count("t")).toBe(2);
+  });
+
   it("does not replace edits made while a page's key copy is pending", async () => {
     const h = harness([
       ["1", "a", null],

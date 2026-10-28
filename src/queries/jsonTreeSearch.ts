@@ -1,4 +1,4 @@
-import type { JsonDocumentNode } from "./jsonDocument";
+import { parseJsonDocument, type JsonDocumentNode } from "./jsonDocument";
 
 export interface JsonTreeNode {
   id: number;
@@ -57,6 +57,14 @@ export function buildJsonTree(document: JsonDocumentNode): JsonTreeNode[] {
       pending.push(children[index]!);
   }
   return nodes;
+}
+
+/** Return only the flat index; the nested lexical document stays in the worker. */
+export function prepareJsonTree(text: string): {
+  nodes: JsonTreeNode[] | null;
+} {
+  const document = parseJsonDocument(text);
+  return { nodes: document ? buildJsonTree(document) : null };
 }
 
 export function expandJsonAncestors(

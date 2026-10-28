@@ -124,6 +124,14 @@ const empty = (): TabEdits => ({
 });
 const changed = (row: PendingRow) => Object.keys(row.changes).length > 0;
 const keyId = (key: string[]) => JSON.stringify(key);
+function indexRows(rows: PendingRow[]): Map<string, PendingRow> {
+  const indexed = new Map<string, PendingRow>();
+  for (const row of rows) {
+    const key = keyId(row.key);
+    if (!indexed.has(key)) indexed.set(key, row);
+  }
+  return indexed;
+}
 const cell = (value: CopyCell): string | null =>
   value.isNull ? null : value.data;
 
@@ -712,22 +720,21 @@ export function useTableEdits(deps: TableEditsDeps) {
           ...Object.values(tab.deletes),
           ...tab.deletedElsewhere,
         ];
+        const pendingByKey = indexRows(pending);
+        const deletedByKey = indexRows(pendingDeletes);
         for (let row = 0; row < rowCount; row++) {
           const key = parts.map((cells) => cell(cells[row]![0]!));
           if (key.some((part) => part === null)) continue;
-          const match = pending.find(
-            (item) => keyId(item.key) === keyId(key as string[]),
-          );
+          const encodedKey = keyId(key as string[]);
+          const match = pendingByKey.get(encodedKey);
           if (match) {
             next[row] = match;
-            found.add(keyId(match.key));
+            found.add(encodedKey);
           }
-          const deletedMatch = pendingDeletes.find(
-            (item) => keyId(item.key) === keyId(key as string[]),
-          );
+          const deletedMatch = deletedByKey.get(encodedKey);
           if (deletedMatch) {
             nextDeletes[row] = deletedMatch;
-            foundDeletes.add(keyId(deletedMatch.key));
+            foundDeletes.add(encodedKey);
           }
         }
         tab.rows = next;

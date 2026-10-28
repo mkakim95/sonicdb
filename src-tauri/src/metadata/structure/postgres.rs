@@ -9,7 +9,7 @@ use super::{
 };
 use crate::connections::model::Engine;
 use crate::metadata::objects::postgres_catalog::server_version;
-use crate::metadata::postgres::query;
+use crate::metadata::postgres::{pipeline, query, query_for_pipeline};
 use tokio_postgres::Client;
 
 /// The relation is found with the tree's visibility rule; the caller decides
@@ -160,6 +160,10 @@ pub fn indexes_sql(version: u32) -> &'static str {
     }
 }
 
+const RELATION_NAMES_SQL: &str = "SELECT c.relname::text FROM pg_catalog.pg_class c \
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+WHERE n.nspname = $1 ORDER BY c.relname";
+
 const NOT_DESIGNABLE: &str =
     "Only ordinary and partitioned tables can be opened in the table designer.";
 
@@ -183,8 +187,22 @@ pub async fn read(
     if table.get::<_, bool>(2) {
         return Err("This table is a partition. Modify its partitioned parent instead.".into());
     }
-    let columns = query(client, COLUMNS_SQL, &[&oid])
-        .await?
+    let [columns, keys, foreign_key_rows, checks, constraints, indexes, dependencies, relation_names] =
+        pipeline(
+            [
+                query_for_pipeline(client, COLUMNS_SQL, &[&oid]),
+                query_for_pipeline(client, keys_sql(version), &[&oid]),
+                query_for_pipeline(client, foreign_keys_sql(version), &[&oid]),
+                query_for_pipeline(client, CHECKS_SQL, &[&oid]),
+                query_for_pipeline(client, CONSTRAINTS_SQL, &[&oid]),
+                query_for_pipeline(client, indexes_sql(version), &[&oid]),
+                query_for_pipeline(client, include_str!("column_dependencies.sql"), &[&oid]),
+                query_for_pipeline(client, RELATION_NAMES_SQL, &[&namespace]),
+            ],
+            "Reading object metadata from PostgreSQL timed out.",
+        )
+        .await;
+    let columns = columns?
         .into_iter()
         .map(|row| StructureColumn {
             name: row.get(0),
@@ -206,8 +224,7 @@ pub async fn read(
                 .then(|| "This column is inherited from a parent table.".to_string()),
         })
         .collect();
-    let keys = query(client, keys_sql(version), &[&oid])
-        .await?
+    let keys = keys?
         .into_iter()
         .map(|row| StructureKey {
             name: row.get(0),
@@ -219,7 +236,7 @@ pub async fn read(
         })
         .collect();
     let mut foreign_keys = Vec::new();
-    for row in query(client, foreign_keys_sql(version), &[&oid]).await? {
+    for row in foreign_key_rows? {
         foreign_keys.push(StructureForeignKey {
             name: row.get(0),
             columns: row.get(1),
@@ -234,8 +251,7 @@ pub async fn read(
             editable: row.get(10),
         });
     }
-    let checks = query(client, CHECKS_SQL, &[&oid])
-        .await?
+    let checks = checks?
         .into_iter()
         .map(|row| StructureCheck {
             name: row.get(0),
@@ -244,16 +260,14 @@ pub async fn read(
             editable: row.get(3),
         })
         .collect();
-    let constraints = query(client, CONSTRAINTS_SQL, &[&oid])
-        .await?
+    let constraints = constraints?
         .into_iter()
         .map(|row| StructureConstraint {
             name: row.get(0),
             definition: row.get(1),
         })
         .collect();
-    let indexes = query(client, indexes_sql(version), &[&oid])
-        .await?
+    let indexes = indexes?
         .into_iter()
         .map(|row| {
             let names: Vec<String> = row.get(3);
@@ -305,8 +319,7 @@ pub async fn read(
             }
         })
         .collect();
-    let column_dependencies = query(client, include_str!("column_dependencies.sql"), &[&oid])
-        .await?
+    let column_dependencies = dependencies?
         .into_iter()
         .map(|row| ColumnDependency {
             column: row.get(0),
@@ -332,7 +345,7 @@ pub async fn read(
         partition_key: table.get(5),
         clickhouse: None,
         column_dependencies: Some(column_dependencies),
-        relation_names: Some(query(client, "SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 ORDER BY c.relname", &[&namespace]).await?.into_iter().map(|r| r.get(0)).collect()),
+        relation_names: Some(relation_names?.into_iter().map(|r| r.get(0)).collect()),
     })
 }
 

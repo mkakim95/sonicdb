@@ -136,13 +136,7 @@ async fn rows(
     pattern: &str,
     limit: i64,
 ) -> Result<Vec<tokio_postgres::Row>, String> {
-    tokio::time::timeout(
-        crate::metadata::postgres::QUERY_TIMEOUT,
-        client.query(sql, &[&pattern, &limit]),
-    )
-    .await
-    .map_err(|_| "Searching PostgreSQL metadata timed out.".to_string())?
-    .map_err(crate::metadata::postgres::catalog_error)
+    crate::metadata::postgres::query_for_pipeline(client, sql, &[&pattern, &limit]).await
 }
 
 fn get<T: for<'a> tokio_postgres::types::FromSql<'a>>(
@@ -163,7 +157,44 @@ pub async fn postgres_objects(
     room: usize,
     server_wide: bool,
 ) -> Found {
+    postgres_groups(
+        database,
+        room,
+        server_wide,
+        |group, limit| {
+            let sql = match group {
+                ObjectGroup::Functions => catalog::ROUTINE_SEARCH_SQL,
+                ObjectGroup::Sequences => catalog::SEQUENCE_SEARCH_SQL,
+                ObjectGroup::Types => catalog::TYPE_SEARCH_SQL,
+                ObjectGroup::Triggers => catalog::TRIGGER_SEARCH_SQL,
+                ObjectGroup::Constraints => catalog::CONSTRAINT_SEARCH_SQL,
+                ObjectGroup::Extensions => catalog::EXTENSION_SEARCH_SQL,
+                _ => catalog::ROLE_SEARCH_SQL,
+            };
+            rows(client, sql, pattern, limit)
+        },
+        |group, row| hit_from_row(group, database, &row),
+    )
+    .await
+}
+
+async fn postgres_groups<R, F, Q, D>(
+    database: &str,
+    room: usize,
+    server_wide: bool,
+    mut query_group: F,
+    mut decode: D,
+) -> Found
+where
+    F: FnMut(ObjectGroup, i64) -> Q,
+    Q: std::future::Future<Output = Result<Vec<R>, String>>,
+    D: FnMut(ObjectGroup, R) -> Result<MetadataSearchHit, String>,
+{
     let mut found = Found::default();
+    if room == 0 {
+        found.truncated = true;
+        return found;
+    }
     let groups = [
         ObjectGroup::Functions,
         ObjectGroup::Sequences,
@@ -173,37 +204,42 @@ pub async fn postgres_objects(
         ObjectGroup::Extensions,
         ObjectGroup::Roles,
     ];
-    for group in groups {
+    // Each group can fill the available room independently. Bound every query
+    // to room + 1, then merge in group order rather than reply order.
+    let limit = room as i64 + 1;
+    let requests = groups.map(|group| {
+        let request = if group == ObjectGroup::Roles && !server_wide {
+            None
+        } else {
+            Some(query_group(group, limit))
+        };
+        async move {
+            match request {
+                Some(request) => request.await,
+                None => Ok(Vec::new()),
+            }
+        }
+    });
+    let results =
+        crate::metadata::postgres::pipeline(requests, "Searching PostgreSQL metadata timed out.")
+            .await;
+    for (group, result) in groups.into_iter().zip(results) {
         if group == ObjectGroup::Roles && !server_wide {
             continue;
         }
-        let left = room.saturating_sub(found.hits.len());
-        if left == 0 {
-            found.truncated = true;
-            break;
-        }
-        let limit = left as i64 + 1;
-        let sql = match group {
-            ObjectGroup::Functions => catalog::ROUTINE_SEARCH_SQL,
-            ObjectGroup::Sequences => catalog::SEQUENCE_SEARCH_SQL,
-            ObjectGroup::Types => catalog::TYPE_SEARCH_SQL,
-            ObjectGroup::Triggers => catalog::TRIGGER_SEARCH_SQL,
-            ObjectGroup::Constraints => catalog::CONSTRAINT_SEARCH_SQL,
-            ObjectGroup::Extensions => catalog::EXTENSION_SEARCH_SQL,
-            _ => catalog::ROLE_SEARCH_SQL,
-        };
-        let rows = match rows(client, sql, pattern, limit).await {
+        let rows = match result {
             Ok(rows) => rows,
             Err(message) => {
                 found.failures.push(failure(Some(database), group, message));
                 continue;
             }
         };
+        let left = room.saturating_sub(found.hits.len());
         if rows.len() > left {
             found.truncated = true;
         }
-        for row in rows.iter().take(left) {
-            match hit_from_row(group, database, row) {
+        for row in rows.into_iter().take(left) {
+            match decode(group, row) {
                 Ok(hit) => found.hits.push(hit),
                 Err(message) => {
                     found.failures.push(failure(Some(database), group, message));
@@ -391,6 +427,130 @@ pub async fn clickhouse_objects(catalog: &ClickHouseCatalog, term: &str, room: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_hit(name: &str) -> MetadataSearchHit {
+        MetadataSearchHit::object(
+            Some("shop".into()),
+            "public".into(),
+            name.into(),
+            MetadataKind::Sequence,
+            String::new(),
+            Vec::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn postgres_group_pipeline_preserves_order_caps_hits_and_retains_late_errors() {
+        let requests = std::cell::RefCell::new(Vec::new());
+        let search = postgres_groups(
+            "shop",
+            2,
+            false,
+            |group, limit| {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                requests.borrow_mut().push((group, limit, send));
+                async move { receive.await.unwrap() }
+            },
+            |_, name| Ok(fixture_hit(name)),
+        );
+        tokio::pin!(search);
+        assert!(futures_util::poll!(&mut search).is_pending());
+        let requests = std::mem::take(&mut *requests.borrow_mut());
+        assert_eq!(
+            requests
+                .iter()
+                .map(|(group, limit, _)| (*group, *limit))
+                .collect::<Vec<_>>(),
+            vec![
+                (ObjectGroup::Functions, 3),
+                (ObjectGroup::Sequences, 3),
+                (ObjectGroup::Types, 3),
+                (ObjectGroup::Triggers, 3),
+                (ObjectGroup::Constraints, 3),
+                (ObjectGroup::Extensions, 3),
+            ]
+        );
+        for (group, _, reply) in requests.into_iter().rev() {
+            let rows = match group {
+                ObjectGroup::Functions => Ok(vec!["first"]),
+                ObjectGroup::Sequences => Ok(vec!["second", "overflow"]),
+                ObjectGroup::Types => Err("Catalog access denied".into()),
+                _ => Ok(vec![]),
+            };
+            reply.send(rows).unwrap();
+        }
+        let found = search.await;
+        assert_eq!(
+            found
+                .hits
+                .iter()
+                .map(|hit| hit.object.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(found.truncated);
+        assert_eq!(found.failures.len(), 1);
+        assert_eq!(found.failures[0].group, "types");
+        assert_eq!(found.failures[0].database.as_deref(), Some("shop"));
+        assert_eq!(found.failures[0].message, "Catalog access denied");
+    }
+
+    #[tokio::test]
+    async fn postgres_group_decode_failure_keeps_earlier_hits_and_other_groups() {
+        let found = postgres_groups(
+            "shop",
+            10,
+            true,
+            |group, limit| {
+                assert_eq!(limit, 11);
+                std::future::ready(Ok(match group {
+                    ObjectGroup::Functions => vec!["first", "invalid", "unread"],
+                    ObjectGroup::Sequences => vec!["second"],
+                    ObjectGroup::Roles => vec!["role"],
+                    _ => vec![],
+                }))
+            },
+            |_, name| {
+                if name == "invalid" {
+                    Err("Invalid metadata".into())
+                } else {
+                    Ok(fixture_hit(name))
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            found
+                .hits
+                .iter()
+                .map(|hit| hit.object.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second", "role"]
+        );
+        assert!(!found.truncated);
+        assert_eq!(found.failures.len(), 1);
+        assert_eq!(found.failures[0].group, "functions");
+    }
+
+    #[tokio::test]
+    async fn postgres_group_search_with_no_room_does_not_issue_queries() {
+        let queries = std::cell::Cell::new(0);
+        let found = postgres_groups::<&str, _, _, _>(
+            "shop",
+            0,
+            true,
+            |_, _| {
+                queries.set(queries.get() + 1);
+                std::future::ready(Ok(vec![]))
+            },
+            |_, name| Ok(fixture_hit(name)),
+        )
+        .await;
+        assert_eq!(queries.get(), 0);
+        assert!(found.hits.is_empty());
+        assert!(found.failures.is_empty());
+        assert!(found.truncated);
+    }
 
     #[test]
     fn a_hit_carries_every_ancestor_including_its_group() {

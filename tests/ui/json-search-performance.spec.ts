@@ -14,17 +14,17 @@ async function mountTree(page: Page, source: string) {
     if (!vueUrl) throw new Error("Could not resolve the component Vue runtime");
     const { createApp, h, shallowRef, nextTick } = await import(vueUrl);
     const { default: Tree } = await import(componentUrl);
-    const parserUrl = "/src/queries/jsonDocument.ts";
-    const { parseJsonDocument } = await import(parserUrl);
-    const document = shallowRef(parseJsonDocument(text));
+    const parserUrl = "/src/queries/jsonPreparation.ts";
+    const { prepareJsonTree } = await import(parserUrl);
+    const nodes = shallowRef(prepareJsonTree(text).nodes);
     const app = createApp({
-      render: () => h(Tree, { document: document.value }),
+      render: () => h(Tree, { nodes: nodes.value }),
     });
     app.mount("#tree");
     Object.assign(window, {
       __jsonTree: {
         replace: (value: string) => {
-          document.value = parseJsonDocument(value);
+          nodes.value = prepareJsonTree(value).nodes;
         },
         unmount: () => app.unmount(),
         nextTick,
