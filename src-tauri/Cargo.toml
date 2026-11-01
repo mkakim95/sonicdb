@@ -1,6 +1,6 @@
 [package]
 name = "sonicdb"
-version = "0.1.1"
+version = "0.1.2"
 description = "Desktop SQL workbench for PostgreSQL and ClickHouse"
 edition = "2021"
 # The crate also builds the benchmark launcher, so the application binary must

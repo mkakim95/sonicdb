@@ -607,7 +607,7 @@ test("a tab is named for where it runs until it is renamed", async ({
   await expect(editor(page)).toBeFocused();
   // A name the user gave stays put, across a restart too.
   await page.reload();
-  await expect(sqlTabs(page)).toHaveText([
+  await expect(sqlTabs(page).locator(".tab-title")).toHaveText([
     /reporting — console$/,
     /month-end checks/,
   ]);

@@ -670,7 +670,7 @@ test("a failed save keeps the tint and shows the server's row error", async ({
   await page.evaluate(() => ((window as any).__editTest.failNext = true));
   await page
     .getByRole("group", { name: "Pending changes" })
-    .getByRole("button", { name: "Apply" })
+    .getByRole("button", { name: "Apply", exact: true })
     .click();
   await expect(
     page.getByRole("group", { name: "Pending changes" }).getByRole("alert"),
@@ -707,7 +707,7 @@ test("paging asks before discarding pending edits", async ({ page }) => {
     .getByRole("button", { name: "Next page" })
     .click();
   const dialog = page.getByRole("dialog", { name: "Unsaved changes" });
-  await dialog.getByRole("button", { name: "Apply" }).click();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("alert")).toContainText(
     "id = 2 matched 0 rows",
@@ -820,7 +820,7 @@ test("new and deleted rows submit together with defaults", async ({ page }) => {
   ).toContainText("1 insert · 1 delete");
   await page
     .getByRole("group", { name: "Pending changes" })
-    .getByRole("button", { name: "Apply" })
+    .getByRole("button", { name: "Apply", exact: true })
     .click();
   const statements = await sql(page);
   expect(statements).toHaveLength(3);
@@ -974,11 +974,13 @@ test("the inspector edits only the cell it was opened for", async ({
   // Another cell is only inspected, never edited through the old editor.
   await cell(page, 2, "note").click();
   await expect(page.getByRole("textbox", { name: "Edit value" })).toBeHidden();
-  await expect(page.getByRole("button", { name: "Apply" })).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Apply", exact: true }),
+  ).toBeHidden();
   // Back on the multi-line cell, a double-click edits it again and Apply lands.
   await cell(page, 1, "name").dblclick();
   await page.getByRole("textbox", { name: "Edit value" }).fill("one\ntwo");
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
@@ -1008,7 +1010,7 @@ test("editable JSON opens a searchable view and keeps exact text for Apply", asy
   const editor = inspector.getByRole("textbox", { name: "Edit value" });
   await expect(editor).toHaveValue(json);
   await editor.fill('{"profile":{"name":"Grace"}}');
-  await inspector.getByRole("button", { name: "Apply" }).click();
+  await inspector.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
@@ -1203,5 +1205,7 @@ test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
   ).toContainText("0 changes");
-  await expect(page.getByRole("button", { name: "Apply" })).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Apply", exact: true }),
+  ).toBeDisabled();
 });
