@@ -31,12 +31,9 @@
 .designer-tabs,
 .designer-row-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
   margin: 12px 0;
-}
-.designer-tabs [aria-selected="true"] {
-  font-weight: 600;
-  border-color: var(--accent);
 }
 .designer-section {
   min-width: 0;
@@ -59,7 +56,8 @@
   min-width: 90px;
   box-sizing: border-box;
 }
-.table-designer .dropped {
+.table-designer .dropped:not(tr),
+.designer-grid tr.dropped td:not(.designer-row-tools) {
   opacity: 0.55;
   text-decoration: line-through;
 }
@@ -325,4 +323,151 @@
 .designer-hint {
   color: var(--secondary);
   font-size: 12px;
+}
+
+/* New Table / Modify Table: tabs, column grid and problems. */
+.table-designer fieldset.designer-table {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.table-designer .designer-tabs {
+  gap: 2px;
+  margin: 18px 0 0;
+  border-bottom: 1px solid var(--border);
+}
+.table-designer .designer-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -1px;
+  padding: 7px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+.table-designer .designer-tabs button:hover {
+  color: var(--text);
+}
+.table-designer .designer-tabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.designer-tab-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+}
+.designer-tabs [aria-selected="true"] .designer-tab-count {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.designer-tab-alert {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.table-designer fieldset.designer-section {
+  border: 0;
+  border-radius: 0;
+  padding: 10px 0 0;
+}
+.designer-grid th {
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.designer-grid .designer-col-name,
+.designer-grid .designer-col-type {
+  width: 22%;
+}
+.designer-grid .designer-col-flag {
+  width: 1%;
+  padding-inline: 8px;
+  text-align: center;
+}
+.designer-grid .designer-col-tools {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+.designer-grid tbody tr:hover td {
+  background: var(--active-line);
+}
+.designer-grid tbody tr.selected td {
+  background: var(--accent-soft);
+}
+.designer-grid td:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.designer-grid td:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.table-designer button.designer-icon {
+  min-width: 26px;
+  padding: 3px 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--secondary);
+  line-height: 1;
+}
+.table-designer button.designer-icon:hover:enabled {
+  border-color: var(--control-border);
+  color: var(--text);
+}
+.table-designer button.designer-remove:hover:enabled {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.table-designer button.designer-icon:disabled {
+  opacity: 0.3;
+}
+.table-designer button.designer-idle {
+  visibility: hidden;
+}
+.table-designer button.designer-restore {
+  margin-left: 4px;
+  padding: 3px 8px;
+}
+.table-designer button.designer-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.designer-grid button.designer-link {
+  display: block;
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.table-designer input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.designer-problems {
+  margin: 12px 0 0;
+  padding-left: 20px;
+}
+.designer-problems li + li {
+  margin-top: 4px;
+}
+.designer-subheading {
+  margin: 14px 0 0;
+  font-size: 13px;
+  font-weight: 600;
 }

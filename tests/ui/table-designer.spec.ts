@@ -224,25 +224,61 @@ async function openSchema(page: Page, profile = "Warehouse") {
   await row(page, "designer_fixture").click();
 }
 
-test("New Table previews CREATE TABLE and Open in Console runs nothing", async ({
-  page,
-}) => {
+async function newTable(page: Page) {
   await native(page);
   await openSchema(page);
   await row(page, "designer_fixture").click({ button: "right" });
   await page.getByRole("menuitem", { name: "New Table…" }).click();
-  const dialog = page.getByRole("dialog", {
-    name: "New table in designer_fixture",
-  });
-  await expect(dialog.getByLabel("Problems")).toContainText("Name the table.");
+  return page.getByRole("dialog", { name: "New table in designer_fixture" });
+}
+
+test("New Table starts at its name, edits the key in the grid and Open in Console runs nothing", async ({
+  page,
+}) => {
+  const dialog = await newTable(page);
+  const preview = dialog.getByLabel("SQL preview");
+  await expect(dialog.getByLabel("Table name")).toBeFocused();
+  await expect(dialog.getByLabel("Problems")).toHaveCount(0);
+  await expect(preview).toHaveText("-- Enter a table name to see the SQL.");
+  await expect(
+    dialog.getByRole("button", { name: "Create table", exact: true }),
+  ).toBeDisabled();
+  await expect(dialog.getByLabel("Column 1 primary key")).toBeChecked();
+  await expect(dialog.getByLabel("Column 1 not null")).toBeDisabled();
+  await expect(dialog.getByLabel("Column 1 default")).toHaveAttribute(
+    "placeholder",
+    "Identity (auto-increment)",
+  );
+  await expect(
+    dialog.getByRole("tab", { name: "Keys 1", exact: true }),
+  ).toBeVisible();
   await dialog.getByLabel("Table name").fill("invoices");
-  await dialog.getByRole("button", { name: "Add column" }).click();
+  await dialog.getByLabel("Column 1 name").press("Enter");
+  await expect(dialog.getByLabel("Column 2 name")).toBeFocused();
   await dialog.getByLabel("Column 2 name").fill("total");
   await dialog.getByLabel("Column 2 type").fill("numeric(12,2)");
   await dialog.getByLabel("Column 2 not null").check();
-  await expect(dialog.getByLabel("SQL preview")).toHaveText(
+  await expect(preview).toHaveText(
     'CREATE TABLE "designer_fixture"."invoices" (\n    "id" bigint GENERATED ALWAYS AS IDENTITY,\n    "total" numeric(12,2) NOT NULL,\n    PRIMARY KEY ("id")\n);\n',
   );
+  await dialog.getByLabel("Column 2 primary key").check();
+  await dialog
+    .getByRole("button", { name: "Move column 2 up", exact: true })
+    .click();
+  await expect(preview).toHaveText(
+    'CREATE TABLE "designer_fixture"."invoices" (\n    "total" numeric(12,2) NOT NULL,\n    "id" bigint GENERATED ALWAYS AS IDENTITY,\n    PRIMARY KEY ("id", "total")\n);\n',
+  );
+  await dialog.getByLabel("Column 2 primary key").uncheck();
+  await dialog.getByLabel("Column 1 primary key").uncheck();
+  await expect(preview).not.toContainText("PRIMARY KEY");
+  await expect(
+    dialog.getByRole("tab", { name: "Keys", exact: true }),
+  ).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "Remove column 1", exact: true })
+    .click();
+  await expect(dialog.getByLabel("Column 2 name")).toHaveCount(0);
+  await expect(dialog.getByLabel("Column 1 name")).toHaveValue("id");
   await dialog.getByRole("button", { name: "Open in Console" }).click();
   await expect(dialog).not.toBeVisible();
   await expect(activeTab(page)).toHaveAccessibleName("Create table invoices");
@@ -250,6 +286,39 @@ test("New Table previews CREATE TABLE and Open in Console runs nothing", async (
     'CREATE TABLE "designer_fixture"."invoices"',
   );
   expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("New Table flags a cleared name and Problems lead to their fields", async ({
+  page,
+}) => {
+  const dialog = await newTable(page);
+  const name = dialog.getByLabel("Table name");
+  await name.fill("invoices");
+  await name.fill("");
+  await expect(dialog.getByLabel("Problems")).toContainText("Name the table.");
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.getByLabel("SQL preview")).toHaveText(
+    "-- Fix the problems above to see the SQL.",
+  );
+  await dialog.getByLabel("Column 1 name").fill("");
+  await dialog
+    .getByRole("button", { name: "Name the column.", exact: true })
+    .click();
+  await expect(dialog.getByLabel("Column 1 name")).toBeFocused();
+  await dialog.getByLabel("Column 1 name").fill("id");
+  await dialog.getByRole("tab", { name: "Keys 1", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add unique key" }).click();
+  await dialog.getByRole("tab", { name: "Columns 1", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Choose at least one column.", exact: true })
+    .click();
+  await expect(
+    dialog.getByRole("tab", { name: "Keys 2", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await dialog
+    .getByRole("button", { name: "Name the table.", exact: true })
+    .click();
+  await expect(name).toBeFocused();
 });
 
 test("Modify Table shows only the changes, keeping a rename a rename", async ({
@@ -469,8 +538,9 @@ test("declining dangerous SQL restores the edited draft without running it", asy
   page,
 }) => {
   const dialog = await modify(page, { dropWarnings: true });
-  await dialog.getByLabel("Column 5 name").click();
-  await dialog.getByRole("button", { name: "Remove column" }).click();
+  await dialog
+    .getByRole("button", { name: "Remove column 5", exact: true })
+    .click();
   await dialog.getByRole("button", { name: "Execute", exact: true }).click();
   const confirmation = page.getByRole("dialog", {
     name: 'Drop column "note"?',
@@ -528,8 +598,9 @@ test("Execute runs the displayed script once in a new console", async ({
 
 test("dropping a column asks before it runs", async ({ page }) => {
   const dialog = await modify(page, { dropWarnings: true });
-  await dialog.getByLabel("Column 5 name").click();
-  await dialog.getByRole("button", { name: "Remove column" }).click();
+  await dialog
+    .getByRole("button", { name: "Remove column 5", exact: true })
+    .click();
   await expect(dialog.getByLabel("Warnings")).toContainText(
     'Dropping column "note" deletes its data.',
   );
@@ -550,10 +621,8 @@ test("dropping two columns lists each removed object once", async ({
   page,
 }) => {
   const dialog = await modify(page, { dropWarnings: true });
-  for (const label of ["Column 5 name", "Column 6 name"]) {
-    await dialog.getByLabel(label).click();
-    await dialog.getByRole("button", { name: "Remove column" }).click();
-  }
+  for (const label of ["Remove column 5", "Remove column 6"])
+    await dialog.getByRole("button", { name: label, exact: true }).click();
   await dialog.getByRole("button", { name: "Execute", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "Drop 2 columns?" });
   await expect(
@@ -1077,10 +1146,11 @@ test("Restore column removes automatically planned drops from the preview", asyn
   page,
 }) => {
   const dialog = await modify(page);
-  await dialog.getByLabel("Column 5 name").click();
-  await dialog.getByRole("button", { name: "Remove column" }).click();
   await dialog
-    .getByRole("button", { name: "Restore column", exact: true })
+    .getByRole("button", { name: "Remove column 5", exact: true })
+    .click();
+  await dialog
+    .getByRole("button", { name: "Restore column 5", exact: true })
     .click();
   await expect(dialog.getByLabel("SQL preview")).toHaveText("-- No changes.");
   await expect(

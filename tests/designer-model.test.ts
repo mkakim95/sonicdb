@@ -6,8 +6,10 @@ import {
   canMoveColumn,
   columnName,
   draftFromStructure,
+  isPrimaryColumn,
   removeColumn,
   removeItem,
+  setPrimaryColumn,
 } from "../src/designer/model";
 import { designerStructure } from "./designerFixtures";
 
@@ -94,5 +96,24 @@ describe("a blank draft", () => {
     expect(ch.columns[0]).toMatchObject({ name: "id", dataType: "UInt64" });
     expect(ch.clickhouse).toMatchObject({ engine: "MergeTree", orderBy: "id" });
     expect(ch.keys).toEqual([]);
+  });
+
+  it("edits the one primary key from a column, dropping it once empty", () => {
+    const draft = blankDraft("postgresql", "sonicdb", "public");
+    const id = draft.columns[0]!;
+    const tenant = addColumn(draft);
+    setPrimaryColumn(draft, tenant, true);
+    expect(draft.keys).toHaveLength(1);
+    expect(draft.keys[0]!.columns).toEqual([id.uid, tenant.uid]);
+    expect(tenant.notNull).toBe(true);
+    setPrimaryColumn(draft, id, false);
+    setPrimaryColumn(draft, tenant, false);
+    expect(draft.keys).toEqual([]);
+    expect(isPrimaryColumn(draft, tenant)).toBe(false);
+    setPrimaryColumn(draft, tenant, true);
+    expect(draft.keys[0]).toMatchObject({
+      primary: true,
+      columns: [tenant.uid],
+    });
   });
 });

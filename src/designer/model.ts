@@ -534,3 +534,23 @@ export const isPrimaryColumn = (draft: TableDraft, column: ColumnDraft) =>
   draft.keys.some(
     (key) => !key.dropped && key.primary && key.columns.includes(column.uid),
   );
+
+/**
+ * The column grid's PK box: adds the column to the primary key, creating the
+ * key when there is none, or takes it out and drops a key left empty.
+ */
+export function setPrimaryColumn(
+  draft: TableDraft,
+  column: ColumnDraft,
+  primary: boolean,
+) {
+  let key = draft.keys.find((item) => item.primary && !item.dropped);
+  if (primary) {
+    key ??= addKey(draft, true);
+    if (!key.columns.includes(column.uid)) key.columns.push(column.uid);
+    column.notNull = true;
+  } else if (key) {
+    key.columns = key.columns.filter((uid) => uid !== column.uid);
+    if (!key.columns.length) removeItem(draft, "keys", key.uid);
+  }
+}

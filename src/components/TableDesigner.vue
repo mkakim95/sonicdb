@@ -38,6 +38,7 @@ const designer = useTableDesigner(
   props.guard,
 );
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const tableName = useTemplateRef<HTMLInputElement>("tableName");
 type Section =
   "columns" | "keys" | "foreignKeys" | "checks" | "indexes" | "engine";
 const sections = computed<[Section, string][]>(() =>
@@ -56,6 +57,33 @@ const sections = computed<[Section, string][]>(() =>
       ],
 );
 const section = ref<Section>("columns");
+const sectionOf = (field: string): Section | null => {
+  const head = field.split(".")[0];
+  if (head === "clickhouse") return "engine";
+  return sections.value.some(([id]) => id === head) ? (head as Section) : null;
+};
+const counts = computed<Partial<Record<Section, number>>>(() => {
+  const draft = designer.draft.value;
+  const live = (items: { dropped: boolean }[]) =>
+    items.filter((item) => !item.dropped).length;
+  return {
+    columns: live(draft.columns),
+    keys: live(draft.keys),
+    foreignKeys: live(draft.foreignKeys),
+    checks: live(draft.checks),
+    indexes: live(draft.indexes),
+  };
+});
+/** A new table's empty name is the first thing to fill in, not yet a mistake. */
+const nameTouched = ref(false);
+const problems = computed(() =>
+  props.mode.kind === "create" && !nameTouched.value
+    ? designer.problems.value.filter((problem) => problem.field !== "name")
+    : designer.problems.value,
+);
+const flagged = computed(
+  () => new Set(problems.value.map((problem) => sectionOf(problem.field))),
+);
 const confirmingClose = ref(false);
 let handoffClose = false;
 let executionPending = false;
@@ -77,15 +105,41 @@ const heading = computed(() =>
             : `Modify table ${props.mode.name}`,
 );
 const preview = computed(() => {
+  if (problems.value.length) return "-- Fix the problems above to see the SQL.";
   if (designer.problems.value.length)
-    return "-- Fix the problems above to see the SQL.";
+    return "-- Enter a table name to see the SQL.";
   const sql = designer.script.value?.sql ?? "";
   return sql || "-- No changes.";
 });
-onMounted(() => {
+onMounted(async () => {
   dialog.value?.showModal();
-  void designer.load();
+  await designer.load();
+  if (props.mode.kind !== "create" || disposed) return;
+  await nextTick();
+  tableName.value?.focus();
 });
+/** Opens the part of the form a problem belongs to and focuses its field. */
+async function showProblem(field: string) {
+  const target = sectionOf(field);
+  if (target) section.value = target;
+  await nextTick();
+  const root = dialog.value;
+  const [head, uid, key] = field.split(".");
+  const row =
+    head === "columns" && uid
+      ? root?.querySelector(`[data-column-uid="${uid}"]`)
+      : null;
+  const element =
+    field === "name"
+      ? tableName.value
+      : field === "columns"
+        ? root?.querySelector<HTMLElement>('[data-action="add-column"]')
+        : (row?.querySelector<HTMLElement>(`[data-field="${key}"]:enabled`) ??
+          row?.querySelector<HTMLElement>("input:enabled"));
+  (
+    element ?? root?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')
+  )?.focus();
+}
 function requestClose() {
   if (designer.changed.value && !designer.stale.value)
     confirmingClose.value = true;
@@ -171,17 +225,24 @@ function closed() {
           <label
             >Name
             <input
+              ref="tableName"
               v-model="designer.draft.value.name"
               aria-label="Table name"
+              placeholder="e.g. invoices"
+              :aria-invalid="
+                problems.some((problem) => problem.field === 'name')
+              "
               spellcheck="false"
               autocapitalize="off"
               autocorrect="off"
+              @input="nameTouched = true"
           /></label>
           <label
             >Comment
             <input
               v-model="designer.draft.value.comment"
               aria-label="Table comment"
+              placeholder="Optional"
           /></label>
           <p
             v-if="designer.draft.value.fixed"
@@ -200,6 +261,15 @@ function closed() {
             @click="section = id"
           >
             {{ label }}
+            <span v-if="counts[id]" class="designer-tab-count">{{
+              counts[id]
+            }}</span>
+            <span
+              v-if="flagged.has(id)"
+              class="designer-tab-alert"
+              title="Has problems"
+              aria-hidden="true"
+            />
           </button>
         </div>
         <fieldset
@@ -231,27 +301,18 @@ function closed() {
       </template>
       <ColumnDropImpact :designer="designer" />
       <section class="designer-output">
-        <h3
-          v-if="
-            mode.kind === 'addIndex' ||
-            mode.kind === 'addColumn' ||
-            mode.kind === 'editColumn' ||
-            mode.kind === 'dropColumn'
-          "
-          class="add-column-preview-title"
-        >
-          SQL preview
-        </h3>
         <ul
-          v-if="designer.problems.value.length"
+          v-if="problems.length"
           aria-label="Problems"
           class="designer-problems"
         >
           <li
-            v-for="problem in designer.problems.value"
+            v-for="problem in problems"
             :key="problem.field + problem.message"
           >
-            {{ problem.message }}
+            <button class="designer-link" @click="showProblem(problem.field)">
+              {{ problem.message }}
+            </button>
           </li>
         </ul>
         <ul
@@ -266,6 +327,7 @@ function closed() {
             {{ warning.message }}
           </li>
         </ul>
+        <h3 class="add-column-preview-title">SQL preview</h3>
         <pre aria-label="SQL preview" class="designer-preview">{{
           preview
         }}</pre>
@@ -303,7 +365,13 @@ function closed() {
           :disabled="!designer.canApply.value"
           @click="apply(true)"
         >
-          {{ mode.kind === "dropColumn" ? "Drop column" : "Execute" }}
+          {{
+            mode.kind === "dropColumn"
+              ? "Drop column"
+              : mode.kind === "create"
+                ? "Create table"
+                : "Execute"
+          }}
         </button>
       </div>
     </template>
