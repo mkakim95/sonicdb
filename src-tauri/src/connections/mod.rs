@@ -1,5 +1,7 @@
 pub mod clickhouse_transport;
 pub(crate) mod client_identity;
+#[cfg(any(target_os = "macos", test))]
+mod credential_reads;
 mod credentials;
 mod key_picker;
 pub mod model;

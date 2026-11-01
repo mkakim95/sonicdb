@@ -14,9 +14,8 @@ const MISSING_PASSWORD: &str = "No password is saved for this connection. Enter 
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "com.sonicdb.app.connections";
 
-/// How long a read may stand in front of the system's Keychain confirmation
-/// dialog. The dialog outlives the wait, so an answer given after it still
-/// reaches the entry's access list and the next read finds it there.
+/// Maximum time a caller waits for Keychain. The process-wide read cache
+/// retains the pending request and any late answer beyond this deadline.
 #[cfg(target_os = "macos")]
 const CONFIRMATION_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -35,8 +34,15 @@ static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(target_os = "macos")]
 fn gate() -> Result<std::sync::MutexGuard<'static, ()>, String> {
-    GATE.lock()
-        .map_err(|_| "Keychain access is unavailable. Restart SonicDB.".into())
+    GATE.try_lock().map_err(|error| match error {
+        std::sync::TryLockError::WouldBlock => {
+            "macOS is waiting for Keychain access. Answer the existing dialog, then try again."
+                .into()
+        }
+        std::sync::TryLockError::Poisoned(_) => {
+            "Keychain access is unavailable. Restart SonicDB.".into()
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -100,25 +106,13 @@ fn needs_confirmation(failure: &ReadFailure) -> bool {
     )
 }
 
-/// Read once more with the system dialog allowed: off the non-interactive
-/// policy, and off this thread, so a dialog nobody answers cannot hold the
-/// caller for longer than `CONFIRMATION_WAIT`.
+/// The read worker owns the policy gate for the entire system dialog,
+/// including after its caller times out. Other operations return a busy
+/// error instead of changing the process-wide interaction policy underneath it.
 #[cfg(target_os = "macos")]
 fn read_with_confirmation(reference: &str) -> Result<String, String> {
     let _gate = gate()?;
-    let (answer, wait) = std::sync::mpsc::channel();
-    let wanted = reference.to_string();
-    std::thread::Builder::new()
-        .name("keychain-confirmation".into())
-        .spawn(move || {
-            let _ = answer.send(read(&wanted));
-        })
-        .map_err(|_| "Could not ask macOS for access to the saved password.")?;
-    match wait.recv_timeout(CONFIRMATION_WAIT) {
-        Ok(Ok(secret)) => Ok(secret),
-        Ok(Err(failure)) => Err(explain(failure)),
-        Err(_) => Err("macOS asked whether SonicDB may use the saved password and the request is still unanswered. Answer it — Always Allow settles it for this build — or enter the password again.".into()),
-    }
+    read(reference).map_err(explain)
 }
 
 #[cfg(target_os = "macos")]
@@ -141,34 +135,39 @@ fn explain(failure: ReadFailure) -> String {
 impl CredentialStore for OsCredentialStore {
     fn get(&self, reference: &str) -> Result<String, String> {
         super::model::validate_id(reference)?;
-        match with_keychain(|| Ok(read(reference)))? {
-            Ok(secret) => Ok(secret),
-            // The password is there, and the system has a question about it
-            // worth putting to the user: answered once, a saved password
-            // survives the rebuild that invalidated this build's access, where
-            // a prompt-free refusal sent them back to the password field after
-            // every rebuild.
-            Err(failure) if needs_confirmation(&failure) => read_with_confirmation(reference),
-            Err(failure) => Err(explain(failure)),
-        }
+        let wanted = reference.to_owned();
+        super::credential_reads::CredentialReads::shared().get(
+            reference,
+            CONFIRMATION_WAIT,
+            move || match with_keychain(|| Ok(read(&wanted)))? {
+                Ok(secret) => Ok(secret),
+                Err(failure) if needs_confirmation(&failure) => read_with_confirmation(&wanted),
+                Err(failure) => Err(explain(failure)),
+            },
+        )
     }
     fn set(&self, reference: &str, password: &str) -> Result<(), String> {
-        with_keychain(|| {
-            entry(reference)?.set_password(password).map_err(|_| {
-                "Could not save the password in macOS Keychain. Unlock it and try again.".into()
+        super::model::validate_id(reference)?;
+        super::credential_reads::CredentialReads::shared().change(reference, Some(password), || {
+            with_keychain(|| {
+                entry(reference)?.set_password(password).map_err(|_| {
+                    "Could not save the password in macOS Keychain. Unlock it and try again.".into()
+                })
             })
         })
     }
     fn delete(&self, reference: &str) -> Result<(), String> {
         super::model::validate_id(reference)?;
-        with_keychain(|| {
-            // Delete by attributes; keyring's legacy delete first reads the
-            // password, which needlessly requests access to its secret data.
-            match security_framework::passwords::delete_generic_password(SERVICE, reference) {
-                Ok(()) => Ok(()),
-                Err(error) if error.code() == status::ITEM_NOT_FOUND => Ok(()),
-                Err(_) => Err("Could not remove the password from macOS Keychain.".into()),
-            }
+        super::credential_reads::CredentialReads::shared().change(reference, None, || {
+            with_keychain(|| {
+                // Delete by attributes; keyring's legacy delete first reads the
+                // password, which needlessly requests access to its secret data.
+                match security_framework::passwords::delete_generic_password(SERVICE, reference) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.code() == status::ITEM_NOT_FOUND => Ok(()),
+                    Err(_) => Err("Could not remove the password from macOS Keychain.".into()),
+                }
+            })
         })
     }
 }
@@ -429,8 +428,9 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
     return local;
 }
 
-/// A shipped build has a stable code identity and stores passwords where they
-/// belong; the development store is not compiled into it at all.
+/// A shipped build stores passwords in Keychain. Ad-hoc release signatures
+/// still require renewed permission after updates; the development writer is
+/// not compiled into this build.
 #[cfg(not(debug_assertions))]
 pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
     #[cfg(target_os = "macos")]
@@ -626,12 +626,27 @@ mod tests {
     fn live_keychain_roundtrip() {
         let key = uuid::Uuid::new_v4().to_string();
         let vault = OsCredentialStore;
-        vault.set(&key, "sonicdb-test-only-credential").unwrap();
-        let read = vault.get(&key);
+        // Seed below the session cache, so the first get exercises the real
+        // Security API instead of merely returning the value set cached.
+        with_keychain(|| {
+            entry(&key)?
+                .set_password("sonicdb-test-only-credential")
+                .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let first = vault.get(&key);
+        let second = OsCredentialStore.get(&key);
+        let changed = vault.set(&key, "sonicdb-test-only-replacement");
+        let replacement = OsCredentialStore.get(&key);
+        let persisted = with_keychain(|| read(&key).map_err(explain));
         let deleted = vault.delete(&key);
-        assert_eq!(read.unwrap(), "sonicdb-test-only-credential");
+        assert_eq!(first.unwrap(), "sonicdb-test-only-credential");
+        assert_eq!(second.unwrap(), "sonicdb-test-only-credential");
+        changed.unwrap();
+        assert_eq!(replacement.unwrap(), "sonicdb-test-only-replacement");
+        assert_eq!(persisted.unwrap(), "sonicdb-test-only-replacement");
         deleted.unwrap();
-        assert!(vault.get(&key).is_err());
+        assert_eq!(vault.get(&key).unwrap_err(), MISSING_PASSWORD);
     }
 }
 
