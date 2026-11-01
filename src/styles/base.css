@@ -25,7 +25,7 @@
   --shadow: 0 18px 64px #0007;
   --danger: #e08a8a;
   /* Borders of the fields a user types into or chooses from. */
-  --control-border: #2a3335;
+  --control-border: #64766d;
   --menu-shadow: 0 8px 24px #0005;
   --backdrop: #07171491;
   --backdrop-soft: #0d191977;
@@ -141,6 +141,7 @@ button {
 }
 button:disabled {
   cursor: default;
+  opacity: 0.45;
 }
 button:focus-visible,
 [tabindex]:focus-visible {
@@ -323,4 +324,9 @@ p {
   border-radius: 50%;
   background: var(--accent);
   flex-shrink: 0;
+}
+
+.secondary-button:not(:disabled):hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }

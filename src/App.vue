@@ -449,6 +449,17 @@ function renameTab(id: string, title: string) {
 }
 /** The colour of the connection a tab runs on, if it was given one. */
 const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
+const tabContext = (id: string) => {
+  const state = sessions.states[id];
+  const profile = profiles.value.find(
+    (profile) => profile.id === state?.profileId,
+  );
+  return profile
+    ? [profile.name, state?.database || profile.database]
+        .filter(Boolean)
+        .join(" · ")
+    : "No connection";
+};
 const tabDetail = (id: string) => {
   const state = sessions.states[id];
   const profile = profiles.value.find(({ id }) => id === state?.profileId);
@@ -792,6 +803,7 @@ const {
           :active-id="activeId"
           :tab-color="tabColor"
           :tab-detail="tabDetail"
+          :tab-context="tabContext"
           :window-width="windowWidth"
           :sidebar-width="sidebarHidden ? 0 : sidebarWidth"
           @activate="activateTab"
@@ -818,6 +830,10 @@ const {
           :has-sql="!!activeSql.trim()"
           :has-selection="!activeTab.state.selection.main.empty"
           :exporting-query="!!queryExport?.busy"
+          :can-export-loaded="!!resultOutput?.canExportLoaded"
+          :editor-expanded="verticalMode === 'editor'"
+          @toggle-editor="toggleVertical('editor')"
+          @export-loaded="resultOutput?.exportLoaded($event)"
           :databases="databases"
           :databases-loading="databasesLoading"
           :database="activeDatabase"
@@ -914,6 +930,8 @@ const {
         />
         <ResultOutput
           ref="resultOutput"
+          :expanded="verticalMode === 'results'"
+          @toggle-expand="toggleVertical('results')"
           :key="activeId"
           :tab-id="activeId"
           :order-error="orderError"
@@ -975,14 +993,6 @@ const {
         <div class="panel-actions" role="group" aria-label="Workspace panels">
           <button class="panel-action" @click="toggleTree">
             {{ sidebarHidden ? "Show tree" : "Hide tree" }}
-          </button>
-          <button class="panel-action" @click="toggleVertical('results')">
-            {{
-              verticalMode === "results" ? "Restore results" : "Expand results"
-            }}
-          </button>
-          <button class="panel-action" @click="toggleVertical('editor')">
-            {{ verticalMode === "editor" ? "Restore editor" : "Expand editor" }}
           </button>
         </div>
         <button class="settings-toggle" @click="settingsDialog?.open()">

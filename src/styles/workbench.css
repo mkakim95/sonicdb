@@ -123,7 +123,7 @@
   gap: 14px;
   background: var(--editor);
 }
-@container (max-width: 820px) {
+@container (max-width: 1050px) {
   .query-controls {
     height: auto;
     min-height: 46px;
@@ -372,7 +372,7 @@
   color: var(--accent);
   padding: 7px 13px;
   font-size: 12px;
-  opacity: 0.55;
+  opacity: 1;
 }
 .run-button span {
   font-size: 9px;
@@ -420,4 +420,44 @@
 }
 .resizing {
   user-select: none;
+}
+
+.tab-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 220px;
+  text-align: left;
+}
+.tab-title,
+.tab-context {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-context {
+  color: var(--secondary);
+  font-size: 11px;
+}
+.toolbar-export {
+  position: relative;
+  flex-shrink: 0;
+}
+.toolbar-export .menu {
+  left: auto;
+  right: 0;
+  width: min(330px, calc(100vw - 32px));
+}
+.export-menu-heading {
+  padding: 7px 9px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.query-controls .toolbar-right {
+  gap: 8px;
+}
+.output-header > .panel-action {
+  flex-shrink: 0;
+  margin-left: 8px;
 }

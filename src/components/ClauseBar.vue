@@ -35,6 +35,28 @@ const draft = defineModel<{ filter: string; order: string }>("draft", {
         @keydown.enter.prevent="emit('filter', draft.filter)"
         @keydown.esc.prevent="draft.filter = filter"
       />
+      <span v-if="draft.filter !== filter" class="clause-state" role="status"
+        >Not applied</span
+      >
+      <button
+        class="clause-action"
+        aria-label="Apply WHERE"
+        :disabled="busy || draft.filter === filter"
+        @click="emit('filter', draft.filter)"
+      >
+        Apply
+      </button>
+      <button
+        class="clause-action"
+        aria-label="Clear WHERE"
+        :disabled="busy || (!draft.filter && !filter)"
+        @click="
+          draft.filter = '';
+          emit('filter', '');
+        "
+      >
+        Clear
+      </button>
     </div>
     <div class="clause">
       <span aria-hidden="true">ORDER BY</span>
@@ -51,6 +73,28 @@ const draft = defineModel<{ filter: string; order: string }>("draft", {
         @keydown.enter.prevent="emit('order', draft.order)"
         @keydown.esc.prevent="draft.order = order"
       />
+      <span v-if="draft.order !== order" class="clause-state" role="status"
+        >Not applied</span
+      >
+      <button
+        class="clause-action"
+        aria-label="Apply ORDER BY"
+        :disabled="busy || draft.order === order"
+        @click="emit('order', draft.order)"
+      >
+        Apply
+      </button>
+      <button
+        class="clause-action"
+        aria-label="Clear ORDER BY"
+        :disabled="busy || (!draft.order && !order)"
+        @click="
+          draft.order = '';
+          emit('order', '');
+        "
+      >
+        Clear
+      </button>
     </div>
   </div>
 </template>

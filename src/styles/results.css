@@ -392,3 +392,27 @@ button.grid-column-label {
   background: var(--surface);
   font-size: 12px;
 }
+
+.clause-bar {
+  flex-wrap: wrap;
+}
+.clause {
+  flex-wrap: wrap;
+  flex-basis: 320px;
+}
+.clause input {
+  flex-basis: 100px;
+}
+.clause .clause-state {
+  color: var(--syntax-number);
+  font: inherit;
+  letter-spacing: normal;
+}
+.clause-action {
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+.clause-action:not(:disabled):hover {
+  background: var(--accent-soft);
+}

@@ -20,6 +20,8 @@ const props = defineProps<{
   hasSql: boolean;
   hasSelection: boolean;
   exportingQuery: boolean;
+  canExportLoaded?: boolean;
+  editorExpanded?: boolean;
   /** The databases of the chosen connection's server the tab could run in. */
   databases: string[];
   databasesLoading: boolean;
@@ -50,6 +52,8 @@ const emit = defineEmits<{
   run: [];
   runMode: [mode: "current" | "selection" | "all"];
   exportQuery: [];
+  exportLoaded: [format: "csv" | "json"];
+  toggleEditor: [];
   cancel: [];
   disconnect: [];
   reconnect: [];
@@ -59,6 +63,24 @@ const emit = defineEmits<{
   mode: [mode: "auto" | "manual"];
   transaction: [action: "commit" | "rollback"];
 }>();
+const exportTrigger = ref<HTMLButtonElement | null>(null);
+const {
+  root: exportRoot,
+  menu: exportMenu,
+  open: exportMenuOpen,
+  openMenu: openExportMenu,
+  closeMenu: closeExportMenu,
+  move: moveExportMenu,
+  onEscape: escapeExportMenu,
+  onFocusOut: exportFocusOut,
+} = useMenu(() => exportTrigger.value);
+void exportRoot;
+void exportMenu;
+function chooseExport(format?: "csv" | "json") {
+  closeExportMenu();
+  if (format) emit("exportLoaded", format);
+  else emit("exportQuery");
+}
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
 const transactionTrigger = ref<HTMLButtonElement | null>(null);
@@ -459,15 +481,67 @@ const manualTransactions = computed(() =>
       >{{ sessionLabel(activity) }}</span
     >
     <div class="toolbar-right">
-      <button
-        class="secondary-button query-export-button"
-        aria-label="Execute query and export all rows"
-        title="Run the selected statement again on a separate read-only connection and export all rows. Uncommitted changes, temporary tables and other session settings are not included."
-        :disabled="!canRun || exportingQuery"
-        @click="emit('exportQuery')"
+      <div
+        ref="exportRoot"
+        class="toolbar-export"
+        @keydown.esc.prevent="escapeExportMenu()"
+        @keydown.down.prevent="
+          exportMenuOpen ? moveExportMenu(1) : openExportMenu()
+        "
+        @keydown.up.prevent="
+          exportMenuOpen ? moveExportMenu(-1) : openExportMenu()
+        "
+        @focusout="exportFocusOut"
       >
-        Execute query and export all rows…
-      </button>
+        <button
+          ref="exportTrigger"
+          class="secondary-button"
+          aria-label="Export"
+          aria-haspopup="menu"
+          :aria-expanded="exportMenuOpen"
+          :disabled="(!canRun || exportingQuery) && !canExportLoaded"
+          @click="exportMenuOpen ? closeExportMenu() : openExportMenu()"
+        >
+          Export… <span aria-hidden="true">▾</span>
+        </button>
+        <div
+          v-if="exportMenuOpen"
+          ref="exportMenu"
+          class="menu"
+          role="menu"
+          aria-label="Export scope"
+        >
+          <span class="export-menu-heading">Loaded rows · no new query</span>
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="!canExportLoaded"
+            @click="chooseExport('csv')"
+          >
+            Loaded rows as CSV…
+          </button>
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="!canExportLoaded"
+            @click="chooseExport('json')"
+          >
+            Loaded rows as JSON…
+          </button>
+          <hr class="menu-separator" />
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="!canRun || exportingQuery"
+            @click="chooseExport()"
+          >
+            Execute query and export all rows…
+          </button>
+          <span class="export-menu-heading"
+            >Runs again on a separate read-only connection</span
+          >
+        </div>
+      </div>
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
       >
@@ -505,6 +579,13 @@ const manualTransactions = computed(() =>
         @click="emit('cancel')"
       >
         Cancel query
+      </button>
+      <button
+        class="panel-action"
+        :aria-pressed="editorExpanded"
+        @click="emit('toggleEditor')"
+      >
+        {{ editorExpanded ? "Restore editor" : "Expand editor" }}
       </button>
     </div>
   </div>

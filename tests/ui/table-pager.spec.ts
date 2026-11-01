@@ -852,3 +852,30 @@ test("a new table tab starts on the default page size, and an open one keeps its
     `SELECT * FROM "public"."orders" LIMIT 100`,
   ]);
 });
+
+test("visible clause actions apply and clear only their own clause", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const where = page.getByLabel("WHERE clause");
+  const order = page.getByLabel("ORDER BY clause");
+  await where.fill("id > 1200");
+  await order.fill("id desc");
+  await expect(page.getByText("Not applied", { exact: true })).toHaveCount(2);
+  await page.getByRole("button", { name: "Apply WHERE", exact: true }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText("WHERE id > 1200");
+  await expect(order).toHaveValue("id desc");
+  await page
+    .getByRole("button", { name: "Apply ORDER BY", exact: true })
+    .click();
+  await expect(page.getByRole("gridcell").first()).toHaveText("1203");
+  await page.getByRole("button", { name: "Clear WHERE", exact: true }).click();
+  await expect(page.getByLabel("SQL editor")).not.toContainText("WHERE");
+  await expect(page.getByLabel("SQL editor")).toContainText("ORDER BY id desc");
+  await expect(
+    page
+      .getByRole("tab", { name: "public.orders", exact: true })
+      .locator(".tab-context"),
+  ).toContainText("Warehouse · analytics");
+});

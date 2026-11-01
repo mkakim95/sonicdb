@@ -394,8 +394,12 @@ test("full query export writes separately from the retained result and can be ca
 }) => {
   await fixture(page);
   await page.locator(".cm-content").fill("select * from million_rows;");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page
-    .getByRole("button", { name: "Execute query and export all rows" })
+    .getByRole("menuitem", {
+      name: "Execute query and export all rows…",
+      exact: true,
+    })
     .click();
   await page.getByRole("button", { name: "Choose file…" }).click();
   await expect(
@@ -495,8 +499,12 @@ test("full query export uses the cursor statement and reports the completed file
   await page
     .locator(".cm-content")
     .fill("select 1;\nselect number from numbers(1000000);");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page
-    .getByRole("button", { name: "Execute query and export all rows" })
+    .getByRole("menuitem", {
+      name: "Execute query and export all rows…",
+      exact: true,
+    })
     .click();
   await page.getByRole("button", { name: "Choose file…" }).click();
   await expect
@@ -520,7 +528,7 @@ test("full query export uses the cursor statement and reports the completed file
       .filter({ hasText: "Exported 1 000 000 rows to CSV." }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Execute query and export all rows" }),
+    page.getByRole("button", { name: "Export", exact: true }),
   ).toBeEnabled();
   expect(
     await page.evaluate(() =>
@@ -1095,8 +1103,12 @@ for (const format of ["xlsx", "markdown", "sql"]) {
   }) => {
     await fixture(page);
     await page.locator(".cm-content").fill("select 1;");
+    await page.getByRole("button", { name: "Export", exact: true }).click();
     await page
-      .getByRole("button", { name: "Execute query and export all rows" })
+      .getByRole("menuitem", {
+        name: "Execute query and export all rows…",
+        exact: true,
+      })
       .click();
     const dialog = page.getByRole("dialog", {
       name: "Execute query and export all rows",
@@ -1142,8 +1154,12 @@ for (const format of ["xlsx", "markdown", "sql"]) {
 test("cancelling export options does not rerun the query", async ({ page }) => {
   await fixture(page);
   await page.locator(".cm-content").fill("select 1;");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page
-    .getByRole("button", { name: "Execute query and export all rows" })
+    .getByRole("menuitem", {
+      name: "Execute query and export all rows…",
+      exact: true,
+    })
     .click();
   await page
     .getByRole("dialog", { name: "Execute query and export all rows" })
@@ -1156,4 +1172,38 @@ test("cancelling export options does not rerun the query", async ({ page }) => {
       ),
     ),
   ).toBe(false);
+});
+
+test("toolbar export saves loaded rows without executing another query", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select 1");
+  const callsBefore = await page.evaluate(
+    () =>
+      (window as any).__resultCalls.filter(
+        (call: any) => call.command === "execute_query",
+      ).length,
+  );
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Loaded rows as CSV…", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.some(
+          (call: any) => call.command === "export_result_csv",
+        ),
+      ),
+    )
+    .toBe(true);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__resultCalls.filter(
+          (call: any) => call.command === "execute_query",
+        ).length,
+    ),
+  ).toBe(callsBefore);
 });

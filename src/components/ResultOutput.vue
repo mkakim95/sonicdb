@@ -42,6 +42,7 @@ import QueryAnalysisPanel from "./QueryAnalysisPanel.vue";
 import type { QueryExportSource } from "../queries/fullExport";
 const props = defineProps<{
   tabId: string;
+  expanded?: boolean;
   outcome: QueryOutcome | null;
   latestExecution: QueryOutcome | null;
   tabs: ResultTab[];
@@ -61,6 +62,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   navigate: [position: number];
+  toggleExpand: [];
   /** Draw the page starting at this row offset. */
   goto: [offset: number];
   resize: [size: number];
@@ -239,7 +241,13 @@ function selectedRange(bounds: GridBounds | null) {
     }
   }, 120);
 }
-defineExpose({ openFind });
+defineExpose({
+  openFind,
+  exportLoaded: chooseExport,
+  get canExportLoaded() {
+    return hasData.value && !previewing.value && !busyAction.value;
+  },
+});
 watch(
   [
     () => props.outcome?.queryId,
@@ -488,6 +496,13 @@ async function copyResult() {
         </button>
       </div>
       <span class="output-status">{{ outputStatus }}</span>
+      <button
+        class="panel-action"
+        :aria-pressed="expanded"
+        @click="emit('toggleExpand')"
+      >
+        {{ expanded ? "Restore results" : "Expand results" }}
+      </button>
     </div>
     <div
       v-if="outcome && incomplete"

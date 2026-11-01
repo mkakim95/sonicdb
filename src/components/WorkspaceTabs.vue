@@ -8,6 +8,7 @@ const props = defineProps<{
   activeId: string;
   tabColor: (id: string) => string | undefined;
   tabDetail: (id: string) => string;
+  tabContext: (id: string) => string;
   windowWidth: number;
   sidebarWidth: number;
 }>();
@@ -181,12 +182,16 @@ watch(
           role="tab"
           :aria-selected="tab.id === activeId"
           :aria-label="tab.title"
+          :aria-description="tabContext(tab.id)"
           :title="`${tabDetail(tab.id)} — double-click to rename`"
           @click="emit('activate', tab.id)"
           @dblclick="startRename(tab.id)"
         >
-          <span class="sql-glyph" aria-hidden="true">SQL</span>{{ tab.title
-          }}<span
+          <span class="sql-glyph" aria-hidden="true">SQL</span
+          ><span class="tab-label"
+            ><span class="tab-title">{{ tab.title }}</span
+            ><span class="tab-context">{{ tabContext(tab.id) }}</span></span
+          ><span
             v-if="tab.fileDirty"
             class="file-dirty"
             aria-label="Unsaved file changes"

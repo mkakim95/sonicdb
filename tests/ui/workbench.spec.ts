@@ -69,9 +69,9 @@ test("tab menu closes neighbors and drag changes their order", async ({
       targetPosition: { x: 110, y: 20 },
     });
   await expect(page.locator(".sql-tabs [role=tab]")).toHaveText([
-    "SQLQuery 2",
-    "SQLQuery 3",
-    "SQLQuery 1",
+    "SQLQuery 2No connection",
+    "SQLQuery 3No connection",
+    "SQLQuery 1No connection",
   ]);
   await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close to the Right" }).click();
@@ -268,7 +268,7 @@ test("expanded results and editor restore the prior split after reload", async (
     (element) => element.getBoundingClientRect().height,
   );
 
-  await page.getByRole("button", { name: "Expand results" }).click();
+  await results.getByRole("button", { name: "Expand results" }).click();
   await expect(queryEditor).toBeHidden();
   await expect(handle).toBeHidden();
   expect(
@@ -283,7 +283,10 @@ test("expanded results and editor restore the prior split after reload", async (
   ).toBe(height);
   await expect(editor(page)).toHaveText("SELECT 42;");
 
-  await page.getByRole("button", { name: "Expand editor" }).click();
+  await page
+    .locator(".query-controls")
+    .getByRole("button", { name: "Expand editor" })
+    .click();
   await expect(results).toBeHidden();
   await expect(handle).toBeHidden();
   await page.reload();

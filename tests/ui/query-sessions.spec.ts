@@ -649,7 +649,8 @@ test("interface scaling keeps a connected toolbar usable in a 900 px window", as
     toolbar.getByLabel("Query connection"),
     toolbar.locator(".transaction-trigger"),
     toolbar.getByRole("button", {
-      name: "Execute query and export all rows",
+      name: "Export",
+      exact: true,
     }),
     toolbar.getByRole("button", { name: "Disconnect" }),
   ]) {
