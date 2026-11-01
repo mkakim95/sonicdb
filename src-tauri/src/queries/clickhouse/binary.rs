@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::super::results::Cell;
 use super::super::results::{ColumnDescriptor, RowBuilder, MAX_COLUMNS};
+use jiff::tz::TimeZone;
 use std::io::Write;
 const MAX_BUFFER: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone)]
@@ -15,7 +16,9 @@ enum Type {
     Map(Box<Type>, Box<Type>),
     Decimal(usize, usize),
     Date(usize, bool),
-    Timestamp(usize, usize),
+    /// Width, fractional digits, and the zone its wall-clock time is read in:
+    /// the column's own, else the server's. `None` when neither is known here.
+    Timestamp(usize, usize, Option<TimeZone>),
     Enum(usize, Vec<(i16, String)>),
     Uuid,
     Ipv4,
@@ -23,11 +26,20 @@ enum Type {
     Nothing,
 }
 impl Type {
+    #[cfg(test)]
     fn parse(input: &str) -> Result<Self, String> {
+        Self::parse_in(input, None)
+    }
+    /// `server` is the zone of a timestamp column that does not declare one.
+    fn parse_in(input: &str, server: Option<&TimeZone>) -> Result<Self, String> {
         if input.len() > 4096 {
             return Err("ClickHouse type declaration is too long.".into());
         }
-        let mut p = Parser { input, pos: 0 };
+        let mut p = Parser {
+            input,
+            pos: 0,
+            server,
+        };
         let ty = p.ty(0)?;
         p.space();
         if p.pos != input.len() {
@@ -49,6 +61,7 @@ impl Type {
 struct Parser<'a> {
     input: &'a str,
     pos: usize,
+    server: Option<&'a TimeZone>,
 }
 impl Parser<'_> {
     fn space(&mut self) {
@@ -278,6 +291,7 @@ impl Parser<'_> {
             "Date32" => Type::Date(4, true),
             "DateTime" | "DateTime64" => {
                 let mut scale = 0;
+                let mut zone = None;
                 if name == "DateTime64" {
                     self.expect(b'(')?;
                     scale = self.number()?;
@@ -285,14 +299,18 @@ impl Parser<'_> {
                         return Err("Invalid DateTime64 precision.".into());
                     }
                     if self.eat(b',') {
-                        self.quoted()?;
+                        zone = Some(self.quoted()?);
                     }
                     self.expect(b')')?;
                 } else if self.eat(b'(') {
-                    self.quoted()?;
+                    zone = Some(self.quoted()?);
                     self.expect(b')')?;
                 }
-                Type::Timestamp(if name == "DateTime64" { 8 } else { 4 }, scale)
+                let zone = match zone {
+                    Some(name) => TimeZone::get(&name).ok(),
+                    None => self.server.cloned(),
+                };
+                Type::Timestamp(if name == "DateTime64" { 8 } else { 4 }, scale, zone)
             }
             "Enum8" | "Enum16" => {
                 self.expect(b'(')?;
@@ -385,7 +403,7 @@ impl<'a> Cursor<'a> {
             | Type::Fixed(n)
             | Type::Decimal(n, _)
             | Type::Date(n, _)
-            | Type::Timestamp(n, _)
+            | Type::Timestamp(n, _, _)
             | Type::Enum(n, _) => {
                 self.take(*n)?;
             }
@@ -456,26 +474,32 @@ impl<'a> Cursor<'a> {
                 }
             }
             Type::Fixed(n) => out.binary(self.take(*n)?),
-            // Epoch ticks plus scale and timezone in native type retain exact timestamp semantics.
-            Type::Timestamp(n, scale) => {
+            Type::Timestamp(n, scale, zone) => {
                 let bytes = self.take(*n)?;
-                if *scale == 0 {
-                    out.text_with(|b| {
-                        integer_into(bytes, *n == 8, b);
-                        b.extend_from_slice(b" seconds since Unix epoch");
-                    });
-                } else {
-                    let raw = decimal(integer(bytes, *n == 8), *scale);
-                    out.text_with(|b| {
+                let ticks = match native(bytes, *n == 8) {
+                    Some(Ok(value)) => value as i64,
+                    Some(Err(value)) => value,
+                    None => unreachable!("timestamps are at most 64 bits"),
+                };
+                out.text_with(|b| {
+                    if !timestamp_into(ticks, *scale, zone.as_ref(), b) {
+                        let raw = decimal(integer(bytes, *n == 8), *scale);
                         let _ = write!(b, "{raw} seconds since Unix epoch");
-                    });
-                }
+                    }
+                });
             }
             Type::Date(n, signed) => {
                 let bytes = self.take(*n)?;
+                let days = match native(bytes, *signed) {
+                    Some(Ok(value)) => value as i64,
+                    Some(Err(value)) => value,
+                    None => unreachable!("dates are at most 32 bits"),
+                };
                 out.text_with(|b| {
-                    integer_into(bytes, *signed, b);
-                    b.extend_from_slice(b" days since Unix epoch");
+                    if !date_into(days, b) {
+                        integer_into(bytes, *signed, b);
+                        b.extend_from_slice(b" days since Unix epoch");
+                    }
                 });
             }
             Type::Float(n) => {
@@ -557,6 +581,46 @@ fn native(bytes: &[u8], signed: bool) -> Option<Result<u64, i64>> {
         Ok(u64::from_le_bytes(wide))
     })
 }
+/// A timestamp as ClickHouse itself prints one: wall-clock time in its zone,
+/// with as many fractional digits as the type declares. Without a zone this
+/// side knows, the time is shown in UTC and says so. False, with nothing
+/// written, for a moment outside the calendar this side can print.
+fn timestamp_into(ticks: i64, scale: usize, zone: Option<&TimeZone>, out: &mut Vec<u8>) -> bool {
+    let unit = 10i64.pow(scale as u32);
+    let Ok(at) = jiff::Timestamp::from_second(ticks.div_euclid(unit)) else {
+        return false;
+    };
+    let t = zone.unwrap_or(&TimeZone::UTC).to_datetime(at);
+    let _ = write!(
+        out,
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.year(),
+        t.month(),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    );
+    if scale > 0 {
+        let _ = write!(out, ".{:0scale$}", ticks.rem_euclid(unit));
+    }
+    if zone.is_none() {
+        out.extend_from_slice(b" UTC");
+    }
+    true
+}
+/// A date as ClickHouse prints one, `days` after 1970-01-01.
+fn date_into(days: i64, out: &mut Vec<u8>) -> bool {
+    let Some(at) = days
+        .checked_mul(86_400)
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+    else {
+        return false;
+    };
+    let d = TimeZone::UTC.to_datetime(at).date();
+    let _ = write!(out, "{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+    true
+}
 fn integer(bytes: &[u8], signed: bool) -> String {
     // Every width up to 64 bits fits a native integer, and those are nearly all
     // of what a result holds: Int8–Int64, Date, DateTime and the two narrower
@@ -620,6 +684,8 @@ pub enum Event<'a> {
 }
 #[derive(Default)]
 pub struct Decoder {
+    /// The zone of timestamp columns that do not declare their own.
+    server: Option<TimeZone>,
     buffer: Vec<u8>,
     types: Option<Vec<Type>>,
     row: RowBuilder,
@@ -627,6 +693,12 @@ pub struct Decoder {
     stopped: bool,
 }
 impl Decoder {
+    pub fn new(server: Option<TimeZone>) -> Self {
+        Self {
+            server,
+            ..Self::default()
+        }
+    }
     pub fn feed(
         &mut self,
         bytes: &[u8],
@@ -687,9 +759,12 @@ impl Decoder {
                             let b = cursor.string()?;
                             let native = std::str::from_utf8(b)
                                 .map_err(|_| DecodeError::Invalid("Invalid UTF-8 type."))?;
-                            let ty = Type::parse(native).map_err(|_| {
-                                DecodeError::Invalid("Unsupported or malformed ClickHouse type.")
-                            })?;
+                            let ty =
+                                Type::parse_in(native, self.server.as_ref()).map_err(|_| {
+                                    DecodeError::Invalid(
+                                        "Unsupported or malformed ClickHouse type.",
+                                    )
+                                })?;
                             columns.push(ColumnDescriptor {
                                 name,
                                 native_type: native.into(),
@@ -827,6 +902,7 @@ mod tests {
 #[cfg(test)]
 mod scalar_tests {
     use super::*;
+    use jiff::tz::TimeZone;
     fn one(cursor: &mut Cursor, ty: &Type) -> DResult<Cell> {
         let mut row = RowBuilder::default();
         cursor.cell(ty, &mut row)?;
@@ -858,7 +934,62 @@ mod scalar_tests {
             pos: 0,
         };
         assert!(
-            matches!(one(&mut c, &Type::parse("DateTime64(9, 'UTC')").unwrap()).unwrap(),Cell::Text(s) if s=="-0.000000001 seconds since Unix epoch")
+            matches!(one(&mut c, &Type::parse("DateTime64(9, 'UTC')").unwrap()).unwrap(),Cell::Text(s) if s=="1969-12-31 23:59:59.999999999")
+        );
+    }
+    #[test]
+    fn timestamps_and_dates_read_as_clickhouse_prints_them() {
+        let moscow = TimeZone::get("Europe/Moscow").unwrap();
+        let cell = |ty: &str, server: Option<&TimeZone>, bytes: &[u8]| {
+            let ty = Type::parse_in(ty, server).unwrap();
+            match one(&mut Cursor { bytes, pos: 0 }, &ty).unwrap() {
+                Cell::Text(text) => text,
+                _ => panic!("expected text"),
+            }
+        };
+        let at = 1_788_912_000u32.to_le_bytes();
+        let utc = Some(&TimeZone::UTC);
+        assert_eq!(cell("DateTime", utc, &at), "2026-09-09 00:00:00");
+        // A column without a zone of its own is read in the server's.
+        assert_eq!(cell("DateTime", Some(&moscow), &at), "2026-09-09 03:00:00");
+        let nullable = [&[0u8][..], &at].concat();
+        assert_eq!(
+            cell("Nullable(DateTime)", Some(&moscow), &nullable),
+            "2026-09-09 03:00:00"
+        );
+        assert_eq!(
+            cell("DateTime('Asia/Kolkata')", Some(&moscow), &at),
+            "2026-09-09 05:30:00"
+        );
+        // A zone nobody named, or one this computer does not know, says UTC.
+        assert_eq!(cell("DateTime", None, &at), "2026-09-09 00:00:00 UTC");
+        assert_eq!(
+            cell("DateTime('Mars/Olympus_Mons')", Some(&moscow), &at),
+            "2026-09-09 00:00:00 UTC"
+        );
+        let ms = 1_788_912_000_123i64.to_le_bytes();
+        assert_eq!(
+            cell("DateTime64(3, 'UTC')", None, &ms),
+            "2026-09-09 00:00:00.123"
+        );
+        let us = 1_788_912_000_000_050i64.to_le_bytes();
+        assert_eq!(
+            cell("DateTime64(6)", Some(&moscow), &us),
+            "2026-09-09 03:00:00.000050"
+        );
+        assert_eq!(
+            cell("DateTime64(3, 'UTC')", None, &(-1i64).to_le_bytes()),
+            "1969-12-31 23:59:59.999"
+        );
+        // Beyond the calendar this side can print, the exact count remains.
+        assert_eq!(
+            cell("DateTime64(0, 'UTC')", None, &i64::MAX.to_le_bytes()),
+            "9223372036854775807 seconds since Unix epoch"
+        );
+        assert_eq!(cell("Date", None, &20_704u16.to_le_bytes()), "2026-09-08");
+        assert_eq!(
+            cell("Date32", None, &(-25_567i32).to_le_bytes()),
+            "1900-01-01"
         );
     }
     #[test]

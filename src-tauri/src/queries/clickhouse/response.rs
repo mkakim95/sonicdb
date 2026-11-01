@@ -216,7 +216,14 @@ impl ClickHouseSession {
             (None, Some(Streaming::Buffered)) => None,
             (None, _) => return Err("ClickHouse server does not provide verified streaming exception tags. Typed results require X-ClickHouse-Exception-Tag support.".into()),
         };
-        let mut decoder = binary::Decoder::default();
+        // Timestamp columns without a zone of their own are read in the
+        // server's, as ClickHouse itself would print them.
+        let server_zone = response
+            .headers()
+            .get("X-ClickHouse-Timezone")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|name| jiff::tz::TimeZone::get(name).ok());
+        let mut decoder = binary::Decoder::new(server_zone);
         let mut emit = |event: binary::Event| {
             let keep = match event {
                 binary::Event::Columns(columns) => control.columns(columns),

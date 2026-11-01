@@ -4462,6 +4462,7 @@ version = "0.1.2"
 dependencies = [
  "bytes",
  "futures-util",
+ "jiff",
  "keyring",
  "libc",
  "native-tls",

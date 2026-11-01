@@ -541,6 +541,28 @@ async fn clickhouse_script_keeps_separate_results_and_request_ids_in_one_session
 }
 
 #[tokio::test]
+async fn clickhouse_dates_read_in_the_time_zone_the_server_names() {
+    let headers =
+        "X-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\nX-ClickHouse-Timezone: Europe/Moscow\r\n";
+    // 0x6A000000 seconds and 0x5000 days, as little-endian bytes.
+    let body = "\u{2}\u{2}at\u{1}d\u{8}DateTime\u{4}Date\u{0}\u{0}\u{0}j\u{0}P";
+    let (draft, server) = fixture_many(vec![response(body, headers)]).await;
+    let mut session = ClickHouseSession::connect(&draft, "").await.unwrap();
+    session.established = true;
+    session.streaming = Some(Streaming::Buffered);
+    let c = control();
+    let result = session.execute("SELECT at, d", "dates", c.clone()).await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    {
+        let mut store = c.results.lock().unwrap();
+        let row = &store.viewport(&c.result_id, 0, 0, 1, 0, 2).unwrap().rows[0];
+        assert_eq!(row[0].text, "2026-05-10 06:48:16");
+        assert_eq!(row[1].text, "2026-01-27");
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn clickhouse_script_stops_on_failure_and_keeps_completed_rows() {
     let (draft, server) = fixture_many(vec![
         response(
@@ -1671,9 +1693,7 @@ async fn live_clickhouse_exact_values_nested_types_and_client_limits() {
         assert_eq!(v.rows[0][0].text, "18446744073709551615");
         assert_eq!(v.rows[0][1].text, "12345678901234567890.123456789");
         assert!(v.rows[0][2].is_null);
-        assert!(v.rows[0][3]
-            .text
-            .ends_with(".123456789 seconds since Unix epoch"));
+        assert_eq!(v.rows[0][3].text, "2026-09-11 00:01:02.123456789");
         assert_eq!(
             v.rows[0][4].encoding,
             crate::queries::results::CellEncoding::Hex
