@@ -11,6 +11,14 @@ pub enum Engine {
 }
 
 impl Engine {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::PostgreSql => "PostgreSQL",
+            Self::Redshift => "Redshift",
+            Self::ClickHouse => "ClickHouse",
+        }
+    }
+
     pub fn is_postgres_wire(&self) -> bool {
         matches!(self, Self::PostgreSql | Self::Redshift)
     }

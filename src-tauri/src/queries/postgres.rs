@@ -348,7 +348,7 @@ impl PostgresSession {
             self.client
                 .batch_execute("BEGIN READ ONLY")
                 .await
-                .map_err(safe_error)?;
+                .map_err(|e| safe_error(&self.engine, e))?;
             let result = async {
                 if !search_path.is_empty() {
                     let path = search_path
@@ -362,14 +362,15 @@ impl PostgresSession {
                             &[&path],
                         )
                         .await
-                        .map_err(safe_error)?;
+                        .map_err(|e| safe_error(&self.engine, e))?;
                 }
                 let row = self
                     .client
                     .query_one(&explain, &[])
                     .await
-                    .map_err(safe_error)?;
-                let value: serde_json::Value = row.try_get(0).map_err(safe_error)?;
+                    .map_err(|e| safe_error(&self.engine, e))?;
+                let value: serde_json::Value =
+                    row.try_get(0).map_err(|e| safe_error(&self.engine, e))?;
                 if serde_json::to_vec(&value)
                     .map_err(|_| "PostgreSQL plan could not be read.")?
                     .len()
@@ -384,7 +385,7 @@ impl PostgresSession {
                 .client
                 .batch_execute("ROLLBACK")
                 .await
-                .map_err(safe_error);
+                .map_err(|e| safe_error(&self.engine, e));
             match (result, rollback) {
                 (Ok(value), Ok(())) => Ok(value),
                 (Err(error), _) => Err(error),
@@ -560,23 +561,31 @@ impl PostgresSession {
         self.client
             .batch_execute("BEGIN READ ONLY")
             .await
-            .map_err(safe_error)?;
+            .map_err(|e| safe_error(&self.engine, e))?;
         let selected = sql.trim().trim_end_matches(';').trim_end();
         if selected.is_empty() {
             return Err("Select a query to export.".into());
         }
         if sink.needs_types() {
-            let statement = self.client.prepare(selected).await.map_err(safe_error)?;
+            let statement = self
+                .client
+                .prepare(selected)
+                .await
+                .map_err(|e| safe_error(&self.engine, e))?;
             sink.columns(statement.columns().iter().map(pg_column).collect())?;
         }
         // Extended COPY accepts one statement only; the newline also keeps a
         // trailing SQL line comment from hiding the closing parenthesis.
         let copy =
             format!("COPY ({selected}\n) TO STDOUT WITH (FORMAT CSV, HEADER TRUE, NULL '\\N')");
-        let stream = self.client.copy_out(&copy).await.map_err(safe_error)?;
+        let stream = self
+            .client
+            .copy_out(&copy)
+            .await
+            .map_err(|e| safe_error(&self.engine, e))?;
         futures_util::pin_mut!(stream);
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(safe_error)?;
+            let chunk = chunk.map_err(|e| safe_error(&self.engine, e))?;
             sink.write_chunk(&chunk)
                 .map_err(|error| format!("Could not write export: {error}"))?;
         }
@@ -611,16 +620,16 @@ impl PostgresSession {
                 self.client
                     .simple_query("BEGIN")
                     .await
-                    .map_err(safe_error)?;
+                    .map_err(|e| safe_error(&self.engine, e))?;
             }
-            Err(error) => return Err(safe_error(error)),
+            Err(error) => return Err(safe_error(&self.engine, error)),
         }
         let cursor = format!("sonicdb_export_{}", uuid::Uuid::new_v4().simple());
         let result = async {
             self.client
                 .simple_query(&format!("DECLARE {cursor} CURSOR FOR {selected}\n"))
                 .await
-                .map_err(safe_error)?;
+                .map_err(|e| safe_error(&self.engine, e))?;
             let mut header = false;
             let mut buffer = Vec::with_capacity(65536);
             loop {
@@ -630,11 +639,11 @@ impl PostgresSession {
                     .client
                     .simple_query_raw(&fetch)
                     .await
-                    .map_err(safe_error)?;
+                    .map_err(|e| safe_error(&self.engine, e))?;
                 futures_util::pin_mut!(messages);
                 let mut rows = 0;
                 while let Some(message) = messages.next().await {
-                    match message.map_err(safe_error)? {
+                    match message.map_err(|e| safe_error(&self.engine, e))? {
                         SimpleQueryMessage::RowDescription(raw) => {
                             let native = self.observer.lock().unwrap().descriptions.pop_front();
                             if !header {
@@ -704,7 +713,7 @@ impl PostgresSession {
             self.client
                 .simple_query(&format!("CLOSE {cursor}"))
                 .await
-                .map_err(safe_error)?;
+                .map_err(|e| safe_error(&self.engine, e))?;
             Ok(sink.rows())
         }
         .await;
@@ -712,7 +721,7 @@ impl PostgresSession {
             .client
             .simple_query("ROLLBACK")
             .await
-            .map_err(safe_error);
+            .map_err(|e| safe_error(&self.engine, e));
         result.and_then(|rows| rollback.map(|_| rows))
     }
 
@@ -809,7 +818,7 @@ impl PostgresSession {
             operation,
         )
         .await
-        .map_err(|_| "PostgreSQL connection timed out.".to_string())?
+        .map_err(|_| format!("{} connection timed out.", draft.engine.display_name()))?
     }
 
     async fn cancel(&self) -> Result<(), String> {
@@ -825,12 +834,12 @@ impl PostgresSession {
                     CancelTls(postgres_native_tls::TlsConnector::new(tls, &self.host)),
                 )
                 .await
-                .map_err(safe_error)
+                .map_err(|e| safe_error(&self.engine, e))
         } else {
             self.token
                 .cancel_query_raw(CancelStream(socket), tokio_postgres::NoTls)
                 .await
-                .map_err(safe_error)
+                .map_err(|e| safe_error(&self.engine, e))
         }
     }
 
@@ -928,12 +937,12 @@ impl PostgresSession {
                 .client
                 .simple_query_raw(submitted_sql)
                 .await
-                .map_err(execution_error)?;
+                .map_err(|e| execution_error(&self.engine, e))?;
             futures_util::pin_mut!(stream);
             let mut set_index = 0;
             let mut versioned_set = false;
             while let Some(message) = stream.next().await {
-                match message.map_err(execution_error)? {
+                match message.map_err(|e| execution_error(&self.engine, e))? {
                     SimpleQueryMessage::RowDescription(_) => {
                         let mut columns = self
                             .observer
@@ -943,7 +952,10 @@ impl PostgresSession {
                             .pop_front()
                             .ok_or_else(|| PostgresFailure {
                                 status: QueryStatus::Failed,
-                                message: "PostgreSQL native metadata was not available.".into(),
+                                message: format!(
+                                    "{} native metadata was not available.",
+                                    self.engine.display_name()
+                                ),
                             })?;
                         versioned_set = versioned && set_index == 0;
                         if versioned_set {
@@ -982,7 +994,10 @@ impl PostgresSession {
                         built.clear();
                         let visible = row.len() - if versioned_set { 3 } else { 0 };
                         for column in 0..visible {
-                            match row.try_get(column).map_err(execution_error)? {
+                            match row
+                                .try_get(column)
+                                .map_err(|e| execution_error(&self.engine, e))?
+                            {
                                 None => built.null(),
                                 Some(value) => built.text(value),
                             }
@@ -1044,7 +1059,10 @@ impl PostgresSession {
                     self.cancel().await?;
                 }
                 control.activity(Activity::Draining);
-                self.client.batch_execute("").await.map_err(safe_error)?;
+                self.client
+                    .batch_execute("")
+                    .await
+                    .map_err(|e| safe_error(&self.engine, e))?;
                 Ok::<_, String>(())
             };
             matches!(tokio::time::timeout(RECOVERY, recovery).await, Ok(Ok(())))
@@ -1099,7 +1117,7 @@ struct PostgresFailure {
     status: QueryStatus,
     message: String,
 }
-fn execution_error(error: tokio_postgres::Error) -> PostgresFailure {
+fn execution_error(engine: &Engine, error: tokio_postgres::Error) -> PostgresFailure {
     let status = if error.code().is_some_and(|code| code.code() == "57014") {
         // 57014 covers both timeout and external cancellation. PostgreSQL has
         // no timeout-specific SQLSTATE; do not call every server cancel a timeout.
@@ -1115,20 +1133,27 @@ fn execution_error(error: tokio_postgres::Error) -> PostgresFailure {
         QueryStatus::Failed
     };
     let message = match status {
-        QueryStatus::TimedOut => "PostgreSQL statement timeout reached.".into(),
-        QueryStatus::Cancelled => "PostgreSQL stopped the query (SQLSTATE 57014): cancellation or statement timeout; the server message could not distinguish them.".into(),
-        _ => safe_error(error),
+        QueryStatus::TimedOut => format!("{} statement timeout reached.", engine.display_name()),
+        QueryStatus::Cancelled => format!(
+            "{} stopped the query (SQLSTATE 57014) due to cancellation or statement timeout.",
+            engine.display_name()
+        ),
+        _ => safe_error(engine, error),
     };
     PostgresFailure { status, message }
 }
-fn safe_error(error: tokio_postgres::Error) -> String {
+fn safe_error(engine: &Engine, error: tokio_postgres::Error) -> String {
     match error.code() {
         Some(code) => format!(
-            "PostgreSQL rejected the operation (SQLSTATE {}).",
+            "{} rejected the operation (SQLSTATE {}).",
+            engine.display_name(),
             code.code()
         ),
         None => {
-            "PostgreSQL operation failed. Check the connection, TLS and server settings.".into()
+            format!(
+                "{} operation failed. Check the connection, TLS and server settings.",
+                engine.display_name()
+            )
         }
     }
 }

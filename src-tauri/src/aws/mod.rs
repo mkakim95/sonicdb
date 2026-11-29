@@ -5,7 +5,7 @@ mod sigv4;
 #[cfg(test)]
 mod tests;
 
-use crate::connections::model::{ConnectionDraft, Engine};
+use crate::connections::model::ConnectionDraft;
 use model::AwsService;
 use std::{
     collections::HashMap,
@@ -252,7 +252,7 @@ fn wire_error(draft: &ConnectionDraft, error: ConnectError) -> String {
         Some("53300") => "The database rejected the connection because it has too many connections (SQLSTATE 53300).",
         Some("57P03") => "The database is not ready to accept connections (SQLSTATE 57P03).",
         Some(code) => {
-            let engine = if draft.engine == Engine::Redshift { "Redshift" } else { "PostgreSQL" };
+            let engine = draft.engine.display_name();
             return format!("{engine} rejected the connection (SQLSTATE {code}).");
         }
         None => "Could not connect to the database. Check the host, network route and TLS certificate settings.",

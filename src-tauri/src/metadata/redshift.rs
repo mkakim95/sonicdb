@@ -71,6 +71,70 @@ fn relation_kind(kind: &str) -> MetadataKind {
     }
 }
 
+fn listed_kind(table_type: &str, subtype: Option<&str>, catalog_mv: bool) -> MetadataKind {
+    if catalog_mv || subtype.is_some_and(|s| s.trim().eq_ignore_ascii_case("MATERIALIZED VIEW")) {
+        MetadataKind::MaterializedView
+    } else {
+        relation_kind(table_type)
+    }
+}
+
+#[derive(Default)]
+struct StorageKeys {
+    dist: Option<String>,
+    sort: Vec<String>,
+    interleaved: bool,
+}
+
+impl StorageKeys {
+    fn detail(&self, style: &str) -> String {
+        let mut parts = Vec::new();
+        match (style.trim(), self.dist.as_deref()) {
+            ("KEY" | "", Some(key)) => parts.push(format!("DIST(KEY: {key})")),
+            ("AUTO" | "AUTO (KEY)" | "AUTO(KEY)", Some(key)) => {
+                parts.push(format!("DIST(AUTO(KEY: {key}))"))
+            }
+            ("", None) => (),
+            (style, _) => parts.push(format!("DIST({style})")),
+        }
+        if !self.sort.is_empty() {
+            let prefix = if self.interleaved {
+                "INTERLEAVED: "
+            } else {
+                ""
+            };
+            parts.push(format!("SORT({prefix}{})", self.sort.join(", ")));
+        }
+        parts.join(" · ")
+    }
+}
+
+async fn storage_keys(
+    client: &Client,
+    namespace: &str,
+) -> std::collections::HashMap<String, StorageKeys> {
+    let rows = query(client, "SELECT table_name::varchar, column_name::varchar, COALESCE(distkey, false), COALESCE(sortkey, 0)::int
+        FROM svv_redshift_columns WHERE database_name = current_database() AND schema_name = $1
+        AND (distkey OR sortkey <> 0) AND table_name IN (
+            SELECT table_name FROM svv_all_tables WHERE database_name = current_database()
+            AND schema_name = $1 ORDER BY table_name LIMIT 1001)
+        ORDER BY table_name, ABS(sortkey), ordinal_position", &[&namespace]).await.unwrap_or_default();
+    let mut keys = std::collections::HashMap::<String, StorageKeys>::new();
+    for row in rows {
+        let entry = keys.entry(row.get(0)).or_default();
+        let column: &str = row.get(1);
+        if row.get::<_, bool>(2) {
+            entry.dist = Some(column.to_owned());
+        }
+        let order: i32 = row.get(3);
+        if order != 0 {
+            entry.interleaved |= order < 0;
+            entry.sort.push(column.to_owned());
+        }
+    }
+    keys
+}
+
 fn dist_style(code: i16) -> &'static str {
     match code {
         0 => "EVEN",
@@ -235,7 +299,7 @@ pub(super) async fn children(
             namespace,
         } => {
             let rows = query(client, TABLES, &[namespace]).await?;
-            let storage = show(
+            let shown = show(
                 client,
                 &format!(
                     "SHOW TABLES FROM SCHEMA {}.{} LIMIT 1001",
@@ -245,36 +309,32 @@ pub(super) async fn children(
             )
             .await
             .unwrap_or_default();
-            let storage: std::collections::HashMap<_, _> = storage
+            let shown: std::collections::HashMap<_, _> = shown
                 .iter()
-                .filter_map(|row| Some((field(row, "table_name")?, field(row, "dist_style")?)))
+                .filter_map(|row| Some((field(row, "table_name")?, row)))
                 .collect();
-            let types = query(
-                client,
-                "SELECT relname::varchar, relkind::varchar FROM pg_catalog.pg_class c
-                JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-                WHERE n.nspname = $1 AND c.relkind = 'm' LIMIT 1001",
-                &[namespace],
-            )
-            .await
-            .unwrap_or_default();
-            let materialized: std::collections::HashSet<String> =
-                types.iter().map(|row| row.get(0)).collect();
+            let materialized: std::collections::HashSet<String> = query(client,
+                "SELECT RTRIM(name)::varchar FROM svv_mv_info WHERE database_name = current_database()
+                 AND schema_name = $1 ORDER BY name LIMIT 1001", &[namespace])
+                .await.unwrap_or_default().iter().map(|row| row.get(0)).collect();
+            let keys = storage_keys(client, namespace).await;
+            let empty = StorageKeys::default();
             rows.iter()
                 .map(|row| {
                     let name: String = row.get(0);
                     let table_type: String = row.get(1);
-                    let kind = if materialized.contains(&name) {
-                        MetadataKind::MaterializedView
-                    } else {
-                        relation_kind(&table_type)
-                    };
+                    let shown = shown.get(name.as_str()).copied();
+                    let kind = listed_kind(
+                        &table_type,
+                        shown.and_then(|row| field(row, "table_subtype")),
+                        materialized.contains(&name),
+                    );
                     let detail = match kind {
                         MetadataKind::ExternalTable => "external".to_owned(),
-                        MetadataKind::Table => storage
-                            .get(name.as_str())
-                            .filter(|v| !v.is_empty())
-                            .map_or_else(String::new, |dist| format!("DIST({dist})")),
+                        MetadataKind::Table => keys
+                            .get(&name)
+                            .unwrap_or(&empty)
+                            .detail(shown.and_then(|row| field(row, "dist_style")).unwrap_or("")),
                         _ => String::new(),
                     };
                     let shared = table_type.to_ascii_lowercase().contains("shared");
@@ -518,12 +578,38 @@ pub(super) async fn relation(
     .await
 }
 
-async fn kind(client: &Client, namespace: &str, name: &str) -> Result<MetadataKind, String> {
+async fn kind(
+    client: &Client,
+    database: &str,
+    namespace: &str,
+    name: &str,
+) -> Result<MetadataKind, String> {
     let rows = query(client, TABLE_KIND, &[&namespace, &name]).await?;
     let mut kind = rows
         .first()
         .map(|row| relation_kind(row.get::<_, &str>(0)))
         .ok_or("The Redshift relation is no longer visible.")?;
+    if kind == MetadataKind::View {
+        let pattern = name
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let sql = format!(
+            "SHOW TABLES FROM SCHEMA {}.{} LIKE {} LIMIT 1",
+            ident(database),
+            ident(namespace),
+            redshift_literal(&pattern)
+        );
+        if show(client, &sql).await.is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                field(row, "table_name") == Some(name)
+                    && listed_kind("VIEW", field(row, "table_subtype"), false)
+                        == MetadataKind::MaterializedView
+            })
+        }) {
+            return Ok(MetadataKind::MaterializedView);
+        }
+    }
     if matches!(kind, MetadataKind::Table | MetadataKind::View)
         && query(
             client,
@@ -544,7 +630,7 @@ async fn read_relation(
     namespace: &str,
     name: &str,
 ) -> Result<RelationInfo, String> {
-    let kind = kind(client, namespace, name).await?;
+    let kind = kind(client, database, namespace, name).await?;
     let external = kind == MetadataKind::ExternalTable;
     let mut info = RedshiftTableInfo {
         dist_style: String::new(),
@@ -992,7 +1078,7 @@ pub(super) async fn definition(
 ) -> Result<ObjectSql, String> {
     let (database, namespace, name) = relation_target(catalog, id)?;
     let client = catalog.client(Some(&database)).await?;
-    let kind = kind(client, namespace, name).await?;
+    let kind = kind(client, &database, namespace, name).await?;
     let qualified = format!("{}.{}", ident(namespace), ident(name));
     let verb = match kind {
         MetadataKind::View | MetadataKind::MaterializedView => "SHOW VIEW",
@@ -1054,7 +1140,7 @@ pub(super) async fn action(
         ObjectAction::Drop => {
             let (database, namespace, name) = relation_target(catalog, id)?;
             let client = catalog.client(Some(&database)).await?;
-            let kind = kind(client, namespace, name).await?;
+            let kind = kind(client, &database, namespace, name).await?;
             let what = match kind {
                 MetadataKind::View => "VIEW",
                 MetadataKind::MaterializedView => "MATERIALIZED VIEW",
@@ -1155,6 +1241,47 @@ pub(super) async fn cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_views_use_the_show_subtype_and_catalog_fallback() {
+        assert_eq!(
+            listed_kind("VIEW", Some("MATERIALIZED VIEW"), false),
+            MetadataKind::MaterializedView
+        );
+        assert_eq!(
+            listed_kind("VIEW", None, true),
+            MetadataKind::MaterializedView
+        );
+        assert_eq!(
+            listed_kind("VIEW", Some("LATE BINDING VIEW"), false),
+            MetadataKind::View
+        );
+        assert_eq!(
+            listed_kind("EXTERNAL TABLE", Some("ICEBERG MATERIALIZED VIEW"), false),
+            MetadataKind::ExternalTable
+        );
+    }
+
+    #[test]
+    fn tree_storage_displays_distribution_and_ordered_sort_columns() {
+        let mut keys = StorageKeys {
+            dist: Some("user_id".into()),
+            sort: vec!["created_at".into(), "region".into()],
+            interleaved: false,
+        };
+        assert_eq!(
+            keys.detail("KEY"),
+            "DIST(KEY: user_id) · SORT(created_at, region)"
+        );
+        keys.dist = None;
+        keys.interleaved = true;
+        assert_eq!(
+            keys.detail("ALL"),
+            "DIST(ALL) · SORT(INTERLEAVED: created_at, region)"
+        );
+        assert_eq!(StorageKeys::default().detail("AUTO"), "DIST(AUTO)");
+        assert_eq!(StorageKeys::default().detail(""), "");
+    }
 
     #[test]
     fn redshift_storage_codes_and_constraint_orders() {

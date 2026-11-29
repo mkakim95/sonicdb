@@ -45,6 +45,27 @@ pub(super) async fn fixture(
     (endpoint, task)
 }
 
+#[tokio::test]
+async fn api_errors_identify_the_request_without_showing_response_messages() {
+    let responses = vec![
+        ("403 Forbidden\r\nx-amzn-requestid: req-123", r#"{"__type":"aws#AccessDeniedException","message":"private detail"}"#),
+        ("400 Bad Request", "<ErrorResponse><Error><Code>ExpiredToken</Code><Message>private detail</Message></Error><RequestId>xml-456</RequestId></ErrorResponse>"),
+        ("400 Bad Request", r#"{"code":"private detail","requestId":"private detail"}"#),
+    ];
+    let (endpoint, requests) = fixture(responses).await;
+    let client = api::client().unwrap();
+    for (code, id) in [
+        ("AccessDeniedException", "req-123"),
+        ("ExpiredToken", "xml-456"),
+        ("HTTP 400", "service settings"),
+    ] {
+        let error = api::receive(client.get(&endpoint)).await.unwrap_err();
+        assert!(error.contains(code) && error.contains(id), "{error}");
+        assert!(!error.contains("private detail"));
+    }
+    requests.await.unwrap();
+}
+
 #[test]
 fn recognizes_aws_database_endpoints_without_accepting_lookalike_domains() {
     let cases = [

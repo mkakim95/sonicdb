@@ -38,6 +38,14 @@ pub(super) fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Could not initialize the AWS HTTPS client.".into())
 }
 
+fn diagnostic_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizing<String>, String> {
     let mut response = request
         .send()
@@ -57,16 +65,39 @@ pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizin
     }
     let text = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
     if !status.is_success() {
-        let code = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|json| {
-                json["__type"]
-                    .as_str()
-                    .or(json["code"].as_str())
-                    .map(str::to_owned)
-            })
-            .or_else(|| xml(&text).ok()?.remove("Code"));
-        let hint = match code.as_deref().and_then(|c| c.rsplit('#').next()) {
+        let json = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let fields = if text.trim_start().starts_with('<') {
+            xml(&text).ok()
+        } else {
+            None
+        };
+        let json_field = |name: &str| json.as_ref()?.get(name)?.as_str();
+        let xml_field = |name: &str| fields.as_ref()?.get(name).map(String::as_str);
+        let header = |name: &str| response.headers().get(name)?.to_str().ok();
+        let code = [
+            header("x-amzn-errortype"),
+            json_field("__type"),
+            json_field("code"),
+            json_field("Code"),
+            json_field("error"),
+            xml_field("Code"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|code| code.split(':').next()?.rsplit('#').next())
+        .find(|s| diagnostic_id(s));
+        let request_id = [
+            header("x-amzn-requestid"),
+            header("x-amz-request-id"),
+            xml_field("RequestId"),
+            xml_field("RequestID"),
+            json_field("requestId"),
+            json_field("RequestId"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| diagnostic_id(s));
+        let hint = match code {
             Some(
                 "AccessDenied"
                 | "AccessDeniedException"
@@ -88,10 +119,15 @@ pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizin
             Some("RegionDisabledException") => "Enable STS in the selected AWS region.",
             _ => "Check the AWS profile, region and service settings.",
         };
-        return Err(format!(
-            "AWS API request failed (HTTP {}). {hint}",
-            status.as_u16()
-        ));
+        let mut message = format!("AWS API request failed (HTTP {}", status.as_u16());
+        if let Some(code) = code {
+            message.push_str(&format!(", {code}"));
+        }
+        message.push_str(&format!("). {hint}"));
+        if let Some(id) = request_id {
+            message.push_str(&format!(" Request ID: {id}."));
+        }
+        return Err(message);
     }
     Ok(text)
 }

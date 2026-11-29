@@ -241,3 +241,19 @@ async fn postgresql_startup_errors_report_sqlstate_without_server_details() {
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn redshift_connect_timeout_names_the_selected_engine() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.engine = Engine::Redshift;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    draft.connect_timeout_seconds = 1;
+    let error = PostgresSession::connect(&draft, "", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error, "Redshift connection timed out.");
+}

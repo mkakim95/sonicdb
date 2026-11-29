@@ -76,11 +76,14 @@ async fn postgres(
     )
     .await
     .map_err(|_| "Connection test query timed out.")?
-    .map_err(pg_error)?;
+    .map_err(|error| pg_error(&draft.engine, error))?;
     if !row.iter().any(
         |m| matches!(m, tokio_postgres::SimpleQueryMessage::Row(row) if row.get(0) == Some("1")),
     ) {
-        return Err("Unexpected PostgreSQL test response.".into());
+        return Err(format!(
+            "Unexpected {} test response.",
+            draft.engine.display_name()
+        ));
     }
     drop(client);
     // Wait for graceful Terminate when possible, then drop/abort on timeout.
@@ -89,13 +92,13 @@ async fn postgres(
     Ok(())
 }
 
-fn pg_error(error: tokio_postgres::Error) -> String {
+fn pg_error(engine: &Engine, error: tokio_postgres::Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") => "Authentication failed. Check the username, password and server access rules.",
         Some("3D000") => "Database does not exist or is not accessible.",
         Some("57014") => "Connection test query timed out or was cancelled by the server.",
-        Some(_) => "PostgreSQL rejected the connection test. Check database permissions and server settings.",
-        None => "Could not connect to PostgreSQL. Check the host, port, network and TLS certificate/hostname settings.",
+        Some(code) => return format!("{} rejected the connection test (SQLSTATE {code}). Check database permissions and server settings.", engine.display_name()),
+        None => return format!("Could not connect to {}. Check the host, port, network and TLS certificate/hostname settings.", engine.display_name()),
     }.into()
 }
 
