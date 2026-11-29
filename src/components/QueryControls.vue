@@ -242,7 +242,7 @@ function cancelSwitch() {
 const manualTransactions = computed(() =>
   established.value
     ? props.session.snapshot?.capabilities.includes("manualTransactions")
-    : engine.value === "postgresql",
+    : engine.value === "postgresql" || engine.value === "redshift",
 );
 </script>
 <template>
@@ -470,7 +470,9 @@ const manualTransactions = computed(() =>
         ? "PostgreSQL"
         : engine === "clickhouse"
           ? "ClickHouse"
-          : "SQL"
+          : engine === "redshift"
+            ? "Redshift"
+            : "SQL"
     }}</span>
     <span v-if="transaction.warn" class="sr-only" role="status"
       >Transaction open too long</span

@@ -64,10 +64,12 @@ function jsonKeys(headers: string[]): string[] {
 
 function sqlValue(cell: CopyCell, engine: Engine): string {
   if (cell.isNull) return "NULL";
-  if (cell.encoding === "hex")
+  if (cell.encoding === "hex") {
+    if (engine === "redshift") return `TO_VARBYTE('${cell.data}', 'hex')`;
     return engine === "postgresql"
       ? `decode('${cell.data}', 'hex')`
       : `unhex('${cell.data}')`;
+  }
   const escaped = cell.data
     .replace(/\\/g, "\\\\")
     .replace(/'/g, "''")

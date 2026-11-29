@@ -1,5 +1,26 @@
-const MAX_CA_BUNDLE_BYTES: usize = 256 * 1024;
-const INVALID_CA_BUNDLE: &str = "Enter a valid PEM CA certificate or bundle (up to 256 KiB).";
+use super::model::ConnectionDraft;
+use crate::aws::model::AwsCaBundle;
+
+const RDS_CA: &str = include_str!("../../certs/aws-rds-global-bundle.pem");
+const REDSHIFT_CA: &str = include_str!("../../certs/aws-redshift-ca-bundle.pem");
+
+pub(crate) fn connector_for(
+    draft: &ConnectionDraft,
+) -> Result<Option<native_tls::TlsConnector>, String> {
+    let pem = match draft.aws_ca_bundle.unwrap_or_default() {
+        AwsCaBundle::None => draft.ca_certificate_pem.as_deref(),
+        AwsCaBundle::AwsRds => Some(RDS_CA),
+        AwsCaBundle::AwsRedshift => Some(REDSHIFT_CA),
+    };
+    connector(
+        &draft.tls_mode,
+        pem,
+        super::client_identity::read(draft)?.as_ref(),
+    )
+}
+
+const MAX_CA_BUNDLE_BYTES: usize = 512 * 1024;
+const INVALID_CA_BUNDLE: &str = "Enter a valid PEM CA certificate or bundle (up to 512 KiB).";
 
 /// RDS bundles contain several region/algorithm roots. Parse every certificate
 /// consistently for profile validation and connections, and reject partial input.
@@ -8,7 +29,10 @@ pub(super) fn ca_certificates(pem: &str) -> Result<Vec<native_tls::Certificate>,
         return Err(INVALID_CA_BUNDLE.into());
     }
     let count = pem.matches("-----BEGIN CERTIFICATE-----").count();
-    if count == 0 || count != pem.matches("-----END CERTIFICATE-----").count() {
+    if count == 0
+        || count != pem.matches("-----END CERTIFICATE-----").count()
+        || pem.matches("-----BEGIN ").count() != count
+    {
         return Err(INVALID_CA_BUNDLE.into());
     }
     let certificates =
@@ -267,4 +291,16 @@ mod tests {
     fn disable_has_no_connector() {
         assert!(connector(&mode("disable"), None, None).unwrap().is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn bundled_aws_certificates_parse_as_pem_and_redshift_matches_aws_checksum() {
+    use sha2::{Digest, Sha256};
+    assert!(ca_certificates(RDS_CA).unwrap().len() > 100);
+    assert_eq!(ca_certificates(REDSHIFT_CA).unwrap().len(), 4);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(REDSHIFT_CA)),
+        "36dba8e4b8041cd14b9d60158893963301bcbb92e1c456847784de2acb5bd550"
+    );
 }

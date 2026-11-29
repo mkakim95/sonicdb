@@ -4,4 +4,4 @@ export type RelationColumn = { name: string,
 /**
  * `format_type` output, e.g. `character varying(20)`.
  */
-dataType: string, notNull: boolean, hasDefault: boolean, generated: boolean, identityAlways: boolean, };
+dataType: string, notNull: boolean, hasDefault: boolean, generated: boolean, identityAlways: boolean, encoding?: string, distKey?: boolean, sortKeyOrder?: number, };

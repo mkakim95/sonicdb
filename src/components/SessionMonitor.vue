@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { connectionLabel } from "../connections/aws";
 import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 import DatabaseDiagnostics from "./DatabaseDiagnostics.vue";
 import MonitorTabs from "./MonitorTabs.vue";
@@ -138,16 +139,16 @@ defineExpose({ open });
     <h2 id="session-monitor-title">Database monitor</h2>
     <p class="session-monitor-target">
       {{ profile?.name }} ·
-      {{ profile?.engine === "postgresql" ? "PostgreSQL" : "ClickHouse" }}
+      {{ profile ? connectionLabel(profile) : "" }}
     </p>
     <MonitorTabs
       label="Monitor views"
       :selected="view"
-      :options="views"
+      :options="profile?.engine === 'redshift' ? views.slice(0, 1) : views"
       @change="view = $event"
     />
     <DatabaseDiagnostics
-      v-if="view === 'diagnostics' && profile"
+      v-if="view === 'diagnostics' && profile && profile.engine !== 'redshift'"
       :key="`${profile.id}:${profile.targetKey}`"
       :profile="profile"
     />

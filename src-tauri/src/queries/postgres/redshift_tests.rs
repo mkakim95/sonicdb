@@ -1,0 +1,151 @@
+use super::PostgresSession;
+use crate::connections::model::{example, Engine, TlsMode};
+use crate::queries::full_export::{CsvSink, ExportSink, Progress};
+use std::sync::Arc;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+fn frame(output: &mut Vec<u8>, tag: u8, body: &[u8]) {
+    output.push(tag);
+    output.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+    output.extend_from_slice(body);
+}
+
+async fn sql(socket: &mut TcpStream) -> String {
+    assert_eq!(socket.read_u8().await.unwrap(), b'Q');
+    let length = socket.read_u32().await.unwrap();
+    assert!((5..=4096).contains(&length));
+    let mut bytes = vec![0; (length - 4) as usize];
+    socket.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(bytes.pop(), Some(0));
+    String::from_utf8(bytes).unwrap()
+}
+
+async fn response(socket: &mut TcpStream, command: &[u8], state: u8, fetch: Option<bool>) {
+    let mut wire = Vec::new();
+    if let Some(rows) = fetch {
+        let mut fields = vec![0, 1];
+        fields.extend_from_slice(b"payload\0");
+        fields.extend_from_slice(&[0; 6]);
+        fields.extend_from_slice(&4000_u32.to_be_bytes());
+        fields.extend_from_slice(&(-1_i16).to_be_bytes());
+        fields.extend_from_slice(&(-1_i32).to_be_bytes());
+        fields.extend_from_slice(&[0, 0]);
+        frame(&mut wire, b'T', &fields);
+        if rows {
+            let text = br#"{"v":2}"#;
+            let mut row = vec![0, 1];
+            row.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            row.extend_from_slice(text);
+            frame(&mut wire, b'D', &row);
+            frame(&mut wire, b'D', &[0, 1, 255, 255, 255, 255]);
+        }
+    }
+    frame(&mut wire, b'C', command);
+    frame(&mut wire, b'Z', &[state]);
+    socket.write_all(&wire).await.unwrap();
+}
+
+#[tokio::test]
+async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.engine = Engine::Redshift;
+    draft.tls_mode = TlsMode::Disable;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let length = socket.read_u32().await.unwrap();
+        assert!((8..=4096).contains(&length));
+        let mut startup = vec![0; (length - 4) as usize];
+        socket.read_exact(&mut startup).await.unwrap();
+        assert!(!startup.windows(8).any(|bytes| bytes == b"options\0"));
+        let mut wire = Vec::new();
+        let mut challenge = Vec::new();
+        for number in [13_u32, 0, 4] {
+            challenge.extend_from_slice(&number.to_be_bytes());
+        }
+        challenge.extend_from_slice(b"salt");
+        challenge.extend_from_slice(&5_u32.to_be_bytes());
+        challenge.extend_from_slice(b"nonce");
+        frame(&mut wire, b'R', &challenge);
+        for fragment in wire.chunks(3) {
+            socket.write_all(fragment).await.unwrap();
+        }
+        assert_eq!(socket.read_u8().await.unwrap(), b'd');
+        let length = socket.read_u32().await.unwrap();
+        assert_eq!(socket.read_u32().await.unwrap(), 32);
+        let mut digest = [0_u8; 32];
+        socket.read_exact(&mut digest).await.unwrap();
+        let nonce_length = socket.read_u32().await.unwrap();
+        assert_eq!(length, 44 + nonce_length);
+        assert!(nonce_length <= 16);
+        let mut nonce = vec![0; nonce_length as usize];
+        socket.read_exact(&mut nonce).await.unwrap();
+        assert!(nonce.iter().all(u8::is_ascii_digit));
+        use sha2::{Digest, Sha256};
+        let stored = Sha256::digest(b"example-passwordsalt");
+        assert_eq!(
+            digest.as_slice(),
+            Sha256::digest([stored.as_slice(), b"nonce", &nonce].concat()).as_slice()
+        );
+        wire.clear();
+        frame(&mut wire, b'R', &[0; 4]);
+        frame(&mut wire, b'K', &[0, 0, 0, 42, 0, 0, 0, 77]);
+        frame(&mut wire, b'Z', b"I");
+        socket.write_all(&wire).await.unwrap();
+        assert!(sql(&mut socket)
+            .await
+            .starts_with("SET statement_timeout TO "));
+        response(&mut socket, b"SET\0", b'I', None).await;
+        assert!(sql(&mut socket).await.contains("pg_catalog.pg_type"));
+        response(&mut socket, b"SELECT 0\0", b'I', None).await;
+        assert_eq!(sql(&mut socket).await, "BEGIN READ ONLY");
+        response(&mut socket, b"BEGIN\0", b'T', None).await;
+        let declare = sql(&mut socket).await;
+        let name = declare
+            .strip_prefix("DECLARE ")
+            .unwrap()
+            .split_ascii_whitespace()
+            .next()
+            .unwrap();
+        assert!(name.starts_with("sonicdb_export_"));
+        assert!(declare.ends_with("CURSOR FOR SELECT payload FROM sample\n"));
+        response(&mut socket, b"DECLARE CURSOR\0", b'T', None).await;
+        assert_eq!(
+            sql(&mut socket).await,
+            format!("FETCH FORWARD 1000 FROM {name}")
+        );
+        response(&mut socket, b"FETCH 2\0", b'T', Some(true)).await;
+        assert_eq!(
+            sql(&mut socket).await,
+            format!("FETCH FORWARD 1000 FROM {name}")
+        );
+        response(&mut socket, b"FETCH 0\0", b'T', Some(false)).await;
+        assert_eq!(sql(&mut socket).await, format!("CLOSE {name}"));
+        response(&mut socket, b"CLOSE CURSOR\0", b'T', None).await;
+        assert_eq!(sql(&mut socket).await, "ROLLBACK");
+        response(&mut socket, b"ROLLBACK\0", b'I', None).await;
+    });
+    let session = PostgresSession::connect(&draft, "example-password", None)
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut sink = CsvSink::new(&mut bytes, Arc::new(Progress::default()));
+    assert_eq!(
+        session
+            .export_csv("SELECT payload FROM sample", &mut sink)
+            .await
+            .unwrap(),
+        2
+    );
+    sink.finish().unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "\"payload\"\n\"{\"\"v\"\":2}\"\n\\N\n"
+    );
+    server.await.unwrap();
+}

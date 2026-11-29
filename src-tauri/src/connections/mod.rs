@@ -6,7 +6,9 @@ mod credentials;
 mod key_picker;
 pub mod model;
 pub(crate) mod postgres_tls;
+pub(crate) mod postgres_wire;
 mod probe;
+mod redshift_password;
 mod store;
 
 use model::{
@@ -102,6 +104,8 @@ pub async fn save_connection<R: tauri::Runtime>(
         // The saved profile may reach a different bastion, or reach the same
         // one as a different user, so its tunnel must not be reused either.
         app.state::<crate::ssh::SshManager>().forget(&id);
+        crate::ssm::forget(&id);
+        crate::aws::forget(&id);
     }
     Ok(saved)
 }
@@ -117,6 +121,8 @@ pub async fn delete_connection<R: tauri::Runtime>(
     app.state::<crate::metadata::MetadataManager>()
         .forget(&forgotten);
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
+    crate::ssm::forget(&forgotten);
+    crate::aws::forget(&forgotten);
     // Deleting a connection is how a user asks to be rid of it; its SQL must
     // not stay behind in a file they cannot see. A failure here is reported
     // beside the Keychain's, because the profile itself is already gone.
@@ -156,6 +162,32 @@ pub async fn choose_client_tls_file(app: tauri::AppHandle) -> Result<Option<Stri
 }
 
 #[tauri::command]
+pub async fn read_ca_certificate_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let Some(path) = key_picker::choose_ca_file(&app).await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err("Choose a regular PEM CA certificate file.".into());
+        }
+        let file =
+            std::fs::File::open(path).map_err(|_| "Could not open the selected CA certificate.")?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("Choose a regular PEM CA certificate file.".into());
+        }
+        let mut pem = String::new();
+        file.take(512 * 1024 + 1)
+            .read_to_string(&mut pem)
+            .map_err(|_| "Could not read the selected PEM CA certificate.")?;
+        postgres_tls::ca_certificates(&pem)?;
+        Ok(Some(pem))
+    })
+    .await
+    .map_err(|_| "Could not load the selected CA certificate.")?
+}
+
+#[tauri::command]
 pub async fn test_connection<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: tauri::State<'_, ConnectionsState>,
@@ -180,6 +212,10 @@ pub async fn test_connection<R: tauri::Runtime>(
         draft.id.clone().unwrap()
     };
     let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
+    let mut draft = draft;
+    if draft.ssm.is_some() || draft.uses_iam_auth() {
+        draft.id = None;
+    }
     let result = probe::test_with_tunnel(draft, secret, request).await;
     if fresh {
         manager.forget(&test_id);
@@ -215,6 +251,10 @@ pub async fn list_databases<R: tauri::Runtime>(
         draft.id.clone().unwrap()
     };
     let request = tunnel_request(manager.clone(), &draft, passphrase, listing_id.clone());
+    let mut draft = draft;
+    if draft.ssm.is_some() || draft.uses_iam_auth() {
+        draft.id = None;
+    }
     let listed = crate::metadata::list_databases(&draft, &secret, request).await;
     if fresh {
         manager.forget(&listing_id);

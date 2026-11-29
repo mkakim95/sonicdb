@@ -17,6 +17,7 @@ export function relationHintKind(kind: MetadataKind): "table" | "view" | null {
   switch (kind) {
     case "table":
     case "foreignTable":
+    case "externalTable":
       return "table";
     case "view":
     case "materializedView":
@@ -42,6 +43,7 @@ const KIND_LABELS: Partial<Record<MetadataKind, string>> = {
   dictionary: "Dictionary",
   materializedView: "Materialized View",
   foreignTable: "Foreign Table",
+  externalTable: "External Table",
   table: "Table",
   view: "View",
   key: "Key",
@@ -174,6 +176,8 @@ export function containerMenu(
       { id: "design:new", label: "New Table…", glyph: "+" },
       ...createItems(["table", "view", "materializedView", "foreignTable"]),
     ];
+  if (engine === "redshift" && node.kind === "namespace")
+    return createItems(node.capabilities?.createKinds ?? []);
   if (engine === "clickhouse" && node.kind === "database")
     return [
       { id: "design:new", label: "New Table…", glyph: "+" },

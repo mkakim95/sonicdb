@@ -1,3 +1,4 @@
+use crate::aws::model::{self, AwsAuthMode, AwsCaBundle, AwsService, AwsSettings, SsmSettings};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -6,6 +7,13 @@ use serde::{Deserialize, Serialize};
 pub enum Engine {
     PostgreSql,
     ClickHouse,
+    Redshift,
+}
+
+impl Engine {
+    pub fn is_postgres_wire(&self) -> bool {
+        matches!(self, Self::PostgreSql | Self::Redshift)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +48,15 @@ pub struct ConnectionDraft {
     pub username: String,
     pub tls_mode: TlsMode,
     pub ca_certificate_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub aws_ca_bundle: Option<AwsCaBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub aws: Option<AwsSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub ssm: Option<SsmSettings>,
     /// Empty in old profiles; identity files are read only when connecting.
     #[serde(default)]
     pub client_certificate_path: String,
@@ -137,6 +154,7 @@ impl ConnectionDraft {
         let engine = match draft.engine {
             Engine::PostgreSql => "postgresql",
             Engine::ClickHouse => "clickhouse",
+            Engine::Redshift => "redshift",
         };
         let tls = match draft.tls_mode {
             TlsMode::VerifyFull => "verify-full",
@@ -186,17 +204,29 @@ impl ConnectionDraft {
                 }
             ));
         }
+        if self.aws.is_some()
+            || self.ssm.is_some()
+            || self.aws_ca_bundle.unwrap_or_default() != AwsCaBundle::None
+        {
+            let settings = serde_json::to_string(&(
+                &self.aws,
+                &self.ssm,
+                self.aws_ca_bundle.unwrap_or_default(),
+            ))
+            .expect("AWS settings contain only serializable values");
+            key.push_str(&format!("|aws|{}", part(&settings)));
+        }
         key
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        for (name, value, limit) in [
-            ("Name", &self.name, 128),
-            ("Database", &self.database, 256),
-            ("Username", &self.username, 256),
-        ] {
+        for (name, value, limit) in [("Name", &self.name, 128), ("Database", &self.database, 256)] {
             validate_identity(name, value, limit)?;
         }
+        if !self.username.is_empty() || !self.uses_dynamic_iam_username() {
+            validate_identity("Username", &self.username, 256)?;
+        }
+        self.validate_aws()?;
         validate_host(&self.host)?;
         if self.port == 0 {
             return Err("Port must be between 1 and 65535.".into());
@@ -230,7 +260,7 @@ impl ConnectionDraft {
             if matches!(self.tls_mode, TlsMode::Disable | TlsMode::Require) {
                 return Err("A CA certificate requires verified TLS.".into());
             }
-            if self.engine == Engine::PostgreSql {
+            if self.engine.is_postgres_wire() {
                 super::postgres_tls::ca_certificates(pem)?;
             } else if pem.len() > 65536
                 || native_tls::Certificate::from_pem(pem.as_bytes()).is_err()
@@ -265,6 +295,81 @@ impl ConnectionDraft {
         Ok(())
     }
 
+    pub fn uses_iam_auth(&self) -> bool {
+        self.aws
+            .as_ref()
+            .is_some_and(|aws| aws.auth == AwsAuthMode::Iam)
+    }
+
+    pub fn uses_dynamic_iam_username(&self) -> bool {
+        self.engine == Engine::Redshift && self.uses_iam_auth()
+    }
+
+    fn validate_aws(&self) -> Result<(), String> {
+        if let Some(ssm) = &self.ssm {
+            if self.ssh.is_some() {
+                return Err("Choose either an SSH tunnel or AWS SSM port forwarding.".into());
+            }
+            if !self.engine.is_postgres_wire() {
+                return Err("AWS SSM port forwarding requires PostgreSQL or Redshift.".into());
+            }
+            ssm.validate()?;
+        }
+        if self.aws_ca_bundle.unwrap_or_default() != AwsCaBundle::None
+            && (!self.engine.is_postgres_wire()
+                || !matches!(self.tls_mode, TlsMode::VerifyFull | TlsMode::VerifyCa)
+                || self.ca_certificate_pem.is_some())
+        {
+            return Err(
+                "An AWS CA bundle requires verified TLS and cannot be combined with a custom CA."
+                    .into(),
+            );
+        }
+        if let Some(aws) = &self.aws {
+            let required_engine = match aws.service {
+                AwsService::RdsPostgres | AwsService::AuroraPostgres => Engine::PostgreSql,
+                _ => Engine::Redshift,
+            };
+            if self.engine != required_engine {
+                return Err("Choose an AWS service that matches the database engine.".into());
+            }
+            if !aws.region.is_empty() && !model::valid_region(&aws.region) {
+                return Err("Enter a valid AWS region.".into());
+            }
+            for (name, value, max) in [
+                ("AWS profile", aws.profile.as_str(), 256),
+                (
+                    "Redshift cluster identifier",
+                    aws.cluster_identifier.as_str(),
+                    128,
+                ),
+                ("Redshift workgroup name", aws.workgroup_name.as_str(), 128),
+                ("Redshift database groups", aws.db_groups.as_str(), 4096),
+            ] {
+                if !value.is_empty() {
+                    validate_identity(name, value, max)?;
+                }
+            }
+            if self.uses_iam_auth() {
+                if !matches!(self.tls_mode, TlsMode::VerifyFull | TlsMode::VerifyCa) {
+                    return Err("AWS IAM authentication requires verified TLS.".into());
+                }
+                let endpoint = self.host.to_ascii_lowercase();
+                let inferred = model::endpoint(&endpoint);
+                if aws.region.is_empty() && inferred.is_none() {
+                    return Err("Enter the AWS region for IAM authentication.".into());
+                }
+                if aws.service == AwsService::RedshiftProvisioned
+                    && aws.cluster_identifier.is_empty()
+                    && !inferred.is_some_and(|(service, _, _)| service == aws.service)
+                {
+                    return Err("Enter the Redshift cluster identifier.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn same_target(&self, other: &Self) -> bool {
         self.engine == other.engine
             && self.host == other.host
@@ -277,6 +382,9 @@ impl ConnectionDraft {
             && self.client_certificate_auth == other.client_certificate_auth
             && self.ca_certificate_pem == other.ca_certificate_pem
             && self.ssh == other.ssh
+            && self.ssm == other.ssm
+            && self.aws == other.aws
+            && self.aws_ca_bundle.unwrap_or_default() == other.aws_ca_bundle.unwrap_or_default()
     }
 }
 
@@ -333,6 +441,9 @@ pub(crate) fn example() -> ConnectionDraft {
         username: "postgres".into(),
         tls_mode: TlsMode::VerifyFull,
         ca_certificate_pem: None,
+        aws_ca_bundle: None,
+        aws: None,
+        ssm: None,
         client_certificate_path: String::new(),
         client_key_path: String::new(),
         client_certificate_auth: false,
@@ -352,6 +463,28 @@ pub(crate) fn example() -> ConnectionDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aws_fields_preserve_legacy_fingerprints_and_iam_requires_verified_tls() {
+        let draft = example();
+        let legacy = serde_json::to_value(&draft).unwrap();
+        assert!(legacy.get("aws").is_none());
+        assert!(legacy.get("ssm").is_none());
+        assert!(legacy.get("awsCaBundle").is_none());
+        let mut round_trip: ConnectionDraft = serde_json::from_value(legacy).unwrap();
+        assert_eq!(round_trip.target_key(), draft.target_key());
+        round_trip.engine = Engine::Redshift;
+        round_trip.username.clear();
+        round_trip.host = "warehouse.example.us-east-1.redshift.amazonaws.com".into();
+        round_trip.aws = Some(AwsSettings {
+            service: AwsService::RedshiftProvisioned,
+            auth: AwsAuthMode::Iam,
+            ..Default::default()
+        });
+        assert!(round_trip.validate().is_ok());
+        round_trip.tls_mode = TlsMode::Disable;
+        assert!(round_trip.validate().unwrap_err().contains("verified TLS"));
+    }
 
     #[test]
     fn postgresql_accepts_a_ca_bundle_larger_than_64_kib() {

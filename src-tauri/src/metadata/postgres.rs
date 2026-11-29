@@ -5,12 +5,13 @@ use super::objects::{
 };
 #[cfg(test)]
 use super::objects::{postgres_catalog::PgObject, ObjectIdentity};
-use crate::connections::model::ConnectionDraft;
 #[cfg(test)]
 use crate::connections::model::TlsMode;
-use crate::connections::postgres_tls::connector;
+use crate::connections::model::{ConnectionDraft, Engine};
 use std::time::Duration;
-use tokio_postgres::{config::SslMode, Client, Config};
+use tokio_postgres::Client;
+#[cfg(test)]
+use tokio_postgres::{config::SslMode, Config};
 
 /// A tree expansion that hangs is a worse failure than one that reports a
 /// timeout, so catalog reads do not inherit the profile's query timeout.
@@ -167,7 +168,9 @@ pub const MAX_SEARCH_DATABASES: usize = 16;
 
 // Dropping a JoinHandle alone would detach a running connection. This guard
 // terminates it even if a catalog read times out or its future is dropped.
+#[cfg(test)]
 struct ConnectionTask(tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>);
+#[cfg(test)]
 impl Drop for ConnectionTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -178,21 +181,17 @@ impl Drop for ConnectionTask {
 struct Connected {
     database: String,
     client: Client,
-    _task: ConnectionTask,
+    _task: crate::connections::postgres_wire::Task,
+    _route: crate::connections::postgres_wire::Route,
 }
 
 pub struct PostgresCatalog {
-    draft: ConnectionDraft,
+    pub(super) draft: ConnectionDraft,
     /// The databases the profile chose to see, empty for all of them. Held
     /// apart from the draft because listing the choices themselves — what the
     /// connection form's picker does — is the same read with no choice made.
-    chosen: Vec<String>,
-    /// The startup settings every database of this server is opened with, the
-    /// password included: a second database cannot be opened without it, and
-    /// going back to the Keychain per expansion would put a prompt in the
-    /// middle of browsing. It stays in this process and dies with the catalog,
-    /// which the pool expires after its idle timeout.
-    config: Config,
+    pub(super) chosen: Vec<String>,
+    password: zeroize::Zeroizing<String>,
     tunnel: Option<crate::ssh::SshLease>,
     /// Open connections, least recently used first.
     open: Vec<Connected>,
@@ -210,7 +209,7 @@ fn relation_kind(relkind: &str) -> MetadataKind {
     }
 }
 
-fn search_result(
+pub(super) fn search_result(
     hits: Vec<MetadataSearchHit>,
     truncated: bool,
     scope: Vec<String>,
@@ -382,6 +381,9 @@ where
 
 impl PostgresCatalog {
     pub async fn column_types(&mut self, database: &str) -> Result<Vec<String>, String> {
+        if self.draft.engine == Engine::Redshift {
+            return Err("The Table Designer is available for PostgreSQL and ClickHouse.".into());
+        }
         super::structure::postgres::column_types(self.client(Some(database)).await?).await
     }
 
@@ -390,6 +392,9 @@ impl PostgresCatalog {
         &mut self,
         id: &NodeId,
     ) -> Result<super::structure::TableStructure, String> {
+        if self.draft.engine == Engine::Redshift {
+            return Err("The Table Designer is available for PostgreSQL and ClickHouse.".into());
+        }
         let NodeId::Relation {
             database,
             namespace,
@@ -409,6 +414,9 @@ impl PostgresCatalog {
     pub(super) async fn active_queries(
         &mut self,
     ) -> Result<Vec<super::monitor::ActiveQuery>, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::active_queries(self.client(None).await?).await;
+        }
         const SQL: &str = "SELECT pid, query_start::text, \
 COALESCE(usename::text,''), COALESCE(datname::text,''), \
 GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000)::bigint), \
@@ -441,6 +449,9 @@ ORDER BY query_start LIMIT 200";
         started_at: &str,
         user: &str,
     ) -> Result<bool, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::cancel(self.client(None).await?, id, started_at, user).await;
+        }
         let pid = id
             .parse::<i32>()
             .ok()
@@ -472,6 +483,17 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
 
     /// PostgreSQL resolves `$user` and drops inaccessible or absent schemas.
     pub async fn search_path(&mut self, database: &str) -> Result<Vec<String>, String> {
+        if self.draft.engine == Engine::Redshift {
+            return tokio::time::timeout(
+                QUERY_TIMEOUT,
+                crate::connections::postgres_wire::redshift_search_path(
+                    self.client(Some(database)).await?,
+                ),
+            )
+            .await
+            .map_err(|_| "Reading search_path timed out.")?
+            .map_err(catalog_error);
+        }
         let client = self.client(Some(database)).await?;
         let row = tokio::time::timeout(
             QUERY_TIMEOUT,
@@ -496,24 +518,10 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         if draft.ssh.is_some() && tunnel.is_none() {
             return Err("The SSH tunnel was not opened.".into());
         }
-        let mut config = Config::new();
-        config
-            .host(&draft.host)
-            .port(draft.port)
-            .user(&draft.username)
-            .password(password)
-            .application_name("SonicDB metadata")
-            .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
-            // The catalog connection never runs user SQL, so its statement
-            // timeout is the metadata budget rather than the profile's.
-            .options(format!(
-                "-c statement_timeout={}",
-                QUERY_TIMEOUT.as_millis()
-            ));
         let mut catalog = Self {
             chosen: draft.databases.clone(),
             draft: draft.clone(),
-            config,
+            password: zeroize::Zeroizing::new(password.to_owned()),
             tunnel,
             open: Vec::new(),
         };
@@ -564,48 +572,33 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
     }
 
     async fn connect_database(&self, database: &str) -> Result<Connected, String> {
-        let draft = &self.draft;
-        let mut config = self.config.clone();
-        config.dbname(database);
-        let connect = async {
-            if let Some(tunnel) = &self.tunnel {
-                let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
-                return Ok((client, ConnectionTask(task)));
-            }
-            if let Some(tls) = connector(
-                &draft.tls_mode,
-                draft.ca_certificate_pem.as_deref(),
-                crate::connections::client_identity::read(draft)?.as_ref(),
-            )? {
-                config.ssl_mode(SslMode::Require);
-
-                let (client, connection) = config
-                    .connect(postgres_native_tls::MakeTlsConnector::new(tls))
-                    .await
-                    .map_err(catalog_error)?;
-                Ok((client, ConnectionTask(tokio::spawn(connection))))
-            } else {
-                config.ssl_mode(SslMode::Disable);
-                let (client, connection) = config
-                    .connect(tokio_postgres::NoTls)
-                    .await
-                    .map_err(catalog_error)?;
-                Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
-            }
-        };
-        let (client, task) =
-            tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds), connect)
-                .await
-                .map_err(|_| "Connecting to read object metadata timed out.")??;
+        let mut draft = self.draft.clone();
+        draft.database = database.to_owned();
+        let (client, task, route) = tokio::time::timeout(
+            Duration::from_secs(draft.connect_timeout_seconds),
+            crate::connections::postgres_wire::connect_catalog(
+                &draft,
+                &self.password,
+                self.tunnel.as_ref(),
+                "SonicDB metadata",
+                QUERY_TIMEOUT,
+            ),
+        )
+        .await
+        .map_err(|_| "Connecting to read object metadata timed out.")??;
         Ok(Connected {
-            database: database.to_string(),
+            database: database.to_owned(),
             client,
             _task: task,
+            _route: route,
         })
     }
 
     /// Read a relation's columns and keys uncached in its own database.
     pub async fn relation(&mut self, id: &NodeId) -> Result<super::relation::RelationInfo, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::relation(self, id).await;
+        }
         let NodeId::Relation {
             database,
             namespace,
@@ -622,6 +615,9 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         &mut self,
         expansion: &Expansion,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::children(self, expansion).await;
+        }
         if let Expansion::Group {
             database,
             namespace,
@@ -779,6 +775,12 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         &mut self,
         expansion: &Expansion,
     ) -> Result<(Vec<MetadataNode>, bool), String> {
+        if self.draft.engine == Engine::Redshift {
+            let (nodes, truncated) = self.children(expansion).await?;
+            let mut grouped = super::redshift::groups(expansion);
+            grouped.extend(nodes);
+            return Ok((grouped, truncated));
+        }
         let (nodes, truncated) = self.children(expansion).await?;
         let mut grouped = postgres_catalog::groups(expansion);
         grouped.extend(nodes);
@@ -827,6 +829,10 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         objects_only: bool,
         relations_only: bool,
     ) -> Result<MetadataSearchResult, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::search(self, term, databases, objects_only || relations_only)
+                .await;
+        }
         let pattern = like_pattern(term);
         let mut wanted: Vec<String> = Vec::new();
         for database in databases {
@@ -930,6 +936,11 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
     /// The definition of one relation, key, index or object, read afresh in
     /// its own database. Containers and columns have none.
     pub async fn ddl(&mut self, id: &NodeId) -> Result<String, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::definition(self, id)
+                .await
+                .map(|definition| definition.sql);
+        }
         let database = match id {
             NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
             NodeId::Object { scope, .. } => scope.database.clone(),
@@ -950,6 +961,9 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         &mut self,
         id: &NodeId,
     ) -> Result<ObjectSql, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::definition(self, id).await;
+        }
         let default_database = self.draft.database.clone();
         let database = match id {
             NodeId::Relation { database, .. } | NodeId::Entry { database, .. } => database.clone(),
@@ -980,6 +994,9 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
         action: ObjectAction,
         create_kind: Option<MetadataKind>,
     ) -> Result<ObjectSql, String> {
+        if self.draft.engine == Engine::Redshift {
+            return super::redshift::action(self, id, action, create_kind).await;
+        }
         let default_database = self.draft.database.clone();
         if action == ObjectAction::Create {
             return super::objects::create_sql(

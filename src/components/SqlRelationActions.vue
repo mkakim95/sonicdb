@@ -136,7 +136,7 @@ async function act(action: "open" | "docs" | "reveal") {
     } finally {
       request.finish();
     }
-    const db = profile.engine === "postgresql" ? database : null;
+    const db = profile.engine !== "clickhouse" ? database : null;
     const node: MetadataNode = {
       id: relationId(db, relation.namespace, relation.name),
       name: relation.name,
@@ -164,7 +164,7 @@ async function act(action: "open" | "docs" | "reveal") {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const read =
-        profile.engine === "postgresql"
+        profile.engine !== "clickhouse"
           ? metadataApi
               .relation(profile.id, node.id)
               .then((value) => ({ info: value, listing: null }))
@@ -193,6 +193,14 @@ async function act(action: "open" | "docs" | "reveal") {
             type: column.dataType,
             notNull: column.notNull,
             keys: [
+              column.distKey ? "DISTKEY" : "",
+              column.sortKeyOrder
+                ? `SORTKEY(${Math.abs(column.sortKeyOrder)})`
+                : "",
+              column.encoding ? `ENCODE ${column.encoding}` : "",
+              result.info!.redshift?.partitionColumns.includes(column.name)
+                ? "PARTITION KEY"
+                : "",
               result.info!.keys.some(
                 (k) => k.kind === "primary" && k.columns.includes(column.name),
               )
@@ -348,6 +356,36 @@ defineExpose({ keydown, contextmenu, close });
       <div v-if="loading" role="status">Loading table information…</div>
       <p v-if="message" role="status">{{ message }}</p>
       <div v-if="columns.length" class="sql-documentation-body">
+        <dl v-if="info?.redshift" class="redshift-storage">
+          <template v-if="info.redshift.distStyle">
+            <dt>DISTSTYLE</dt>
+            <dd>{{ info.redshift.distStyle }}</dd>
+          </template>
+          <template v-if="info.redshift.distKey">
+            <dt>DISTKEY</dt>
+            <dd>{{ info.redshift.distKey }}</dd>
+          </template>
+          <template v-if="info.redshift.sortKeys.length">
+            <dt>SORTKEY</dt>
+            <dd>
+              {{
+                [info.redshift.sortStyle, info.redshift.sortKeys.join(", ")]
+                  .filter(Boolean)
+                  .join(" · ")
+              }}
+            </dd>
+          </template>
+          <template v-if="info.redshift.external">
+            <dt>External table</dt>
+            <dd>
+              {{
+                [info.redshift.externalFormat, info.redshift.externalLocation]
+                  .filter(Boolean)
+                  .join(" · ")
+              }}
+            </dd>
+          </template>
+        </dl>
         <table aria-label="Table columns">
           <thead>
             <tr>

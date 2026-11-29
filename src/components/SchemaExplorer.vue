@@ -26,7 +26,8 @@ import { useSchemaExplorer } from "../metadata/useSchemaExplorer";
 import { useVirtualRows } from "../metadata/useVirtualRows";
 import type { SidebarRow } from "../metadata/sidebar";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
-import type { ConnectionProfile, Engine } from "../connections/types";
+import { connectionLabel as engineLabel } from "../connections/aws";
+import type { ConnectionProfile, ConnectionPreset } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
 import { formatCount } from "../formatCount";
 import TreeIcon from "./TreeIcon.vue";
@@ -71,7 +72,7 @@ const emit = defineEmits<{
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
   /** A new data source, filed into the folder its menu was opened on. */
-  newInFolder: [request: { folder: string; engine: Engine }];
+  newInFolder: [request: { folder: string; engine: ConnectionPreset }];
   /** A table or view was double-clicked: open its rows. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
   /**
@@ -153,8 +154,6 @@ const { drawn, before, after, measure, onScroll, scrollToIndex } =
   });
 
 const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
-const engineLabel = (profile: ConnectionProfile) =>
-  profile.engine === "postgresql" ? "PostgreSQL" : "ClickHouse";
 
 function indent(depth: number) {
   return { paddingLeft: `${10 + depth * 13}px` };

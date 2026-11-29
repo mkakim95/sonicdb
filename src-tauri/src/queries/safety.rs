@@ -83,7 +83,7 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 continue;
             };
             if tokens[command].is_word("EXPLAIN") {
-                if *engine == Engine::ClickHouse {
+                if *engine != Engine::PostgreSql {
                     continue;
                 }
                 let Some(inner) = top

@@ -1,4 +1,36 @@
-export type Engine = "postgresql" | "clickhouse";
+export type Engine = "postgresql" | "clickhouse" | "redshift";
+export type AwsService =
+  | "rdsPostgres"
+  | "auroraPostgres"
+  | "redshiftProvisioned"
+  | "redshiftServerless";
+export type ConnectionPreset = Exclude<Engine, "redshift"> | AwsService;
+export type AwsAuthMode = "password" | "iam";
+export type AwsCaBundle = "none" | "awsRds" | "awsRedshift";
+
+export interface AwsSettings {
+  service: AwsService;
+  auth: AwsAuthMode;
+  region: string;
+  profile: string;
+  clusterIdentifier: string;
+  workgroupName: string;
+  autoCreateUser: boolean;
+  dbGroups: string;
+}
+export interface SsmSettings {
+  target: string;
+  region: string;
+  awsProfile: string;
+  pluginPath: string;
+}
+export interface AwsProfileSummary {
+  name: string;
+  region: string | null;
+  isSso: boolean;
+  hasRoleArn: boolean;
+  ssoSession: string | null;
+}
 export type TlsMode = "verify-full" | "verify-ca" | "require" | "disable";
 
 export type SshAuth = "privateKey" | "password" | "agent";
@@ -25,6 +57,9 @@ export interface ConnectionDraft {
   username: string;
   tlsMode: TlsMode;
   caCertificatePem: string | null;
+  awsCaBundle?: AwsCaBundle | null;
+  aws?: AwsSettings | null;
+  ssm?: SsmSettings | null;
   /** Identity files are read on connect and are never copied into a profile. */
   clientCertificatePath: string;
   clientKeyPath: string;

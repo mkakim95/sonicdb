@@ -239,3 +239,17 @@ describe("connection URL parser", () => {
     expect(parseConnectionUrl(null as unknown as string).ok).toBe(false);
   });
 });
+
+it("imports a Redshift URL with verified TLS and the Redshift port", () => {
+  expect(
+    parseConnectionUrl("redshift://analyst@warehouse.example.test/dev"),
+  ).toMatchObject({
+    ok: true,
+    value: {
+      engine: "redshift",
+      port: 5439,
+      database: "dev",
+      tlsMode: "verify-full",
+    },
+  });
+});

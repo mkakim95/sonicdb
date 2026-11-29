@@ -17,7 +17,7 @@ export function tableRouteMatches(
     !!profile.targetKey &&
     profile.targetKey === binding.targetKey &&
     profile.engine === source.engine &&
-    (source.engine !== "postgresql" ||
+    (source.engine === "clickhouse" ||
       parseRelationId(source.nodeId)?.database ===
         (binding.database || profile.database))
   );

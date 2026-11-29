@@ -1,4 +1,4 @@
-import { clickhouse, formatDialect, postgresql } from "sql-formatter";
+import { clickhouse, formatDialect, postgresql, redshift } from "sql-formatter";
 import type { Engine } from "../connections/types";
 
 export type FormatTextResult = { formatted: string } | { error: string };
@@ -11,7 +11,12 @@ export function formatSqlText(
   try {
     return {
       formatted: formatDialect(text, {
-        dialect: engine === "clickhouse" ? clickhouse : postgresql,
+        dialect:
+          engine === "clickhouse"
+            ? clickhouse
+            : engine === "redshift"
+              ? redshift
+              : postgresql,
         tabWidth: 2,
         keywordCase: "preserve",
         linesBetweenQueries: 1,

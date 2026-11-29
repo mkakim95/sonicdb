@@ -51,6 +51,19 @@ defineProps<{ kind: Engine | "folder" | "source"; label?: string }>();
     <path fill="#ea3323" d="M0 11h2v3H0z" />
   </svg>
   <svg
+    v-else-if="kind === 'redshift'"
+    class="tree-icon"
+    viewBox="0 0 14 14"
+    :role="label ? 'img' : 'presentation'"
+    :aria-label="label"
+    :aria-hidden="label ? undefined : 'true'"
+  >
+    <path
+      fill="#a171e8"
+      d="M.8 2.4 4.7 1v12l-3.9-1.4zm4.8 1L9.3 2v10l-3.7-1.4zm4.6 1L13.2 3v8l-3-1.4z"
+    />
+  </svg>
+  <svg
     v-else-if="kind === 'source'"
     class="tree-icon"
     viewBox="0 0 14 14"

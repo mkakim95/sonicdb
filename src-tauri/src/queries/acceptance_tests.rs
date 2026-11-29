@@ -95,7 +95,7 @@ async fn full_csv(engine: Engine, sql: &str) -> (u64, tempfile::NamedTempFile) {
         let mut writer = BufWriter::new(file.as_file_mut());
         let mut sink = super::full_export::CsvSink::new(&mut writer, progress);
         let rows = match engine {
-            Engine::PostgreSql => {
+            Engine::PostgreSql | Engine::Redshift => {
                 let session =
                     postgres::PostgresSession::connect(&source, "sonicdb-test-only", None)
                         .await

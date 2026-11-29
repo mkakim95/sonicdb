@@ -124,6 +124,9 @@ defineProps<{ kind: MetadataKind | "primaryKey" }>();
       <circle cx="8" cy="7" r="1.7" />
       <path d="M2 14h12" />
     </template>
+    <template v-else-if="kind === 'externalTable'">
+      <path d="M8 2H2v12h12V8M2 7h5M2 10h12M6 8v6M10 9v5M9 7l5-5m-4 0h4v4" />
+    </template>
     <template v-else-if="kind === 'foreignTable'">
       <rect x="2" y="2" width="9" height="9" rx=".7" />
       <path d="M2 5h9M2 8h9M5 2v9M8 2v9M9.5 12.5H14M12 10.5l2 2-2 2" />

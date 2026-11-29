@@ -2,7 +2,6 @@ pub mod forward;
 #[cfg(test)]
 pub(crate) mod live_tests;
 pub mod model;
-pub mod postgres;
 pub mod session;
 
 use model::SshSettings;
@@ -171,6 +170,7 @@ impl SshManager {
         loop {
             ticker.tick().await;
             self.sweep(Instant::now());
+            crate::ssm::sweep();
         }
     }
 

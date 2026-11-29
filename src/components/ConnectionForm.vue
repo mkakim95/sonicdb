@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, ref, toRef, watch } from "vue";
+import { listAwsProfiles } from "../connections/api";
+import { awsEndpoint, connectionLabel, usesIam } from "../connections/aws";
+import type { AwsCaBundle, AwsProfileSummary } from "../connections/types";
 import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
   ConnectionDraft,
@@ -73,6 +76,11 @@ const {
   chooseDatabase,
   loadDatabases,
   changeEngine,
+  route,
+  setRoute,
+  enableAws,
+  changeAwsAuth,
+  loadCaCertificate,
   enableSsl,
   chooseTlsMode,
   enableSsh,
@@ -97,9 +105,42 @@ void formDialog;
 // The engine was chosen in the New menu before this dialog opened, so the
 // heading says it back: the select below is there to correct the choice, not
 // to announce it.
-const engineLabel = computed(() =>
-  draft.value.engine === "postgresql" ? "PostgreSQL" : "ClickHouse",
+const engineLabel = computed(() => connectionLabel(draft.value));
+const iam = computed(() => usesIam(draft.value));
+const endpoint = computed(() => awsEndpoint(draft.value.host));
+const awsProfiles = ref<AwsProfileSummary[]>([]);
+const profilesError = ref("");
+const choosesAwsProfile = computed(() => iam.value || Boolean(draft.value.ssm));
+let profileRequest = 0;
+async function loadProfiles() {
+  if (!props.desktop || !choosesAwsProfile.value) return;
+  const request = ++profileRequest;
+  try {
+    const profiles = await listAwsProfiles();
+    if (request === profileRequest) awsProfiles.value = profiles ?? [];
+  } catch (error) {
+    if (request === profileRequest)
+      profilesError.value =
+        typeof error === "string" ? error : "Could not read AWS profiles.";
+  }
+}
+watch(choosesAwsProfile, (enabled) => {
+  profilesError.value = "";
+  if (enabled) void loadProfiles();
+  else profileRequest++;
+});
+
+const chooseCustomCa = ref(false);
+const caSelection = computed(() =>
+  draft.value.caCertificatePem || chooseCustomCa.value
+    ? "custom"
+    : (draft.value.awsCaBundle ?? "none"),
 );
+function changeCa(value: AwsCaBundle | "custom") {
+  chooseCustomCa.value = value === "custom";
+  if (value !== "custom") draft.value.caCertificatePem = null;
+  draft.value.awsCaBundle = value === "custom" ? "none" : value;
+}
 
 // The timeouts live out of the way, so a complaint about one has to open the
 // place it is set rather than pointing at a section the user cannot see.
@@ -117,6 +158,7 @@ async function openDialog(
   folder?: Parameters<typeof open>[2],
 ) {
   advancedOpen.value = Boolean(profile?.folder || folder);
+  chooseCustomCa.value = Boolean(profile?.caCertificatePem);
   await open(profile, engine, folder);
 }
 
@@ -209,6 +251,7 @@ defineExpose({ open: openDialog });
               <label class="connection-wide"
                 >Engine<select v-model="draft.engine" @change="changeEngine">
                   <option value="postgresql">PostgreSQL</option>
+                  <option value="redshift">Redshift</option>
                   <option value="clickhouse">ClickHouse</option>
                 </select></label
               >
@@ -233,7 +276,12 @@ defineExpose({ open: openDialog });
                 /></label>
               </div>
               <label
-                >Username<input
+                >{{
+                  iam && draft.engine === "redshift"
+                    ? "Database user (optional)"
+                    : "Username"
+                }}<input
+                  :disabled="iam && draft.aws?.service === 'redshiftServerless'"
                   v-model="draft.username"
                   name="username"
                   autocomplete="off"
@@ -250,7 +298,7 @@ defineExpose({ open: openDialog });
                   autocorrect="off"
                   spellcheck="false"
               /></label>
-              <div class="connection-wide connection-row">
+              <div v-if="!iam" class="connection-wide connection-row">
                 <label class="connection-grow"
                   >Password<input
                     v-model="passwordValue"
@@ -272,6 +320,22 @@ defineExpose({ open: openDialog });
                   {{ forgetPassword ? "Keep it" : "Forget it" }}
                 </button>
               </div>
+              <p
+                v-if="
+                  endpoint?.service === 'auroraPostgres' &&
+                  draft.host.toLowerCase().includes('.cluster-ro-') &&
+                  !draft.readOnly
+                "
+                class="connection-wide connection-help"
+              >
+                This Aurora reader endpoint serves read queries.
+              </p>
+              <p
+                v-if="iam && passwordSaved"
+                class="connection-wide connection-help"
+              >
+                Saving with IAM removes the database password from Keychain.
+              </p>
               <p
                 v-if="targetChanged && passwordMode === 'keep'"
                 class="connection-wide connection-help"
@@ -362,17 +426,214 @@ defineExpose({ open: openDialog });
             </div>
           </div>
 
+          <div
+            v-if="draft.engine !== 'clickhouse'"
+            class="connection-section connection-wide"
+          >
+            <h3>AWS Configuration</h3>
+            <div class="connection-section-fields">
+              <label
+                v-if="draft.engine === 'postgresql'"
+                class="connection-wide connection-checkbox"
+              >
+                <input
+                  type="checkbox"
+                  :checked="!!draft.aws"
+                  @change="enableAws(ticked($event))"
+                />
+                Configure Amazon RDS or Aurora
+              </label>
+              <template v-if="draft.aws">
+                <label class="connection-wide"
+                  >Deployment
+                  <select v-model="draft.aws.service">
+                    <template v-if="draft.engine === 'postgresql'">
+                      <option value="rdsPostgres">Amazon RDS PostgreSQL</option>
+                      <option value="auroraPostgres">
+                        Amazon Aurora PostgreSQL
+                      </option>
+                    </template>
+                    <template v-else>
+                      <option value="redshiftProvisioned">
+                        Provisioned cluster
+                      </option>
+                      <option value="redshiftServerless">
+                        Serverless workgroup
+                      </option>
+                    </template>
+                  </select>
+                </label>
+                <label class="connection-wide"
+                  >Authentication
+                  <select v-model="draft.aws.auth" @change="changeAwsAuth">
+                    <option value="password">Username &amp; password</option>
+                    <option value="iam">AWS IAM</option>
+                  </select>
+                </label>
+                <template v-if="iam">
+                  <p class="connection-wide connection-help">
+                    IAM requires verified TLS. Temporary database credentials
+                    refresh automatically.
+                  </p>
+                  <label
+                    >AWS region
+                    <input
+                      v-model.trim="draft.aws.region"
+                      :placeholder="endpoint?.region ?? 'us-east-1'"
+                      spellcheck="false"
+                    />
+                  </label>
+                  <label
+                    >AWS profile
+                    <input
+                      v-model.trim="draft.aws.profile"
+                      list="sonicdb-aws-profiles"
+                      placeholder="Default credential chain"
+                      spellcheck="false"
+                    />
+                  </label>
+                  <label
+                    v-if="draft.aws.service === 'redshiftProvisioned'"
+                    class="connection-wide"
+                    >Cluster identifier
+                    <input
+                      v-model.trim="draft.aws.clusterIdentifier"
+                      :placeholder="
+                        endpoint?.service === 'redshiftProvisioned'
+                          ? endpoint.identifier
+                          : ''
+                      "
+                      spellcheck="false"
+                    />
+                  </label>
+                  <label
+                    v-if="draft.aws.service === 'redshiftServerless'"
+                    class="connection-wide"
+                    >Workgroup name
+                    <input
+                      v-model.trim="draft.aws.workgroupName"
+                      :placeholder="
+                        endpoint?.service === 'redshiftServerless'
+                          ? endpoint.identifier
+                          : 'Optional for a custom domain'
+                      "
+                      spellcheck="false"
+                    />
+                  </label>
+                  <template
+                    v-if="
+                      draft.aws.service === 'redshiftProvisioned' &&
+                      draft.username.trim()
+                    "
+                  >
+                    <label class="connection-wide connection-checkbox">
+                      <input
+                        v-model="draft.aws.autoCreateUser"
+                        type="checkbox"
+                      />
+                      Auto-create database user
+                    </label>
+                    <label class="connection-wide"
+                      >Database groups
+                      <input
+                        v-model="draft.aws.dbGroups"
+                        placeholder="Optional, comma-separated"
+                        spellcheck="false"
+                      />
+                    </label>
+                  </template>
+                </template>
+              </template>
+            </div>
+          </div>
           <div class="connection-section connection-wide">
             <h3>SSH and TLS</h3>
             <div class="connection-section-fields">
-              <label class="connection-wide connection-checkbox">
-                <input
-                  type="checkbox"
-                  :checked="sshEnabled"
-                  @change="enableSsh(ticked($event))"
+              <template v-if="draft.aws || draft.ssm">
+                <label class="connection-wide"
+                  >Connection route
+                  <select
+                    :value="route"
+                    @change="
+                      setRoute(($event.target as HTMLSelectElement).value)
+                    "
+                  >
+                    <option value="direct">Direct</option>
+                    <option value="ssh">SSH tunnel</option>
+                    <option value="ssm">AWS SSM port forwarding</option>
+                  </select>
+                </label>
+              </template>
+              <template v-else>
+                <label class="connection-wide connection-checkbox">
+                  <input
+                    type="checkbox"
+                    :checked="sshEnabled"
+                    @change="enableSsh(ticked($event))"
+                  />
+                  Use SSH tunnel
+                </label>
+                <label
+                  v-if="draft.engine === 'postgresql'"
+                  class="connection-wide connection-checkbox"
+                >
+                  <input
+                    type="checkbox"
+                    @change="setRoute(ticked($event) ? 'ssm' : 'direct')"
+                  />
+                  Use AWS SSM port forwarding
+                </label>
+              </template>
+              <template v-if="draft.ssm">
+                <label class="connection-wide"
+                  >SSM managed node
+                  <input
+                    v-model.trim="draft.ssm.target"
+                    placeholder="i-… or mi-…"
+                    spellcheck="false"
+                  />
+                </label>
+                <label
+                  >SSM region
+                  <input
+                    v-model.trim="draft.ssm.region"
+                    :placeholder="
+                      draft.aws?.region ||
+                      endpoint?.region ||
+                      'Optional override'
+                    "
+                    spellcheck="false"
+                  />
+                </label>
+                <label
+                  >SSM AWS profile
+                  <input
+                    v-model.trim="draft.ssm.awsProfile"
+                    list="sonicdb-aws-profiles"
+                    :placeholder="draft.aws?.profile || 'Optional override'"
+                    spellcheck="false"
+                  />
+                </label>
+              </template>
+              <datalist v-if="choosesAwsProfile" id="sonicdb-aws-profiles">
+                <option
+                  v-for="profile in awsProfiles"
+                  :key="profile.name"
+                  :value="profile.name"
+                  :label="
+                    [profile.isSso ? 'SSO' : '', profile.region]
+                      .filter(Boolean)
+                      .join(' · ')
+                  "
                 />
-                Use SSH tunnel
-              </label>
+              </datalist>
+              <p
+                v-if="profilesError"
+                class="connection-wide connection-help"
+                role="status"
+              >
+                {{ profilesError }}
+              </p>
               <template v-if="sshEnabled">
                 <div class="connection-wide connection-row connection-nested">
                   <label class="connection-grow"
@@ -512,6 +773,7 @@ defineExpose({ open: openDialog });
                 <input
                   type="checkbox"
                   :checked="useSsl"
+                  :disabled="iam"
                   @change="enableSsl(ticked($event))"
                 />
                 Use SSL
@@ -530,11 +792,42 @@ defineExpose({ open: openDialog });
                     Verify certificate and hostname
                   </option>
                   <option value="verify-ca">Verify certificate only</option>
-                  <option value="require">Encrypt only, no verification</option>
+                  <option v-if="!iam" value="require">
+                    Encrypt only, no verification
+                  </option>
                 </select>
               </label>
               <label
-                v-if="useSsl && draft.tlsMode !== 'require'"
+                v-if="
+                  useSsl &&
+                  draft.tlsMode !== 'require' &&
+                  draft.engine !== 'clickhouse'
+                "
+                class="connection-wide connection-nested"
+              >
+                CA trust
+                <select
+                  :value="caSelection"
+                  @change="
+                    changeCa(
+                      ($event.target as HTMLSelectElement).value as
+                        AwsCaBundle | 'custom',
+                    )
+                  "
+                >
+                  <option value="none">System trust store</option>
+                  <option value="awsRds">AWS RDS / Aurora CA bundle</option>
+                  <option value="awsRedshift">AWS Redshift CA bundle</option>
+                  <option value="custom">Custom CA certificate (PEM)</option>
+                </select>
+              </label>
+              <label
+                v-if="
+                  useSsl &&
+                  draft.tlsMode !== 'require' &&
+                  (caSelection === 'custom' ||
+                    (!draft.aws && caSelection === 'none'))
+                "
                 class="connection-wide connection-nested"
                 >CA certificate (PEM)<textarea
                   v-model="draft.caCertificatePem"
@@ -545,6 +838,24 @@ defineExpose({ open: openDialog });
                   placeholder="Optional — leave empty to use the system trust store"
                 ></textarea>
               </label>
+              <div
+                v-if="
+                  useSsl &&
+                  draft.tlsMode !== 'require' &&
+                  (caSelection === 'custom' ||
+                    (!draft.aws && caSelection === 'none'))
+                "
+                class="connection-wide connection-nested"
+              >
+                <button
+                  type="button"
+                  class="secondary-button"
+                  :disabled="!desktop"
+                  @click="loadCaCertificate"
+                >
+                  Load PEM file…
+                </button>
+              </div>
               <template v-if="useSsl">
                 <label class="connection-wide connection-nested"
                   >Client certificate
@@ -649,6 +960,14 @@ defineExpose({ open: openDialog });
                     :value="name"
                   /></datalist
               ></label>
+              <label v-if="draft.ssm" class="connection-wide"
+                >Session Manager plugin path
+                <input
+                  v-model.trim="draft.ssm.pluginPath"
+                  placeholder="Detect automatically"
+                  spellcheck="false"
+                />
+              </label>
               <label
                 >Connect timeout (seconds)<input
                   v-model.number="draft.connectTimeoutSeconds"

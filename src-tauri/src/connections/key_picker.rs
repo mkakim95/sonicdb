@@ -78,3 +78,12 @@ pub async fn choose_tls_file(app: &tauri::AppHandle) -> Result<Option<String>, S
     )
     .await
 }
+
+pub async fn choose_ca_file(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    choose_file(
+        app,
+        "Choose a PEM CA certificate or certificate bundle (.pem, .crt, or .cer).",
+        None,
+    )
+    .await
+}

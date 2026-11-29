@@ -32,7 +32,21 @@ pub(super) fn allows_sql_for_engine(sql: &str, engine: &Engine) -> bool {
             }
             Token::Word(word) => {
                 let word = word.to_ascii_uppercase();
-                if word == "SET_CONFIG" {
+                if word == "SET_CONFIG"
+                    || (*engine == Engine::Redshift
+                        && matches!(
+                            word.as_str(),
+                            "INTO"
+                                | "INSERT"
+                                | "UPDATE"
+                                | "DELETE"
+                                | "MERGE"
+                                | "CREATE"
+                                | "ALTER"
+                                | "DROP"
+                                | "TRUNCATE"
+                        ))
+                {
                     return false;
                 }
                 if first {
@@ -64,4 +78,19 @@ pub(super) fn allows_sql_for_engine(sql: &str, engine: &Engine) -> bool {
         }
     }
     saw_statement
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_read_only_refuses_select_into_and_writes_after_ctes() {
+    for sql in [
+        "SELECT * INTO new_table FROM old_table",
+        "WITH selected AS (SELECT 1) DELETE FROM old_table WHERE id IN (SELECT * FROM selected)",
+    ] {
+        assert!(!allows_sql_for_engine(sql, &Engine::Redshift));
+    }
+    assert!(allows_sql_for_engine(
+        "SELECT 'INTO' AS \"DELETE\"",
+        &Engine::Redshift
+    ));
 }

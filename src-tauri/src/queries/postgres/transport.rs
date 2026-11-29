@@ -12,6 +12,7 @@ use tokio_postgres::tls::{ChannelBinding, TlsConnect, TlsStream};
 // buffered; the driver remains protocol owner and SQL is never replayed.
 #[derive(Default)]
 pub(super) struct Observer {
+    pub type_names: std::collections::HashMap<u32, String>,
     header: [u8; 5],
     header_len: usize,
     remaining: usize,
@@ -142,7 +143,7 @@ impl Observer {
                 self.payload = Vec::new();
             }
             if self.description && self.remaining == 0 {
-                let columns = parse_description(&self.payload)?;
+                let columns = parse_description(&self.payload, &self.type_names)?;
                 self.descriptions.push_back(columns);
                 self.payload = Vec::new();
             }
@@ -152,7 +153,10 @@ impl Observer {
     }
 }
 
-fn parse_description(payload: &[u8]) -> io::Result<Vec<super::super::results::ColumnDescriptor>> {
+fn parse_description(
+    payload: &[u8],
+    names: &std::collections::HashMap<u32, String>,
+) -> io::Result<Vec<super::super::results::ColumnDescriptor>> {
     use super::super::results::ColumnDescriptor;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     if payload.len() < 2 {
@@ -179,8 +183,10 @@ fn parse_description(payload: &[u8]) -> io::Result<Vec<super::super::results::Co
         cursor = end + 1;
         let oid = u32::from_be_bytes(payload[cursor + 6..cursor + 10].try_into().unwrap());
         let modifier = i32::from_be_bytes(payload[cursor + 12..cursor + 16].try_into().unwrap());
-        let mut native = tokio_postgres::types::Type::from_oid(oid)
-            .map(|t| t.name().to_string())
+        let mut native = names
+            .get(&oid)
+            .cloned()
+            .or_else(|| tokio_postgres::types::Type::from_oid(oid).map(|t| t.name().to_string()))
             .unwrap_or_else(|| format!("oid:{oid}"));
         if modifier >= 4 {
             match oid {
@@ -266,46 +272,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for Obser
                 observer: self.observer,
             })
         })
-    }
-}
-
-/// The two routes a PostgreSQL connection can take. Tunnelled sessions consume
-/// the SSH channel itself, so the tunnel opens no local port that another
-/// process on this machine could reach.
-pub(super) enum Stream {
-    Tcp(tokio::net::TcpStream),
-    Tunnel(russh::ChannelStream<russh::client::Msg>),
-}
-macro_rules! route {
-    ($self:ident, $inner:ident, $call:expr) => {
-        match &mut *$self {
-            Stream::Tcp($inner) => $call,
-            Stream::Tunnel($inner) => $call,
-        }
-    };
-}
-impl AsyncRead for Stream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        route!(self, inner, Pin::new(inner).poll_read(cx, buf))
-    }
-}
-impl AsyncWrite for Stream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        route!(self, inner, Pin::new(inner).poll_write(cx, buf))
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        route!(self, inner, Pin::new(inner).poll_flush(cx))
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        route!(self, inner, Pin::new(inner).poll_shutdown(cx))
     }
 }
 

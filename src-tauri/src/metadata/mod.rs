@@ -8,6 +8,7 @@ pub mod monitor;
 mod monitor_tests;
 pub(crate) mod objects;
 mod postgres;
+mod redshift;
 pub mod relation;
 pub(crate) mod structure;
 #[cfg(test)]
@@ -227,7 +228,7 @@ impl MetadataManager {
                 None => None,
             };
             Ok::<_, String>(match draft.engine {
-                Engine::PostgreSql => Catalog::Postgres(Box::new(
+                Engine::PostgreSql | Engine::Redshift => Catalog::Postgres(Box::new(
                     postgres::PostgresCatalog::connect_with_tunnel(&draft, &password, tunnel)
                         .await?,
                 )),
@@ -789,7 +790,7 @@ pub async fn list_databases(
         None => None,
     };
     let (nodes, truncated) = match draft.engine {
-        Engine::PostgreSql => {
+        Engine::PostgreSql | Engine::Redshift => {
             let mut catalog =
                 postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel).await?;
             catalog.list_every_database();
@@ -950,6 +951,8 @@ pub fn metadata_disconnect(
     // Disconnecting a profile releases its bastion session too; a connection
     // still holding one keeps it until it closes.
     ssh.forget(&profile_id);
+    crate::ssm::forget(&profile_id);
+    crate::aws::forget(&profile_id);
 }
 
 #[cfg(test)]

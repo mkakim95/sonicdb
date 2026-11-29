@@ -56,8 +56,9 @@ function statementRanges(doc: string, engine: Engine) {
       const backslashEscapes =
         engine === "clickhouse" ||
         (char === "'" &&
-          /[eE]/.test(doc[i - 1] ?? "") &&
-          (i < 2 || !/[A-Za-z0-9_$]/.test(doc[i - 2]!)));
+          (engine === "redshift" ||
+            (/[eE]/.test(doc[i - 1] ?? "") &&
+              (i < 2 || !/[A-Za-z0-9_$]/.test(doc[i - 2]!)))));
       i++;
       while (i < doc.length) {
         if (backslashEscapes && doc[i] === "\\" && i + 1 < doc.length) {

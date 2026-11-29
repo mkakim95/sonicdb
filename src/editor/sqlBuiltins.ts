@@ -96,6 +96,36 @@ const CLICKHOUSE: SqlBuiltins = {
   `),
 };
 
+const REDSHIFT: SqlBuiltins = {
+  keywords: words(`
+    analyze backup cancel compupdate copy credentials diststyle distkey encode
+    external iam_role interleaved materialized noschema optimization qualify
+    sortkey statupdate super unload vacuum workgroup
+  `).concat([
+    "with no schema binding",
+    "create external schema",
+    "create external table",
+  ]),
+  types: words(`
+    bigint boolean bpchar char character varying date decimal double precision
+    float4 float8 geometry geography hllsketch integer intervaly2m intervald2s
+    numeric real smallint super time timestamp timestamptz timetz varbyte varchar
+  `),
+  functions: words(`
+    approx_count_distinct array array_concat array_flatten array_length
+    dateadd datediff date_part date_trunc decode getdate greatest json_parse
+    json_serialize json_serialize_to_varbyte can_json_parse listagg nvl nvl2
+    object object_transform regexp_count regexp_instr regexp_replace regexp_substr
+    split_part sysdate st_astext st_distance st_geomfromtext st_geogfromtext
+    hll hll_cardinality hll_combine hll_create_sketch
+    current_user row_number rank dense_rank lag lead sum avg count min max
+  `),
+};
+
 export function builtinsFor(engine: Engine): SqlBuiltins {
-  return engine === "clickhouse" ? CLICKHOUSE : POSTGRESQL;
+  return engine === "clickhouse"
+    ? CLICKHOUSE
+    : engine === "redshift"
+      ? REDSHIFT
+      : POSTGRESQL;
 }

@@ -155,7 +155,8 @@ export function scanCompletionTokens(
         next === "'" &&
         !wordPart.test(doc[i - 1] ?? " "))
     ) {
-      const escapes = clickhouse || char === "e" || char === "E";
+      const escapes =
+        clickhouse || engine === "redshift" || char === "e" || char === "E";
       i = char === "'" ? i + 1 : i + 2;
       let closed = false;
       while (i < to) {

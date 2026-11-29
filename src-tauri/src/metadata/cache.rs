@@ -27,9 +27,8 @@ pub struct CachedScope {
 
 /// Raised when a stored row can no longer be read as it was written. The cache
 /// is rebuilt from the server, so an older layout is dropped rather than
-/// migrated: version 6 retires old database-scoped configuration dictionaries
-/// whose ids could collide with SQL dictionaries of the same name.
-const SCHEMA_VERSION: u32 = 7;
+/// migrated. Version 8 adds Redshift external tables to the node kinds.
+const SCHEMA_VERSION: u32 = 8;
 const DROP_SCHEMA: &str = "\
 DROP TABLE IF EXISTS metadata_targets;\
 DROP TABLE IF EXISTS metadata_nodes;\
@@ -45,8 +44,7 @@ node_json TEXT NOT NULL, position INTEGER NOT NULL, \
 PRIMARY KEY (profile, parent, node_id));\
 CREATE TABLE IF NOT EXISTS metadata_cache_state (\
 profile TEXT NOT NULL, parent TEXT NOT NULL, truncated INTEGER NOT NULL, \
-loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));\
-PRAGMA user_version = 7;";
+loaded_at_ms INTEGER NOT NULL, PRIMARY KEY (profile, parent));";
 
 /// What a cached tree belongs to: the target a role reaches, and which
 /// databases the profile was told to show. The selection is part of it because
@@ -88,6 +86,7 @@ fn validate(node: &MetadataNode) -> Result<(), String> {
                 | MetadataKind::View
                 | MetadataKind::MaterializedView
                 | MetadataKind::ForeignTable
+                | MetadataKind::ExternalTable
         ),
         NodeId::Column { .. } => node.kind == MetadataKind::Column,
         NodeId::Group { .. } | NodeId::ObjectGroup { .. } => node.kind == MetadataKind::Group,
@@ -140,6 +139,8 @@ impl MetadataCache {
             db.execute_batch(DROP_SCHEMA).map_err(|_| STORAGE_ERROR)?;
         }
         db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?;
+        db.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|_| STORAGE_ERROR)?;
         let mut cache = Self { db };
         cache.sweep(now_ms)?;
         Ok(cache)

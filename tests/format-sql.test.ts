@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
+import type { Engine } from "../src/connections/types";
 import { formatSql } from "../src/editor/format";
 
-const apply = (state: EditorState, engine?: "postgresql" | "clickhouse") => {
+const apply = (state: EditorState, engine?: Engine) => {
   const outcome = formatSql(state, engine);
   if (!outcome || "error" in outcome) return outcome;
   return state.update(outcome.change).state.doc.toString();
@@ -31,6 +32,14 @@ describe("formatting SQL", () => {
     });
     expect(apply(state, "clickhouse")).toBe(
       "SELECT\n  a\nFROM\n  db.t FINAL\nPREWHERE\n  x = 1",
+    );
+  });
+  it("formats a Redshift QUALIFY clause", () => {
+    const state = EditorState.create({
+      doc: "select id from sales qualify row_number() over (order by id) = 1",
+    });
+    expect(apply(state, "redshift")).toBe(
+      "select\n  id\nfrom\n  sales\nqualify\n  row_number() over (\n    order by\n      id\n  ) = 1",
     );
   });
   it("changes nothing it cannot parse, and nothing already formatted", () => {

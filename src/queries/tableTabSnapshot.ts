@@ -1,3 +1,4 @@
+import type { Engine } from "../connections/types";
 import type { ConsoleBinding } from "../editor/workspace";
 import {
   parseRelationId,
@@ -7,7 +8,7 @@ import {
 import { PAGE_SIZES, pageSql, type PageState } from "./paging";
 
 export interface TableTabSnapshot {
-  engine: "postgresql" | "clickhouse";
+  engine: Engine;
   nodeId: string;
   sql: string;
   size: number;
@@ -37,7 +38,9 @@ export function restoreTablePage(
   if (!raw || typeof raw !== "object" || !binding) return null;
   const value = raw as Record<string, unknown>;
   if (
-    (value.engine !== "postgresql" && value.engine !== "clickhouse") ||
+    (value.engine !== "postgresql" &&
+      value.engine !== "clickhouse" &&
+      value.engine !== "redshift") ||
     typeof value.nodeId !== "string" ||
     value.nodeId.length > 1024 ||
     value.nodeId.includes("\0") ||
@@ -53,8 +56,8 @@ export function restoreTablePage(
   const ref = parseRelationId(value.nodeId);
   if (
     !ref ||
-    (value.engine === "postgresql") !== (ref.database !== null) ||
-    (value.engine === "postgresql" &&
+    (value.engine !== "clickhouse") !== (ref.database !== null) ||
+    (value.engine !== "clickhouse" &&
       binding.database &&
       binding.database !== ref.database) ||
     (value.engine === "clickhouse" && !!binding.database)

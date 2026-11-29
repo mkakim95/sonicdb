@@ -43,6 +43,7 @@ pub enum MetadataKind {
     Dictionary,
     MaterializedView,
     ForeignTable,
+    ExternalTable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -603,7 +604,7 @@ pub fn expansion(engine: &Engine, parent: Option<&str>) -> Result<Expansion, Str
     };
     Ok(match NodeId::parse(raw)? {
         NodeId::Database { database } => match engine {
-            Engine::PostgreSql => Expansion::Namespaces { database },
+            Engine::PostgreSql | Engine::Redshift => Expansion::Namespaces { database },
             Engine::ClickHouse => Expansion::Relations {
                 database: None,
                 namespace: database,

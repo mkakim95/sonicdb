@@ -29,7 +29,8 @@ export type MetadataKind =
   | "user"
   | "dictionary"
   | "materializedView"
-  | "foreignTable";
+  | "foreignTable"
+  | "externalTable";
 export type ObjectAction = "create" | "edit" | "drop";
 /** What an object's menu may offer; the backend decides from its origin. */
 export interface ObjectCapabilities {
@@ -128,6 +129,9 @@ export interface RelationColumn {
   hasDefault: boolean;
   generated: boolean;
   identityAlways: boolean;
+  encoding?: string;
+  distKey?: boolean;
+  sortKeyOrder?: number;
 }
 export interface RowKey {
   kind: RowKeyKind;
@@ -161,7 +165,18 @@ export interface RelationIndex {
   primary: boolean;
   method: string;
 }
+export interface RedshiftTableInfo {
+  distStyle: string;
+  distKey: string | null;
+  sortStyle: string | null;
+  sortKeys: string[];
+  external: boolean;
+  externalLocation: string | null;
+  externalFormat: string | null;
+  partitionColumns: string[];
+}
 export interface RelationInfo {
+  redshift?: RedshiftTableInfo;
   view: boolean;
   columns: RelationColumn[];
   rowKey: RowKey | null;

@@ -155,7 +155,7 @@ function queryParameters(raw: string, engine: Engine): Map<string, string> {
     );
     if (params.has(key))
       fail("ambiguous", "The URL repeats a query parameter.");
-    const allowed = engine === "postgresql" ? PG_KEYS : CH_KEYS;
+    const allowed = engine === "clickhouse" ? CH_KEYS : PG_KEYS;
     if (!allowed.has(key)) {
       const safe =
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && key.length <= 32
@@ -176,7 +176,7 @@ function duplicate(defined: boolean, params: Map<string, string>, key: string) {
 }
 function parse(raw: string): ParsedConnectionUrl {
   if (typeof raw !== "string")
-    fail("format", "Enter a PostgreSQL or HTTP(S) connection URL.");
+    fail("format", "Enter a PostgreSQL, Redshift, or HTTP(S) connection URL.");
   if (new TextEncoder().encode(raw).length > 16 * 1024)
     fail("length", "Connection URL must be below 16 KiB.");
   const input = raw.trim();
@@ -190,26 +190,28 @@ function parse(raw: string): ParsedConnectionUrl {
   if (!shape)
     fail(
       "format",
-      "Enter a PostgreSQL URI or a ClickHouse HTTP(S) endpoint URL.",
+      "Enter a PostgreSQL or Redshift URI, or a ClickHouse HTTP(S) endpoint URL.",
     );
   const scheme = shape[1].toLowerCase();
   const engine: Engine =
-    scheme === "postgresql" || scheme === "postgres"
-      ? "postgresql"
-      : scheme === "http" || scheme === "https"
-        ? "clickhouse"
-        : fail(
-            "format",
-            "Only PostgreSQL URI and ClickHouse HTTP(S) URL formats are supported.",
-          );
+    scheme === "redshift"
+      ? "redshift"
+      : scheme === "postgresql" || scheme === "postgres"
+        ? "postgresql"
+        : scheme === "http" || scheme === "https"
+          ? "clickhouse"
+          : fail(
+              "format",
+              "Use a PostgreSQL or Redshift URI, or a ClickHouse HTTP(S) URL.",
+            );
   const auth = authority(shape[2]);
   const path = shape[3] ?? "";
   const params = queryParameters(shape[4] ?? "", engine);
   duplicate(auth.username !== null, params, "user");
   duplicate(auth.password !== null, params, "password");
-  if (engine === "postgresql") {
+  if (engine !== "clickhouse") {
     if (path && !/^\/[^/]*$/.test(path))
-      fail("path", "PostgreSQL URLs support one database path.");
+      fail("path", "Connection URLs support one database path.");
     const pathDatabase = path.length > 1 ? decode(path.slice(1)) : null;
     duplicate(!!auth.host, params, "host");
     duplicate(auth.port !== null, params, "port");
@@ -235,7 +237,12 @@ function parse(raw: string): ParsedConnectionUrl {
         "tls",
         "This TLS mode is not supported by URL import. Fill the form manually.",
       );
-    } else notices.push(DEFAULT_TLS_NOTICE);
+    } else
+      notices.push(
+        engine === "redshift"
+          ? "TLS verification is enabled by default for imported Redshift URLs."
+          : DEFAULT_TLS_NOTICE,
+      );
     const timeout = params.get("connect_timeout");
     if (
       timeout !== undefined &&
@@ -251,7 +258,12 @@ function parse(raw: string): ParsedConnectionUrl {
       engine,
       host,
       port:
-        auth.port ?? (params.has("port") ? port(params.get("port")!) : 5432),
+        auth.port ??
+        (params.has("port")
+          ? port(params.get("port")!)
+          : engine === "redshift"
+            ? 5439
+            : 5432),
       database: pathDatabase ?? params.get("dbname") ?? "",
       username: auth.username ?? params.get("user") ?? "",
       password: auth.password ?? params.get("password") ?? null,

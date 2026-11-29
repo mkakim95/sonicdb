@@ -2,7 +2,8 @@
 import { ref } from "vue";
 import TreeIcon from "./TreeIcon.vue";
 import { useMenu } from "./useMenu";
-import type { Engine } from "../connections/types";
+import { connectionPresets } from "../connections/aws";
+import type { ConnectionPreset } from "../connections/types";
 
 /**
  * The sidebar's New menu, the one behind DataGrip's `+`: a data source of a
@@ -20,7 +21,7 @@ import type { Engine } from "../connections/types";
  */
 const emit = defineEmits<{
   /** A new data source on this engine: the dialog opens on it. */
-  dataSource: [engine: Engine];
+  dataSource: [engine: ConnectionPreset];
   folder: [];
 }>();
 
@@ -48,7 +49,7 @@ function toggle() {
   else void openMenu();
 }
 
-function choose(engine: Engine) {
+function choose(engine: ConnectionPreset) {
   closeMenu(false);
   emit("dataSource", engine);
 }
@@ -87,7 +88,7 @@ function chooseFolder() {
         aria-haspopup="menu"
         :aria-expanded="sub"
         @click="openSub()"
-        @mouseenter="sub = true"
+        @pointermove="sub = true"
         @keydown.right.prevent="openSub()"
       >
         <TreeIcon kind="source" />
@@ -101,20 +102,22 @@ function chooseFolder() {
         aria-label="Data Source"
         @keydown.left.prevent="closeSub(dataSourceItem)"
       >
-        <button role="menuitem" class="menu-item" @click="choose('postgresql')">
-          <TreeIcon kind="postgresql" />
-          <span class="menu-label">PostgreSQL</span>
-        </button>
-        <button role="menuitem" class="menu-item" @click="choose('clickhouse')">
-          <TreeIcon kind="clickhouse" />
-          <span class="menu-label">ClickHouse</span>
+        <button
+          v-for="{ preset, engine, label } in connectionPresets"
+          :key="preset"
+          role="menuitem"
+          class="menu-item"
+          @click="choose(preset)"
+        >
+          <TreeIcon :kind="engine" />
+          <span class="menu-label">{{ label }}</span>
         </button>
       </div>
       <button
         role="menuitem"
         class="menu-item"
         @click="chooseFolder"
-        @mouseenter="sub = false"
+        @pointermove="sub = false"
       >
         <TreeIcon kind="folder" />
         <span class="menu-label">Folder</span>

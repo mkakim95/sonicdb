@@ -12,7 +12,7 @@ import {
   withoutFolder,
   writeMadeFolders,
 } from "../connections/folders";
-import type { ConnectionProfile, Engine } from "../connections/types";
+import type { ConnectionProfile, ConnectionPreset } from "../connections/types";
 import type { MetadataNode, MetadataSearchHit } from "../metadata/types";
 import type { ConnectionState } from "../queries/status";
 
@@ -61,7 +61,7 @@ const deleting = ref<ConnectionProfile | null>(null);
 
 function openForm(
   profile?: ConnectionProfile,
-  engine?: Engine,
+  engine?: ConnectionPreset,
   folder?: string,
 ) {
   if (!busy.value) void form.value?.open(profile, engine, folder);

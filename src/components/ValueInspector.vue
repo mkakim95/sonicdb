@@ -40,7 +40,9 @@ const loadingJson = ref(false);
 const jsonError = ref("");
 const mode = ref<"auto" | "json" | "text" | "edit">("auto");
 const maxJsonBytes = 1024 * 1024;
-const isJsonType = computed(() => /\bjsonb?\b/i.test(props.nativeType));
+const isJsonType = computed(() =>
+  /\b(?:jsonb?|super)\b/i.test(props.nativeType),
+);
 const jsonCandidate = computed(() => {
   const chunk = page.value;
   return Boolean(

@@ -1,3 +1,4 @@
+mod aws;
 mod connections;
 mod diagnostics;
 mod history;
@@ -7,6 +8,7 @@ mod queries;
 mod saved_queries;
 mod sql_files;
 mod ssh;
+mod ssm;
 #[cfg(test)]
 mod test_app;
 mod update_support;
@@ -199,6 +201,8 @@ pub fn run_with_native_main_start(
             lifecycle::confirm_app_restart,
             app_updates_enabled,
             connections::list_connections,
+            aws::config::list_aws_profiles,
+            connections::read_ca_certificate_file,
             connections::save_connection,
             connections::delete_connection,
             connections::duplicate_connection,

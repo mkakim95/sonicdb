@@ -108,6 +108,17 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         state.profiles = state.profiles.filter((item) => item.id !== id);
         return { warning: null };
       },
+      list_aws_profiles: () => [
+        {
+          name: "dev-sso",
+          region: "us-east-1",
+          isSso: true,
+          hasRoleArn: false,
+          ssoSession: "dev",
+        },
+      ],
+      read_ca_certificate_file: () =>
+        "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----",
       choose_client_tls_file: () => "/tmp/client.pem",
       choose_ssh_private_key: () => {
         if (state.keyPickerFailure) throw state.keyPickerFailure;
@@ -157,7 +168,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
 async function addDataSource(page: Page, engine = "PostgreSQL") {
   await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: "Data Source" }).click();
-  await page.getByRole("menuitem", { name: engine }).click();
+  await page.getByRole("menuitem", { name: engine, exact: true }).click();
 }
 
 test("an empty sidebar opens the connection form directly", async ({
@@ -1176,6 +1187,10 @@ test("the New menu makes exactly the two things this app has", async ({
   await expect(engines.getByRole("menuitem")).toHaveText([
     "PostgreSQL",
     "ClickHouse",
+    "Amazon RDS PostgreSQL",
+    "Amazon Aurora PostgreSQL",
+    "Amazon Redshift",
+    "Amazon Redshift Serverless",
   ]);
 
   // Escape closes the submenu, then the menu, and gives the `+` its focus
@@ -1199,7 +1214,7 @@ test("the New menu makes exactly the two things this app has", async ({
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowRight");
   await expect(
-    page.getByRole("menuitem", { name: "PostgreSQL" }),
+    page.getByRole("menuitem", { name: "PostgreSQL", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(
@@ -1335,7 +1350,14 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   await page.getByRole("menuitem", { name: "New Data Source" }).click();
   await expect(
     page.getByRole("menu", { name: "New Data Source" }).getByRole("menuitem"),
-  ).toHaveText(["PostgreSQL", "ClickHouse"]);
+  ).toHaveText([
+    "PostgreSQL",
+    "ClickHouse",
+    "Amazon RDS PostgreSQL",
+    "Amazon Aurora PostgreSQL",
+    "Amazon Redshift",
+    "Amazon Redshift Serverless",
+  ]);
   await page.getByRole("menuitem", { name: "ClickHouse" }).click();
 
   // The dialog opens on the engine *and* in the folder, so saving puts the
@@ -1466,3 +1488,92 @@ test("a saved SSH password profile switches to agent without a hidden credential
   expect(saved.ssh.auth).toBe("agent");
   expect(saved.hasSshPassphrase).toBe(false);
 });
+
+for (const [preset, service, engine, host] of [
+  [
+    "Amazon RDS PostgreSQL",
+    "rdsPostgres",
+    "postgresql",
+    "shop.xyz.us-east-1.rds.amazonaws.com",
+  ],
+  [
+    "Amazon Aurora PostgreSQL",
+    "auroraPostgres",
+    "postgresql",
+    "shop.cluster-ro-xyz.us-east-1.rds.amazonaws.com",
+  ],
+  [
+    "Amazon Redshift",
+    "redshiftProvisioned",
+    "redshift",
+    "warehouse.xyz.us-east-1.redshift.amazonaws.com",
+  ],
+  [
+    "Amazon Redshift Serverless",
+    "redshiftServerless",
+    "redshift",
+    "workgroup.123456789012.us-east-1.redshift-serverless.amazonaws.com",
+  ],
+] as const) {
+  test(`${preset} sends IAM and SSM settings and reopens them on edit`, async ({
+    page,
+  }) => {
+    await native(page);
+    await addDataSource(page, preset);
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByRole("textbox", { name: "Name", exact: true })
+      .fill("AWS Warehouse");
+    await dialog.getByLabel("Host", { exact: true }).fill(host);
+    await dialog.getByLabel("Database", { exact: true }).fill("analytics");
+    if (engine === "postgresql")
+      await dialog
+        .getByRole("textbox", { name: "Username", exact: true })
+        .fill("analyst");
+    await dialog
+      .getByRole("combobox", { name: "Authentication", exact: true })
+      .selectOption("iam");
+    await expect(dialog.getByLabel("Password", { exact: true })).toHaveCount(0);
+    await expect(dialog.getByLabel("Use SSL")).toBeDisabled();
+    await expect(
+      dialog.getByRole("combobox", { name: "CA trust" }),
+    ).toHaveValue(engine === "redshift" ? "awsRedshift" : "awsRds");
+    await expect(
+      dialog.locator('datalist option[value="dev-sso"]'),
+    ).toHaveCount(1);
+    await dialog.getByLabel("AWS profile", { exact: true }).fill("dev-sso");
+    const route = dialog.getByRole("combobox", { name: "Connection route" });
+    await route.selectOption("ssh");
+    await expect(dialog.getByLabel("SSH host")).toBeVisible();
+    await route.selectOption("ssm");
+    await expect(dialog.getByLabel("SSH host")).toHaveCount(0);
+    await dialog.getByLabel("SSM managed node").fill("i-0123456789abcdef");
+    await dialog.getByRole("button", { name: "Test connection" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
+      )
+      .toMatchObject({
+        command: "test_connection",
+        draft: {
+          engine,
+          aws: { service, auth: "iam", profile: "dev-sso" },
+          ssh: null,
+          ssm: { target: "i-0123456789abcdef" },
+        },
+        password: { action: "forget" },
+      });
+    await dialog.getByRole("button", { name: "Save connection" }).click();
+    await expect(dialog).toBeHidden();
+    await connectionAction(page, "AWS Warehouse", "Edit…");
+    await expect(
+      dialog.getByRole("combobox", { name: "Authentication", exact: true }),
+    ).toHaveValue("iam");
+    await expect(
+      dialog.getByRole("combobox", { name: "Connection route" }),
+    ).toHaveValue("ssm");
+    await expect(dialog.getByLabel("SSM managed node")).toHaveValue(
+      "i-0123456789abcdef",
+    );
+  });
+}

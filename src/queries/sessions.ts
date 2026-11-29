@@ -1,3 +1,4 @@
+import type { Engine } from "../connections/types";
 import type { ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
 import type { ResultDescriptor, ResultProgress } from "./results";
@@ -6,7 +7,7 @@ import { splitSqlStatements, statementAt } from "./statement";
 import type { QueryExportSource } from "./fullExport";
 export interface SessionSnapshot {
   profileId: string;
-  engine: "postgresql" | "clickhouse";
+  engine: Engine;
   activity: "idle" | "connecting" | "running" | "cancelling" | "draining";
   transaction: "none" | "active" | "failed";
   affinity: "clean" | "dirty" | "unknown";

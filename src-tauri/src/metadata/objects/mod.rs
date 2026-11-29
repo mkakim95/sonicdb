@@ -391,7 +391,7 @@ pub struct ObjectSql {
 /// embedded quote; ClickHouse backslash-escapes backticks and backslashes.
 pub fn quote_identifier(engine: &Engine, name: &str) -> String {
     match engine {
-        Engine::PostgreSql => format!("\"{}\"", name.replace('"', "\"\"")),
+        Engine::PostgreSql | Engine::Redshift => format!("\"{}\"", name.replace('"', "\"\"")),
         Engine::ClickHouse => format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`")),
     }
 }
@@ -428,6 +428,7 @@ pub fn create_sql(
             let sql = postgres_actions::create(&scope, kind)?;
             (scope, kind, sql)
         }
+        Engine::Redshift => return super::redshift::create(id, create_kind, default_database),
         Engine::ClickHouse => {
             let (scope, kind) = clickhouse::create_target(id, create_kind)?;
             let sql = clickhouse::create(&scope, kind)?;

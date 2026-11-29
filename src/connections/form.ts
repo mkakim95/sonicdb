@@ -1,6 +1,14 @@
+import {
+  awsEndpoint,
+  awsRegions,
+  awsSettings,
+  connectionPresets,
+  usesIam,
+} from "./aws";
 import type {
   ConnectionDraft,
   ConnectionProfile,
+  ConnectionPreset,
   Engine,
   PasswordChange,
   SshSettings,
@@ -13,6 +21,7 @@ export type PasswordMode = PasswordChange["action"];
 /// different ports, so the transport picks it rather than the user.
 export function defaultPort(engine: Engine, tlsMode: TlsMode): number {
   if (engine === "postgresql") return 5432;
+  if (engine === "redshift") return 5439;
   return tlsMode === "disable" ? 8123 : 8443;
 }
 
@@ -31,7 +40,15 @@ export function connectionName(draft: ConnectionDraft): string {
   return draft.name.trim() ? draft.name : derivedConnectionName(draft);
 }
 
-export function emptyDraft(engine: Engine): ConnectionDraft {
+export function emptyDraft(preset: ConnectionPreset | Engine): ConnectionDraft {
+  const choice = connectionPresets.find((item) => item.preset === preset);
+  const engine: Engine = choice?.engine ?? "redshift";
+  const service =
+    preset === "redshift"
+      ? "redshiftProvisioned"
+      : preset !== "postgresql" && preset !== "clickhouse"
+        ? preset
+        : null;
   return {
     id: null,
     name: "",
@@ -42,7 +59,11 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
     username: "",
     // Off, like every other client's default: a profile that needs TLS says
     // so with one tick, and the form says in words when a route is plaintext.
-    tlsMode: "disable",
+    tlsMode: service ? "verify-full" : "disable",
+    ...(service && {
+      aws: awsSettings(service),
+      awsCaBundle: engine === "redshift" ? "awsRedshift" : "awsRds",
+    }),
     caCertificatePem: null,
     clientCertificatePath: "",
     clientKeyPath: "",
@@ -69,7 +90,7 @@ export function emptyDraft(engine: Engine): ConnectionDraft {
  */
 export function draftFromProfile(
   profile?: ConnectionProfile,
-  engine: Engine = "postgresql",
+  engine: Engine | ConnectionPreset = "postgresql",
   folder = "",
 ): ConnectionDraft {
   return profile
@@ -83,6 +104,9 @@ export function draftFromProfile(
         username: profile.username,
         tlsMode: profile.tlsMode,
         caCertificatePem: profile.caCertificatePem,
+        ...(profile.aws && { aws: { ...profile.aws } }),
+        ...(profile.awsCaBundle && { awsCaBundle: profile.awsCaBundle }),
+        ...(profile.ssm && { ssm: { ...profile.ssm } }),
         clientCertificatePath: profile.clientCertificatePath ?? "",
         clientKeyPath: profile.clientKeyPath ?? "",
         clientCertificateAuth: profile.clientCertificateAuth ?? false,
@@ -131,7 +155,10 @@ export function connectionTargetChanged(
     draft.clientCertificatePath !== (previous.clientCertificatePath ?? "") ||
     draft.clientKeyPath !== (previous.clientKeyPath ?? "") ||
     draft.clientCertificateAuth !== (previous.clientCertificateAuth ?? false) ||
-    connectionSshTargetChanged(draft, previous)
+    connectionSshTargetChanged(draft, previous) ||
+    (draft.awsCaBundle ?? "none") !== (previous.awsCaBundle ?? "none") ||
+    differentSettings(draft.aws, previous.aws) ||
+    differentSettings(draft.ssm, previous.ssm)
   );
 }
 
@@ -142,6 +169,16 @@ export function connectionTargetChanged(
  * connection uses, so this is deliberately not the line a password is decided
  * against.
  */
+function differentSettings<T extends object>(
+  left?: T | null,
+  right?: T | null,
+) {
+  if (!left || !right) return Boolean(left) !== Boolean(right);
+  return (Object.keys(left) as Array<keyof T>).some(
+    (key) => left[key] !== right[key],
+  );
+}
+
 export function explorerTargetChanged(
   draft: ConnectionDraft,
   previous: ConnectionProfile | null,
@@ -205,7 +242,34 @@ export function validateConnectionForm(
   )
     return "Port must be between 1 and 65535";
   if (!draft.database.trim()) return "Database is required";
-  if (!draft.username.trim()) return "Username is required";
+  if (
+    !draft.username.trim() &&
+    !(draft.engine === "redshift" && usesIam(draft))
+  )
+    return "Username is required";
+  const inferred = awsEndpoint(draft.host);
+  if (usesIam(draft) && draft.aws) {
+    if (!["verify-full", "verify-ca"].includes(draft.tlsMode))
+      return "AWS IAM authentication requires verified TLS";
+    if (!(draft.aws.region ? awsRegions.test(draft.aws.region) : inferred))
+      return "Enter a valid AWS region for IAM authentication";
+    if (
+      draft.aws.service === "redshiftProvisioned" &&
+      !draft.aws.clusterIdentifier.trim() &&
+      inferred?.service !== "redshiftProvisioned"
+    )
+      return "Enter the Redshift cluster identifier";
+  }
+  if (draft.ssm) {
+    if (draft.ssh || draft.engine === "clickhouse")
+      return "Choose a single compatible connection route";
+    if (!/^(?:i|mi)-[A-Za-z0-9_-]{1,125}$/.test(draft.ssm.target.trim()))
+      return "Enter an EC2 instance ID or SSM managed node ID";
+    if (draft.ssm.region && !awsRegions.test(draft.ssm.region))
+      return "Enter a valid SSM AWS region";
+    if (draft.ssm.pluginPath && !draft.ssm.pluginPath.startsWith("/"))
+      return "Enter the full path to session-manager-plugin";
+  }
   if (!connectionName(draft)) return "Name is required";
   if (
     !Number.isInteger(Number(draft.connectTimeoutSeconds)) ||
@@ -337,14 +401,33 @@ export function connectionPayload(
       ssh,
       port: Number(draft.port),
       caCertificatePem: draft.caCertificatePem || null,
+      ...(draft.aws && {
+        aws: {
+          ...draft.aws,
+          region: draft.aws.region.trim(),
+          profile: draft.aws.profile.trim(),
+          clusterIdentifier: draft.aws.clusterIdentifier.trim(),
+          workgroupName: draft.aws.workgroupName.trim(),
+        },
+      }),
+      ...(draft.ssm && {
+        ssm: {
+          ...draft.ssm,
+          target: draft.ssm.target.trim(),
+          region: draft.ssm.region.trim(),
+          awsProfile: draft.ssm.awsProfile.trim(),
+          pluginPath: draft.ssm.pluginPath.trim(),
+        },
+      }),
       clientCertificatePath: (draft.clientCertificatePath ?? "").trim(),
       clientKeyPath: (draft.clientKeyPath ?? "").trim(),
       clientCertificateAuth: draft.clientCertificateAuth ?? false,
       connectTimeoutSeconds: Number(draft.connectTimeoutSeconds),
       queryTimeoutSeconds: Number(draft.queryTimeoutSeconds),
     },
-    password:
-      passwordMode === "replace"
+    password: usesIam(draft)
+      ? { action: "forget" }
+      : passwordMode === "replace"
         ? { action: "replace", value: passwordValue }
         : { action: passwordMode },
     sshPassphrase:

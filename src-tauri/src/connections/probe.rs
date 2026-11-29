@@ -1,9 +1,9 @@
 use super::model::*;
+use super::postgres_wire;
 use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
-use crate::connections::postgres_tls::connector;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -45,22 +45,15 @@ pub async fn test_with_tunnel(
         None => None,
     };
     match draft.engine {
-        Engine::PostgreSql => postgres(&draft, &password, tunnel.as_ref(), deadline).await?,
+        Engine::PostgreSql | Engine::Redshift => {
+            postgres(&draft, &password, tunnel.as_ref(), deadline).await?
+        }
         Engine::ClickHouse => clickhouse(&draft, &password, tunnel, deadline).await?,
     }
     Ok(ConnectionTestResult {
         elapsed_ms: started.elapsed().as_millis() as u64,
         message: "Connection test successful. The test connection is now closed.".into(),
     })
-}
-
-// Dropping a JoinHandle alone would detach a running connection. This guard
-// terminates it even if the query times out or this future is dropped.
-struct ConnectionTask(tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>);
-impl Drop for ConnectionTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 async fn postgres(
@@ -70,57 +63,23 @@ async fn postgres(
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     use std::time::Duration;
-    use tokio_postgres::{config::SslMode, Config};
-    let mut config = Config::new();
-    config
-        .host(&draft.host)
-        .port(draft.port)
-        .user(&draft.username)
-        .password(password)
-        .dbname(&draft.database)
-        .application_name("SonicDB connection test")
-        .connect_timeout(Duration::from_secs(draft.connect_timeout_seconds))
-        .options(format!(
-            "-c statement_timeout={}",
-            draft.query_timeout_seconds * 1000
-        ));
-    let connect = async {
-        if let Some(tunnel) = tunnel {
-            let (client, task) = crate::ssh::postgres::connect(config, draft, tunnel).await?;
-            return Ok((client, ConnectionTask(task)));
-        }
-        if let Some(tls) = connector(
-            &draft.tls_mode,
-            draft.ca_certificate_pem.as_deref(),
-            crate::connections::client_identity::read(draft)?.as_ref(),
-        )? {
-            config.ssl_mode(SslMode::Require);
-
-            let (client, connection) = config
-                .connect(postgres_native_tls::MakeTlsConnector::new(tls))
-                .await
-                .map_err(pg_error)?;
-            Ok((client, ConnectionTask(tokio::spawn(connection))))
-        } else {
-            config.ssl_mode(SslMode::Disable);
-            let (client, connection) = config
-                .connect(tokio_postgres::NoTls)
-                .await
-                .map_err(pg_error)?;
-            Ok::<_, String>((client, ConnectionTask(tokio::spawn(connection))))
-        }
-    };
-    let (client, task) = tokio::time::timeout_at(deadline, connect)
-        .await
-        .map_err(|_| "Connection timed out. Check the host, port and network.")??;
+    let timeout = Duration::from_secs(draft.query_timeout_seconds);
+    let (client, task, _route) = tokio::time::timeout_at(
+        deadline,
+        postgres_wire::connect_catalog(draft, password, tunnel, "SonicDB connection test", timeout),
+    )
+    .await
+    .map_err(|_| "Connection timed out. Check the host, port and network.")??;
     let row = tokio::time::timeout(
         Duration::from_secs(draft.query_timeout_seconds),
-        client.query_one("SELECT 1", &[]),
+        client.simple_query("SELECT 1"),
     )
     .await
     .map_err(|_| "Connection test query timed out.")?
     .map_err(pg_error)?;
-    if row.try_get::<_, i32>(0).map_err(pg_error)? != 1 {
+    if !row.iter().any(
+        |m| matches!(m, tokio_postgres::SimpleQueryMessage::Row(row) if row.get(0) == Some("1")),
+    ) {
         return Err("Unexpected PostgreSQL test response.".into());
     }
     drop(client);

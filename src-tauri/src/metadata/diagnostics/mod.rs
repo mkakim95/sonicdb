@@ -145,6 +145,7 @@ pub async fn read(
             clickhouse::read(&catalog, section).await
         }
         (Engine::PostgreSql, _) => Err("This diagnostic is not available for PostgreSQL.".into()),
+        (Engine::Redshift, _) => Err("Use Active queries for Redshift diagnostics.".into()),
         (Engine::ClickHouse, _) => Err("This diagnostic is not available for ClickHouse.".into()),
     }
 }

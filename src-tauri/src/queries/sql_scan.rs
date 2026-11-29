@@ -94,7 +94,9 @@ fn scan_boundaries<'a>(
                 let quote = bytes[i];
                 let escapes = *engine == Engine::ClickHouse
                     || (quote == b'\''
-                        && (legacy_strings || (escaped_continuation && gap_newline)))
+                        && (*engine == Engine::Redshift
+                            || legacy_strings
+                            || (escaped_continuation && gap_newline)))
                     || (quote == b'\''
                         && i > 0
                         && matches!(bytes[i - 1], b'e' | b'E')
@@ -279,4 +281,11 @@ mod script_tests {
             assert!(split_statements(sql, &Engine::ClickHouse).is_err(), "{sql}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_strings_escape_quotes_without_a_prefix() {
+    let sql = r"SELECT 'inside\'; still inside'; SELECT 2;";
+    assert_eq!(split_statements(sql, &Engine::Redshift).unwrap().len(), 2);
 }

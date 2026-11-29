@@ -16,6 +16,7 @@ export function designerMode(
   menuId: string,
   parent?: MetadataNode,
 ): DesignerMode | null {
+  if (engine === "redshift") return null;
   if (menuId === "design:edit-column" || menuId === "design:drop-column") {
     const parentId = columnTableId(node);
     if (

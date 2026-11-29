@@ -312,7 +312,8 @@ const {
   searchPath: computed(() => session.value.snapshot?.searchPath ?? null),
   searchPathUnknown: computed(
     () =>
-      session.value.snapshot?.engine === "postgresql" &&
+      (session.value.snapshot?.engine === "postgresql" ||
+        session.value.snapshot?.engine === "redshift") &&
       session.value.snapshot.connected &&
       session.value.snapshot.searchPath === null,
   ),

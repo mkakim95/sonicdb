@@ -59,8 +59,27 @@ const ClickHouse = SQLDialect.define({
   specialVar: "",
 });
 
+const redshiftBuiltins = builtinsFor("redshift");
+const Redshift = SQLDialect.define({
+  ...PostgreSQL.spec,
+  backslashEscapes: true,
+  keywords: [
+    ...standardKeywords.map(({ label }) => label),
+    ...redshiftBuiltins.keywords.flatMap((word) => word.split(" ")),
+  ].join(" "),
+  types: [
+    ...standardTypes.map(({ label }) => label),
+    ...redshiftBuiltins.types,
+  ].join(" "),
+  builtin: redshiftBuiltins.functions.join(" "),
+});
+
 export function dialectFor(engine: Engine): SQLDialect {
-  return engine === "clickhouse" ? ClickHouse : PostgreSQL;
+  return engine === "clickhouse"
+    ? ClickHouse
+    : engine === "redshift"
+      ? Redshift
+      : PostgreSQL;
 }
 
 const rank: Record<string, number> = { function: 3, type: 2, keyword: 1 };
@@ -74,7 +93,7 @@ const rank: Record<string, number> = { function: 3, type: 2, keyword: 1 };
 function localWords(engine: Engine): Completion[] {
   const builtins = builtinsFor(engine);
   const base =
-    engine === "clickhouse" ? standardKeywords : dictionary(PostgreSQL);
+    engine === "clickhouse" ? standardKeywords : dictionary(dialectFor(engine));
   const all: Completion[] = [
     ...base,
     ...builtins.keywords.map((label) => ({ label, type: "keyword" })),
@@ -99,7 +118,10 @@ function closed(name: string, text: string, engine: Engine): boolean {
     return text.length >= dollar[0].length * 2 && text.endsWith(dollar[0]);
   const open = text.indexOf("'");
   if (open < 0) return true;
-  const escapes = engine === "clickhouse" || /^[eE]$/.test(text.slice(0, open));
+  const escapes =
+    engine === "clickhouse" ||
+    engine === "redshift" ||
+    /^[eE]$/.test(text.slice(0, open));
   for (let i = open + 1; i < text.length; i++) {
     if (escapes && text[i] === "\\") i++;
     else if (text[i] === "'") {

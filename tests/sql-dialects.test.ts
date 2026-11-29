@@ -343,3 +343,13 @@ describe("switching the dialect", () => {
     expect(sqlLanguage.get(current)).toBe(sqlLanguageFor("clickhouse", null));
   });
 });
+
+it("offers Redshift storage clauses, SUPER types and JSON functions", async () => {
+  const redshift = dialectFor("redshift");
+  expect(redshift).not.toBe(PostgreSQL);
+  expect(redshift.spec.identifierQuotes).toBe(PostgreSQL.spec.identifierQuotes);
+  const result = await complete("SELECT |", "redshift");
+  expect(result.find("diststyle")?.option.type).toBe("keyword");
+  expect(result.find("super")?.option.type).toBe("type");
+  expect(result.find("json_parse")?.option.type).toBe("function");
+});

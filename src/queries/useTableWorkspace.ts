@@ -203,7 +203,13 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     if (profile.readOnly) edits.readonly(id, "This connection is read-only.");
     else if (profile.engine === "postgresql")
       return edits.load(id, profile.id, source.nodeId, source.from);
-    else edits.readonly(id, "ClickHouse tables are read-only here.");
+    else
+      edits.readonly(
+        id,
+        profile.engine === "redshift"
+          ? "Redshift tables are read-only in the data grid."
+          : "ClickHouse tables are read-only here.",
+      );
     return Promise.resolve();
   }
   const edits = useTableEdits({

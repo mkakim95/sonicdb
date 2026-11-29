@@ -18,7 +18,7 @@ fn live_draft(engine: Engine) -> ConnectionDraft {
     draft.username = "sonicdb".into();
     draft.id = None;
     match engine {
-        Engine::PostgreSql => {
+        Engine::PostgreSql | Engine::Redshift => {
             draft.engine = Engine::PostgreSql;
             draft.database = "sonicdb".into();
             draft.port = std::env::var("SONICDB_TEST_PG_PORT")

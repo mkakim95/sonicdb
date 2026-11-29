@@ -9,11 +9,20 @@ pub(crate) const UNREADABLE: &str =
 
 pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
     let lower = sql.to_ascii_lowercase();
+    let aws_credentials = [
+        "credentials",
+        "access_key_id",
+        "secret_access_key",
+        "session_token",
+    ];
+    let redshift_credentials =
+        *engine == Engine::Redshift && aws_credentials.iter().any(|word| lower.contains(word));
     // A connection keyword can itself be split across continued literals.
-    let continued_strings = *engine == Engine::PostgreSql
+    let continued_strings = engine.is_postgres_wire()
         && sql.contains(['\n', '\r'])
         && sql.bytes().filter(|byte| *byte == b'\'').take(4).count() == 4;
-    if !continued_strings
+    if !redshift_credentials
+        && !continued_strings
         && !["password", "identified", "://"]
             .iter()
             .any(|word| lower.contains(word))
@@ -25,19 +34,32 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
     };
     let mut ranges = Vec::new();
     let mut identified = false;
+    let mut redshift_copy = false;
     let mut index = 0;
     while index < tokens.len() {
         let token = tokens[index];
         if matches!(token, Token::Symbol(b';')) {
             identified = false;
+            redshift_copy = false;
+        } else if *engine == Engine::Redshift && (token.is_word("COPY") || token.is_word("UNLOAD"))
+        {
+            redshift_copy = true;
         } else if token.is_word("IDENTIFIED") {
             identified = true;
         }
         let password = token.is_word("PASSWORD")
             || matches!(token, Token::Identifier(name) if name.eq_ignore_ascii_case("password"));
-        let sensitive = password || (identified && token.is_word("BY"));
+        let cloud = redshift_copy && aws_credentials.iter().any(|word| token.is_word(word));
+        let sensitive = password || (identified && token.is_word("BY")) || cloud;
         let mut value_index = index + 1;
         if password && matches!(tokens.get(value_index), Some(Token::Symbol(b'='))) {
+            value_index += 1;
+        }
+        if cloud
+            && tokens
+                .get(value_index)
+                .is_some_and(|token| token.is_word("AS"))
+        {
             value_index += 1;
         }
         let value_index = if sensitive {
@@ -49,7 +71,10 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
         };
         if let Some(value_index) = value_index {
             let group = literal_group(sql, &tokens, value_index, engine);
-            if sensitive || contains_credentials(&group.value) {
+            if sensitive
+                || contains_credentials(&group.value)
+                || (*engine == Engine::Redshift && nested_redshift_credentials(&group.value))
+            {
                 ranges.push(group.range);
             }
             index = group.next;
@@ -126,7 +151,7 @@ fn literal_group(sql: &str, tokens: &[Token<'_>], index: usize, engine: &Engine)
         }
     }
     let mut next = index + 1;
-    if *engine == Engine::PostgreSql && single_quoted {
+    if engine.is_postgres_wire() && single_quoted {
         // PostgreSQL concatenates these segments before interpreting PASSWORD.
         // Retaining a suffix would create a valid command setting a new secret.
         while let Some(Token::Value(segment)) = tokens.get(next) {
@@ -149,6 +174,30 @@ fn literal_group(sql: &str, tokens: &[Token<'_>], index: usize, engine: &Engine)
         }
     }
     LiteralGroup { range, value, next }
+}
+
+// Procedure bodies and dynamic SQL can hide a complete command inside one
+// literal. Drop that literal when it carries a COPY or UNLOAD credential clause.
+fn nested_redshift_credentials(value: &str) -> bool {
+    let mut command = false;
+    let mut credential = false;
+    for word in value.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')) {
+        command |= ["copy", "unload"]
+            .iter()
+            .any(|token| word.eq_ignore_ascii_case(token));
+        credential |= [
+            "credentials",
+            "access_key_id",
+            "secret_access_key",
+            "session_token",
+        ]
+        .iter()
+        .any(|token| word.eq_ignore_ascii_case(token));
+        if command && credential {
+            return true;
+        }
+    }
+    false
 }
 
 fn contains_credentials(value: &str) -> bool {
@@ -405,4 +454,29 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_history_removes_copy_and_unload_credentials() {
+    let sql = "COPY t FROM 's3://bucket' CREDENTIALS AS 'test-secret'; UNLOAD ('select 1') TO 's3://bucket' ACCESS_KEY_ID 'key-example' SECRET_ACCESS_KEY AS 'secret-example' SESSION_TOKEN 'token-example'";
+    let redacted = for_history(sql, &Engine::Redshift);
+    for secret in [
+        "test-secret",
+        "key-example",
+        "secret-example",
+        "token-example",
+    ] {
+        assert!(!redacted.contains(secret));
+    }
+    assert_eq!(redacted.matches(REMOVED).count(), 4);
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_history_removes_aws_credentials_in_procedure_bodies() {
+    let sql = "CREATE PROCEDURE import_csv() AS $$ BEGIN COPY data FROM 's3://bucket' CREDENTIALS 'demo-secret'; END; $$ LANGUAGE plpgsql";
+    let stored = for_history(sql, &Engine::Redshift);
+    assert!(!stored.contains("demo-secret"));
+    assert!(stored.contains(REMOVED));
 }

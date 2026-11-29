@@ -95,7 +95,7 @@ pub(crate) fn pg_column(column: &tokio_postgres::Column) -> Column {
     }
 }
 fn identifier(value: &str, engine: &Engine) -> String {
-    if *engine == Engine::PostgreSql {
+    if engine.is_postgres_wire() {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         format!("`{}`", value.replace('\\', "\\\\").replace('`', "\\`"))
@@ -358,7 +358,7 @@ impl FormatSink {
                 .iter()
                 .map(|f| f.text().map(str::to_owned))
                 .collect::<Result<_, _>>()?;
-            if self.engine == Engine::PostgreSql {
+            if self.engine.is_postgres_wire() {
                 self.start()?;
             }
             return Ok(());
@@ -420,7 +420,17 @@ impl FormatSink {
                     }
                     let value = if field.is_null() {
                         "NULL".into()
-                    } else if self.engine == Engine::PostgreSql {
+                    } else if self.engine == Engine::Redshift && column.sql_type == "super" {
+                        format!("JSON_PARSE({})", literal(field.text()?, &self.engine))
+                    } else if self.engine == Engine::Redshift && column.sql_type == "varbyte" {
+                        let value = field.text()?;
+                        let hex = value.strip_prefix("\\x").unwrap_or(value);
+                        format!("TO_VARBYTE({}, 'hex')", literal(hex, &self.engine))
+                    } else if self.engine == Engine::Redshift
+                        && matches!(column.sql_type.as_str(), "varchar" | "numeric")
+                    {
+                        literal(field.text()?, &self.engine)
+                    } else if self.engine.is_postgres_wire() {
                         format!(
                             "CAST({} AS {})",
                             literal(field.text()?, &self.engine),

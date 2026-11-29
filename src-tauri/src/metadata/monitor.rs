@@ -27,7 +27,7 @@ pub async fn list(
     tunnel: Option<crate::ssh::SshLease>,
 ) -> Result<Vec<ActiveQuery>, String> {
     match draft.engine {
-        Engine::PostgreSql => {
+        Engine::PostgreSql | Engine::Redshift => {
             PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
                 .await?
                 .active_queries()
@@ -57,7 +57,7 @@ pub async fn cancel(
     validate_identity("Query user", user, 512)?;
     validate_identity("Query start", started_at, 128)?;
     match draft.engine {
-        Engine::PostgreSql => {
+        Engine::PostgreSql | Engine::Redshift => {
             PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
                 .await?
                 .cancel_active_query(id, started_at, user)

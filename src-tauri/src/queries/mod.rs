@@ -428,7 +428,7 @@ impl SessionManager {
                     state.search_path = None;
                     state.current_database = None;
                     state.capabilities = vec!["sessionState".into(), "cancellation".into()];
-                    if draft.engine == Engine::PostgreSql {
+                    if draft.engine.is_postgres_wire() {
                         state.capabilities.push("manualTransactions".into());
                     }
                 }
@@ -446,7 +446,7 @@ impl SessionManager {
                         None => None,
                     };
                     match draft.engine {
-                        Engine::PostgreSql => {
+                        Engine::PostgreSql | Engine::Redshift => {
                             postgres::PostgresSession::connect(&draft, &password, tunnel)
                                 .await
                                 .map(|session| Adapter::Postgres(Box::new(session)))

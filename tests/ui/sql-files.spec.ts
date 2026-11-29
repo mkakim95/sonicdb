@@ -148,7 +148,7 @@ test("native File menu actions leave another form's editable field alone", async
   await native(page);
   await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: "Data Source" }).click();
-  await page.getByRole("menuitem", { name: "PostgreSQL" }).click();
+  await page.getByRole("menuitem", { name: "PostgreSQL", exact: true }).click();
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await name.focus();
   await name.press(`${modifier}+s`);

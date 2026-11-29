@@ -1,5 +1,10 @@
 import { computed, nextTick, type Ref, ref, watch } from "vue";
-import { chooseSshPrivateKey, chooseClientTlsFile } from "./api";
+import {
+  chooseSshPrivateKey,
+  chooseClientTlsFile,
+  readCaCertificateFile,
+} from "./api";
+import { awsEndpoint, awsSettings, usesIam } from "./aws";
 import { useDatabasePicker } from "./useDatabasePicker";
 import { parseConnectionUrl } from "./connectionUrl";
 import { historyApi, profileHasHistory } from "../queries/history";
@@ -19,6 +24,8 @@ import type {
   ConnectionDraft,
   ConnectionProfile,
   Engine,
+  ConnectionPreset,
+  SsmSettings,
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
@@ -88,11 +95,13 @@ export function useConnectionForm(options: {
   // user can see: something typed replaces, a cleared field keeps what is
   // stored, and the Forget button removes it.
   const passwordMode = computed<PasswordMode>(() =>
-    passwordValue.value
-      ? "replace"
-      : passwordSaved.value && !forgetPassword.value
-        ? "keep"
-        : "forget",
+    usesIam(draft.value)
+      ? "forget"
+      : passwordValue.value
+        ? "replace"
+        : passwordSaved.value && !forgetPassword.value
+          ? "keep"
+          : "forget",
   );
   // Saving without the tunnel has nothing to hold a passphrase for, so
   // unticking the box is itself the decision to drop it.
@@ -138,8 +147,8 @@ export function useConnectionForm(options: {
     const host = current.host.trim();
     if (!host) return "";
     const scheme =
-      current.engine === "postgresql"
-        ? "postgresql"
+      current.engine !== "clickhouse"
+        ? current.engine
         : current.tlsMode !== "disable"
           ? "https"
           : "http";
@@ -148,6 +157,7 @@ export function useConnectionForm(options: {
     const displayHost =
       host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     const target = `${scheme}://${username ? `${username}@` : ""}${displayHost}:${current.port}${database ? `/${database}` : ""}`;
+    if (current.ssm) return `${target} through AWS SSM`;
     const ssh = current.ssh;
     if (!ssh) return target;
     const bastion = ssh.host.trim();
@@ -179,6 +189,65 @@ export function useConnectionForm(options: {
   // a decision to retype the bastion, so the settings wait here while it is
   // off. They belong to one form session and are dropped with it.
   const sshAside = ref<SshSettings | null>(null);
+  const ssmAside = ref<SsmSettings | null>(null);
+  const route = computed(() =>
+    draft.value.ssm ? "ssm" : sshEnabled.value ? "ssh" : "direct",
+  );
+  function setRoute(value: string) {
+    enableSsh(value === "ssh");
+    if (value === "ssm") {
+      draft.value.ssm = ssmAside.value ?? {
+        target: "",
+        region: "",
+        awsProfile: "",
+        pluginPath: "",
+      };
+    } else if (draft.value.ssm) {
+      ssmAside.value = { ...draft.value.ssm };
+      draft.value.ssm = null;
+    }
+  }
+  function enableAws(enabled: boolean) {
+    if (!enabled) {
+      draft.value.aws = null;
+      return;
+    }
+    const inferred = awsEndpoint(draft.value.host);
+    const service =
+      draft.value.engine === "redshift"
+        ? inferred?.service === "redshiftServerless"
+          ? "redshiftServerless"
+          : "redshiftProvisioned"
+        : inferred?.service === "auroraPostgres"
+          ? "auroraPostgres"
+          : "rdsPostgres";
+    draft.value.aws = awsSettings(service);
+    if (!["verify-full", "verify-ca"].includes(draft.value.tlsMode))
+      enableSsl(true);
+    if (!draft.value.caCertificatePem)
+      draft.value.awsCaBundle =
+        draft.value.engine === "redshift" ? "awsRedshift" : "awsRds";
+  }
+  function changeAwsAuth() {
+    if (usesIam(draft.value)) {
+      passwordValue.value = "";
+      if (!["verify-full", "verify-ca"].includes(draft.value.tlsMode))
+        enableSsl(true);
+    }
+  }
+
+  async function loadCaCertificate() {
+    const generation = formGeneration;
+    try {
+      const value = await readCaCertificateFile();
+      if (value && generation === formGeneration && useSsl.value) {
+        draft.value.caCertificatePem = value;
+        draft.value.awsCaBundle = "none";
+      }
+    } catch (error) {
+      if (generation === formGeneration) formError.value = errorText(error);
+    }
+  }
 
   const {
     allDatabases,
@@ -228,6 +297,12 @@ export function useConnectionForm(options: {
   );
 
   function changeEngine() {
+    if (draft.value.engine === "redshift") enableAws(true);
+    else if (draft.value.engine === "clickhouse") {
+      setRoute(draft.value.ssh ? "ssh" : "direct");
+      if (draft.value.aws) draft.value.aws = null;
+      if (draft.value.awsCaBundle) draft.value.awsCaBundle = "none";
+    } else if (draft.value.aws?.service.startsWith("redshift")) enableAws(true);
     if (draft.value.engine !== "clickhouse")
       draft.value.clientCertificateAuth = false;
     draft.value.port = defaultPort(draft.value.engine, draft.value.tlsMode);
@@ -240,6 +315,7 @@ export function useConnectionForm(options: {
     draft.value.tlsMode = enabled ? "verify-full" : "disable";
     if (!enabled) {
       draft.value.caCertificatePem = null;
+      if (draft.value.awsCaBundle) draft.value.awsCaBundle = "none";
       draft.value.clientCertificatePath = "";
       draft.value.clientKeyPath = "";
       draft.value.clientCertificateAuth = false;
@@ -257,7 +333,10 @@ export function useConnectionForm(options: {
     const previous = draft.value.tlsMode;
     urlNotices.value = [];
     draft.value.tlsMode = mode;
-    if (mode === "require") draft.value.caCertificatePem = null;
+    if (mode === "require") {
+      draft.value.caCertificatePem = null;
+      if (draft.value.awsCaBundle) draft.value.awsCaBundle = "none";
+    }
     if (
       draft.value.engine === "clickhouse" &&
       draft.value.port === defaultPort("clickhouse", previous)
@@ -361,7 +440,7 @@ export function useConnectionForm(options: {
 
   async function open(
     profile?: ConnectionProfile,
-    engine?: Engine,
+    engine?: Engine | ConnectionPreset,
     folder?: string,
   ) {
     if (options.busy.value) return;
@@ -369,6 +448,7 @@ export function useConnectionForm(options: {
     original.value = profile ?? null;
     draft.value = draftFromProfile(profile, engine, folder);
     sshAside.value = null;
+    ssmAside.value = null;
     sshKeyPathAside.value = "";
     passwordValue.value = "";
     sshPassphraseValue.value = "";
@@ -399,6 +479,7 @@ export function useConnectionForm(options: {
     forgetPassword.value = false;
     forgetSshPassphrase.value = false;
     sshAside.value = null;
+    ssmAside.value = null;
     sshKeyPathAside.value = "";
     original.value = null;
     tested.value = "";
@@ -417,8 +498,17 @@ export function useConnectionForm(options: {
       return false;
     }
     const parsed = result.value;
+    const endpoint = awsEndpoint(parsed.host);
+    const service =
+      endpoint &&
+      (parsed.engine === "redshift"
+        ? endpoint.service.startsWith("redshift")
+        : parsed.engine === "postgresql" &&
+          endpoint.service.endsWith("Postgres"))
+        ? endpoint.service
+        : parsed.engine;
     const next = {
-      ...emptyDraft(parsed.engine),
+      ...emptyDraft(service),
       name: draft.value.name,
       folder: draft.value.folder,
       historyEnabled: draft.value.historyEnabled,
@@ -428,6 +518,10 @@ export function useConnectionForm(options: {
       database: parsed.database,
       username: parsed.username,
       tlsMode: parsed.tlsMode,
+      ...(parsed.tlsMode === "disable" &&
+      (endpoint || parsed.engine === "redshift")
+        ? { awsCaBundle: "none" as const }
+        : {}),
       connectTimeoutSeconds: parsed.connectTimeoutSeconds,
     };
     formGeneration++;
@@ -437,6 +531,7 @@ export function useConnectionForm(options: {
     forgetPassword.value = false;
     forgetSshPassphrase.value = false;
     sshAside.value = null;
+    ssmAside.value = null;
     sshKeyPathAside.value = "";
     resetDatabases({ resetLoading: true });
     tested.value = "";
@@ -578,6 +673,11 @@ export function useConnectionForm(options: {
     chooseDatabase,
     loadDatabases,
     changeEngine,
+    route,
+    setRoute,
+    enableAws,
+    changeAwsAuth,
+    loadCaCertificate,
     enableSsl,
     chooseTlsMode,
     enableSsh,

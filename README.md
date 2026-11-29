@@ -1,6 +1,6 @@
 # SonicDB
 
-A focused desktop SQL workbench for PostgreSQL and ClickHouse, built with Tauri 2, Vue 3, CodeMirror 6 and Rust.
+A focused desktop SQL workbench for PostgreSQL, ClickHouse and Amazon Redshift, built with Tauri 2, Vue 3, CodeMirror 6 and Rust.
 
 ## Status
 
@@ -11,7 +11,7 @@ macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so
 ## Features
 
 - **Editor:** CodeMirror SQL tabs, completion for each engine, formatting, search and replace, SQL files, Quick Documentation, and a workspace restored between launches.
-- **Connections:** PostgreSQL and ClickHouse profiles with TLS verification, URL import, folders, colours, a read-only mode and SSH through a bastion. Passwords are kept in macOS Keychain.
+- **Connections:** PostgreSQL, Amazon RDS, Aurora, Amazon Redshift and ClickHouse profiles with TLS verification, URL import, folders, colours, a read-only mode and SSH through a bastion. Passwords are kept in macOS Keychain.
 - **Table designer:** New Table on PostgreSQL schemas and ClickHouse databases; Modify Table on PostgreSQL ordinary tables and partitioned parents, and ClickHouse MergeTree tables. Edit columns, types, defaults, identity, keys, foreign keys, checks and indexes, including ClickHouse skipping indexes. Preview SQL, open it in a console, or execute through the ordinary Run path. Richer catalog items show their definition with rename and drop only; existing ClickHouse skipping-index names are locked because the server has no rename operation. Ordinary PostgreSQL scripts are atomic; standalone concurrent index builds run outside a transaction. ClickHouse scripts apply statement by statement. The designer never drops and recreates a table or emits `DROP … CASCADE`.
 - **Sessions:** one session per tab, with timeouts, cancellation, explicit reconnect and database switching inside the tab. PostgreSQL adds manual transactions with an age warning. Destructive SQL, including `ALTER TABLE … DROP` of a column or partition, needs confirmation first.
 - **Results:** exact values kept in Rust, a virtualized grid and pinnable result tabs. There is an exact-value and JSON inspector, find in results, selection totals, messages with **Go to error**, and query analysis.
@@ -224,13 +224,21 @@ A development build does not read Keychain for a password it already has. An ad-
 
 The connection timeout is 1–120 seconds and the query timeout is 1–3600 seconds. PostgreSQL applies them separately to connection establishment and to its test query. ClickHouse limits connection establishment and server execution separately, and the overall HTTP test deadline is their sum.
 
-### Amazon RDS for PostgreSQL
+### AWS databases
 
-Use a PostgreSQL profile with the RDS endpoint **hostname**, its port (normally **5432**), database name and database username/password. Enable **Use SSL**. In **CA certificate (PEM)**, paste the appropriate regional or global root bundle from the [official AWS RDS certificate bundle page](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html). PostgreSQL accepts a PEM certificate or bundle up to 256 KiB and trusts every certificate in it, while still verifying the server hostname. Leave this field empty only when the required CA is already trusted by the operating system. Do not replace the endpoint with its IP address or disable SSL to work around a certificate error.
+Choose **Amazon RDS PostgreSQL**, **Amazon Aurora PostgreSQL**, **Amazon Redshift**, or **Amazon Redshift Serverless** from **New → Data Source**. Enter the database endpoint hostname, database name, and port. The default ports are 5432 for RDS and Aurora and 5439 for Redshift. Aurora writer and reader endpoints use the same preset. Import accepts PostgreSQL and `redshift://` URLs and identifies standard AWS endpoint hostnames.
 
-The computer must be able to reach the RDS endpoint through the instance's network/security-group rules, VPN or an existing SSH bastion. A URL with `sslmode=verify-full` can populate the profile, but a libpq `sslrootcert` file path is not imported: paste the PEM contents in the form instead. **Test connection** verifies the route with `SELECT 1`.
+AWS presets start with **Verify certificate and hostname** and the matching bundled AWS CA certificates. To trust a private or regional CA, select **Custom CA certificate (PEM)** and paste the bundle or choose **Load PEM file…**. PostgreSQL and Redshift accept PEM bundles up to 512 KiB. SonicDB verifies the database hostname on direct, SSH and AWS SSM routes in this mode. [AWS RDS TLS certificates](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html) · [Redshift TLS certificates](https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-ssl-support.html)
 
-CA-bundle regression tests cover local verified TLS, both certificate orderings, and rejection of wrong hostnames, untrusted roots and malformed bundles. They are not a live RDS deployment test.
+Choose **AWS IAM** to use environment credentials or a local AWS profile. Shared profiles support static or session credentials, `credential_process`, role chains using `source_profile`, and AWS IAM Identity Center. For Identity Center, sign in with `aws sso login --profile PROFILE` first. SonicDB can refresh eligible cached login tokens and updates the AWS CLI token cache on refresh. Interactive MFA requires a credential provider that can complete it outside SonicDB. Database IAM tokens and temporary database passwords stay in memory. Saving a profile after switching it to IAM removes its saved database password.
+
+- **RDS and Aurora** use 15-minute IAM database authentication tokens. Set up IAM database authentication and grant the database user `rds_iam` and the AWS identity `rds-db:connect`. [AWS RDS IAM setup](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html)
+- **Redshift Provisioned** uses `GetClusterCredentials` when you supply a database user and `GetClusterCredentialsWithIAM` when you leave it blank. **Redshift Serverless** derives the database user with `GetCredentials`. Standard endpoints supply the AWS region and resource identifier. Custom endpoints may require the region and cluster or workgroup name. [Redshift provisioned IAM credentials](https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html) · [Redshift Serverless GetCredentials](https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/API_GetCredentials.html)
+- **AWS SSM port forwarding** uses AWS Session Manager plugin newer than 1.2.497.0, an SSM-managed node that can reach the database, and permissions to start and terminate a remote-host forwarding session. Choose the SSM route and supply the node ID. The region and AWS profile can be overridden. The plugin is discovered on PATH and in standard macOS install locations, or configured by its absolute path under **Additional settings**. [AWS Session Manager port forwarding](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html#sessions-remote-port-forwarding)
+
+Redshift has its own editor dialect, catalog browsing, Spectrum external tables, and storage information for distribution, sorting, and encoding. The Database Monitor lists active queries. Full query exports use a server cursor and support CSV, Markdown, SQL and XLSX. Redshift materializes cursor results on the leader node, so the cluster's cursor limits apply. The Redshift data grid is read-only. SQL editing and manual transactions are available in the console. [Redshift cursor constraints](https://docs.aws.amazon.com/redshift/latest/dg/declare.html)
+
+Real-AWS validation requires existing RDS or Aurora endpoints, Redshift deployments, an Identity Center login and a managed SSM node. Local tests exercise signing, API responses, certificate handling, and the desktop form with fixtures.
 
 ### SSH tunnel
 

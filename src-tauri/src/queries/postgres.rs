@@ -1,24 +1,23 @@
 use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
 use super::full_export::{formats::pg_column, ExportSink};
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
-use crate::connections::model::ConnectionDraft;
 #[cfg(test)]
 use crate::connections::model::TlsMode;
-use crate::connections::postgres_tls::connector;
+use crate::connections::model::{ConnectionDraft, Engine};
+use crate::connections::postgres_wire::{self, Route};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::HashSet,
     fs::File,
-    net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio_postgres::{Client, Config, SimpleQueryMessage};
+use tokio_postgres::{Client, SimpleQueryMessage};
 mod transaction;
 mod transport;
-use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer, Stream};
+use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer};
 #[cfg(test)]
 const MAX_ROWS: u64 = 100_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -262,38 +261,41 @@ fn single_explainable_statement(sql: &str) -> bool {
     })
 }
 
-/// How a second connection to the same server is reached. Cancellation needs
-/// one, and it must not depend on anything the query's own connection holds.
-enum Route {
-    // The address the first connection actually resolved to, so a cancellation
-    // cannot land on a different host behind the same name.
-    Direct(SocketAddr),
-    Tunnel {
-        session: crate::ssh::SshLease,
-        host: String,
-        port: u16,
-    },
+fn redshift_numeric(name: &str) -> bool {
+    let Some((precision, scale)) = name
+        .strip_prefix("numeric(")
+        .and_then(|name| name.strip_suffix(')'))
+        .and_then(|name| name.split_once(','))
+    else {
+        return false;
+    };
+    matches!((precision.parse::<u8>(), scale.parse::<u8>()),
+        (Ok(precision @ 1..=38), Ok(scale)) if scale <= precision)
 }
-impl Route {
-    async fn open(&self) -> Result<Stream, String> {
-        match self {
-            Route::Direct(peer) => tokio::net::TcpStream::connect(peer)
-                .await
-                .map(Stream::Tcp)
-                .map_err(|_| "Could not connect to PostgreSQL.".into()),
-            // A second channel on the session that is already open: independent
-            // of the query's channel, and without a bastion login at the worst
-            // possible moment.
-            Route::Tunnel {
-                session,
-                host,
-                port,
-            } => session.open(host, *port).await.map(Stream::Tunnel),
+
+fn csv_record<'a>(buffer: &mut Vec<u8>, fields: impl Iterator<Item = Option<&'a str>>) {
+    for (index, field) in fields.enumerate() {
+        if index > 0 {
+            buffer.push(b',');
+        }
+        if let Some(field) = field {
+            buffer.push(b'"');
+            for byte in field.bytes() {
+                if byte == b'"' {
+                    buffer.push(b'"');
+                }
+                buffer.push(byte);
+            }
+            buffer.push(b'"');
+        } else {
+            buffer.extend_from_slice(b"\\N");
         }
     }
+    buffer.push(b'\n');
 }
 
 pub struct PostgresSession {
+    engine: Engine,
     client: Client,
     task: tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
     observer: Arc<Mutex<Observer>>,
@@ -502,11 +504,57 @@ impl PostgresSession {
     /// A separate connection is deliberately used for full export. COPY OUT
     /// yields bounded byte chunks, and the read-only transaction prevents a
     /// selected statement from changing data when it is run again.
+    async fn load_redshift_types(&self) {
+        // Stable Redshift wire OIDs, as defined by the AWS Redshift JDBC driver.
+        self.observer.lock().unwrap().type_names.extend(
+            [
+                (1188, "intervaly2m"),
+                (1190, "intervald2s"),
+                (2935, "hllsketch"),
+                (3000, "geometry"),
+                (3001, "geography"),
+                (3999, "geometry"),
+                (4000, "super"),
+                (6551, "varbyte"),
+            ]
+            .map(|(oid, name)| (oid, name.to_owned())),
+        );
+        let query = self.client.simple_query("SELECT oid::int4, typname FROM pg_catalog.pg_type WHERE oid >= 1000 ORDER BY oid LIMIT 512");
+        if let Ok(Ok(rows)) = tokio::time::timeout(Duration::from_secs(2), query).await {
+            let mut observer = self.observer.lock().unwrap();
+            for message in rows {
+                if let SimpleQueryMessage::Row(row) = message {
+                    if let (Some(oid), Some(name)) =
+                        (row.get(0).and_then(|oid| oid.parse().ok()), row.get(1))
+                    {
+                        observer.type_names.insert(oid, name.to_owned());
+                    }
+                }
+            }
+            observer.descriptions.clear();
+        }
+    }
+
+    async fn search_path(&self) -> Result<Vec<String>, tokio_postgres::Error> {
+        if self.engine == Engine::Redshift {
+            postgres_wire::redshift_search_path(&self.client).await
+        } else {
+            Ok(self
+                .client
+                .query_one("SELECT pg_catalog.current_schemas(false)", &[])
+                .await?
+                .get(0))
+        }
+    }
+
     pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
         &self,
         sql: &str,
         sink: &mut S,
     ) -> Result<u64, String> {
+        if self.engine == Engine::Redshift {
+            return self.export_redshift(sql, sink).await;
+        }
         self.client
             .batch_execute("BEGIN READ ONLY")
             .await
@@ -533,121 +581,227 @@ impl PostgresSession {
         Ok(sink.rows())
     }
 
+    async fn export_redshift<S: ExportSink + ?Sized>(
+        &self,
+        sql: &str,
+        sink: &mut S,
+    ) -> Result<u64, String> {
+        use super::full_export::formats::{CellKind, Column};
+        let statements = super::sql_scan::split_statements(sql, &Engine::Redshift)
+            .map_err(|_| "Could not read the query to export.")?;
+        let [selected] = statements.as_slice() else {
+            return Err("Select one query to export.".into());
+        };
+        let selected = selected.trim().trim_end_matches(';').trim_end();
+        let first = super::sql_scan::scan(selected, &Engine::Redshift)
+            .ok()
+            .and_then(|tokens| tokens.first().copied());
+        if !first.is_some_and(|token| ["SELECT", "WITH"].iter().any(|word| token.is_word(word)))
+            || !super::read_only::allows_sql_for_engine(selected, &Engine::Redshift)
+        {
+            return Err("Select a read-only query to export.".into());
+        }
+        // The connection belongs to this export. Dropping it also closes the
+        // transaction when the caller cancels during DECLARE or FETCH.
+        match self.client.simple_query("BEGIN READ ONLY").await {
+            Ok(_) => {}
+            Err(error) if matches!(error.code().map(|c| c.code()), Some("42601" | "0A000")) => {
+                self.client
+                    .simple_query("BEGIN")
+                    .await
+                    .map_err(safe_error)?;
+            }
+            Err(error) => return Err(safe_error(error)),
+        }
+        let cursor = format!("sonicdb_export_{}", uuid::Uuid::new_v4().simple());
+        let result = async {
+            self.client
+                .simple_query(&format!("DECLARE {cursor} CURSOR FOR {selected}\n"))
+                .await
+                .map_err(safe_error)?;
+            let mut header = false;
+            let mut buffer = Vec::with_capacity(65536);
+            loop {
+                self.observer.lock().unwrap().descriptions.clear();
+                let fetch = format!("FETCH FORWARD 1000 FROM {cursor}");
+                let messages = self
+                    .client
+                    .simple_query_raw(&fetch)
+                    .await
+                    .map_err(safe_error)?;
+                futures_util::pin_mut!(messages);
+                let mut rows = 0;
+                while let Some(message) = messages.next().await {
+                    match message.map_err(safe_error)? {
+                        SimpleQueryMessage::RowDescription(raw) => {
+                            let native = self.observer.lock().unwrap().descriptions.pop_front();
+                            if !header {
+                                if sink.needs_types() {
+                                    let columns = raw
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, field)| {
+                                            let name = native
+                                                .as_ref()
+                                                .and_then(|columns| columns.get(index))
+                                                .map_or("varchar", |col| col.native_type.as_str());
+                                            let (sql_type, kind) = match name {
+                                                "int2" => ("smallint", CellKind::Integer),
+                                                "int4" => ("integer", CellKind::Integer),
+                                                "int8" => ("bigint", CellKind::Integer),
+                                                "bool" => ("boolean", CellKind::Boolean),
+                                                "float4" => ("real", CellKind::Text),
+                                                "float8" => ("double precision", CellKind::Text),
+                                                "numeric" => ("numeric", CellKind::Text),
+                                                "date" => ("date", CellKind::Text),
+                                                "timestamp" => ("timestamp", CellKind::Text),
+                                                "timestamptz" => ("timestamptz", CellKind::Text),
+                                                "time" => ("time", CellKind::Text),
+                                                "timetz" => ("timetz", CellKind::Text),
+                                                "super" => ("super", CellKind::Text),
+                                                "varbyte" => ("varbyte", CellKind::Text),
+                                                n if redshift_numeric(n) => (n, CellKind::Text),
+                                                _ => ("varchar", CellKind::Text),
+                                            };
+                                            Column {
+                                                name: field.name().to_owned(),
+                                                sql_type: sql_type.to_owned(),
+                                                kind,
+                                            }
+                                        })
+                                        .collect();
+                                    sink.columns(columns)?;
+                                }
+                                csv_record(
+                                    &mut buffer,
+                                    raw.iter().map(|column| Some(column.name())),
+                                );
+                                header = true;
+                            }
+                        }
+                        SimpleQueryMessage::Row(row) => {
+                            csv_record(&mut buffer, (0..row.len()).map(|i| row.get(i)));
+                            rows += 1;
+                        }
+                        _ => {}
+                    }
+                    if buffer.len() >= 65536 {
+                        sink.write_chunk(&buffer)
+                            .map_err(|error| format!("Could not write export: {error}"))?;
+                        buffer.clear();
+                    }
+                }
+                if rows == 0 {
+                    break;
+                }
+            }
+            if !buffer.is_empty() {
+                sink.write_chunk(&buffer)
+                    .map_err(|error| format!("Could not write export: {error}"))?;
+            }
+            self.client
+                .simple_query(&format!("CLOSE {cursor}"))
+                .await
+                .map_err(safe_error)?;
+            Ok(sink.rows())
+        }
+        .await;
+        let rollback = self
+            .client
+            .simple_query("ROLLBACK")
+            .await
+            .map_err(safe_error);
+        result.and_then(|rows| rollback.map(|_| rows))
+    }
+
+    pub(crate) async fn cancel_export(&self) {
+        let _ = tokio::time::timeout(RECOVERY, self.cancel()).await;
+    }
+
     pub async fn connect(
         draft: &ConnectionDraft,
         password: &str,
         tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
         draft.validate()?;
-        if draft.ssh.is_some() && tunnel.is_none() {
-            return Err("This connection requires an SSH tunnel that was not opened.".into());
-        }
-        let mut config = Config::new();
-        config
-            .user(&draft.username)
-            .password(password)
-            .dbname(&draft.database)
-            .application_name("SonicDB")
-            .options(if draft.read_only {
-                format!(
-                    "-c statement_timeout={} -c default_transaction_read_only=on",
-                    draft.query_timeout_seconds * 1000
-                )
-            } else {
-                format!(
-                    "-c statement_timeout={}",
-                    draft.query_timeout_seconds * 1000
-                )
-            });
-        let observer = Arc::new(Mutex::new(Observer::default()));
-        let tls = connector(
-            &draft.tls_mode,
-            draft.ca_certificate_pem.as_deref(),
-            crate::connections::client_identity::read(draft)?.as_ref(),
-        )?;
-        config.ssl_mode(if tls.is_some() {
-            tokio_postgres::config::SslMode::Require
-        } else {
-            tokio_postgres::config::SslMode::Disable
-        });
-        let operation = async {
-            let (socket, route) = match &tunnel {
-                Some(session) => (
-                    Stream::Tunnel(session.open(&draft.host, draft.port).await?),
-                    Route::Tunnel {
-                        session: session.clone(),
-                        host: draft.host.clone(),
-                        port: draft.port,
-                    },
-                ),
-                None => {
-                    let socket = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))
-                        .await
-                        .map_err(|_| "Could not connect to PostgreSQL.")?;
-                    let peer = socket
-                        .peer_addr()
-                        .map_err(|_| "Could not identify PostgreSQL connection.")?;
-                    (Stream::Tcp(socket), Route::Direct(peer))
+        let tls = crate::connections::postgres_tls::connector_for(draft)?;
+        let timeout = Duration::from_secs(draft.query_timeout_seconds);
+        let template =
+            postgres_wire::config(draft, "SonicDB", timeout, draft.read_only, tls.is_some());
+        let tunnel = tunnel.as_ref();
+        let operation = crate::aws::authenticate(draft, password, |auth| {
+            let tls = tls.clone();
+            let mut config = template.clone();
+            config.user(&auth.user).password(auth.password.as_bytes());
+            let password = (draft.engine == Engine::Redshift).then_some(auth.password);
+            async move {
+                let observer = Arc::new(Mutex::new(Observer::default()));
+                let (socket, route) = postgres_wire::open(draft, tunnel).await?;
+                let (client, task) = if let Some(tls) = tls.clone() {
+                    let connector = ObservedTls {
+                        connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
+                        observer: observer.clone(),
+                    };
+                    let (client, mut connection) = config
+                        .connect_raw(
+                            socket,
+                            postgres_wire::RedshiftTls {
+                                inner: connector,
+                                password,
+                            },
+                        )
+                        .await?;
+                    (
+                        client,
+                        tokio::spawn(async move {
+                            while let Some(message) =
+                                futures_util::future::poll_fn(|cx| connection.poll_message(cx))
+                                    .await
+                            {
+                                message?;
+                            }
+                            Ok(())
+                        }),
+                    )
+                } else {
+                    let socket = Observed {
+                        inner: postgres_wire::RedshiftPassword::new(socket, password),
+                        observer: observer.clone(),
+                    };
+                    let (client, mut connection) =
+                        config.connect_raw(socket, tokio_postgres::NoTls).await?;
+                    (
+                        client,
+                        tokio::spawn(async move {
+                            while let Some(message) =
+                                futures_util::future::poll_fn(|cx| connection.poll_message(cx))
+                                    .await
+                            {
+                                message?;
+                            }
+                            Ok(())
+                        }),
+                    )
+                };
+                let session = Self {
+                    engine: draft.engine.clone(),
+                    token: client.cancel_token(),
+                    client,
+                    task,
+                    observer,
+                    route,
+                    host: draft.host.clone(),
+                    tls,
+                    timeout,
+                };
+                postgres_wire::setup(&session.client, &draft.engine, timeout, draft.read_only)
+                    .await?;
+                if draft.engine == Engine::Redshift {
+                    session.load_redshift_types().await;
                 }
-            };
-            let (client, task) = if let Some(tls) = tls.clone() {
-                let connector = ObservedTls {
-                    connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
-                    observer: observer.clone(),
-                };
-                let (client, connection) = config
-                    .connect_raw(socket, connector)
-                    .await
-                    .map_err(safe_error)?;
-                (
-                    client,
-                    tokio::spawn(async move {
-                        let mut connection = connection;
-                        // The driver's Future logs server notices. Poll explicitly so
-                        // query/server content remains only in the bounded observer.
-                        while let Some(message) =
-                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
-                        {
-                            message?;
-                        }
-                        Ok::<_, tokio_postgres::Error>(())
-                    }),
-                )
-            } else {
-                let socket = Observed {
-                    inner: socket,
-                    observer: observer.clone(),
-                };
-                let (client, connection) = config
-                    .connect_raw(socket, tokio_postgres::NoTls)
-                    .await
-                    .map_err(safe_error)?;
-                (
-                    client,
-                    tokio::spawn(async move {
-                        let mut connection = connection;
-                        // The driver's Future logs server notices. Poll explicitly so
-                        // query/server content remains only in the bounded observer.
-                        while let Some(message) =
-                            futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await
-                        {
-                            message?;
-                        }
-                        Ok::<_, tokio_postgres::Error>(())
-                    }),
-                )
-            };
-            Ok::<_, String>(Self {
-                token: client.cancel_token(),
-                client,
-                task,
-                observer,
-                route,
-                host: draft.host.clone(),
-                tls,
-                timeout: Duration::from_secs(draft.query_timeout_seconds),
-            })
-        };
+                Ok(session)
+            }
+        });
         tokio::time::timeout(
             Duration::from_secs(draft.connect_timeout_seconds),
             operation,
@@ -682,7 +836,11 @@ impl PostgresSession {
         control.activity(Activity::Running);
         let mut rows = 0;
         let initial_sequence = self.observer.lock().unwrap().sequence;
-        let mut table_read = control.table_read.lock().unwrap().clone();
+        let mut table_read = if self.engine == Engine::PostgreSql {
+            control.table_read.lock().unwrap().clone()
+        } else {
+            None
+        };
         let select = super::simple_select::SimpleSelect::parse(sql);
         let transaction_setup = final_transaction_setup_only(sql);
         let refresh_before_setup = transaction_setup
@@ -711,15 +869,11 @@ impl PostgresSession {
             // Read completion context while idle, before BEGIN can open a
             // transaction whose isolation level the user still needs to set.
             if refresh_before_setup {
-                if let Ok(row) = self
-                    .client
-                    .query_one("SELECT pg_catalog.current_schemas(false)", &[])
-                    .await
-                {
-                    control.state.lock().unwrap().search_path = Some(row.get(0));
+                if let Ok(path) = self.search_path().await {
+                    control.state.lock().unwrap().search_path = Some(path);
                 }
             }
-            if table_read.is_none() {
+            if self.engine == Engine::PostgreSql && table_read.is_none() {
                 if let Some(select) = &select {
                     // Resolve unqualified names through this exact session's
                     // search_path. Column-only SELECT grants must still work
@@ -922,14 +1076,10 @@ impl PostgresSession {
                 control.state.lock().unwrap().search_path = None;
             }
         } else if reusable && transaction != Transaction::Failed {
-            if let Ok(Ok(row)) = tokio::time::timeout(
-                Duration::from_secs(3),
-                self.client
-                    .query_one("SELECT pg_catalog.current_schemas(false)", &[]),
-            )
-            .await
+            if let Ok(Ok(path)) =
+                tokio::time::timeout(Duration::from_secs(3), self.search_path()).await
             {
-                control.state.lock().unwrap().search_path = Some(row.get(0));
+                control.state.lock().unwrap().search_path = Some(path);
             }
         }
         *control.messages.lock().unwrap() =
@@ -1090,3 +1240,19 @@ mod tests {
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod redshift_tests;
+
+#[cfg(test)]
+#[test]
+fn redshift_cursor_csv_distinguishes_null_empty_and_escaped_text() {
+    let mut buffer = Vec::new();
+    csv_record(
+        &mut buffer,
+        [None, Some(""), Some(r"\N"), Some("a\"b\nc")].into_iter(),
+    );
+    assert_eq!(
+        String::from_utf8(buffer).unwrap(),
+        "\\N,\"\",\"\\N\",\"a\"\"b\nc\"\n"
+    );
+}

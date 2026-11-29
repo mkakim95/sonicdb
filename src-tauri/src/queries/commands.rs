@@ -250,6 +250,8 @@ async fn close_session_inner<R: tauri::Runtime>(
         app.state::<crate::metadata::MetadataManager>()
             .forget(&profile);
         app.state::<crate::ssh::SshManager>().forget(&profile);
+        crate::ssm::forget(&profile);
+        crate::aws::forget(&profile);
         // Stop the browser's TTL timer from reopening the connection the user
         // just closed. Other tabs on the profile keep their shared resources.
         let _ = app.emit("metadata-disconnected", &profile);
@@ -266,7 +268,10 @@ pub async fn close_all_sessions(
     // Sessions are closed after the registry is emptied, so a bastion login
     // cannot outlive the connections it was opened for.
     ssh.close_all();
-    state.close_all().await
+    let result = state.close_all().await;
+    crate::ssm::clear().await;
+    crate::aws::clear();
+    result
 }
 
 #[tauri::command]
@@ -561,15 +566,27 @@ pub async fn export_query(
             )?)
         };
         match draft.engine {
-            Engine::PostgreSql => {
+            Engine::PostgreSql | Engine::Redshift => {
                 let session = tokio::select! {
                     _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = super::postgres::PostgresSession::connect(&draft, &password, tunnel) => result?,
                 };
                 progress.stage(2);
-                tokio::select! {
-                    _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
-                    result = session.export_csv(&sql, sink.as_mut()) => result?,
+                let result = tokio::select! {
+                    _ = progress.cancelled() => None,
+                    result = session.export_csv(&sql, sink.as_mut()) => Some(result),
+                };
+                match result {
+                    Some(result) if !progress.is_cancelled() => result?,
+                    _ => {
+                        if draft.engine == Engine::Redshift {
+                            session.cancel_export().await;
+                        }
+                        return Ok(full_export::FullExportOutcome {
+                            status: export::ExportStatus::Cancelled,
+                            rows_exported: 0,
+                        });
+                    }
                 }
             }
             Engine::ClickHouse => {

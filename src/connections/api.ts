@@ -90,3 +90,13 @@ export function testConnection(
   if (!isTauri()) return desktopOnly();
   return invoke("test_connection", { draft, password, sshPassphrase });
 }
+
+export function listAwsProfiles() {
+  if (!isTauri()) return desktopOnly();
+  return invoke("list_aws_profiles");
+}
+
+export function readCaCertificateFile() {
+  if (!isTauri()) return desktopOnly();
+  return invoke("read_ca_certificate_file");
+}

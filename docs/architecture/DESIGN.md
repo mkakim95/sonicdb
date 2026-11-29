@@ -8,6 +8,8 @@ SonicDB is a focused desktop SQL workbench for:
 
 - PostgreSQL;
 - ClickHouse.
+- Amazon RDS and Aurora PostgreSQL through the PostgreSQL adapter.
+- Amazon Redshift provisioned clusters and serverless workgroups.
 
 Primary goals:
 
@@ -289,6 +291,14 @@ server prompts with a stored password is wrong for anything but a plain
 password prompt, and nothing has asked for it.
 
 The SSH transport must support opening an independent path for PostgreSQL CancelRequest.
+
+### AWS authentication and transport
+
+AWS settings extend the serialized connection draft. Profiles with no AWS fields retain their existing fingerprints. RDS and Aurora use the PostgreSQL engine. Redshift uses the same wire transport with a separate SQL dialect, catalog queries and capability checks. Test, editor and metadata connections load the same TLS settings and provide the remote database host to the TLS connector. SSH forwards a channel. SSM launches the official Session Manager plugin and leases its loopback endpoint per profile and network route.
+
+The AWS client signs HTTPS calls with SigV4. It resolves shared profiles, environment credentials and temporary credentials from STS, Identity Center or a credential process. A per-profile cache serializes refreshes for each credential key. A PostgreSQL-wire login failure can trigger one fresh IAM attempt. IAM database credentials live in memory. SonicDB persists refreshed Identity Center login tokens to the AWS CLI cache with owner-only permissions. The release Keychain is used for saved database passwords and SSH credentials.
+
+Redshift reads metadata from the system catalogs and Redshift discovery commands. Native DDL is preferred and reconstructed definitions identify their source. `SYS_QUERY_HISTORY` provides the active query list with a provisioned fallback. Full export executes a cursor in a dedicated transaction, streams bounded batches to the existing format writers and closes the connection on cancellation. The query history redacts Amazon S3 credentials in Redshift COPY and UNLOAD statements.
 
 ## 13. Query History
 

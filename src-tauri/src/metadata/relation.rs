@@ -81,6 +81,15 @@ pub struct RelationColumn {
     pub has_default: bool,
     pub generated: bool,
     pub identity_always: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub encoding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub dist_key: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sort_key_order: Option<i32>,
 }
 
 /// A primary-key or unique constraint.
@@ -146,7 +155,24 @@ pub struct Index {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct RedshiftTableInfo {
+    pub dist_style: String,
+    pub dist_key: Option<String>,
+    pub sort_style: Option<String>,
+    pub sort_keys: Vec<String>,
+    pub external: bool,
+    pub external_location: Option<String>,
+    pub external_format: Option<String>,
+    pub partition_columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RelationInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub redshift: Option<RedshiftTableInfo>,
     pub view: bool,
     pub columns: Vec<RelationColumn>,
     pub row_key: Option<RowKey>,
@@ -303,6 +329,9 @@ pub async fn read_relation(
     let mut columns = Vec::new();
     for row in column_rows? {
         columns.push(RelationColumn {
+            encoding: None,
+            dist_key: None,
+            sort_key_order: None,
             name: row.try_get(0).map_err(pg_error)?,
             data_type: row.try_get(1).map_err(pg_error)?,
             not_null: row.try_get(2).map_err(pg_error)?,
@@ -370,6 +399,7 @@ pub async fn read_relation(
 
     let view = matches!(relkind.as_str(), "v" | "m");
     Ok(RelationInfo {
+        redshift: None,
         view,
         // Ordinary inheritance does not extend a parent's unique constraints
         // to descendant rows included by SELECT. Partitioned keys do.
@@ -393,6 +423,7 @@ mod tests {
     #[test]
     fn group_entries_show_key_foreign_key_and_index_details() {
         let info = RelationInfo {
+            redshift: None,
             view: false,
             columns: vec![],
             row_key: None,

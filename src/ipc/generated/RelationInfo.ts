@@ -2,8 +2,9 @@
 import type { ForeignKey } from "./ForeignKey";
 import type { Index } from "./Index";
 import type { Key } from "./Key";
+import type { RedshiftTableInfo } from "./RedshiftTableInfo";
 import type { Reference } from "./Reference";
 import type { RelationColumn } from "./RelationColumn";
 import type { RowKey } from "./RowKey";
 
-export type RelationInfo = { view: boolean, columns: Array<RelationColumn>, rowKey: RowKey | null, keys: Array<Key>, foreignKeys: Array<ForeignKey>, referencedBy: Array<Reference>, indexes: Array<Index>, };
+export type RelationInfo = { redshift?: RedshiftTableInfo, view: boolean, columns: Array<RelationColumn>, rowKey: RowKey | null, keys: Array<Key>, foreignKeys: Array<ForeignKey>, referencedBy: Array<Reference>, indexes: Array<Index>, };
