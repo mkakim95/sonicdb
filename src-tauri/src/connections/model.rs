@@ -313,6 +313,7 @@ impl ConnectionDraft {
             if !self.engine.is_postgres_wire() {
                 return Err("AWS SSM port forwarding requires PostgreSQL or Redshift.".into());
             }
+            self.validate_ssm_tls()?;
             ssm.validate()?;
         }
         if self.aws_ca_bundle.unwrap_or_default() != AwsCaBundle::None
@@ -366,6 +367,16 @@ impl ConnectionDraft {
                     return Err("Enter the Redshift cluster identifier.".into());
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_ssm_tls(&self) -> Result<(), String> {
+        if self.ssm.is_some() && self.tls_mode != TlsMode::VerifyFull {
+            return Err(
+                "AWS SSM port forwarding requires TLS with certificate and hostname verification."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -463,6 +474,27 @@ pub(crate) fn example() -> ConnectionDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssm_requires_tls_certificate_and_hostname_verification() {
+        let mut draft = example();
+        draft.ssm = Some(SsmSettings {
+            target: "i-0123456789abcdef".into(),
+            ..Default::default()
+        });
+        for engine in [Engine::PostgreSql, Engine::Redshift] {
+            draft.engine = engine;
+            for mode in [TlsMode::Disable, TlsMode::Require, TlsMode::VerifyCa] {
+                draft.tls_mode = mode;
+                assert!(draft
+                    .validate()
+                    .unwrap_err()
+                    .contains("hostname verification"));
+            }
+            draft.tls_mode = TlsMode::VerifyFull;
+            assert!(draft.validate().is_ok());
+        }
+    }
 
     #[test]
     fn aws_fields_preserve_legacy_fingerprints_and_iam_requires_verified_tls() {

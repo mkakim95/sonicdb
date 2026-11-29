@@ -1547,6 +1547,14 @@ for (const [preset, service, engine, host] of [
     await expect(dialog.getByLabel("SSH host")).toBeVisible();
     await route.selectOption("ssm");
     await expect(dialog.getByLabel("SSH host")).toHaveCount(0);
+    await expect(dialog.getByLabel("Use SSL")).toBeChecked();
+    await expect(dialog.getByLabel("Use SSL")).toBeDisabled();
+    await expect(dialog.getByLabel("Certificate check")).toHaveCount(0);
+    await expect(
+      dialog.getByText(
+        "AWS SSM requires certificate and hostname verification.",
+      ),
+    ).toBeVisible();
     await dialog.getByLabel("SSM managed node").fill("i-0123456789abcdef");
     await dialog.getByRole("button", { name: "Test connection" }).click();
     await expect
@@ -1559,6 +1567,7 @@ for (const [preset, service, engine, host] of [
           engine,
           aws: { service, auth: "iam", profile: "dev-sso" },
           ssh: null,
+          tlsMode: "verify-full",
           ssm: { target: "i-0123456789abcdef" },
         },
         password: { action: "forget" },

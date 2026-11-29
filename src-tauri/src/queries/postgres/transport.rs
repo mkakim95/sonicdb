@@ -26,6 +26,7 @@ pub(super) struct Observer {
     // followed by BEGIN, which would otherwise hide the commit entirely.
     pub committed: bool,
     pub sequence: u64,
+    pub suppress_catalog_response: bool,
     pub oversized: bool,
     description: bool,
     message: bool,
@@ -58,17 +59,19 @@ impl Observer {
                 if length < 4 || (self.ready && length != 5) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                self.description = self.header[0] == b'T';
-                self.message = matches!(self.header[0], b'N' | b'E' | b'C');
+                self.description = !self.suppress_catalog_response && self.header[0] == b'T';
+                self.message =
+                    !self.suppress_catalog_response && matches!(self.header[0], b'N' | b'E' | b'C');
+                if self.header[0] == b'T' && (length > 1024 * 1024 || self.descriptions.len() >= 32)
+                {
+                    self.oversized = true;
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
                 self.message_truncated = false;
                 if self.message {
                     self.payload = Vec::with_capacity((length - 4).min(16384));
                 }
                 if self.description {
-                    if length > 1024 * 1024 || self.descriptions.len() >= 32 {
-                        self.oversized = true;
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
                     self.payload = Vec::with_capacity(length - 4);
                 }
                 self.header_len = 0;
@@ -90,7 +93,11 @@ impl Observer {
                 } else if self.transaction_started_at.is_none() {
                     self.transaction_started_at = Some(self.submission_started_at);
                 }
-                self.sequence += 1;
+                if self.suppress_catalog_response {
+                    self.suppress_catalog_response = false;
+                } else {
+                    self.sequence += 1;
+                }
             }
             if self.description {
                 self.payload.extend_from_slice(&input[..take]);

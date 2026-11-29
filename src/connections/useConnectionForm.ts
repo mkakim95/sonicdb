@@ -168,6 +168,8 @@ export function useConnectionForm(options: {
   // DESIGN section 11 forbids disabling verification silently. The tick box is
   // the choice; this line is the form saying out loud what the choice means.
   const transportNote = computed(() => {
+    if (draft.value.ssm)
+      return "AWS SSM requires certificate and hostname verification.";
     if (draft.value.tlsMode === "require")
       return "This connection is encrypted, but the server's identity is not verified.";
     if (draft.value.tlsMode === "verify-ca")
@@ -202,6 +204,7 @@ export function useConnectionForm(options: {
         awsProfile: "",
         pluginPath: "",
       };
+      enableSsl(true);
     } else if (draft.value.ssm) {
       ssmAside.value = { ...draft.value.ssm };
       draft.value.ssm = null;
@@ -447,6 +450,7 @@ export function useConnectionForm(options: {
     formGeneration++;
     original.value = profile ?? null;
     draft.value = draftFromProfile(profile, engine, folder);
+    if (draft.value.ssm) enableSsl(true);
     sshAside.value = null;
     ssmAside.value = null;
     sshKeyPathAside.value = "";

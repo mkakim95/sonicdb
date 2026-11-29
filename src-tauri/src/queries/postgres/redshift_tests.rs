@@ -23,11 +23,20 @@ async fn sql(socket: &mut TcpStream) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-async fn response(socket: &mut TcpStream, command: &[u8], state: u8, fetch: Option<bool>) {
+async fn read_startup(socket: &mut TcpStream) -> Vec<u8> {
+    let length = socket.read_u32().await.unwrap();
+    assert!((8..=4096).contains(&length));
+    let mut startup = vec![0; (length - 4) as usize];
+    socket.read_exact(&mut startup).await.unwrap();
+    startup
+}
+
+async fn response(socket: &mut TcpStream, command: &[u8], state: u8, fetch: Option<(&str, bool)>) {
     let mut wire = Vec::new();
-    if let Some(rows) = fetch {
+    if let Some((column, rows)) = fetch {
         let mut fields = vec![0, 1];
-        fields.extend_from_slice(b"payload\0");
+        fields.extend_from_slice(column.as_bytes());
+        fields.push(0);
         fields.extend_from_slice(&[0; 6]);
         fields.extend_from_slice(&4000_u32.to_be_bytes());
         fields.extend_from_slice(&(-1_i16).to_be_bytes());
@@ -58,10 +67,7 @@ async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
     draft.port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let length = socket.read_u32().await.unwrap();
-        assert!((8..=4096).contains(&length));
-        let mut startup = vec![0; (length - 4) as usize];
-        socket.read_exact(&mut startup).await.unwrap();
+        let startup = read_startup(&mut socket).await;
         assert!(!startup.windows(8).any(|bytes| bytes == b"options\0"));
         let mut wire = Vec::new();
         let mut challenge = Vec::new();
@@ -119,12 +125,12 @@ async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
             sql(&mut socket).await,
             format!("FETCH FORWARD 1000 FROM {name}")
         );
-        response(&mut socket, b"FETCH 2\0", b'T', Some(true)).await;
+        response(&mut socket, b"FETCH 2\0", b'T', Some(("payload", true))).await;
         assert_eq!(
             sql(&mut socket).await,
             format!("FETCH FORWARD 1000 FROM {name}")
         );
-        response(&mut socket, b"FETCH 0\0", b'T', Some(false)).await;
+        response(&mut socket, b"FETCH 0\0", b'T', Some(("payload", false))).await;
         assert_eq!(sql(&mut socket).await, format!("CLOSE {name}"));
         response(&mut socket, b"CLOSE CURSOR\0", b'T', None).await;
         assert_eq!(sql(&mut socket).await, "ROLLBACK");
@@ -147,5 +153,91 @@ async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
         String::from_utf8(bytes).unwrap(),
         "\"payload\"\n\"{\"\"v\"\":2}\"\n\\N\n"
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn late_redshift_type_lookup_does_not_publish_query_metadata() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.engine = Engine::Redshift;
+    draft.read_only = true;
+    draft.tls_mode = TlsMode::Disable;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_startup(&mut socket).await;
+        let mut wire = Vec::new();
+        frame(&mut wire, b'R', &[0; 4]);
+        frame(&mut wire, b'Z', b"I");
+        socket.write_all(&wire).await.unwrap();
+        assert!(sql(&mut socket)
+            .await
+            .starts_with("SET statement_timeout TO "));
+        response(&mut socket, b"SET\0", b'I', None).await;
+        assert_eq!(
+            sql(&mut socket).await,
+            "SET default_transaction_read_only TO on"
+        );
+        let mut wire = Vec::new();
+        frame(&mut wire, b'E', b"SERROR\0C42704\0MUnknown setting\0\0");
+        socket.write_all(&wire).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let mut wire = Vec::new();
+        frame(&mut wire, b'Z', b"I");
+        socket.write_all(&wire).await.unwrap();
+        assert!(sql(&mut socket).await.contains("pg_catalog.pg_type"));
+        // Hold the catalog response until the first user query has been sent.
+        assert_eq!(sql(&mut socket).await, "SELECT payload");
+        response(&mut socket, b"SELECT 0\0", b'I', Some(("typname", false))).await;
+        response(&mut socket, b"SELECT 2\0", b'I', Some(("payload", true))).await;
+    });
+    let session = PostgresSession::connect(&draft, "example-password", None)
+        .await
+        .unwrap();
+    let sequence = session.observer.lock().unwrap().sequence;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        session.client.simple_query("SELECT payload"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    {
+        let observer = session.observer.lock().unwrap();
+        assert_eq!(observer.descriptions.len(), 1);
+        assert_eq!(observer.descriptions[0][0].name, "payload");
+        assert_eq!(observer.sequence, sequence + 1);
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn postgresql_startup_errors_report_sqlstate_without_server_details() {
+    const CODES: [&str; 3] = ["53300", "57P03", "42501"];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.tls_mode = TlsMode::Disable;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        for code in CODES {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_startup(&mut socket).await;
+            let mut wire = Vec::new();
+            let error = format!("SFATAL\0C{code}\0Mprivate server detail\0\0");
+            frame(&mut wire, b'E', error.as_bytes());
+            socket.write_all(&wire).await.unwrap();
+        }
+    });
+    for code in CODES {
+        let error = PostgresSession::connect(&draft, "example-password", None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains(&format!("SQLSTATE {code}")), "{error}");
+        assert!(!error.contains("private server detail"));
+    }
     server.await.unwrap();
 }

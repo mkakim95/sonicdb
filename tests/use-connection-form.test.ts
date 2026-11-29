@@ -50,6 +50,31 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+describe("AWS SSM TLS", () => {
+  it("upgrades the draft when selecting SSM or reopening a saved SSM route", async () => {
+    const view = form();
+    await view.open();
+    expect(view.draft.value.tlsMode).toBe("disable");
+    view.setRoute("ssm");
+    expect(view.draft.value.tlsMode).toBe("verify-full");
+
+    const oldProfile: ConnectionProfile = {
+      ...tunnelled,
+      ssh: null,
+      tlsMode: "verify-ca",
+      ssm: {
+        target: "i-0123456789abcdef",
+        region: "",
+        awsProfile: "",
+        pluginPath: "",
+      },
+    };
+    await view.open(oldProfile);
+    expect(view.draft.value.tlsMode).toBe("verify-full");
+    expect(oldProfile.tlsMode).toBe("verify-ca");
+  });
+});
+
 describe("URL import in a new connection", () => {
   it("replaces connection settings and old secrets atomically across repeated imports", async () => {
     const view = form();

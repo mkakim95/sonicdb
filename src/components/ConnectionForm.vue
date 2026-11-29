@@ -773,12 +773,15 @@ defineExpose({ open: openDialog });
                 <input
                   type="checkbox"
                   :checked="useSsl"
-                  :disabled="iam"
+                  :disabled="iam || !!draft.ssm"
                   @change="enableSsl(ticked($event))"
                 />
                 Use SSL
               </label>
-              <label v-if="useSsl" class="connection-wide connection-nested">
+              <label
+                v-if="useSsl && !draft.ssm"
+                class="connection-wide connection-nested"
+              >
                 Certificate check<select
                   :value="draft.tlsMode"
                   @change="

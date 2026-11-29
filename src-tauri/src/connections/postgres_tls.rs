@@ -7,6 +7,7 @@ const REDSHIFT_CA: &str = include_str!("../../certs/aws-redshift-ca-bundle.pem")
 pub(crate) fn connector_for(
     draft: &ConnectionDraft,
 ) -> Result<Option<native_tls::TlsConnector>, String> {
+    draft.validate_ssm_tls()?;
     let pem = match draft.aws_ca_bundle.unwrap_or_default() {
         AwsCaBundle::None => draft.ca_certificate_pem.as_deref(),
         AwsCaBundle::AwsRds => Some(RDS_CA),

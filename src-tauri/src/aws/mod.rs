@@ -5,7 +5,7 @@ mod sigv4;
 #[cfg(test)]
 mod tests;
 
-use crate::connections::model::ConnectionDraft;
+use crate::connections::model::{ConnectionDraft, Engine};
 use model::AwsService;
 use std::{
     collections::HashMap,
@@ -249,7 +249,13 @@ fn wire_error(draft: &ConnectionDraft, error: ConnectError) -> String {
             "AWS IAM authentication failed. Check database IAM access, the AWS profile and its permissions.",
         Some("28P01" | "28000") => "Authentication failed. Check the username, password and server access rules.",
         Some("3D000") => "Database does not exist or is not accessible.",
-        _ => "Could not connect to the database. Check the host, network route and TLS certificate settings.",
+        Some("53300") => "The database rejected the connection because it has too many connections (SQLSTATE 53300).",
+        Some("57P03") => "The database is not ready to accept connections (SQLSTATE 57P03).",
+        Some(code) => {
+            let engine = if draft.engine == Engine::Redshift { "Redshift" } else { "PostgreSQL" };
+            return format!("{engine} rejected the connection (SQLSTATE {code}).");
+        }
+        None => "Could not connect to the database. Check the host, network route and TLS certificate settings.",
     }.into()
 }
 

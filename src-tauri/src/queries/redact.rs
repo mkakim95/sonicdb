@@ -6,17 +6,20 @@ use std::ops::Range;
 pub(crate) const REMOVED: &str = "/* password removed by SonicDB */";
 pub(crate) const UNREADABLE: &str =
     "-- SonicDB did not keep this statement: it mentions a password and could not be read.";
+const REDSHIFT_SECRET_OPTIONS: &[&str] = &[
+    "credentials",
+    "access_key_id",
+    "secret_access_key",
+    "session_token",
+    "master_symmetric_key",
+];
 
 pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
     let lower = sql.to_ascii_lowercase();
-    let aws_credentials = [
-        "credentials",
-        "access_key_id",
-        "secret_access_key",
-        "session_token",
-    ];
-    let redshift_credentials =
-        *engine == Engine::Redshift && aws_credentials.iter().any(|word| lower.contains(word));
+    let redshift_credentials = *engine == Engine::Redshift
+        && REDSHIFT_SECRET_OPTIONS
+            .iter()
+            .any(|word| lower.contains(word));
     // A connection keyword can itself be split across continued literals.
     let continued_strings = engine.is_postgres_wire()
         && sql.contains(['\n', '\r'])
@@ -49,7 +52,10 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
         }
         let password = token.is_word("PASSWORD")
             || matches!(token, Token::Identifier(name) if name.eq_ignore_ascii_case("password"));
-        let cloud = redshift_copy && aws_credentials.iter().any(|word| token.is_word(word));
+        let cloud = redshift_copy
+            && REDSHIFT_SECRET_OPTIONS
+                .iter()
+                .any(|word| token.is_word(word));
         let sensitive = password || (identified && token.is_word("BY")) || cloud;
         let mut value_index = index + 1;
         if password && matches!(tokens.get(value_index), Some(Token::Symbol(b'='))) {
@@ -185,14 +191,9 @@ fn nested_redshift_credentials(value: &str) -> bool {
         command |= ["copy", "unload"]
             .iter()
             .any(|token| word.eq_ignore_ascii_case(token));
-        credential |= [
-            "credentials",
-            "access_key_id",
-            "secret_access_key",
-            "session_token",
-        ]
-        .iter()
-        .any(|token| word.eq_ignore_ascii_case(token));
+        credential |= REDSHIFT_SECRET_OPTIONS
+            .iter()
+            .any(|token| word.eq_ignore_ascii_case(token));
         if command && credential {
             return true;
         }
@@ -479,4 +480,17 @@ fn redshift_history_removes_aws_credentials_in_procedure_bodies() {
     let stored = for_history(sql, &Engine::Redshift);
     assert!(!stored.contains("demo-secret"));
     assert!(stored.contains(REMOVED));
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_history_removes_master_symmetric_keys() {
+    let sql = "COPY data FROM 's3://bucket' MASTER_SYMMETRIC_KEY AS 'key-copy' ENCRYPTED;
+        UNLOAD ('SELECT 1') TO 's3://bucket' master_symmetric_key 'key-unload' ENCRYPTED;
+        CREATE PROCEDURE unload_data() AS $$ BEGIN UNLOAD ('SELECT 1') TO 's3://bucket' MASTER_SYMMETRIC_KEY 'key-procedure' ENCRYPTED; END; $$ LANGUAGE plpgsql";
+    let stored = for_history(sql, &Engine::Redshift);
+    assert!(!stored.contains("key-copy"));
+    assert!(!stored.contains("key-unload"));
+    assert!(!stored.contains("key-procedure"));
+    assert_eq!(stored.matches(REMOVED).count(), 3);
 }

@@ -263,6 +263,8 @@ export function validateConnectionForm(
   if (draft.ssm) {
     if (draft.ssh || draft.engine === "clickhouse")
       return "Choose a single compatible connection route";
+    if (draft.tlsMode !== "verify-full")
+      return "AWS SSM port forwarding requires TLS with certificate and hostname verification";
     if (!/^(?:i|mi)-[A-Za-z0-9_-]{1,125}$/.test(draft.ssm.target.trim()))
       return "Enter an EC2 instance ID or SSM managed node ID";
     if (draft.ssm.region && !awsRegions.test(draft.ssm.region))

@@ -1102,9 +1102,12 @@ pub(super) fn create(
 }
 
 pub(super) async fn active_queries(client: &Client) -> Result<Vec<ActiveQuery>, String> {
-    let sql = "SELECT session_id::varchar, start_time::varchar, user_id::varchar, COALESCE(database_name,'')::varchar,
-        GREATEST(elapsed_time, 0)::bigint / 1000, LEFT(COALESCE(query_text,''), 4096)::varchar
-        FROM sys_query_history WHERE status = 'running' AND session_id <> pg_backend_pid() ORDER BY start_time LIMIT 200";
+    let sql = "SELECT q.session_id::varchar, q.start_time::varchar,
+        COALESCE(NULLIF(TRIM(u.usename::varchar), ''), q.user_id::varchar),
+        COALESCE(q.database_name,'')::varchar, GREATEST(q.elapsed_time, 0)::bigint / 1000,
+        LEFT(COALESCE(q.query_text,''), 4096)::varchar
+        FROM sys_query_history q LEFT JOIN pg_catalog.pg_user u ON u.usesysid = q.user_id
+        WHERE q.status = 'running' AND q.session_id <> pg_backend_pid() ORDER BY q.start_time LIMIT 200";
     let rows = match query(client, sql, &[]).await {
         Ok(rows) => rows,
         Err(_) => query(client, "SELECT pid::varchar, starttime::varchar, user_name::varchar, db_name::varchar,

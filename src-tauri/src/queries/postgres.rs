@@ -501,24 +501,27 @@ impl PostgresSession {
         }
     }
 
-    /// A separate connection is deliberately used for full export. COPY OUT
-    /// yields bounded byte chunks, and the read-only transaction prevents a
-    /// selected statement from changing data when it is run again.
     async fn load_redshift_types(&self) {
-        // Stable Redshift wire OIDs, as defined by the AWS Redshift JDBC driver.
-        self.observer.lock().unwrap().type_names.extend(
-            [
-                (1188, "intervaly2m"),
-                (1190, "intervald2s"),
-                (2935, "hllsketch"),
-                (3000, "geometry"),
-                (3001, "geography"),
-                (3999, "geometry"),
-                (4000, "super"),
-                (6551, "varbyte"),
-            ]
-            .map(|(oid, name)| (oid, name.to_owned())),
-        );
+        {
+            let mut observer = self.observer.lock().unwrap();
+            // Stable Redshift wire OIDs, as defined by the AWS Redshift JDBC driver.
+            observer.type_names.extend(
+                [
+                    (1188, "intervaly2m"),
+                    (1190, "intervald2s"),
+                    (2935, "hllsketch"),
+                    (3000, "geometry"),
+                    (3001, "geography"),
+                    (3999, "geometry"),
+                    (4000, "super"),
+                    (6551, "varbyte"),
+                ]
+                .map(|(oid, name)| (oid, name.to_owned())),
+            );
+            // The driver may still receive this result after the timeout.
+            // Suppress it through its ReadyForQuery, even across submissions.
+            observer.suppress_catalog_response = true;
+        }
         let query = self.client.simple_query("SELECT oid::int4, typname FROM pg_catalog.pg_type WHERE oid >= 1000 ORDER BY oid LIMIT 512");
         if let Ok(Ok(rows)) = tokio::time::timeout(Duration::from_secs(2), query).await {
             let mut observer = self.observer.lock().unwrap();
@@ -531,7 +534,6 @@ impl PostgresSession {
                     }
                 }
             }
-            observer.descriptions.clear();
         }
     }
 

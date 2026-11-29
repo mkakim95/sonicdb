@@ -4,6 +4,7 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::BTreeMap,
     env,
+    ffi::OsStr,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -386,34 +387,38 @@ pub(super) fn environment_credentials() -> Result<Option<Credentials>, String> {
 }
 
 fn command_args(command: &str) -> Result<Vec<String>, String> {
+    const INVALID: &str = "Invalid AWS credential_process command.";
+    if command.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return Err(INVALID.into());
+    }
     let mut args = Vec::new();
-    let mut current = String::new();
-    let mut active = false;
-    let mut quoted = false;
-    for ch in command.chars() {
-        match ch {
-            '"' => {
-                quoted = !quoted;
-                active = true;
+    let mut current = None::<String>;
+    let mut quote = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quote.is_none() && matches!(ch, ' ' | '\t') {
+            if let Some(arg) = current.take() {
+                args.push(arg);
             }
-            c if c.is_control() => return Err("Invalid AWS credential_process command.".into()),
-            c if c.is_whitespace() && !quoted => {
-                if active {
-                    args.push(std::mem::take(&mut current));
-                    active = false;
-                }
+            continue;
+        }
+        let arg = current.get_or_insert_with(String::new);
+        match (quote, ch) {
+            (None, '\'' | '"') => quote = Some(ch),
+            (Some(open), close) if open == close => quote = None,
+            (None, '\\') => arg.push(chars.next().ok_or(INVALID)?),
+            // Python's POSIX shlex only unescapes a quote or backslash here.
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => {
+                arg.push(chars.next().expect("peeked escape"));
             }
-            c => {
-                current.push(c);
-                active = true;
-            }
+            _ => arg.push(ch),
         }
     }
-    if active {
-        args.push(current);
+    if let Some(arg) = current {
+        args.push(arg);
     }
-    if quoted || args.first().is_none_or(String::is_empty) {
-        return Err("Invalid AWS credential_process command.".into());
+    if quote.is_some() || args.first().is_none_or(String::is_empty) {
+        return Err(INVALID.into());
     }
     Ok(args)
 }
@@ -429,8 +434,31 @@ struct ProcessOutput {
 }
 
 async fn credential_process(command: &str) -> Result<Credentials, String> {
+    let path = env::var_os("PATH");
+    #[cfg(target_os = "macos")]
+    let path = Some(
+        env::join_paths(
+            env::split_paths(
+                path.as_deref()
+                    .unwrap_or_else(|| OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
+            )
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)),
+        )
+        .map_err(|_| "Invalid PATH for AWS credential_process.")?,
+    );
+    credential_process_with_path(command, path.as_deref()).await
+}
+
+async fn credential_process_with_path(
+    command: &str,
+    path: Option<&OsStr>,
+) -> Result<Credentials, String> {
     let args = command_args(command)?;
-    let mut child = tokio::process::Command::new(&args[0])
+    let mut process = tokio::process::Command::new(&args[0]);
+    if let Some(path) = path {
+        process.env("PATH", path);
+    }
+    let mut child = process
         .args(&args[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -520,11 +548,59 @@ mod tests {
             ["/path with spaces/tool", "arg one", "$(echo example)"]
         );
     }
+
+    #[test]
+    fn credential_process_accepts_aws_cli_quoting_and_escapes() {
+        let command = r#"sh -c 'echo hi' path\ with\ spaces empty"" "" "a\"b\\c\$d" #literal"#;
+        assert_eq!(
+            command_args(command).unwrap(),
+            [
+                "sh",
+                "-c",
+                "echo hi",
+                "path with spaces",
+                "empty",
+                "",
+                r#"a"b\c\$d"#,
+                "#literal"
+            ]
+        );
+        for invalid in ["tool '", "tool \\", "'' argument"] {
+            assert!(command_args(invalid).is_err());
+        }
+    }
 }
 
 #[cfg(test)]
 mod credential_tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn credential_process_finds_helpers_on_the_augmented_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, script) in [
+            (
+                "sonicdb-test-provider",
+                "#!/bin/sh\nexec sonicdb-test-helper \"$1\"\n",
+            ),
+            ("sonicdb-test-helper", "#!/bin/sh\nprintf '%s\\n' \"$1\"\n"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = env::join_paths([Path::new("/usr/bin"), Path::new("/bin"), dir.path()]).unwrap();
+        let credentials = credential_process_with_path(
+            r#"sonicdb-test-provider '{"Version":1,"AccessKeyId":"PATHFIXTURE","SecretAccessKey":"example"}'"#,
+            Some(&path),
+        )
+        .await
+        .unwrap();
+        assert_eq!(credentials.key.as_str(), "PATHFIXTURE");
+    }
 
     #[tokio::test]
     async fn assumes_roles_in_source_order_and_reports_a_cycle() {

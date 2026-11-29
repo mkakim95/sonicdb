@@ -5,6 +5,7 @@ use super::{
     postgres_tls,
 };
 use crate::aws::ConnectError;
+use futures_util::{pin_mut, StreamExt};
 use std::{
     io,
     net::SocketAddr,
@@ -132,20 +133,21 @@ pub(crate) async fn setup(
             .simple_query(&format!("SET statement_timeout TO {}", timeout.as_millis()))
             .await?;
         if read_only {
-            // Redshift deployments that lack this GUC still use the SQL gate.
-            match client
-                .simple_query("SET default_transaction_read_only TO on")
-                .await
-            {
-                Err(error)
+            let setup = client
+                .simple_query_raw("SET default_transaction_read_only TO on")
+                .await?;
+            pin_mut!(setup);
+            // Redshift deployments without this GUC still use the SQL gate.
+            // Read through ReadyForQuery even when the server rejects SET.
+            while let Some(message) = setup.next().await {
+                if let Err(error) = message {
                     if !matches!(
                         error.code().map(|c| c.code()),
                         Some("42704" | "0A000" | "42601")
-                    ) =>
-                {
-                    return Err(error)
+                    ) {
+                        return Err(error);
+                    }
                 }
-                _ => {}
             }
         }
     }
