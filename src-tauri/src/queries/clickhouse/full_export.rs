@@ -96,7 +96,7 @@ impl ClickHouseSession {
         }
         if let Some(expected) = reported {
             if wait == "1" && sink.rows() != expected {
-                return Err("ClickHouse returned fewer CSV rows than it reported. The export was discarded.".into());
+                return Err("ClickHouse returned a different row count than it reported. The export was discarded.".into());
             }
         }
         Ok(sink.rows())

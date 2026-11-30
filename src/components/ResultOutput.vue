@@ -29,6 +29,8 @@ import {
   type CsvImportTarget,
   type CsvPreview,
 } from "../queries/csvImport";
+import { metadataApi } from "../metadata/api";
+import type { RelationInfo } from "../metadata/types";
 import { errorText } from "../connections/errors";
 import CsvImportDialog from "./CsvImportDialog.vue";
 import {
@@ -130,6 +132,10 @@ const {
   postgresPlan,
   postgresBusy,
   postgresError,
+  redshiftPlan,
+  redshiftBusy,
+  redshiftError,
+  runRedshiftAnalysis,
   openAnalysis,
   refreshAnalysis,
   runPostgresAnalysis,
@@ -141,33 +147,80 @@ const {
   busy: () => props.busy,
   panel,
 });
-const importPreview = ref<CsvPreview | null>(null);
+const csvImport = ref<{
+  tabId: string;
+  target: CsvImportTarget;
+  preview: CsvPreview;
+  info: RelationInfo;
+} | null>(null);
 const importBusy = ref(false);
 const importMessage = ref("");
-const importable = computed(
-  () =>
+const importable = computed(() => {
+  const target = props.importTarget;
+  return (
     !props.busy &&
     !!props.page &&
-    !!props.importTarget &&
-    !!props.edits?.info &&
-    !props.edits.info.view &&
+    !!target &&
     setIndex.value === 0 &&
-    props.outcome?.session.engine === "postgresql",
+    props.outcome?.session.engine === target.engine &&
+    (target.engine === "clickhouse" ||
+      (!!props.edits?.info && !props.edits.info.view))
+  );
+});
+function ownsCsvTarget(tabId: string, target: CsvImportTarget) {
+  const current = props.importTarget;
+  return (
+    tabId === props.tabId &&
+    current?.profileId === target.profileId &&
+    current.nodeId === target.nodeId &&
+    current.expectedTargetKey === target.expectedTargetKey &&
+    current.engine === target.engine
+  );
+}
+watch(
+  () => [props.tabId, props.importTarget],
+  () => {
+    const selected = csvImport.value;
+    if (selected && !ownsCsvTarget(selected.tabId, selected.target))
+      csvImport.value = null;
+  },
 );
 async function chooseCsv() {
-  if (!importable.value || importBusy.value || props.importDisabledReason)
+  const target = props.importTarget;
+  const tabId = props.tabId;
+  if (
+    !target ||
+    !importable.value ||
+    importBusy.value ||
+    props.importDisabledReason
+  )
     return;
   importBusy.value = true;
   importMessage.value = "";
   try {
-    importPreview.value = await csvImportApi.prepare();
+    const info =
+      target.engine === "clickhouse"
+        ? await metadataApi.relation(target.profileId, target.nodeId)
+        : props.edits?.info;
+    const stillCurrent = () =>
+      ownsCsvTarget(tabId, target) &&
+      importable.value &&
+      !props.importDisabledReason;
+    if (!stillCurrent()) return;
+    if (!info || info.view)
+      throw new Error("CSV import requires a writable table.");
+    const preview = await csvImportApi.prepare();
+    if (preview && stillCurrent())
+      csvImport.value = { tabId, target, preview, info };
   } catch (cause) {
-    importMessage.value = errorText(cause);
+    if (ownsCsvTarget(tabId, target)) importMessage.value = errorText(cause);
   } finally {
     importBusy.value = false;
   }
 }
 function csvImported(rows: number) {
+  const selected = csvImport.value;
+  if (!selected || !ownsCsvTarget(selected.tabId, selected.target)) return;
   importMessage.value = `${formatCount(rows)} rows imported.`;
   emit("imported");
 }
@@ -657,9 +710,7 @@ async function copyResult() {
             v-if="importable"
             class="secondary-button"
             :disabled="importBusy || !!importDisabledReason"
-            :title="
-              importDisabledReason || 'Import CSV into this PostgreSQL table'
-            "
+            :title="importDisabledReason || 'Import CSV into this table'"
             @click="chooseCsv"
           >
             {{ importBusy ? "Reading CSV…" : "Import CSV" }}
@@ -947,6 +998,10 @@ async function copyResult() {
       :postgres-plan="postgresPlan"
       :postgres-busy="postgresBusy"
       :postgres-error="postgresError"
+      :redshift-plan="redshiftPlan"
+      :redshift-busy="redshiftBusy"
+      :redshift-error="redshiftError"
+      @run-redshift-analysis="runRedshiftAnalysis"
       @run-postgres-analysis="runPostgresAnalysis"
       @refresh-analysis="refreshAnalysis"
     />
@@ -1002,11 +1057,11 @@ async function copyResult() {
     </div>
   </section>
   <CsvImportDialog
-    v-if="importPreview && importTarget && edits?.info"
-    :preview="importPreview"
-    :target="importTarget"
-    :info="edits.info"
-    @close="importPreview = null"
+    v-if="csvImport"
+    :preview="csvImport.preview"
+    :target="csvImport.target"
+    :info="csvImport.info"
+    @close="csvImport = null"
     @imported="csvImported"
   />
 </template>

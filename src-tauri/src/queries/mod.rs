@@ -36,9 +36,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 /// What a session needs before it can connect: the profile, its secret, and the
 /// tunnel to open when the profile is reached through a bastion.
 type Credentials = (ConnectionDraft, String, Option<crate::ssh::TunnelRequest>);
-/// What a PostgreSQL analysis reruns: the profile, where the statement ran,
+/// Context for analysis on a separate PostgreSQL or Redshift connection:
 /// the statement itself and the search path the session had confirmed.
-type PostgresAnalysisTarget = (String, ConnectionDraft, String, Option<Vec<String>>);
+type WireAnalysisTarget = (String, ConnectionDraft, String, Option<Vec<String>>);
 
 enum Adapter {
     Postgres(Box<postgres::PostgresSession>),
@@ -287,11 +287,12 @@ impl SessionManager {
             .diagnostics(query, &target.0, &target.1, target.2)
             .await)
     }
-    fn postgres_analysis_target(
+    fn wire_analysis_target(
         &self,
         tab: &str,
         query: &str,
-    ) -> Result<PostgresAnalysisTarget, String> {
+        engine: &Engine,
+    ) -> Result<WireAnalysisTarget, String> {
         validate_id(query)?;
         let slot = self
             .sessions
@@ -303,10 +304,13 @@ impl SessionManager {
         let state = slot.state.lock().unwrap();
         if slot.closing.load(Ordering::SeqCst)
             || !state.connected
-            || state.engine != Engine::PostgreSql
+            || &state.engine != engine
             || state.activity != Activity::Idle
         {
-            return Err("Connect PostgreSQL and finish the current query before analysis.".into());
+            return Err(format!(
+                "Connect {} and finish the current query before analysis.",
+                engine.display_name()
+            ));
         }
         let profile = state.profile_id.clone();
         drop(state);
@@ -315,7 +319,7 @@ impl SessionManager {
             .lock()
             .unwrap()
             .clone()
-            .ok_or("PostgreSQL connection is no longer available.")?;
+            .ok_or("The connection is no longer available.")?;
         let (sql, search_path) = slot
             .analysis_targets
             .lock()
@@ -324,7 +328,6 @@ impl SessionManager {
             .find(|target| target.query_id == query)
             .map(|target| (target.sql.clone(), target.search_path.clone()))
             .ok_or("Analysis is no longer available. Run the query again.")?;
-        postgres::prepare_explain_sql(&sql)?;
         Ok((profile, draft, sql, search_path))
     }
     pub fn session_read_only(&self, tab: &str) -> Option<bool> {
@@ -539,7 +542,9 @@ impl SessionManager {
             && ((engine == Engine::ClickHouse
                 && sql_scan::split_statements(&sql, &engine)
                     .is_ok_and(|statements| statements.len() == 1))
-                || (engine == Engine::PostgreSql && postgres::prepare_explain_sql(&sql).is_ok()));
+                || (engine == Engine::PostgreSql && postgres::prepare_explain_sql(&sql).is_ok())
+                || (engine == Engine::Redshift
+                    && postgres::prepare_redshift_explain(&sql).is_ok()));
         if analysis_available {
             if let Some(database) = slot.database.lock().unwrap().clone() {
                 let results = self.results.lock().unwrap();

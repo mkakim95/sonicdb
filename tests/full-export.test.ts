@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { exportOptionsProblem } from "../src/queries/fullExport";
+import {
+  exportFormatLabels,
+  exportOptionsProblem,
+} from "../src/queries/fullExport";
 describe("full export options", () => {
   it("requires a literal SQL target table and rejects control characters", () => {
     expect(
@@ -22,7 +25,13 @@ describe("full export options", () => {
     ).toBe("");
   });
   it("does not require a SQL target for other formats", () => {
-    for (const format of ["csv", "markdown", "xlsx"] as const)
+    for (const format of ["csv", "json", "markdown", "ndjson", "xlsx"] as const)
       expect(exportOptionsProblem({ format })).toBe("");
+  });
+  it("names the selected JSON format in the export status", () => {
+    expect(exportFormatLabels).toMatchObject({
+      json: "JSON",
+      ndjson: "NDJSON",
+    });
   });
 });

@@ -214,7 +214,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         id,
         profile.engine === "redshift"
           ? "Redshift tables are read-only in the data grid."
-          : "ClickHouse tables are read-only here.",
+          : "ClickHouse rows cannot be edited in the data grid.",
       );
     return Promise.resolve();
   }
@@ -501,7 +501,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       !page ||
       !profile ||
       !binding ||
-      profile.engine !== "postgresql" ||
+      (profile.engine !== "postgresql" && profile.engine !== "clickhouse") ||
       profile.readOnly ||
       !profile.targetKey ||
       binding.profileId !== profile.id ||
@@ -509,6 +509,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     )
       return null;
     return {
+      engine: profile.engine,
       profileId: profile.id,
       expectedTargetKey: profile.targetKey,
       nodeId: page.source.nodeId,
@@ -516,7 +517,10 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
   });
   const csvImportDisabledReason = computed(() => {
     if (session.value.busy) return "Wait for the current query to finish.";
-    if (session.value.snapshot?.transaction !== "none")
+    if (
+      session.value.snapshot?.transaction &&
+      session.value.snapshot.transaction !== "none"
+    )
       return "Finish the current transaction before importing CSV.";
     if (activeEdits.value?.count)
       return "Apply or revert pending changes before importing CSV.";

@@ -42,6 +42,99 @@ pub(super) fn split_statements<'a>(sql: &'a str, engine: &Engine) -> Result<Vec<
     Ok(statements)
 }
 
+pub(super) fn parenthesis_closures(tokens: &[Token<'_>]) -> Result<Vec<usize>, ()> {
+    let mut closes = vec![0; tokens.len()];
+    let mut opens = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Symbol(b'(') => opens.push(i),
+            Token::Symbol(b')') => closes[opens.pop().ok_or(())?] = i,
+            _ => (),
+        }
+    }
+    if !opens.is_empty() {
+        return Err(());
+    }
+    Ok(closes)
+}
+
+/// Walk CTE definitions before reading the verb. Names and SEARCH/CYCLE
+/// columns may be unreserved keywords. The body callback takes its opener.
+pub(super) fn after_ctes(
+    tokens: &[Token<'_>],
+    top: &[usize],
+    with: usize,
+    mut on_body: impl FnMut(usize),
+) -> Option<usize> {
+    let mut i = top.iter().position(|index| *index == with)? + 1;
+    let word = |i: usize, value: &str| {
+        top.get(i)
+            .is_some_and(|index| tokens[*index].is_word(value))
+    };
+    let symbol = |i: usize, value: u8| {
+        top.get(i)
+            .is_some_and(|index| matches!(tokens[*index], Token::Symbol(c) if c == value))
+    };
+    if word(i, "RECURSIVE") {
+        i += 1;
+    }
+    loop {
+        i += 1; // CTE name, quoted or not.
+        if symbol(i, b'(') {
+            i += 1;
+        } // Optional column list.
+        if !word(i, "AS") {
+            return None;
+        }
+        i += 1;
+        if word(i, "NOT") {
+            i += 1;
+        }
+        if word(i, "MATERIALIZED") {
+            i += 1;
+        }
+        if !symbol(i, b'(') {
+            return None;
+        }
+        on_body(top[i]);
+        i += 1;
+        if word(i, "SEARCH") {
+            i += 4; // SEARCH DEPTH/BREADTH FIRST BY
+            i += 1; // First column, which may also be a keyword.
+            while symbol(i, b',') {
+                i += 2;
+            }
+            if !word(i, "SET") {
+                return None;
+            }
+            i += 2; // SET sequence_column
+        }
+        if word(i, "CYCLE") {
+            i += 2; // CYCLE first_column
+            while symbol(i, b',') {
+                i += 2;
+            }
+            if !word(i, "SET") {
+                return None;
+            }
+            i += 2; // SET mark_column
+            if word(i, "TO") {
+                while i < top.len() && !word(i, "USING") {
+                    i += 1;
+                }
+            }
+            if !word(i, "USING") {
+                return None;
+            }
+            i += 2; // USING path_column
+        }
+        if !symbol(i, b',') {
+            return top.get(i).copied();
+        }
+        i += 1;
+    }
+}
+
 fn scan_boundaries<'a>(
     sql: &'a str,
     engine: &Engine,

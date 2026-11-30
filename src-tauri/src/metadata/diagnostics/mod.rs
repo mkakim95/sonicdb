@@ -3,6 +3,7 @@ mod clickhouse;
 #[cfg(test)]
 mod live_tests;
 mod postgres;
+mod redshift;
 
 use crate::connections::{
     self,
@@ -18,6 +19,7 @@ pub(super) const LIMIT: usize = 100;
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum DiagnosticSection {
     Blocking,
+    RedshiftLocks,
     Transactions,
     Mutations,
     Merges,
@@ -103,10 +105,26 @@ pub struct ClickHouseReplica {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct RedshiftLock {
+    pub pid: String,
+    pub user: String,
+    pub database: String,
+    pub transaction_id: String,
+    pub started_at: Option<String>,
+    pub mode: String,
+    pub object_type: String,
+    pub relation_id: Option<String>,
+    pub granted: bool,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "kind", content = "rows", rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum DiagnosticData {
     Blocking(Vec<PostgresDiagnosticSession>),
+    RedshiftLocks(Vec<RedshiftLock>),
     Transactions(Vec<PostgresDiagnosticSession>),
     Mutations(Vec<ClickHouseMutation>),
     Merges(Vec<ClickHouseMerge>),
@@ -145,7 +163,13 @@ pub async fn read(
             clickhouse::read(&catalog, section).await
         }
         (Engine::PostgreSql, _) => Err("This diagnostic is not available for PostgreSQL.".into()),
-        (Engine::Redshift, _) => Err("Use Active queries for Redshift diagnostics.".into()),
+        (Engine::Redshift, DiagnosticSection::RedshiftLocks) => {
+            let mut catalog =
+                super::postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
+                    .await?;
+            redshift::read(&mut catalog).await
+        }
+        (Engine::Redshift, _) => Err("This diagnostic is not available for Redshift.".into()),
         (Engine::ClickHouse, _) => Err("This diagnostic is not available for ClickHouse.".into()),
     }
 }

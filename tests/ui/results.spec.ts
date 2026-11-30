@@ -1099,7 +1099,13 @@ test("⌘/ comments the line and ⌥⌘L formats the tab", async ({ page }) => {
   );
 });
 
-for (const format of ["xlsx", "markdown", "sql"]) {
+for (const [format, label] of [
+  ["json", "JSON"],
+  ["ndjson", "NDJSON"],
+  ["xlsx", "XLSX"],
+  ["markdown", "Markdown"],
+  ["sql", "SQL INSERT"],
+]) {
   test(`full query export sends ${format} options and reports its format`, async ({
     page,
   }) => {
@@ -1145,8 +1151,6 @@ for (const format of ["xlsx", "markdown", "sql"]) {
     await page.evaluate(() =>
       (window as any).__finishFullExport({ status: "saved", rowsExported: 1 }),
     );
-    const label =
-      format === "sql" ? "SQL INSERT" : format === "xlsx" ? "XLSX" : "Markdown";
     await expect(
       page.getByRole("status").filter({ hasText: `to ${label}.` }),
     ).toBeVisible();

@@ -494,6 +494,8 @@ async fn acceptance_full_export_formats_roundtrip_exact_values() {
             ExportFormat::Markdown,
             ExportFormat::Sql,
             ExportFormat::Xlsx,
+            serde_json::from_value(json!("json")).unwrap(),
+            serde_json::from_value(json!("ndjson")).unwrap(),
         ] {
             let file = tempfile::NamedTempFile::new().unwrap();
             let mut sink = FormatSink::new(
@@ -556,6 +558,20 @@ async fn acceptance_full_export_formats_roundtrip_exact_values() {
                 let text = String::from_utf8(bytes).unwrap();
                 assert!(text.contains("9007199254740993"));
                 assert!(text.contains("1234567890.123456789"));
+            } else if matches!(format.extension(), "json" | "ndjson") {
+                let output: Value = serde_json::from_slice(&bytes).unwrap();
+                let row = if format.extension() == "json" {
+                    assert_eq!(output.as_array().unwrap().len(), 1);
+                    &output[0]
+                } else {
+                    assert_eq!(String::from_utf8_lossy(&bytes).lines().count(), 1);
+                    &output
+                };
+                assert_eq!(row.get("id"), Some(&json!("9007199254740993")));
+                assert_eq!(row.get("amount"), Some(&json!("1234567890.123456789")));
+                assert_eq!(row.get("empty"), Some(&json!("")));
+                assert_eq!(row.get("absent"), Some(&Value::Null));
+                assert_eq!(row.get("note"), Some(&json!("O'Brien\n\\N")));
             } else {
                 let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
                 let mut xml = String::new();

@@ -1,4 +1,7 @@
 import { invokeCommand as invoke } from "../ipc/commands";
+import type { ExportFormat } from "../ipc/generated/ExportFormat";
+
+export type { ExportFormat } from "../ipc/generated/ExportFormat";
 
 export interface FullExportProgress {
   stage: "choosing" | "connecting" | "writing" | "finishing";
@@ -36,13 +39,14 @@ export const fullExportApi = {
   cancel: (exportId: string) => invoke("cancel_query_export", { exportId }),
 };
 
-export type ExportFormat = "csv" | "xlsx" | "markdown" | "sql";
 export interface ExportOptions {
   format: ExportFormat;
   target?: { namespace?: string; table: string };
 }
 export const exportFormatLabels: Record<ExportFormat, string> = {
   csv: "CSV",
+  json: "JSON",
+  ndjson: "NDJSON",
   xlsx: "XLSX",
   markdown: "Markdown",
   sql: "SQL INSERT",

@@ -144,11 +144,11 @@ defineExpose({ open });
     <MonitorTabs
       label="Monitor views"
       :selected="view"
-      :options="profile?.engine === 'redshift' ? views.slice(0, 1) : views"
+      :options="views"
       @change="view = $event"
     />
     <DatabaseDiagnostics
-      v-if="view === 'diagnostics' && profile && profile.engine !== 'redshift'"
+      v-if="view === 'diagnostics' && profile"
       :key="`${profile.id}:${profile.targetKey}`"
       :profile="profile"
     />

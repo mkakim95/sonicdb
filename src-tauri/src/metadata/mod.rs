@@ -1,5 +1,5 @@
 mod cache;
-mod clickhouse;
+pub(crate) mod clickhouse;
 mod ddl;
 pub mod diagnostics;
 pub(crate) mod model;
@@ -615,9 +615,7 @@ impl MetadataManager {
             self.open(&app, &profile, &mut guard).await?;
             let read = match guard.as_mut() {
                 Some(Catalog::Postgres(catalog)) => catalog.relation(&id).await,
-                Some(Catalog::ClickHouse(_)) => {
-                    Err("Keys, foreign keys and indexes are read from PostgreSQL only.".into())
-                }
+                Some(Catalog::ClickHouse(catalog)) => catalog.relation(&id).await,
                 None => Err("The metadata connection is unavailable.".into()),
             };
             self.settle(&slot, &mut guard, read)

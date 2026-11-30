@@ -1,5 +1,6 @@
 use crate::connections::clickhouse_transport::RequestAuth;
 mod binary;
+mod csv_import;
 mod diagnostics;
 mod full_export;
 mod response;

@@ -155,6 +155,47 @@ pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
     ))
 }
 
+pub(super) fn prepare_redshift_explain(sql: &str) -> Result<String, String> {
+    use super::sql_scan::{scan, split_statements, Token};
+    let refusal = "Redshift EXPLAIN needs one read-only SELECT or WITH statement.";
+    let engine = Engine::Redshift;
+    let statements = split_statements(sql, &engine).map_err(|_| refusal)?;
+    let [statement] = statements.as_slice() else {
+        return Err(refusal.into());
+    };
+    let tokens = scan(statement, &engine).map_err(|_| refusal)?;
+    if !tokens
+        .iter()
+        .find(|token| !matches!(token, Token::Symbol(b'(')))
+        .is_some_and(|token| token.is_word("SELECT") || token.is_word("WITH"))
+        || !super::read_only::allows_sql_for_engine(statement, &engine)
+    {
+        return Err(refusal.into());
+    }
+    Ok(format!("EXPLAIN {}", statement.trim_end()))
+}
+
+#[cfg(test)]
+#[test]
+fn redshift_explain_accepts_one_read_without_wrapping_it_in_analyze() {
+    assert_eq!(
+        prepare_redshift_explain("/* comment */ WITH q AS (SELECT 1) SELECT * FROM q;").unwrap(),
+        "EXPLAIN /* comment */ WITH q AS (SELECT 1) SELECT * FROM q;"
+    );
+    assert_eq!(
+        prepare_redshift_explain("(SELECT 1 UNION SELECT 2) INTERSECT SELECT 2").unwrap(),
+        "EXPLAIN (SELECT 1 UNION SELECT 2) INTERSECT SELECT 2"
+    );
+    for sql in [
+        "SELECT 1; SELECT 2",
+        "SELECT 1 INTO new_table",
+        "WITH q AS (SELECT 1) DELETE FROM records",
+        "EXPLAIN SELECT 1",
+    ] {
+        assert!(prepare_redshift_explain(sql).is_err(), "{sql}");
+    }
+}
+
 fn single_explainable_statement(sql: &str) -> bool {
     let bytes = sql.as_bytes();
     let mut i = 0;
@@ -394,6 +435,62 @@ impl PostgresSession {
         })
         .await
         .map_err(|_| "PostgreSQL analysis timed out.".to_string())?
+    }
+
+    pub(super) async fn explain_redshift(
+        &self,
+        sql: &str,
+        search_path: &[String],
+    ) -> Result<Vec<String>, String> {
+        let explain = prepare_redshift_explain(sql)?;
+        let plan = tokio::time::timeout(self.timeout, async {
+            if !search_path.is_empty() {
+                let path = search_path
+                    .iter()
+                    .map(|schema| quote(schema))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.client
+                    .batch_execute(&format!("SET search_path TO {path}"))
+                    .await
+                    .map_err(|error| safe_error(&self.engine, error))?;
+            }
+            let response = self
+                .client
+                .simple_query_raw(&explain)
+                .await
+                .map_err(|error| safe_error(&self.engine, error))?;
+            futures_util::pin_mut!(response);
+            let mut lines = Vec::new();
+            let mut bytes = 0;
+            while let Some(message) = response.next().await {
+                if let SimpleQueryMessage::Row(row) =
+                    message.map_err(|error| safe_error(&self.engine, error))?
+                {
+                    let line = row
+                        .try_get(0)
+                        .map_err(|error| safe_error(&self.engine, error))?
+                        .ok_or("Redshift returned an empty plan line.")?;
+                    bytes += line.len() + std::mem::size_of::<String>();
+                    if bytes > MAX_PLAN_BYTES {
+                        return Err("Redshift plan is too large to display.".into());
+                    }
+                    lines.push(line.to_owned());
+                }
+            }
+            if lines.is_empty() {
+                return Err("Redshift returned no query plan.".into());
+            }
+            Ok(lines)
+        })
+        .await;
+        match plan {
+            Ok(plan) => plan,
+            Err(_) => {
+                let _ = tokio::time::timeout(Duration::from_secs(2), self.cancel()).await;
+                Err("Redshift analysis timed out.".into())
+            }
+        }
     }
 
     /// Import mapped CSV columns through COPY, with one server transaction.

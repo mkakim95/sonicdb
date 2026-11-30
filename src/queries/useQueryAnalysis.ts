@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import { invokeCommand } from "../ipc/commands";
 import { errorText } from "../connections/errors";
 import { analysisApi, type ClickHouseAnalysis } from "./analysis";
 import {
@@ -41,6 +42,9 @@ export function useQueryAnalysis(options: {
   const postgresPlan = ref<PostgresPlan | null>(null);
   const postgresBusy = ref(false);
   const postgresError = ref("");
+  const redshiftPlan = ref<string[] | null>(null);
+  const redshiftBusy = ref(false);
+  const redshiftError = ref("");
   let generation = 0;
   let analysisRetry: ReturnType<typeof setTimeout> | undefined;
   let analysisRetryCount = 0;
@@ -79,6 +83,31 @@ export function useQueryAnalysis(options: {
     }
   }
 
+  async function runRedshiftAnalysis() {
+    const selected = analysisOutcome.value;
+    if (
+      selected?.session.engine !== "redshift" ||
+      redshiftBusy.value ||
+      options.busy()
+    )
+      return;
+    const token = generation;
+    redshiftBusy.value = true;
+    redshiftError.value = "";
+    redshiftPlan.value = null;
+    try {
+      const lines = await invokeCommand("analyze_redshift_query", {
+        tabId: options.tabId(),
+        queryId: selected.queryId,
+      });
+      if (token === generation) redshiftPlan.value = lines;
+    } catch (error) {
+      if (token === generation) redshiftError.value = errorText(error);
+    } finally {
+      if (token === generation) redshiftBusy.value = false;
+    }
+  }
+
   function refreshAnalysis() {
     analysisRetryCount = 0;
     void loadAnalysis();
@@ -88,7 +117,7 @@ export function useQueryAnalysis(options: {
     stopAnalysisRetry();
     const selected = analysisOutcome.value;
     if (
-      !selected ||
+      selected?.session.engine !== "clickhouse" ||
       analysisBusy.value ||
       options.busy() ||
       options.panel.value !== "analysis"
@@ -125,6 +154,9 @@ export function useQueryAnalysis(options: {
     postgresPlan.value = null;
     postgresBusy.value = false;
     postgresError.value = "";
+    redshiftPlan.value = null;
+    redshiftBusy.value = false;
+    redshiftError.value = "";
     analysisRetryCount = 0;
     stopAnalysisRetry();
   }
@@ -145,6 +177,10 @@ export function useQueryAnalysis(options: {
     openAnalysis,
     refreshAnalysis,
     runPostgresAnalysis,
+    redshiftPlan,
+    redshiftBusy,
+    redshiftError,
+    runRedshiftAnalysis,
     resetAnalysis,
   };
 }

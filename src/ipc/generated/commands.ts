@@ -48,6 +48,7 @@ import type { Warning } from "./Warning";
 export interface CommandContract {
   "analyze_clickhouse_query": { args: { tabId: string; queryId: string }; result: ClickHouseAnalysis };
   "analyze_postgres_query": { args: { tabId: string; queryId: string }; result: unknown };
+  "analyze_redshift_query": { args: { tabId: string; queryId: string }; result: Array<string> };
   "app_updates_enabled": { args: Record<string, never>; result: boolean };
   "cancel_active_query": { args: { profileId: string; targetKey: string; id: string; startedAt: string; user: string; client: string; clientPort: number }; result: boolean };
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };

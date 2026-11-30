@@ -384,7 +384,7 @@ test("restored PostgreSQL rows become editable only after a fresh read and versi
   });
 });
 
-test("ClickHouse page waits for Load data and remains read-only", async ({
+test("a restored ClickHouse page waits for Load data and enables CSV import after loading", async ({
   page,
 }) => {
   const table = {
@@ -413,8 +413,9 @@ test("ClickHouse page waits for Load data and remains read-only", async ({
     (await calls(page, "execute_query"))[0].args.tableRead,
   ).toBeUndefined();
   await expect(
-    page.getByText("ClickHouse tables are read-only here."),
+    page.getByText("ClickHouse rows cannot be edited in the data grid."),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Import CSV" })).toBeEnabled();
 });
 
 test("changed profile route preserves SQL and blocks automatic table read", async ({

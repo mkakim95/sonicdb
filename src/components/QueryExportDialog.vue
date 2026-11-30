@@ -38,6 +38,8 @@ function submit() {
       <label for="query-export-format">Format</label>
       <select id="query-export-format" v-model="format" autofocus>
         <option value="csv">CSV</option>
+        <option value="json">JSON</option>
+        <option value="ndjson">NDJSON</option>
         <option value="xlsx">Excel (XLSX)</option>
         <option value="markdown">Markdown</option>
         <option value="sql">SQL INSERT</option>
@@ -61,6 +63,15 @@ function submit() {
       </p>
       <p v-if="format === 'markdown'">
         NULL is shown as NULL; line breaks appear as &lt;br&gt;.
+      </p>
+      <p v-if="format === 'json' || format === 'ndjson'">
+        {{
+          format === "json"
+            ? "Writes an array of row objects."
+            : "Writes one row object per line."
+        }}
+        Values are written as strings to preserve precision. Database NULLs are
+        written as JSON null. Repeated or blank column names get unique keys.
       </p>
       <p v-if="problem" role="status">{{ problem }}</p>
       <div class="dialog-actions">

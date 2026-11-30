@@ -27,14 +27,19 @@ fn postgres_analysis_context_is_bound_to_the_selected_result_and_live_profile() 
             started_at_s: 0,
             search_path: Some(vec!["selected_schema".into()]),
         });
-    let (actual_profile, actual_draft, actual_sql, actual_path) =
-        manager.postgres_analysis_target("tab", &query).unwrap();
+    let (actual_profile, actual_draft, actual_sql, actual_path) = manager
+        .wire_analysis_target("tab", &query, &Engine::PostgreSql)
+        .unwrap();
     assert_eq!(actual_profile, profile);
     assert_eq!(actual_draft.target_key(), draft.target_key());
     assert_eq!(actual_sql, "SELECT 1");
     assert_eq!(actual_path, Some(vec!["selected_schema".into()]));
     assert!(manager
-        .postgres_analysis_target("tab", &uuid::Uuid::new_v4().to_string())
+        .wire_analysis_target(
+            "tab",
+            &uuid::Uuid::new_v4().to_string(),
+            &Engine::PostgreSql
+        )
         .is_err());
 }
 

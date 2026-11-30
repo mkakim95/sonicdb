@@ -1,4 +1,4 @@
-use super::sql_scan::{scan, scan_with_string_mode, Token};
+use super::sql_scan::{after_ctes, parenthesis_closures, scan, scan_with_string_mode, Token};
 use crate::connections::model::Engine;
 use serde::Serialize;
 
@@ -51,18 +51,7 @@ pub(super) fn warnings(sql: &str, engine: &Engine) -> Result<Vec<Warning>, Strin
 fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>, String> {
     // Match once, then visit each scope once. Deeply nested SQL neither uses
     // the Rust call stack nor rescans all of its ancestors.
-    let mut closes = vec![0; tokens.len()];
-    let mut opens = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        match token {
-            Token::Symbol(b'(') => opens.push(i),
-            Token::Symbol(b')') => closes[opens.pop().ok_or(SCAN_ERROR)?] = i,
-            _ => (),
-        }
-    }
-    if !opens.is_empty() {
-        return Err(SCAN_ERROR.into());
-    }
+    let closes = parenthesis_closures(tokens).map_err(|_| SCAN_ERROR)?;
     let mut warnings = Vec::new();
     let mut pending = vec![(0, tokens.len())];
     while let Some((start, end)) = pending.pop() {
@@ -104,7 +93,7 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 command = inner;
             }
             if tokens[command].is_word("WITH") {
-                if let Some(inner) = after_ctes(tokens, &top, command) {
+                if let Some(inner) = after_ctes(tokens, &top, command, |_| {}) {
                     command = inner;
                 }
             }
@@ -149,77 +138,6 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
         }
     }
     Ok(warnings)
-}
-
-/// A CTE name can itself be an unreserved keyword (e.g. `insert`). Walk the
-/// definitions, including SEARCH/CYCLE column names, before reading the verb.
-fn after_ctes(tokens: &[Token<'_>], top: &[usize], with: usize) -> Option<usize> {
-    let mut i = top.iter().position(|index| *index == with)? + 1;
-    let word = |i: usize, value: &str| {
-        top.get(i)
-            .is_some_and(|index| tokens[*index].is_word(value))
-    };
-    let symbol = |i: usize, value: u8| {
-        top.get(i)
-            .is_some_and(|index| matches!(tokens[*index], Token::Symbol(c) if c == value))
-    };
-    if word(i, "RECURSIVE") {
-        i += 1;
-    }
-    loop {
-        i += 1; // CTE name, quoted or not.
-        if symbol(i, b'(') {
-            i += 1;
-        } // Optional column list.
-        if !word(i, "AS") {
-            return None;
-        }
-        i += 1;
-        if word(i, "NOT") {
-            i += 1;
-        }
-        if word(i, "MATERIALIZED") {
-            i += 1;
-        }
-        if !symbol(i, b'(') {
-            return None;
-        }
-        i += 1; // Body, whose own scope is inspected separately.
-        if word(i, "SEARCH") {
-            i += 4; // SEARCH DEPTH/BREADTH FIRST BY
-            i += 1; // First column, which may also be a keyword.
-            while symbol(i, b',') {
-                i += 2;
-            }
-            if !word(i, "SET") {
-                return None;
-            }
-            i += 2; // SET sequence_column
-        }
-        if word(i, "CYCLE") {
-            i += 2; // CYCLE first_column
-            while symbol(i, b',') {
-                i += 2;
-            }
-            if !word(i, "SET") {
-                return None;
-            }
-            i += 2; // SET mark_column
-            if word(i, "TO") {
-                while i < top.len() && !word(i, "USING") {
-                    i += 1;
-                }
-            }
-            if !word(i, "USING") {
-                return None;
-            }
-            i += 2; // USING path_column
-        }
-        if !symbol(i, b',') {
-            return top.get(i).copied();
-        }
-        i += 1;
-    }
 }
 
 /// `ALTER TABLE … DROP [COLUMN] x` deletes a column's data, and ClickHouse's

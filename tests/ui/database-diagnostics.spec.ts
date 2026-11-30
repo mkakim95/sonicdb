@@ -1,7 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
 
-async function setup(page: Page, engine: "postgresql" | "clickhouse") {
+async function setup(
+  page: Page,
+  engine: "postgresql" | "clickhouse" | "redshift",
+) {
   await page.addInitScript((engine) => {
     const state = {
       calls: [] as string[],
@@ -48,7 +51,12 @@ async function setup(page: Page, engine: "postgresql" | "clickhouse") {
                 name: "Warehouse",
                 engine,
                 host: "db.example.test",
-                port: engine === "postgresql" ? 5432 : 8123,
+                port:
+                  engine === "postgresql"
+                    ? 5432
+                    : engine === "redshift"
+                      ? 5439
+                      : 8123,
                 database: "analytics",
                 username: "analyst",
                 tlsMode: "disable",
@@ -84,6 +92,39 @@ async function setup(page: Page, engine: "postgresql" | "clickhouse") {
             state.calls.push(kind);
             if (state.fail || kind === "merges")
               throw new Error("This account cannot read system.merges.");
+            if (kind === "redshiftLocks") {
+              return {
+                data: {
+                  kind,
+                  rows: [
+                    {
+                      pid: "742",
+                      user: "reporter",
+                      database: "analytics",
+                      transactionId: "9007199254740993",
+                      startedAt: "2026-10-25 10:00:00",
+                      mode: "AccessExclusiveLock",
+                      objectType: "relation",
+                      relationId: "51",
+                      granted: false,
+                    },
+                    {
+                      pid: "741",
+                      user: "writer",
+                      database: "analytics",
+                      transactionId: "20",
+                      startedAt: "2026-10-25 09:59:00",
+                      mode: "AccessShareLock",
+                      objectType: "relation",
+                      relationId: "51",
+                      granted: true,
+                    },
+                  ],
+                },
+                truncated: false,
+                limitedVisibility: true,
+              };
+            }
             const rows =
               kind === "blocking"
                 ? Array.from({ length: state.rowCount }, (_, index) => ({
@@ -418,4 +459,26 @@ test("reopening the monitor on another connection ignores an old diagnostic resp
       exact: true,
     }),
   ).not.toBeVisible();
+});
+
+test("Redshift diagnostics show pending locks and visible holders on the same relation", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "redshift");
+  await dialog.getByRole("tab", { name: "Diagnostics" }).click();
+  await expect(
+    dialog.getByRole("tab", { name: "Lock contention" }),
+  ).toBeVisible();
+  await expect(dialog.getByText("Waiting", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Granted", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("PID 742", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByText("Transaction 9007199254740993", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Limited visibility:", { exact: false }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.calls),
+  ).toEqual(["redshiftLocks"]);
 });

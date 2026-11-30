@@ -1,6 +1,6 @@
 use super::PostgresSession;
 use crate::connections::model::{example, Engine, TlsMode};
-use crate::queries::full_export::{CsvSink, ExportSink, Progress};
+use crate::queries::full_export::{formats::FormatSink, CsvSink, ExportSink, Progress};
 use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -59,6 +59,35 @@ async fn response(socket: &mut TcpStream, command: &[u8], state: u8, fetch: Opti
 
 #[tokio::test]
 async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
+    let mut bytes = Vec::new();
+    let mut sink = CsvSink::new(&mut bytes, Arc::new(Progress::default()));
+    export_with_redshift_wire_fixture(&mut sink).await;
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "\"payload\"\n\"{\"\"v\"\":2}\"\n\\N\n"
+    );
+}
+
+#[tokio::test]
+async fn cursor_export_writes_redshift_super_and_null_as_ndjson() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut sink = FormatSink::new(
+        file.reopen().unwrap(),
+        serde_json::from_value(serde_json::json!("ndjson")).unwrap(),
+        Engine::Redshift,
+        None,
+        Arc::new(Progress::default()),
+    )
+    .unwrap();
+    export_with_redshift_wire_fixture(&mut sink).await;
+    let output = std::fs::read_to_string(file.path()).unwrap();
+    assert_eq!(
+        output,
+        "{\"payload\":\"{\\\"v\\\":2}\"}\n{\"payload\":null}\n"
+    );
+}
+
+async fn export_with_redshift_wire_fixture(sink: &mut dyn ExportSink) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut draft = example();
     draft.engine = Engine::Redshift;
@@ -139,20 +168,14 @@ async fn cursor_export_uses_redshift_startup_and_streams_until_empty_fetch() {
     let session = PostgresSession::connect(&draft, "example-password", None)
         .await
         .unwrap();
-    let mut bytes = Vec::new();
-    let mut sink = CsvSink::new(&mut bytes, Arc::new(Progress::default()));
     assert_eq!(
         session
-            .export_csv("SELECT payload FROM sample", &mut sink)
+            .export_csv("SELECT payload FROM sample", sink)
             .await
             .unwrap(),
         2
     );
     sink.finish().unwrap();
-    assert_eq!(
-        String::from_utf8(bytes).unwrap(),
-        "\"payload\"\n\"{\"\"v\"\":2}\"\n\\N\n"
-    );
     server.await.unwrap();
 }
 
@@ -256,4 +279,69 @@ async fn redshift_connect_timeout_names_the_selected_engine() {
         .err()
         .unwrap();
     assert_eq!(error, "Redshift connection timed out.");
+}
+
+#[tokio::test]
+async fn redshift_analysis_sends_plain_explain_on_a_separate_session() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.engine = Engine::Redshift;
+    draft.tls_mode = TlsMode::Disable;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_startup(&mut socket).await;
+        let mut wire = Vec::new();
+        frame(&mut wire, b'R', &[0; 4]);
+        frame(&mut wire, b'K', &[0, 0, 0, 42, 0, 0, 0, 77]);
+        frame(&mut wire, b'Z', b"I");
+        socket.write_all(&wire).await.unwrap();
+        assert!(sql(&mut socket)
+            .await
+            .starts_with("SET statement_timeout TO "));
+        response(&mut socket, b"SET\0", b'I', None).await;
+        assert!(sql(&mut socket).await.contains("pg_catalog.pg_type"));
+        response(&mut socket, b"SELECT 0\0", b'I', None).await;
+        assert_eq!(
+            sql(&mut socket).await,
+            r#"SET search_path TO "sales, west", "public""#
+        );
+        response(&mut socket, b"SET\0", b'I', None).await;
+        assert_eq!(sql(&mut socket).await, "EXPLAIN SELECT * FROM orders;");
+
+        let mut fields = vec![0, 1];
+        fields.extend_from_slice(b"QUERY PLAN\0");
+        fields.extend_from_slice(&[0; 6]);
+        fields.extend_from_slice(&25_u32.to_be_bytes());
+        fields.extend_from_slice(&(-1_i16).to_be_bytes());
+        fields.extend_from_slice(&(-1_i32).to_be_bytes());
+        fields.extend_from_slice(&[0, 0]);
+        wire.clear();
+        frame(&mut wire, b'T', &fields);
+        for line in ["XN Hash Join DS_BCAST_INNER", "  -> XN Seq Scan on orders"] {
+            let mut row = vec![0, 1];
+            row.extend_from_slice(&(line.len() as u32).to_be_bytes());
+            row.extend_from_slice(line.as_bytes());
+            frame(&mut wire, b'D', &row);
+        }
+        frame(&mut wire, b'C', b"EXPLAIN\0");
+        frame(&mut wire, b'Z', b"I");
+        socket.write_all(&wire).await.unwrap();
+    });
+    let session = PostgresSession::connect(&draft, "example-password", None)
+        .await
+        .unwrap();
+    let plan = session
+        .explain_redshift(
+            "SELECT * FROM orders;",
+            &["sales, west".into(), "public".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        plan,
+        ["XN Hash Join DS_BCAST_INNER", "  -> XN Seq Scan on orders"]
+    );
+    server.await.unwrap();
 }

@@ -25,6 +25,7 @@ async function native(
 ) {
   await page.addInitScript((only) => {
     const unit = String.fromCharCode(0x1f);
+    const clickhouse = only.engine === "clickhouse";
     const state = {
       sql: [] as string[],
       historyTemplates: [] as string[],
@@ -84,7 +85,9 @@ async function native(
       primaryKey = false,
     ) => ({ id, kind, name, detail, expandable, primaryKey });
     const relation = (name: string) =>
-      `t${unit}analytics${unit}public${unit}${name}`;
+      clickhouse
+        ? `t${unit}analytics${unit}${name}`
+        : `t${unit}analytics${unit}public${unit}${name}`;
     const group = (name: string, slug: string) =>
       `g${unit}analytics${unit}public${unit}${name}${unit}${slug}`;
     const info = (name: string) => {
@@ -93,7 +96,7 @@ async function native(
         dataType: column === "id" ? "bigint" : "text",
         notNull: column === "id",
         hasDefault: column === "id",
-        generated: false,
+        generated: clickhouse && column === "note",
         identityAlways: false,
       }));
       return {
@@ -154,6 +157,12 @@ async function native(
           const parent = (args.parentId as string | null) ?? null;
           if (parent === null)
             return reply([node(`d${unit}analytics`, "database", "analytics")]);
+          if (clickhouse && parent === `d${unit}analytics`)
+            return reply(
+              Object.keys(state.tables).map((name) =>
+                node(relation(name), "table", name, true, "Memory"),
+              ),
+            );
           if (parent === `d${unit}analytics`)
             return reply([
               node(`n${unit}analytics${unit}public`, "namespace", "public"),
@@ -242,7 +251,10 @@ async function native(
             });
           const failed = edited && state.failNext;
           if (failed) state.failNext = false;
-          const name = /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ?? "accounts";
+          const name =
+            /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ??
+            /FROM `analytics`\.`([^`]+)`/.exec(sql)?.[1] ??
+            "accounts";
           const table = state.tables[name]!;
           const count = sql.startsWith("SELECT count(*)");
           const filter = /WHERE "([^"]+)" = E'([^']+)'/.exec(sql);
@@ -271,7 +283,7 @@ async function native(
               : "Done",
             session: {
               profileId: only.id,
-              engine: "postgresql",
+              engine: only.engine,
               activity: "idle",
               transaction: state.transaction,
               affinity: "clean",
@@ -426,10 +438,10 @@ async function native(
   await page.getByLabel("Query connection").selectOption(profile.id);
 }
 
-async function openTable(page: Page, name: string) {
+async function openTable(page: Page, name: string, clickhouse = false) {
   const tree = page.getByRole("tree", { name: "Connections and objects" });
   await tree.getByRole("treeitem", { name: "analytics" }).click();
-  await tree.getByRole("treeitem", { name: "public" }).click();
+  if (!clickhouse) await tree.getByRole("treeitem", { name: "public" }).click();
   await tree.getByRole("treeitem", { name }).dblclick();
   await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
 }
@@ -1113,6 +1125,60 @@ test("CSV import reports the failing row and keeps the preview open", async ({
   await dialog.getByRole("button", { name: "Import 2 rows" }).click();
   await expect(dialog.getByRole("alert")).toContainText("CSV data row 2");
   await expect(dialog.getByRole("alert")).toContainText(
+    "No rows from this import were saved",
+  );
+});
+
+test("ClickHouse CSV import maps writable columns and refreshes the table", async ({
+  page,
+}) => {
+  await native(page, { ...profile, engine: "clickhouse", port: 8123 });
+  await openTable(page, "accounts", true);
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into ClickHouse",
+  });
+  await expect(dialog.getByLabel("Map CSV column ID")).toHaveValue("id");
+  await expect(dialog.getByLabel("Map CSV column name")).toHaveValue("name");
+  await expect(dialog.getByLabel("Map CSV column extra")).toHaveValue("");
+  await expect(dialog.getByRole("option", { name: /note/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("status")).toContainText("2 rows imported");
+  await expect(cell(page, 3, "name")).toContainText("Cara");
+  const imported = await page.evaluate(
+    () => (window as any).__editTest.imports,
+  );
+  expect(imported).toEqual([
+    {
+      profileId: profile.id,
+      expectedTargetKey: profile.targetKey,
+      nodeId: ["t", "analytics", "accounts"].join("\u001f"),
+      path: "/tmp/data.csv",
+      expectedFingerprint: "previewed",
+      mapping: ["id", "name", null],
+    },
+  ]);
+});
+
+test("ClickHouse CSV import preserves an uncertain outcome", async ({
+  page,
+}) => {
+  await native(page, { ...profile, engine: "clickhouse", port: 8123 });
+  await page.evaluate(() => {
+    (window as any).__editTest.importFailure =
+      "ClickHouse import completion is unverified. Some rows may already have been inserted. Check the table before importing again.";
+  });
+  await openTable(page, "accounts", true);
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into ClickHouse",
+  });
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Some rows may already have been inserted",
+  );
+  await expect(dialog.getByRole("alert")).not.toContainText(
     "No rows from this import were saved",
   );
 });

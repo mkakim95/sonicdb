@@ -39,6 +39,97 @@ fn text_column(name: &str) -> Column {
     }
 }
 
+fn format_from_wire(format: &str) -> ExportFormat {
+    serde_json::from_value(serde_json::json!(format)).expect("supported export format")
+}
+
+#[test]
+fn full_json_preserves_exact_strings_nulls_and_duplicate_columns() {
+    let format = format_from_wire("json");
+    assert_eq!(format.extension(), "json");
+    let bytes = render(
+        format,
+        Engine::PostgreSql,
+        "v,v,,v_2\n18446744073709551615,\\N,\"\",\"\\N\"\n2,\"a\n\"\"b🙂\",3,4\n".as_bytes(),
+        ["v", "v", "", "v_2"].into_iter().map(text_column).collect(),
+    )
+    .unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            {"v": "18446744073709551615", "v_2_": null, "_3": "", "v_2": "\\N"},
+            {"v": "2", "v_2_": "a\n\"b🙂", "_3": "3", "v_2": "4"}
+        ])
+    );
+}
+
+#[test]
+fn ndjson_writes_each_clickhouse_row_as_its_own_json_object() {
+    let format = format_from_wire("ndjson");
+    assert_eq!(format.extension(), "ndjson");
+    let bytes = render(
+        format,
+        Engine::ClickHouse,
+        b"id\tnote\titems\nUInt64\tNullable(String)\tArray(String)\n18446744073709551615\tline one\\nline two\t['a\\nb']\n3\t\\N\t[]\n",
+        vec![],
+    )
+    .unwrap();
+    let output = String::from_utf8(bytes).unwrap();
+    assert!(output.ends_with('\n'));
+    let rows = output
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        vec![
+            serde_json::json!({"id": "18446744073709551615", "note": "line one\nline two", "items": "['a\\nb']"}),
+            serde_json::json!({"id": "3", "note": null, "items": "[]"}),
+        ]
+    );
+}
+
+#[test]
+fn empty_json_and_ndjson_exports_have_valid_format_specific_output() {
+    for (format, expected) in [("json", b"[]\n".as_slice()), ("ndjson", b"".as_slice())] {
+        for engine in [Engine::PostgreSql, Engine::Redshift, Engine::ClickHouse] {
+            let (input, columns) = if engine == Engine::ClickHouse {
+                (b"id\nUInt64\n".as_slice(), vec![])
+            } else {
+                (b"id\n".as_slice(), vec![text_column("id")])
+            };
+            assert_eq!(
+                render(format_from_wire(format), engine, input, columns).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn json_and_ndjson_reject_invalid_utf8_instead_of_altering_data() {
+    for format in ["json", "ndjson"] {
+        let format = format_from_wire(format);
+        for (engine, input, columns) in [
+            (
+                Engine::PostgreSql,
+                b"v\nvalid\n\xFF\n".as_slice(),
+                vec![text_column("v")],
+            ),
+            (
+                Engine::ClickHouse,
+                b"v\nString\nvalid\n\\xFF\n".as_slice(),
+                vec![],
+            ),
+        ] {
+            assert!(render(format, engine, input, columns)
+                .unwrap_err()
+                .contains("requires UTF-8"));
+        }
+    }
+}
+
 #[test]
 fn markdown_preserves_null_empty_literal_null_and_escapes_markup_across_chunks() {
     let out = render(
@@ -158,7 +249,12 @@ fn xlsx_rejects_oversized_cells_instead_of_truncating() {
 }
 #[test]
 fn cancelled_export_stops_writing_and_finalizing() {
-    for format in [ExportFormat::Markdown, ExportFormat::Xlsx] {
+    for format in [
+        ExportFormat::Markdown,
+        ExportFormat::Xlsx,
+        format_from_wire("json"),
+        format_from_wire("ndjson"),
+    ] {
         let file = tempfile::NamedTempFile::new().unwrap();
         let progress = Arc::new(Progress::default());
         let mut sink = FormatSink::new(
@@ -208,48 +304,60 @@ fn xlsx_continues_on_a_second_sheet_with_repeated_headers() {
 
 #[test]
 fn finalization_keeps_existing_file_on_failure_or_cancel_and_replaces_on_success() {
-    for mode in ["truncated", "cancelled", "saved"] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("out.md");
-        std::fs::write(&path, b"original").unwrap();
-        let temporary = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
-        let progress = Arc::new(Progress::default());
-        let mut sink = FormatSink::new(
-            temporary.reopen().unwrap(),
+    for (format, expected) in [
+        (
             ExportFormat::Markdown,
-            Engine::PostgreSql,
-            None,
-            progress.clone(),
-        )
-        .unwrap();
-        sink.columns(vec![text_column("v")]).unwrap();
-        sink.write_chunk(if mode == "truncated" {
-            b"v\n\"unfinished"
-        } else {
-            b"v\na\n"
-        })
-        .unwrap();
-        if mode == "cancelled" {
-            progress.cancel();
-        }
-        let outcome = super::finish(Box::new(sink), temporary, path.clone(), progress);
-        if mode == "truncated" {
-            assert!(outcome.is_err());
-        } else {
-            assert_eq!(serde_json::to_value(outcome.unwrap().status).unwrap(), mode);
-        }
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            if mode == "saved" {
-                b"| v |\n| --- |\n| a |\n".as_slice()
+            b"| v |\n| --- |\n| a |\n".as_slice(),
+        ),
+        (
+            format_from_wire("json"),
+            b"[\n{\"v\":\"a\"}\n]\n".as_slice(),
+        ),
+        (format_from_wire("ndjson"), b"{\"v\":\"a\"}\n".as_slice()),
+    ] {
+        for mode in ["truncated", "cancelled", "saved"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(format!("out.{}", format.extension()));
+            std::fs::write(&path, b"original").unwrap();
+            let temporary = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            let progress = Arc::new(Progress::default());
+            let mut sink = FormatSink::new(
+                temporary.reopen().unwrap(),
+                format,
+                Engine::PostgreSql,
+                None,
+                progress.clone(),
+            )
+            .unwrap();
+            sink.columns(vec![text_column("v")]).unwrap();
+            sink.write_chunk(if mode == "truncated" {
+                b"v\n\"unfinished"
             } else {
-                b"original"
+                b"v\na\n"
+            })
+            .unwrap();
+            if mode == "cancelled" {
+                progress.cancel();
             }
-        );
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            1,
-            "partial file leaked"
-        );
+            let outcome = super::finish(Box::new(sink), temporary, path.clone(), progress);
+            if mode == "truncated" {
+                assert!(outcome.is_err());
+            } else {
+                assert_eq!(serde_json::to_value(outcome.unwrap().status).unwrap(), mode);
+            }
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                if mode == "saved" {
+                    expected
+                } else {
+                    b"original"
+                }
+            );
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                1,
+                "partial file leaked"
+            );
+        }
     }
 }

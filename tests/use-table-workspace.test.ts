@@ -285,6 +285,7 @@ describe("table workspace lifecycle", () => {
     const id = f.workspace.activeId.value;
     expect(f.tables.activeEdits.value?.state).toBe("editable");
     expect(f.tables.activeCsvTarget.value).toEqual({
+      engine: "postgresql",
       profileId: "p1",
       expectedTargetKey: "original-route",
       nodeId: f.node.id,
@@ -298,28 +299,33 @@ describe("table workspace lifecycle", () => {
     expect(f.tables.edits.count(id)).toBe(0);
   });
 
-  it.each([
-    {
-      profile: { ...connection, readOnly: true },
-      reason: "This connection is read-only.",
-    },
-    {
-      profile: { ...connection, engine: "clickhouse" as const },
-      reason: "ClickHouse tables are read-only here.",
-    },
-  ])(
-    "keeps $reason tables read-only without fetching edit metadata",
-    async ({ profile, reason }) => {
-      const f = fixture({ profile });
-      await f.tables.openTableRows({ profile, node: f.node });
-      expect(f.tables.edits.tabs[f.workspace.activeId.value]?.reason).toBe(
-        reason,
-      );
-      expect(f.tables.activeEdits.value?.state).toBe("readonly");
-      expect(f.metadataReads).toEqual([]);
-      expect(f.tables.activeCsvTarget.value).toBeNull();
-    },
-  );
+  it("disables editing and CSV import on read-only profiles", async () => {
+    const profile = { ...connection, readOnly: true };
+    const f = fixture({ profile });
+    await f.tables.openTableRows({ profile, node: f.node });
+    expect(f.tables.edits.tabs[f.workspace.activeId.value]?.reason).toBe(
+      "This connection is read-only.",
+    );
+    expect(f.tables.activeEdits.value?.state).toBe("readonly");
+    expect(f.metadataReads).toEqual([]);
+    expect(f.tables.activeCsvTarget.value).toBeNull();
+  });
+
+  it("allows ClickHouse CSV import while keeping individual cells read-only", async () => {
+    const profile = { ...connection, engine: "clickhouse" as const };
+    const f = fixture({ profile });
+    await f.tables.openTableRows({ profile, node: f.node });
+    expect(f.tables.activeEdits.value?.state).toBe("readonly");
+    expect(f.metadataReads).toEqual([]);
+    expect(f.tables.activeCsvTarget.value).toEqual({
+      engine: "clickhouse",
+      profileId: profile.id,
+      expectedTargetKey: profile.targetKey,
+      nodeId: f.node.id,
+    });
+    f.profiles.value[0]!.readOnly = true;
+    expect(f.tables.activeCsvTarget.value).toBeNull();
+  });
 
   it("keeps pending changes attached to their row when the page is reloaded", async () => {
     const f = await opened();

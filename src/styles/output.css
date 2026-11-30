@@ -103,6 +103,11 @@
   font-size: 12px;
   line-height: 1.45;
 }
+.redshift-plan-redistribution {
+  background: var(--selection);
+  color: var(--text);
+  font-weight: 650;
+}
 .postgres-plan {
   margin-top: 14px;
   border: 1px solid var(--border);

@@ -29,6 +29,7 @@ const writable = computed(() =>
     (column) => !column.generated && !column.identityAlways,
   ),
 );
+const postgres = computed(() => props.target.engine === "postgresql");
 const problem = computed(() => mappingProblem(mapping.value));
 const missingRequired = computed(() =>
   writable.value
@@ -69,7 +70,7 @@ async function submit() {
   <dialog
     ref="dialog"
     class="discard-dialog csv-import-dialog"
-    aria-label="Import CSV into PostgreSQL"
+    :aria-label="`Import CSV into ${postgres ? 'PostgreSQL' : 'ClickHouse'}`"
     @close="emit('close')"
     @cancel="submitting && $event.preventDefault()"
   >
@@ -146,16 +147,27 @@ async function submit() {
         </table>
       </div>
     </template>
-    <p v-if="missingRequired.length" class="csv-import-note" role="note">
+    <p
+      v-if="postgres && missingRequired.length"
+      class="csv-import-note"
+      role="note"
+    >
       Required columns without values: {{ missingRequired.join(", ") }}.
       PostgreSQL may reject the rows unless a trigger supplies them.
     </p>
     <p v-if="problem" class="csv-import-error" role="alert">{{ problem }}</p>
     <p v-if="error" class="csv-import-error" role="alert">
-      {{ error }} No rows from this import were saved.
+      {{ error
+      }}<template v-if="postgres">
+        No rows from this import were saved.</template
+      >
     </p>
     <p class="csv-import-note">
-      Import runs in one transaction. An error rolls back the whole file.
+      {{
+        postgres
+          ? "Import runs in one transaction. An error rolls back the whole file."
+          : "If an import fails, ClickHouse may keep rows it already inserted."
+      }}
     </p>
     <div class="dialog-actions">
       <button class="secondary-button" :disabled="submitting" @click="close">

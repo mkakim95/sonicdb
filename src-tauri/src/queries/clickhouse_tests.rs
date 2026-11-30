@@ -122,6 +122,112 @@ async fn fixture_many(
     });
     (draft, task)
 }
+
+#[tokio::test]
+async fn csv_import_validates_the_table_and_requires_a_verified_empty_response() {
+    use crate::queries::csv_import::{ClickHouseCsv, ClickHouseCsvColumn};
+    use std::io::{Seek, Write};
+
+    for (engine, selected, value, null_row, reply, expected_error) in [
+        ("Memory", "id", "\"1\"", None, "", None),
+        ("Null", "id", "\"1\"", None, "", None),
+        ("Memory", "note", "\\N", Some(1), "", None),
+        ("Memory", "label", "\"\\N\"", None, "", None),
+        (
+            "Memory",
+            "label",
+            "\\N",
+            Some(1),
+            "",
+            Some("CSV data row 1 has NULL for column label"),
+        ),
+        (
+            "View",
+            "id",
+            "\"1\"",
+            None,
+            "",
+            Some("requires a ClickHouse table"),
+        ),
+        (
+            "Memory",
+            "derived",
+            "\"1\"",
+            None,
+            "",
+            Some("Column derived is not writable"),
+        ),
+        (
+            "Memory",
+            "id",
+            "\"1\"",
+            None,
+            "Code: 27.",
+            Some("Some rows may already have been inserted"),
+        ),
+    ] {
+        let sql_and_csv = format!(
+            "INSERT INTO `test`.`accounts` (`{selected}`) FORMAT CSVWithNames\n\"{selected}\"\n{value}\n"
+        );
+        let writes = engine != "View"
+            && selected != "derived"
+            && (selected != "label" || null_row.is_none());
+        let mut replies = vec![
+            response(&format!("[\"{engine}\"]\n"), ""),
+            response(
+                "[\"id\",\"UInt64\",\"\"]\n[\"derived\",\"UInt64\",\"MATERIALIZED\"]\n\
+                 [\"label\",\"String\",\"\"]\n[\"note\",\"Nullable(String)\",\"\"]\n",
+                "",
+            ),
+        ];
+        if writes {
+            replies.push(response(reply, ""));
+        }
+        let (draft, server) = fixture_many(replies).await;
+        let session = ClickHouseSession::connect(&draft, "").await.unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(sql_and_csv.as_bytes()).unwrap();
+        file.rewind().unwrap();
+        let result = session
+            .import_csv(
+                ClickHouseCsv {
+                    file,
+                    length: sql_and_csv.len() as u64,
+                    rows: 1,
+                    columns: vec![ClickHouseCsvColumn {
+                        name: selected.into(),
+                        first_null_row: null_row,
+                    }],
+                },
+                "test",
+                "accounts",
+            )
+            .await;
+        if let Some(expected_error) = expected_error {
+            let error = result.unwrap_err();
+            assert!(error.contains(expected_error), "{error}");
+        } else {
+            assert_eq!(result.unwrap(), 1);
+        }
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains("FROM system.tables"));
+        assert!(requests[0].contains("param_namespace=test"));
+        assert!(requests[1].contains("FROM system.columns"));
+        if writes {
+            let (headers, body) = requests[2].split_once("\r\n\r\n").unwrap();
+            assert!(headers.contains("wait_end_of_query=1"));
+            assert!(headers.contains("async_insert=0"));
+            assert!(headers.contains("database=test"));
+            assert!(headers.contains("insert_distributed_sync=1"));
+            assert!(headers.contains("input_format_allow_errors_num=0"));
+            assert!(headers.contains("input_format_csv_use_default_on_bad_values=0"));
+            assert!(!headers.contains("input_format_csv_deserialize_separate_columns_into_tuple="));
+            assert!(!headers.contains("session_id="));
+            assert_eq!(body, sql_and_csv);
+        }
+    }
+}
+
 #[tokio::test]
 async fn full_csv_export_uses_readonly_unlimited_stream_and_counts_rows() {
     let tag = "X-ClickHouse-Exception-Tag: abcdefghijklmnop\r\n";

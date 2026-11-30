@@ -11,6 +11,7 @@ export interface CsvPreview {
   rows: number;
 }
 export interface CsvImportTarget {
+  engine: "postgresql" | "clickhouse";
   profileId: string;
   expectedTargetKey: string;
   nodeId: string;
@@ -24,7 +25,9 @@ export const csvImportApi = {
     mapping: (string | null)[],
   ) =>
     invoke("import_csv", {
-      ...target,
+      profileId: target.profileId,
+      expectedTargetKey: target.expectedTargetKey,
+      nodeId: target.nodeId,
       path: preview.path,
       expectedFingerprint: preview.fingerprint,
       mapping,

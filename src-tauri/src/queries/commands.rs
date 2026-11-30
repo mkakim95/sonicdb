@@ -195,8 +195,29 @@ pub async fn analyze_postgres_query<R: tauri::Runtime>(
     tab_id: String,
     query_id: String,
 ) -> Result<serde_json::Value, String> {
-    let (profile_id, bound, sql, search_path) =
-        state.postgres_analysis_target(&tab_id, &query_id)?;
+    let target = state.wire_analysis_target(&tab_id, &query_id, &Engine::PostgreSql)?;
+    super::postgres::prepare_explain_sql(&target.2)?;
+    let (session, sql, search_path) = open_wire_analysis(app, target).await?;
+    session.explain_json_in_path(&sql, &search_path).await
+}
+
+#[tauri::command]
+pub async fn analyze_redshift_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    query_id: String,
+) -> Result<Vec<String>, String> {
+    let target = state.wire_analysis_target(&tab_id, &query_id, &Engine::Redshift)?;
+    super::postgres::prepare_redshift_explain(&target.2)?;
+    let (session, sql, search_path) = open_wire_analysis(app, target).await?;
+    session.explain_redshift(&sql, &search_path).await
+}
+
+async fn open_wire_analysis<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    (profile_id, bound, sql, search_path): super::WireAnalysisTarget,
+) -> Result<(super::postgres::PostgresSession, String, Vec<String>), String> {
     let connection_state = app.state::<connections::ConnectionsState>();
     let (mut draft, password, tunnel) =
         connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
@@ -210,14 +231,12 @@ pub async fn analyze_postgres_query<R: tauri::Runtime>(
         Some(request) => Some(
             tokio::time::timeout(std::time::Duration::from_secs(15), request.open())
                 .await
-                .map_err(|_| "PostgreSQL analysis tunnel timed out.")??,
+                .map_err(|_| "The analysis tunnel timed out.")??,
         ),
         None => None,
     };
     let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
-    session
-        .explain_json_in_path(&sql, search_path.as_deref().unwrap_or(&[]))
-        .await
+    Ok((session, sql, search_path.unwrap_or_default()))
 }
 #[tauri::command]
 pub fn session_snapshot(

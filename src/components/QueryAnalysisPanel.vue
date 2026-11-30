@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { formatCount } from "../formatCount";
 import { formatByteCount, type ClickHouseAnalysis } from "../queries/analysis";
 import type { PostgresPlan } from "../queries/postgresAnalysis";
 import type { QueryOutcome } from "../queries/sessions";
 
-defineProps<{
+const props = defineProps<{
   analysisOutcome: QueryOutcome | null;
   busy: boolean;
   analysis: ClickHouseAnalysis | null;
@@ -13,11 +14,36 @@ defineProps<{
   postgresPlan: PostgresPlan | null;
   postgresBusy: boolean;
   postgresError: string;
+  redshiftPlan: string[] | null;
+  redshiftBusy: boolean;
+  redshiftError: string;
 }>();
 const emit = defineEmits<{
   runPostgresAnalysis: [];
+  runRedshiftAnalysis: [];
   refreshAnalysis: [];
 }>();
+
+const engineLabel = computed(() => {
+  switch (props.analysisOutcome?.session.engine) {
+    case "postgresql":
+      return "PostgreSQL";
+    case "redshift":
+      return "Redshift";
+    default:
+      return "ClickHouse";
+  }
+});
+const redshiftPlanParts = computed(
+  () =>
+    props.redshiftPlan
+      ?.join("\n")
+      .split(/(\bDS_BCAST_INNER\b|\bDS_DIST_ALL_INNER\b)/) ?? [],
+);
+const redistributionHelp: Record<string, string> = {
+  DS_BCAST_INNER: "The inner side is broadcast to all compute nodes.",
+  DS_DIST_ALL_INNER: "The inner side is redistributed to a single slice.",
+};
 
 function formatMillis(value: number): string {
   return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
@@ -27,11 +53,7 @@ function formatMillis(value: number): string {
   <div
     class="analysis-panel"
     role="tabpanel"
-    :aria-label="
-      analysisOutcome?.session.engine === 'postgresql'
-        ? 'PostgreSQL analysis'
-        : 'ClickHouse analysis'
-    "
+    :aria-label="`${engineLabel} analysis`"
   >
     <template v-if="analysisOutcome?.session.engine === 'postgresql'">
       <div class="analysis-heading">
@@ -110,6 +132,31 @@ function formatMillis(value: number): string {
           </div>
         </div>
       </template>
+    </template>
+    <template v-else-if="analysisOutcome?.session.engine === 'redshift'">
+      <div class="analysis-heading">
+        <strong>Redshift query plan</strong>
+        <button
+          class="secondary-button"
+          :disabled="busy || redshiftBusy"
+          @click="emit('runRedshiftAnalysis')"
+        >
+          {{ redshiftBusy ? "Planning…" : "Run EXPLAIN" }}
+        </button>
+      </div>
+      <p class="analysis-source">
+        EXPLAIN estimates the plan on a separate connection. Temporary tables
+        and session settings may differ.
+      </p>
+      <p v-if="redshiftError" class="analysis-note" role="alert">
+        {{ redshiftError }}
+      </p>
+      <p v-if="redshiftBusy" role="status">Building Redshift query plan…</p>
+      <div v-if="redshiftPlan" class="analysis-plan">
+        <pre
+          aria-label="Redshift query plan"
+        ><template v-for="(part, index) in redshiftPlanParts" :key="index"><mark v-if="index % 2" class="redshift-plan-redistribution" :title="redistributionHelp[part]">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
+      </div>
     </template>
     <template v-else>
       <div v-if="analysisBusy && !analysis" role="status">

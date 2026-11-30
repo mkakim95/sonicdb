@@ -1,9 +1,10 @@
-//! Streaming format writers. Only the current CSV record is retained in memory;
+//! Streaming format writers. Only the current result row is retained in memory;
 //! XLSX worksheets spool rows to disk before the final ZIP is written.
 use super::{ExportSink, Progress};
 use crate::connections::model::Engine;
+use crate::queries::export::json_keys;
 use rust_xlsxwriter::{Format, Workbook};
-use serde::Deserialize;
+use serde::{ser::SerializeMap, Deserialize, Serializer};
 use std::{
     collections::HashSet,
     fs::File,
@@ -16,7 +17,9 @@ use std::{
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) enum ExportFormat {
     Csv,
+    Json,
     Markdown,
+    Ndjson,
     Sql,
     Xlsx,
 }
@@ -24,7 +27,9 @@ impl ExportFormat {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Csv => "csv",
+            Self::Json => "json",
             Self::Markdown => "md",
+            Self::Ndjson => "ndjson",
             Self::Sql => "sql",
             Self::Xlsx => "xlsx",
         }
@@ -320,6 +325,32 @@ impl FormatSink {
             .map_err(error)?;
         } else if self.format == ExportFormat::Xlsx {
             self.new_sheet()?;
+        } else if matches!(self.format, ExportFormat::Json | ExportFormat::Ndjson) {
+            self.headers = json_keys(&self.headers).0;
+        }
+        Ok(())
+    }
+    fn write_json_row(&mut self, fields: &[Field]) -> Result<(), String> {
+        if self.format == ExportFormat::Json {
+            self.writer
+                .write_all(if self.rows == 0 { b"[\n" } else { b",\n" })
+                .map_err(error)?;
+        }
+        let mut serializer = serde_json::Serializer::new(&mut self.writer);
+        let mut row = serializer
+            .serialize_map(Some(fields.len()))
+            .map_err(error)?;
+        for (key, field) in self.headers.iter().zip(fields) {
+            let value = if field.is_null() {
+                None
+            } else {
+                Some(field.text()?)
+            };
+            row.serialize_entry(key, &value).map_err(error)?;
+        }
+        row.end().map_err(error)?;
+        if self.format == ExportFormat::Ndjson {
+            self.writer.write_all(b"\n").map_err(error)?;
         }
         Ok(())
     }
@@ -397,6 +428,7 @@ impl FormatSink {
             return Err("Export row has an unexpected column count.".into());
         }
         match self.format {
+            ExportFormat::Json | ExportFormat::Ndjson => self.write_json_row(&fields)?,
             ExportFormat::Markdown => {
                 let cells = fields
                     .iter()
@@ -558,12 +590,20 @@ impl ExportSink for FormatSink {
         if let Some(workbook) = &mut self.workbook {
             workbook.save_to_writer(&mut self.writer).map_err(error)?;
         }
+        if self.format == ExportFormat::Json {
+            self.writer
+                .write_all(if self.rows == 0 { b"[]\n" } else { b"\n]\n" })
+                .map_err(error)?;
+        }
         self.writer.flush().map_err(error)
     }
 }
 fn check_excel_text(text: &str) -> Result<(), String> {
     if text.encode_utf16().count() > 32_767 {
-        Err("A value exceeds Excel's 32,767 character cell limit. Choose CSV, Markdown or SQL INSERT.".into())
+        Err(
+            "A value exceeds Excel's 32,767 character cell limit. Choose another export format."
+                .into(),
+        )
     } else {
         Ok(())
     }

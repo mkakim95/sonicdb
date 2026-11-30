@@ -1,15 +1,14 @@
-//! PostgreSQL CSV import. The preview and the import read the same selected
-//! file, identified by its digest. COPY streams mapped columns to PostgreSQL
-//! inside one transaction, so a bad row leaves the destination unchanged.
+//! CSV preview and import. The file digest links each import to its preview.
 use crate::connections;
 use crate::connections::model::{validate_id, Engine};
 use crate::metadata::model::NodeId;
+use crate::metadata::objects::quote_identifier;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 use tauri::Manager;
@@ -22,6 +21,12 @@ const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub(super) struct Field {
     text: String,
     quoted: bool,
+}
+
+impl Field {
+    fn is_null(&self) -> bool {
+        !self.quoted && self.text == "\\N"
+    }
 }
 #[derive(Debug)]
 pub(super) struct Record {
@@ -235,10 +240,12 @@ fn inspect(path: &Path) -> Result<CsvPreview, String> {
         .and_then(|name| name.to_str())
         .unwrap_or("data.csv")
         .to_string();
-    let digest = fingerprint(&canonical)?;
-    let mut reader = CsvReader::new(
-        File::open(&canonical).map_err(|_| "Could not open the CSV file.".to_string())?,
-    );
+    let input = File::open(&canonical).map_err(|_| "Could not open the CSV file.".to_string())?;
+    let mut hash = Sha256::new();
+    let mut reader = CsvReader::new(HashingReader {
+        input,
+        hash: &mut hash,
+    });
     let mut header = reader.record()?.ok_or("The CSV file has no header row.")?;
     if let Some(first) = header.fields.first_mut() {
         first.text = first.text.trim_start_matches('\u{feff}').to_string();
@@ -264,7 +271,7 @@ fn inspect(path: &Path) -> Result<CsvPreview, String> {
                     .fields
                     .into_iter()
                     .map(|field| {
-                        if !field.quoted && field.text == "\\N" {
+                        if field.is_null() {
                             None
                         } else {
                             Some(field.text)
@@ -278,7 +285,7 @@ fn inspect(path: &Path) -> Result<CsvPreview, String> {
         status: CsvPreviewStatus::Selected,
         path: canonical.to_string_lossy().into_owned(),
         name,
-        fingerprint: digest,
+        fingerprint: format!("{:x}", hash.finalize()),
         headers: header.fields.into_iter().map(|field| field.text).collect(),
         sample,
         rows,
@@ -309,22 +316,145 @@ pub(super) fn mapped_csv(record: &Record, mapping: &[Option<String>]) -> Vec<u8>
             out.push(b',');
         }
         let field = &record.fields[index];
-        if !field.quoted && field.text == "\\N" {
+        if field.is_null() {
             out.extend_from_slice(b"\\N");
         } else {
-            out.push(b'"');
-            for byte in field.text.as_bytes() {
-                if *byte == b'"' {
-                    out.push(b'"');
-                }
-                out.push(*byte);
-            }
-            out.push(b'"');
+            write_quoted_field(&mut out, &field.text);
         }
     }
     out.push(b'\n');
     out
 }
+
+fn write_quoted_field(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
+    for byte in text.bytes() {
+        if byte == b'"' {
+            out.push(b'"');
+        }
+        out.push(byte);
+    }
+    out.push(b'"');
+}
+
+pub(super) struct ClickHouseCsv {
+    pub file: File,
+    pub length: u64,
+    pub rows: u64,
+    pub columns: Vec<ClickHouseCsvColumn>,
+}
+
+pub(super) struct ClickHouseCsvColumn {
+    pub name: String,
+    pub first_null_row: Option<u64>,
+}
+
+struct HashingReader<'a> {
+    input: File,
+    hash: &'a mut Sha256,
+}
+
+impl Read for HashingReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let length = self.input.read(buffer)?;
+        self.hash.update(&buffer[..length]);
+        Ok(length)
+    }
+}
+
+// Stage the exact bytes whose fingerprint we verify before submitting an INSERT.
+// The temporary file is private and grows only with the mapped CSV.
+fn stage_clickhouse_csv(
+    path: &Path,
+    fingerprint: &str,
+    database: &str,
+    relation: &str,
+    mapping: &[Option<String>],
+) -> Result<ClickHouseCsv, String> {
+    let input = File::open(path).map_err(|_| "The CSV file is no longer available.")?;
+    let mut hash = Sha256::new();
+    let mut reader = CsvReader::new(HashingReader {
+        input,
+        hash: &mut hash,
+    });
+    let header = reader.record()?.ok_or("The CSV file has no header row.")?;
+    if header.fields.len() != mapping.len() {
+        return Err("The CSV header changed after preview. Choose the file again.".into());
+    }
+    let staging_error = |_| "Could not stage the CSV file for ClickHouse import.";
+    let mut file = tempfile::tempfile().map_err(staging_error)?;
+    let mut output = BufWriter::new(&mut file);
+    let quote = |name: &str| quote_identifier(&Engine::ClickHouse, name);
+    let columns = mapping
+        .iter()
+        .flatten()
+        .map(|name| quote(name))
+        .collect::<Vec<_>>();
+    writeln!(
+        output,
+        "INSERT INTO {}.{} ({}) FORMAT CSVWithNames",
+        quote(database),
+        quote(relation),
+        columns.join(", ")
+    )
+    .map_err(staging_error)?;
+    let mut names = Vec::new();
+    for name in mapping.iter().flatten() {
+        if !names.is_empty() {
+            names.push(b',');
+        }
+        write_quoted_field(&mut names, name);
+    }
+    names.push(b'\n');
+    output.write_all(&names).map_err(staging_error)?;
+    let mut first_null_rows = vec![None; mapping.len()];
+    let mut rows = 0;
+    while let Some(record) = reader.record()? {
+        rows += 1;
+        if record.fields.len() != mapping.len() {
+            return Err(format!(
+                "CSV data row {rows} (file line {}) has {} columns; the header has {}.",
+                record.line,
+                record.fields.len(),
+                mapping.len()
+            ));
+        }
+        for ((first_null_row, column), field) in
+            first_null_rows.iter_mut().zip(mapping).zip(&record.fields)
+        {
+            if column.is_some() && first_null_row.is_none() && field.is_null() {
+                *first_null_row = Some(rows);
+            }
+        }
+        output
+            .write_all(&mapped_csv(&record, mapping))
+            .map_err(staging_error)?;
+    }
+    if format!("{:x}", hash.finalize()) != fingerprint {
+        return Err("The CSV file changed after preview. Choose it again.".into());
+    }
+    output.flush().map_err(staging_error)?;
+    drop(output);
+    let length = file.stream_position().map_err(staging_error)?;
+    file.rewind().map_err(staging_error)?;
+    let columns = mapping
+        .iter()
+        .zip(first_null_rows)
+        .filter_map(|(name, first_null_row)| {
+            Some(ClickHouseCsvColumn {
+                name: name.as_ref()?.clone(),
+                first_null_row,
+            })
+        })
+        .collect();
+    Ok(ClickHouseCsv {
+        file,
+        length,
+        rows,
+        columns,
+    })
+}
+
 pub(super) fn copy_error(error: tokio_postgres::Error) -> String {
     let Some(db) = error.as_db_error() else {
         return "PostgreSQL import failed. Check the connection and try again.".into();
@@ -383,14 +513,14 @@ pub async fn import_csv(
 ) -> Result<CsvImportResult, String> {
     validate_id(&profile_id)?;
     let NodeId::Relation {
-        database: Some(database),
+        database,
         namespace,
         relation,
     } = NodeId::parse(&node_id)?
     else {
-        return Err("CSV import requires a PostgreSQL table.".into());
+        return Err("CSV import requires a PostgreSQL or ClickHouse table.".into());
     };
-    let selected: Vec<String> = mapping.iter().filter_map(Clone::clone).collect();
+    let selected: Vec<&String> = mapping.iter().flatten().collect();
     if mapping.is_empty() || mapping.len() > MAX_COLUMNS || selected.is_empty() {
         return Err("Map at least one CSV column to a table column.".into());
     }
@@ -399,37 +529,63 @@ pub async fn import_csv(
     {
         return Err("Each table column can be mapped only once.".into());
     }
-    let path = PathBuf::from(path);
-    let checked = tauri::async_runtime::spawn_blocking(move || {
-        let canonical = path
-            .canonicalize()
-            .map_err(|_| "The CSV file is no longer available.")?;
-        if fingerprint(&canonical)? != expected_fingerprint {
-            return Err("The CSV file changed after preview. Choose it again.".into());
-        }
-        Ok::<_, String>(canonical)
-    })
-    .await
-    .map_err(|_| "Could not verify the CSV file.".to_string())??;
     let connection_state = app.state::<connections::ConnectionsState>();
     let (mut draft, password, tunnel) =
         connections::session_credentials(app.clone(), connection_state.inner(), profile_id).await?;
     if draft.read_only {
         return Err(super::read_only::REFUSAL.into());
     }
-    if draft.engine != Engine::PostgreSql || draft.target_key() != expected_target_key {
+    if !matches!(
+        (&draft.engine, &database),
+        (Engine::PostgreSql, Some(_)) | (Engine::ClickHouse, None)
+    ) || draft.target_key() != expected_target_key
+    {
         return Err("The table's connection changed. Reopen the table before importing.".into());
     }
-    draft.database = database;
     let tunnel = match tunnel {
         Some(request) => Some(request.open().await?),
         None => None,
     };
-    let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
-    session
-        .import_csv(&checked, &namespace, &relation, &mapping)
+    let path = PathBuf::from(path);
+    let rows_imported = if let Some(database) = database {
+        let checked = tauri::async_runtime::spawn_blocking(move || {
+            let canonical = path
+                .canonicalize()
+                .map_err(|_| "The CSV file is no longer available.")?;
+            if fingerprint(&canonical)? != expected_fingerprint {
+                return Err("The CSV file changed after preview. Choose it again.".into());
+            }
+            Ok::<_, String>(canonical)
+        })
         .await
-        .map(|rows_imported| CsvImportResult { rows_imported })
+        .map_err(|_| "Could not verify the CSV file.".to_string())??;
+        draft.database = database;
+        let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
+        session
+            .import_csv(&checked, &namespace, &relation, &mapping)
+            .await?
+    } else {
+        for name in &selected {
+            crate::metadata::model::identifier(name)?;
+        }
+        let (csv, namespace, relation) = tauri::async_runtime::spawn_blocking(move || {
+            let csv = stage_clickhouse_csv(
+                &path,
+                &expected_fingerprint,
+                &namespace,
+                &relation,
+                &mapping,
+            )?;
+            Ok::<_, String>((csv, namespace, relation))
+        })
+        .await
+        .map_err(|_| "Could not prepare the CSV file.".to_string())??;
+        let session =
+            super::clickhouse::ClickHouseSession::connect_with_tunnel(&draft, &password, tunnel)
+                .await?;
+        session.import_csv(csv, &namespace, &relation).await?
+    };
+    Ok(CsvImportResult { rows_imported })
 }
 
 #[cfg(test)]
@@ -484,5 +640,39 @@ mod tests {
             &[None, Some("a".into()), Some("b".into()), Some("c".into())],
         );
         assert_eq!(csv, b"\\N,\"\\N\",\"x\"\"y\"\n");
+    }
+
+    #[test]
+    fn stages_clickhouse_csv_with_destination_headers_and_sql_nulls() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            source.path(),
+            b"\xef\xbb\xbfid,source,skip\r\n1,\\N,x\r\n2,\"\\N\",x\r\n3,,x\r\n4,\"two\r\nlines\",x\r\n",
+        )
+        .unwrap();
+        let mapping = [
+            Some("id".to_string()),
+            Some("renamed\"note".to_string()),
+            None,
+        ];
+        let digest = fingerprint(source.path()).unwrap();
+        let mut staged =
+            stage_clickhouse_csv(source.path(), &digest, "db", "a`b", &mapping).unwrap();
+        let mut csv = Vec::new();
+        staged.file.read_to_end(&mut csv).unwrap();
+        assert_eq!(staged.rows, 4);
+        assert_eq!(staged.columns[0].first_null_row, None);
+        assert_eq!(staged.columns[1].first_null_row, Some(1));
+        assert_eq!(staged.length, csv.len() as u64);
+        assert_eq!(
+            csv,
+            b"INSERT INTO `db`.`a\\`b` (`id`, `renamed\"note`) FORMAT CSVWithNames\n\"id\",\"renamed\"\"note\"\n\"1\",\\N\n\"2\",\"\\N\"\n\"3\",\"\"\n\"4\",\"two\r\nlines\"\n"
+        );
+        assert!(
+            stage_clickhouse_csv(source.path(), "stale", "db", "a`b", &mapping)
+                .err()
+                .unwrap()
+                .contains("changed after preview")
+        );
     }
 }

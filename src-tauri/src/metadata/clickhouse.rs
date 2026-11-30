@@ -1,15 +1,17 @@
 use super::model::*;
+use super::relation::{RelationColumn, RelationInfo};
 use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::clickhouse_transport::{
     clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
 use crate::connections::model::ConnectionDraft;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// A tree expansion that hangs is a worse failure than one that reports a
 /// timeout, so catalog reads do not inherit the profile's query timeout.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RELATION_COLUMNS: usize = 10_000;
 
 // Every identifier reaches the server as a typed HTTP query parameter, so no
 // catalog statement is ever built by formatting a name into SQL.
@@ -45,6 +47,12 @@ FORMAT JSONCompactEachRow";
 pub const COLUMNS_SQL: &str = "SELECT name, type FROM system.columns \
 WHERE database = {namespace:String} AND table = {relation:String} \
 ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+const RELATION_ENGINE_SQL: &str = "SELECT engine FROM system.tables \
+WHERE database = {namespace:String} AND name = {relation:String} \
+LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
+const RELATION_COLUMNS_SQL: &str = "SELECT name, type, default_kind FROM system.columns \
+WHERE database = {namespace:String} AND table = {relation:String} \
+ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub const SEARCH_SQL: &str = "SELECT * FROM (\
 SELECT database, name AS object, '' AS field, engine FROM system.tables \
 WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
@@ -65,7 +73,7 @@ AND positionCaseInsensitive(name, {term:String}) > 0 \
 ORDER BY database, object LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 pub struct ClickHouseCatalog {
     client: reqwest::Client,
-    forwarder: Option<crate::ssh::forward::Forwarder>,
+    forwarder: Option<Arc<crate::ssh::forward::Forwarder>>,
     draft: ConnectionDraft,
     password: String,
     /// The databases the profile chose to see, empty for all of them. Held
@@ -94,6 +102,80 @@ pub(super) fn relation_kind(engine: &str) -> MetadataKind {
 }
 
 impl ClickHouseCatalog {
+    pub(crate) async fn relation(&self, id: &NodeId) -> Result<RelationInfo, String> {
+        let NodeId::Relation {
+            database: None,
+            namespace,
+            relation,
+        } = id
+        else {
+            return Err("This relation does not belong to a ClickHouse database.".into());
+        };
+        self.relation_info(namespace, relation).await
+    }
+
+    pub(crate) async fn relation_info(
+        &self,
+        namespace: &str,
+        relation: &str,
+    ) -> Result<RelationInfo, String> {
+        if matches!(
+            namespace,
+            "system" | "INFORMATION_SCHEMA" | "information_schema"
+        ) {
+            return Err("ClickHouse system tables do not support CSV import.".into());
+        }
+        let params = [("namespace", namespace), ("relation", relation)];
+        let table = self
+            .rows(RELATION_ENGINE_SQL, &params, 1)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("The table no longer exists, or this account cannot read it.")?;
+        let engine = text(&table, 0)?;
+        if engine == "Dictionary" {
+            return Err("CSV import is unavailable for ClickHouse Dictionary tables.".into());
+        }
+        let rows = self
+            .rows(RELATION_COLUMNS_SQL, &params, MAX_RELATION_COLUMNS + 1)
+            .await?;
+        if rows.len() > MAX_RELATION_COLUMNS {
+            return Err("The table has too many columns to prepare a CSV import.".into());
+        }
+        let columns = rows
+            .into_iter()
+            .map(|row| {
+                let data_type = text(&row, 1)?;
+                let default_kind = text(&row, 2)?;
+                Ok(RelationColumn {
+                    name: text(&row, 0)?,
+                    not_null: !data_type.starts_with("Nullable(")
+                        && !data_type.starts_with("LowCardinality(Nullable(")
+                        && !data_type.starts_with("Variant(")
+                        && !data_type.starts_with("Dynamic(")
+                        && data_type != "Dynamic",
+                    data_type,
+                    has_default: !default_kind.is_empty(),
+                    generated: !matches!(default_kind.as_str(), "" | "DEFAULT" | "EPHEMERAL"),
+                    identity_always: false,
+                    encoding: None,
+                    dist_key: None,
+                    sort_key_order: None,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(RelationInfo {
+            view: relation_kind(&engine) != MetadataKind::Table,
+            columns,
+            redshift: None,
+            row_key: None,
+            keys: Vec::new(),
+            foreign_keys: Vec::new(),
+            referenced_by: Vec::new(),
+            indexes: Vec::new(),
+        })
+    }
+
     pub async fn table_structure(
         &self,
         id: &NodeId,
@@ -143,16 +225,31 @@ impl ClickHouseCatalog {
             Some(Duration::from_secs(draft.connect_timeout_seconds) + QUERY_TIMEOUT),
             1,
         )?;
-        Ok(Self {
+        let client = builder
+            .build()
+            .map_err(|_| "Could not initialize verified HTTP transport.")?;
+        Ok(Self::from_transport(
+            draft,
+            password,
+            client,
+            forwarder.map(Arc::new),
+        ))
+    }
+
+    pub(crate) fn from_transport(
+        draft: &ConnectionDraft,
+        password: &str,
+        client: reqwest::Client,
+        forwarder: Option<Arc<crate::ssh::forward::Forwarder>>,
+    ) -> Self {
+        Self {
             forwarder,
-            client: builder
-                .build()
-                .map_err(|_| "Could not initialize verified HTTP transport.")?,
+            client,
             chosen: draft.databases.clone(),
             draft: draft.clone(),
             password: password.into(),
             features: tokio::sync::OnceCell::new(),
-        })
+        }
     }
 
     /// Ignore the profile's choice of databases, so the root listing reports

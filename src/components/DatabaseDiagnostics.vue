@@ -11,21 +11,24 @@ import { formatCount } from "../formatCount";
 import MonitorTabs from "./MonitorTabs.vue";
 
 const props = defineProps<{ profile: ConnectionProfile }>();
-const options = computed(() =>
-  props.profile.engine === "postgresql"
-    ? [
+const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
+  switch (props.profile.engine) {
+    case "postgresql":
+      return [
         { id: "blocking", label: "Blocking sessions" },
         { id: "transactions", label: "Long transactions" },
-      ]
-    : [
+      ];
+    case "redshift":
+      return [{ id: "redshiftLocks", label: "Lock contention" }];
+    case "clickhouse":
+      return [
         { id: "mutations", label: "Mutations" },
         { id: "merges", label: "Merges" },
         { id: "replicas", label: "Replicas" },
-      ],
-);
-const section = ref<DiagnosticSection>(
-  props.profile.engine === "postgresql" ? "blocking" : "mutations",
-);
+      ];
+  }
+});
+const section = ref<DiagnosticSection>(options.value[0]!.id);
 const snapshot = ref<DatabaseDiagnostics | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -43,6 +46,7 @@ const emptyText = computed(
   () =>
     ({
       blocking: "No blocked sessions visible to this account.",
+      redshiftLocks: "No waiting locks visible to this account.",
       transactions:
         "No transactions older than one minute visible to this account.",
       mutations: "No unfinished mutations.",
@@ -113,7 +117,9 @@ onBeforeUnmount(() => {
       {{
         profile.engine === "postgresql"
           ? "Server-wide sessions visible to this account. Long transactions have been open for at least one minute."
-          : "Reads system tables on this server. Visibility depends on this account’s privileges; cluster-wide coverage is not implied."
+          : profile.engine === "redshift"
+            ? "Shows waiting locks and visible granted locks on the same relations."
+            : "Reads system tables on this server. Visibility depends on this account’s privileges; cluster-wide coverage is not implied."
       }}
     </p>
     <div class="session-monitor-controls">
@@ -209,6 +215,30 @@ onBeforeUnmount(() => {
             >
               The blocking session may have finished since this snapshot began.
             </p>
+          </li>
+        </ul>
+        <ul
+          v-else-if="data.kind === 'redshiftLocks'"
+          class="session-monitor-list"
+        >
+          <li
+            v-for="(lock, index) in data.rows"
+            :key="`${lock.pid}:${lock.transactionId}:${index}`"
+            class="session-monitor-entry"
+          >
+            <div class="session-monitor-meta">
+              <strong>{{ lock.granted ? "Granted" : "Waiting" }}</strong>
+              <span>PID {{ lock.pid }}</span>
+              <span>{{ lock.user || "Unknown user" }}</span>
+              <span v-if="lock.database">{{ lock.database }}</span>
+            </div>
+            <div class="monitor-metrics">
+              <span>Transaction {{ lock.transactionId }}</span>
+              <span>{{ lock.mode }}</span>
+              <span v-if="lock.relationId">Relation {{ lock.relationId }}</span>
+              <span v-else>{{ lock.objectType }}</span>
+              <span v-if="lock.startedAt">Started {{ lock.startedAt }}</span>
+            </div>
           </li>
         </ul>
         <ul v-else-if="data.kind === 'mutations'" class="session-monitor-list">

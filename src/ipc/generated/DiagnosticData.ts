@@ -3,5 +3,6 @@ import type { ClickHouseMerge } from "./ClickHouseMerge";
 import type { ClickHouseMutation } from "./ClickHouseMutation";
 import type { ClickHouseReplica } from "./ClickHouseReplica";
 import type { PostgresDiagnosticSession } from "./PostgresDiagnosticSession";
+import type { RedshiftLock } from "./RedshiftLock";
 
-export type DiagnosticData = { "kind": "blocking", "rows": Array<PostgresDiagnosticSession> } | { "kind": "transactions", "rows": Array<PostgresDiagnosticSession> } | { "kind": "mutations", "rows": Array<ClickHouseMutation> } | { "kind": "merges", "rows": Array<ClickHouseMerge> } | { "kind": "replicas", "rows": Array<ClickHouseReplica> };
+export type DiagnosticData = { "kind": "blocking", "rows": Array<PostgresDiagnosticSession> } | { "kind": "redshiftLocks", "rows": Array<RedshiftLock> } | { "kind": "transactions", "rows": Array<PostgresDiagnosticSession> } | { "kind": "mutations", "rows": Array<ClickHouseMutation> } | { "kind": "merges", "rows": Array<ClickHouseMerge> } | { "kind": "replicas", "rows": Array<ClickHouseReplica> };
