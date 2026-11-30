@@ -1,0 +1,296 @@
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  type Ref,
+} from "vue";
+import type { Engine } from "../connections/types";
+import { writeClipboardText } from "../platform/clipboard";
+import {
+  formatGridCopy,
+  selectionBounds,
+  type CopyFormat,
+  type GridSelection,
+} from "./gridCopy";
+import { copyErrorText } from "./resultError";
+import {
+  resultApi,
+  type ColumnDescriptor,
+  type ResultDescriptor,
+} from "./results";
+import { parseSpreadsheetPaste } from "./spreadsheetPaste";
+import type { GridEdits } from "./useTableEdits";
+
+export function useResultGridSelection(
+  props: {
+    result: ResultDescriptor;
+    setIndex: number;
+    engine: Engine;
+    tableName?: string;
+    edits?: GridEdits | null;
+  },
+  {
+    host,
+    columns,
+    rowCount,
+    newRows,
+    displayCount,
+    isSorting,
+    isEditing,
+  }: {
+    host: Readonly<Ref<HTMLElement | null>>;
+    columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
+    rowCount: Readonly<Ref<number>>;
+    newRows: Readonly<Ref<readonly GridEdits["inserts"][number][]>>;
+    displayCount: Readonly<Ref<number>>;
+    isSorting: () => boolean;
+    isEditing: () => boolean;
+  },
+) {
+  const selection = shallowRef<GridSelection | null>(null);
+  const copying = ref(false);
+  const copyError = ref("");
+  const copied = ref("");
+  const pasteMessage = ref("");
+  const pasteError = ref("");
+  const pasting = ref(false);
+
+  let dragging = false;
+  const bounds = computed(() =>
+    selection.value
+      ? selectionBounds(
+          selection.value,
+          displayCount.value,
+          columns.value.length,
+        )
+      : null,
+  );
+
+  function clearCopyStatus() {
+    copyError.value = "";
+    copied.value = "";
+  }
+  function reset() {
+    selection.value = null;
+    clearCopyStatus();
+  }
+
+  function selected(row: number, column: number) {
+    const b = bounds.value;
+    return (
+      !!b &&
+      row >= b.rowStart &&
+      row < b.rowEnd &&
+      column >= b.columnStart &&
+      column < b.columnEnd
+    );
+  }
+  function select(
+    row: number,
+    column: number,
+    extend = false,
+    mode: GridSelection["mode"] = "cells",
+  ) {
+    const anchor =
+      extend && selection.value && selection.value.mode === mode
+        ? selection.value.anchor
+        : { row, column };
+    selection.value = { anchor, focus: { row, column }, mode };
+    clearCopyStatus();
+  }
+  function selectCell(
+    row: number,
+    column: number,
+    event: MouseEvent | PointerEvent,
+  ) {
+    select(row, column, event.shiftKey);
+  }
+  function startDrag(row: number, column: number, event: PointerEvent) {
+    if (event.button !== 0) return;
+    dragging = true;
+    selectCell(row, column, event);
+  }
+  function continueDrag(row: number, column: number, event: PointerEvent) {
+    if (dragging && event.buttons === 1 && selection.value)
+      selection.value = {
+        anchor: selection.value.anchor,
+        focus: { row, column },
+        mode: "cells",
+      };
+  }
+  function stopDrag() {
+    dragging = false;
+  }
+  onMounted(() => document.addEventListener("pointerup", stopDrag));
+  onBeforeUnmount(() => document.removeEventListener("pointerup", stopDrag));
+
+  async function copy(format: CopyFormat) {
+    const b = bounds.value;
+    if (!b || copying.value || isSorting()) return;
+    copying.value = true;
+    copyError.value = "";
+    copied.value = "";
+    const headers = columns.value
+      .slice(b.columnStart, b.columnEnd)
+      .map((column) => column.name);
+    let exact: ReturnType<typeof resultApi.copyRange> | undefined;
+    try {
+      // Copy always reads the retained original result; pending edits are not submitted data.
+      exact = resultApi.copyRange(
+        props.result.resultId,
+        props.setIndex,
+        b.rowStart,
+        b.rowEnd,
+        b.columnStart,
+        b.columnEnd,
+      );
+      const content = exact.then((rows) =>
+        formatGridCopy(
+          format,
+          headers,
+          rows,
+          props.engine,
+          props.tableName,
+          columns.value[b.columnStart]?.nativeType,
+        ),
+      );
+      await writeClipboardText(content);
+      const labels: Partial<Record<CopyFormat, string>> = {
+        tsv: "Cells",
+        in: "IN clause",
+        markdown: "Markdown",
+      };
+      const label = labels[format] ?? format.toUpperCase();
+      copied.value = `${label} copied.`;
+    } catch (error) {
+      // WebKit turns a rejected ClipboardItem promise into a generic abort.
+      // Prefer the actual range-read error, such as the size limit, when one
+      // caused that abort.
+      if (exact) {
+        try {
+          await exact;
+        } catch (readError) {
+          error = readError;
+        }
+      }
+      copyError.value = copyErrorText(error, "selection");
+    } finally {
+      copying.value = false;
+    }
+  }
+
+  async function pasteRange(event: ClipboardEvent) {
+    if (
+      isSorting() ||
+      isEditing() ||
+      !(event.target instanceof Node) ||
+      !host.value?.contains(event.target) ||
+      event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement
+    )
+      return;
+    if (props.edits?.state !== "editable" || selection.value?.mode !== "cells")
+      return;
+    const content = event.clipboardData?.getData("text/plain");
+    if (!content) return;
+    event.preventDefault();
+    if (pasting.value) return;
+    pasteError.value = "";
+    pasteMessage.value = "";
+    pasting.value = true;
+    const edits = props.edits;
+    const resultId = props.result.resultId;
+    const start = bounds.value;
+    const preparedRows: number[] = [];
+    let applied = false;
+    try {
+      if (!start) throw new Error("Select the first destination cell.");
+      const rows = parseSpreadsheetPaste(content);
+      if (!rows.length) return;
+      const width = rows[0]!.length;
+      if (rows.length * width > 10_000)
+        throw new Error(
+          "This range is too large for a grid paste. Import it as CSV instead.",
+        );
+      if (start.columnStart + width > columns.value.length)
+        throw new Error("The pasted range extends beyond the table columns.");
+      const names = columns.value
+        .slice(start.columnStart, start.columnStart + width)
+        .map((column) => column.name);
+      const readonly = names.find((name) => !edits.editable(name));
+      if (readonly) throw new Error(`Column ${readonly} cannot be edited.`);
+      const end = start.rowStart + rows.length;
+      if (start.rowStart < rowCount.value && end > rowCount.value)
+        throw new Error(
+          "The pasted range extends beyond loaded rows. Add a new row before pasting new records.",
+        );
+      // Read every original and version before changing a cell. A failed read
+      // cannot leave a half-pasted rectangle in the pending changes.
+      const targets: number[] = [];
+      for (
+        let row = start.rowStart;
+        row < Math.min(end, rowCount.value);
+        row++
+      ) {
+        if (edits.deleted(row))
+          throw new Error(`Row ${row + 1} is marked for deletion.`);
+        targets.push(row);
+      }
+      const problem = await edits.prepareRows(targets, names);
+      if (problem) throw new Error(problem);
+      preparedRows.push(...targets);
+      if (
+        props.result.resultId !== resultId ||
+        props.edits?.state !== "editable"
+      )
+        return;
+      if (start.rowStart >= rowCount.value) {
+        while (rowCount.value + newRows.value.length < end) edits.addRow();
+      }
+      rows.forEach((values, rowIndex) => {
+        const row = start.rowStart + rowIndex;
+        values.forEach((text, columnIndex) => {
+          const name = names[columnIndex]!;
+          if (row < rowCount.value) edits.set(row, name, { text });
+          else {
+            const insert = newRows.value[row - rowCount.value];
+            if (insert) edits.setNew(insert.id, name, { text });
+          }
+        });
+      });
+      applied = true;
+      selection.value = {
+        anchor: { row: start.rowStart, column: start.columnStart },
+        focus: { row: end - 1, column: start.columnStart + width - 1 },
+        mode: "cells",
+      };
+      pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`;
+    } catch (error) {
+      pasteError.value =
+        error instanceof Error ? error.message : "Could not paste the range.";
+    } finally {
+      if (!applied) for (const row of preparedRows) edits.release(row);
+      pasting.value = false;
+    }
+  }
+
+  return {
+    selection,
+    bounds,
+    selected,
+    select,
+    selectCell,
+    startDrag,
+    continueDrag,
+    reset,
+    copying,
+    copyError,
+    copied,
+    copy,
+    pasteError,
+    pasteMessage,
+    pasteRange,
+  };
+}

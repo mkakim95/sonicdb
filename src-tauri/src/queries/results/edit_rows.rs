@@ -1,4 +1,4 @@
-use super::{copy_value, CopyCell, ResultStore, RowVersion};
+use super::{read::copy_value, CopyCell, ResultStore, RowVersion};
 use serde::Serialize;
 use std::collections::HashSet;
 

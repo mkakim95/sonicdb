@@ -1,8 +1,14 @@
-export {};
+import type { NativeInvoke } from "./nativeMock";
 
 declare global {
   interface Window {
-    /** The Tauri IPC bridge, which each UI spec replaces with its own mock. */
-    __TAURI_INTERNALS__: any;
+    __TAURI_INTERNALS__: {
+      invoke: NativeInvoke;
+      transformCallback?: (
+        callback: (payload: unknown) => void,
+        once?: boolean,
+      ) => number;
+      metadata?: { currentWindow: { label: string } };
+    };
   }
 }

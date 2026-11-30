@@ -1,9 +1,11 @@
+import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
+import { installNativeMock } from "./nativeMock";
 import { expect, test } from "@playwright/test";
 
 test("shows growing rows before completion and retains the viewport after a late error", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const columns = [
       {
         name: "value",
@@ -11,12 +13,14 @@ test("shows growing rows before completion and retains the viewport after a late
         nativeTypeId: 25,
         typeModifier: -1,
         nullable: false,
-        representation: "textOrBinary",
+        representation: "textOrBinary" as const,
       },
     ];
-    const session = {
+    const session: SessionSnapshot = {
+      currentDatabase: null,
+      searchPath: null,
       profileId: "p",
-      engine: "postgresql",
+      engine: "postgresql" as const,
       activity: "idle",
       transaction: "none",
       affinity: "unknown",
@@ -32,7 +36,7 @@ test("shows growing rows before completion and retains the viewport after a late
     const descriptor = () => ({
       resultId: queryId,
       status: terminal,
-      sets: [{ columns, rowCount: count }],
+      sets: [{ rowVersions: false, columns, rowCount: count }],
       rowsRetained: count,
       retainedBytes: count * 64,
       limitReason: null,
@@ -47,25 +51,25 @@ test("shows growing rows before completion and retains the viewport after a late
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: any = {}) => {
-          if (command === "list_connections")
-            return [
-              {
-                id: "p",
-                name: "Local",
-                engine: "postgresql",
-                host: "localhost",
-                port: 5432,
-                database: "test",
-                username: "me",
-                tlsMode: "disable",
-                connectTimeoutSeconds: 10,
-                queryTimeoutSeconds: 30,
-                hasPassword: false,
-              },
-            ];
-          if (command === "query_safety") return [];
-          if (command === "execute_query") {
+        invoke: window.__createNativeInvoke({
+          list_connections: () => [
+            {
+              ...window.__nativeProfileDefaults,
+              id: "p",
+              name: "Local",
+              engine: "postgresql" as const,
+              host: "localhost",
+              port: 5432,
+              database: "test",
+              username: "me",
+              tlsMode: "disable" as const,
+              connectTimeoutSeconds: 10,
+              queryTimeoutSeconds: 30,
+              hasPassword: false,
+            },
+          ],
+          query_safety: () => [],
+          execute_query: (args) => {
             queryId = args.queryId;
             count = 0;
             terminal = "running";
@@ -77,6 +81,7 @@ test("shows growing rows before completion and retains the viewport after a late
                 session.activity = "idle";
                 session.queryId = null;
                 resolve({
+                  analysisAvailable: false,
                   queryId,
                   status,
                   elapsedMs: 400,
@@ -90,41 +95,38 @@ test("shows growing rows before completion and retains the viewport after a late
                 });
               };
             });
-          }
-          if (command === "session_snapshot") return { ...session };
-          if (command === "result_progress")
-            return {
-              resultId: queryId,
-              status: terminal,
-              rowCounts: [count],
-              rowsRetained: count,
-              retainedBytes: count * 64,
-              limitReason: null,
-            };
-          if (command === "result_descriptor") return descriptor();
-          if (command === "result_viewport")
-            return {
-              rowStart: args.rowStart,
-              columnStart: args.columnStart,
-              rows: Array.from(
+          },
+          session_snapshot: () => ({ ...session }),
+          result_progress: () => ({
+            resultId: queryId,
+            status: terminal,
+            rowCounts: [count],
+            rowsRetained: count,
+            retainedBytes: count * 64,
+            limitReason: null,
+          }),
+          result_descriptor: () => descriptor(),
+          result_viewport: (args) => ({
+            rowStart: args.rowStart,
+            columnStart: args.columnStart,
+            rows: Array.from(
+              {
+                length: Math.min(
+                  args.rowCount,
+                  Math.max(0, count - args.rowStart),
+                ),
+              },
+              (_, index) => [
                 {
-                  length: Math.min(
-                    args.rowCount,
-                    Math.max(0, count - args.rowStart),
-                  ),
+                  text: `row ${args.rowStart + index + 1}`,
+                  isNull: false,
+                  truncated: false,
+                  encoding: "utf8" as const,
                 },
-                (_, index) => [
-                  {
-                    text: `row ${args.rowStart + index + 1}`,
-                    isNull: false,
-                    truncated: false,
-                    encoding: "utf8",
-                  },
-                ],
-              ),
-            };
-          return null;
-        },
+              ],
+            ),
+          }),
+        }),
       },
     });
   });
@@ -173,7 +175,7 @@ test("shows growing rows before completion and retains the viewport after a late
 test("loads PostgreSQL edit keys only after a previewed table read completes", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const nodeId = ["t", "analytics", "public", "orders"].join("\x1f");
     const sql = 'SELECT * FROM "public"."orders" LIMIT 100';
     localStorage.setItem(
@@ -189,7 +191,7 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
             doc: sql,
             binding: { profileId: "pg", database: "", targetKey: "pg-route" },
             table: {
-              engine: "postgresql",
+              engine: "postgresql" as const,
               nodeId,
               sql,
               size: 100,
@@ -208,11 +210,13 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
       nativeTypeId: null,
       typeModifier: null,
       nullable: name !== "id",
-      representation: "text",
+      representation: "text" as const,
     }));
-    const session = {
+    const session: SessionSnapshot = {
+      currentDatabase: null,
+      searchPath: null,
       profileId: "pg",
-      engine: "postgresql",
+      engine: "postgresql" as const,
       activity: "idle",
       transaction: "none",
       affinity: "clean",
@@ -243,26 +247,26 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: any = {}) => {
-          if (command === "list_connections")
-            return [
-              {
-                id: "pg",
-                name: "Warehouse",
-                engine: "postgresql",
-                host: "db.example.test",
-                port: 5432,
-                database: "analytics",
-                username: "analyst",
-                targetKey: "pg-route",
-                tlsMode: "disable",
-                connectTimeoutSeconds: 10,
-                queryTimeoutSeconds: 30,
-                hasPassword: true,
-              },
-            ];
-          if (command === "query_safety") return [];
-          if (command === "execute_query") {
+        invoke: window.__createNativeInvoke({
+          list_connections: () => [
+            {
+              ...window.__nativeProfileDefaults,
+              id: "pg",
+              name: "Warehouse",
+              engine: "postgresql" as const,
+              host: "db.example.test",
+              port: 5432,
+              database: "analytics",
+              username: "analyst",
+              targetKey: "pg-route",
+              tlsMode: "disable" as const,
+              connectTimeoutSeconds: 10,
+              queryTimeoutSeconds: 30,
+              hasPassword: true,
+            },
+          ],
+          query_safety: () => [],
+          execute_query: (args) => {
             queryId = args.queryId;
             session.activity = "running";
             session.queryId = queryId;
@@ -272,6 +276,7 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
                 session.activity = "idle";
                 session.queryId = null;
                 resolve({
+                  analysisAvailable: false,
                   queryId,
                   status,
                   elapsedMs: 400,
@@ -284,34 +289,32 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
                 });
               };
             });
-          }
-          if (command === "session_snapshot") return { ...session };
-          if (command === "result_progress")
-            return {
-              resultId: queryId,
-              status,
-              rowCounts: [1],
-              rowsRetained: 1,
-              retainedBytes: 128,
-              limitReason: null,
-            };
-          if (command === "result_descriptor") return descriptor();
-          if (command === "result_viewport")
-            return {
-              rowStart: args.rowStart,
-              columnStart: args.columnStart,
-              rows: [
-                ["1", "Ada"]
-                  .slice(args.columnStart, args.columnStart + args.columnCount)
-                  .map((text) => ({
-                    text,
-                    isNull: false,
-                    truncated: false,
-                    encoding: "utf8",
-                  })),
-              ],
-            };
-          if (command === "metadata_relation") {
+          },
+          session_snapshot: () => ({ ...session }),
+          result_progress: () => ({
+            resultId: queryId,
+            status,
+            rowCounts: [1],
+            rowsRetained: 1,
+            retainedBytes: 128,
+            limitReason: null,
+          }),
+          result_descriptor: () => descriptor(),
+          result_viewport: (args) => ({
+            rowStart: args.rowStart,
+            columnStart: args.columnStart,
+            rows: [
+              ["1", "Ada"]
+                .slice(args.columnStart, args.columnStart + args.columnCount)
+                .map((text) => ({
+                  text,
+                  isNull: false,
+                  truncated: false,
+                  encoding: "utf8" as const,
+                })),
+            ],
+          }),
+          metadata_relation: () => {
             relationReads++;
             return {
               view: false,
@@ -323,19 +326,26 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
                 generated: false,
                 identityAlways: false,
               })),
-              rowKey: { kind: "primary", name: "orders_pkey", columns: ["id"] },
+              rowKey: {
+                kind: "primary",
+                name: "orders_pkey",
+                columns: ["id"],
+              },
               keys: [],
               foreignKeys: [],
               referencedBy: [],
               indexes: [],
             };
-          }
-          if (command === "result_copy_range")
-            return [[{ data: "1", isNull: false, encoding: "utf8" }]];
-          if (command === "result_row_version")
-            return { tableOid: "16384", xmin: "8", ctid: "(0,1)" };
-          return null;
-        },
+          },
+          result_copy_range: () => [
+            [{ data: "1", isNull: false, encoding: "utf8" as const }],
+          ],
+          result_row_version: () => ({
+            tableOid: "16384",
+            xmin: "8",
+            ctid: "(0,1)",
+          }),
+        }),
       },
     });
   });

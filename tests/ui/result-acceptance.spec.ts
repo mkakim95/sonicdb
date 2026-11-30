@@ -1,3 +1,6 @@
+import type { ResultDescriptor } from "../../src/ipc/generated/ResultDescriptor";
+import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 
@@ -5,7 +8,7 @@ import { writeFile } from "node:fs/promises";
 // transport is replaced; it generates each requested rectangle on demand and
 // records scalar counters, never a result-sized row array or response history.
 async function fixture(page: Page) {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const metrics = {
       executions: 0,
       viewports: 0,
@@ -20,21 +23,24 @@ async function fixture(page: Page) {
       closes: 0,
     };
     const profile = {
+      ...window.__nativeProfileDefaults,
       id: "acceptance",
       name: "Acceptance fixture",
-      engine: "postgresql",
+      engine: "postgresql" as const,
       host: "localhost",
       port: 5432,
       database: "test",
       username: "test",
-      tlsMode: "disable",
+      tlsMode: "disable" as const,
       connectTimeoutSeconds: 10,
       queryTimeoutSeconds: 30,
       hasPassword: false,
     };
-    const session = {
+    const session: SessionSnapshot = {
+      currentDatabase: null,
+      searchPath: null,
       profileId: profile.id,
-      engine: "postgresql",
+      engine: "postgresql" as const,
       activity: "idle",
       transaction: "none",
       affinity: "unknown",
@@ -43,7 +49,7 @@ async function fixture(page: Page) {
       transactionStartedAt: null,
       capabilities: ["manualTransactions"],
     };
-    let descriptor: any = null;
+    let descriptor: ResultDescriptor | null = null;
     let hold = false;
     let release: (() => void) | null = null;
     Object.assign(window, {
@@ -62,20 +68,22 @@ async function fixture(page: Page) {
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: any = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "list_connections") return [profile];
-          if (command === "execute_query") {
+        invoke: window.__createNativeInvoke({
+          query_safety: () => [],
+          list_connections: () => [profile],
+          execute_query: (args) => {
             metrics.executions++;
             const rows = args.sql.includes("small") ? 100 : 1_000_000;
             descriptor = {
+              tableNodeId: null,
               resultId: args.queryId,
-              status: "completed",
+              status: "completed" as const,
               rowsRetained: rows,
               retainedBytes: rows * 8000,
               limitReason: null,
               sets: [
                 {
+                  rowVersions: false,
                   rowCount: rows,
                   columns: Array.from({ length: 1000 }, (_, i) => ({
                     name: `column_${i}`,
@@ -83,7 +91,7 @@ async function fixture(page: Page) {
                     nativeTypeId: null,
                     typeModifier: null,
                     nullable: true,
-                    representation: "textOrBinary",
+                    representation: "textOrBinary" as const,
                   })),
                 },
               ],
@@ -92,8 +100,9 @@ async function fixture(page: Page) {
               JSON.stringify(descriptor),
             ).length;
             return {
+              analysisAvailable: false,
               queryId: args.queryId,
-              status: "completed",
+              status: "completed" as const,
               elapsedMs: 1,
               rowsSeen: String(rows),
               message: "Query completed.",
@@ -102,9 +111,13 @@ async function fixture(page: Page) {
               messages: [],
               messagesTruncated: false,
             };
-          }
-          if (command === "result_descriptor") return descriptor;
-          if (command === "result_viewport") {
+          },
+          result_descriptor: ({ resultId }) => {
+            if (descriptor?.resultId !== resultId)
+              throw new Error("Unknown result");
+            return descriptor;
+          },
+          result_viewport: async (args) => {
             if (args.resultId !== descriptor?.resultId)
               throw new Error("Unknown result");
             if (
@@ -144,7 +157,7 @@ async function fixture(page: Page) {
                     text: `q${execution}:r${args.rowStart + row}c${args.columnStart + column}`,
                     isNull: false,
                     truncated: false,
-                    encoding: "utf8",
+                    encoding: "utf8" as const,
                   })),
                 ),
               };
@@ -157,16 +170,14 @@ async function fixture(page: Page) {
             } finally {
               metrics.active--;
             }
-          }
-          if (command === "session_snapshot") return session;
-          if (command === "close_session") {
+          },
+          session_snapshot: () => session,
+          close_session: () => {
             metrics.closes++;
             descriptor = null;
-            return null;
-          }
-          if (command === "set_result_active") return null;
-          throw new Error(`Unexpected native command: ${command}`);
-        },
+          },
+          set_result_active: () => {},
+        }),
       },
     });
   });

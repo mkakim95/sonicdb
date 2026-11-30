@@ -1,28 +1,19 @@
 <script setup lang="ts">
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  shallowRef,
-  useTemplateRef,
-  ref,
-  watch,
-} from "vue";
-import { resultApi, type ResultDescriptor } from "../queries/results";
-import { copyErrorText } from "../queries/resultError";
-import { writeClipboardText } from "../platform/clipboard";
+import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+import type { ResultDescriptor } from "../queries/results";
 import { formatCount } from "../formatCount";
-import {
-  formatGridCopy,
-  selectionBounds,
-  type CopyFormat,
-  type GridPosition,
-  type GridSelection,
+import type {
+  CopyFormat,
+  GridBounds,
+  GridPosition,
+  GridSelection,
 } from "../queries/gridCopy";
 import type { Engine } from "../connections/types";
 import { ROW_HEIGHT, HEADER_HEIGHT, ROW_LABEL_WIDTH } from "../queries/window";
 import { MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH } from "../queries/columnSizing";
+import { useResultGridSelection } from "../queries/useResultGridSelection";
+import { useResultGridReferences } from "../queries/useResultGridReferences";
+import { useResultGridEditing } from "../queries/useResultGridEditing";
 import { useResultViewport } from "../queries/useResultViewport";
 import { useResultColumnSizing } from "../queries/useResultColumnSizing";
 import ResultColumns from "./ResultColumns.vue";
@@ -33,9 +24,6 @@ import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
 import { useMenu } from "./useMenu";
 import type { GridEdits } from "../queries/useTableEdits";
-import type { CellValue } from "../queries/tableEdits";
-import type { GridBounds } from "../queries/gridCopy";
-import { parseSpreadsheetPaste } from "../queries/spreadsheetPaste";
 import {
   referencedRow,
   referencingRows,
@@ -105,41 +93,7 @@ const rowView = useTemplateRef<InstanceType<typeof ResultRowView>>("rowView");
 const pinned = computed(() => resultPins(props.pinKey, props.setIndex).value);
 
 const host = useTemplateRef<HTMLDivElement>("scroller");
-const selection = shallowRef<GridSelection | null>(null);
-const copying = ref(false);
-const copyError = ref("");
-const copied = ref("");
-const pasteMessage = ref("");
-const pasteError = ref("");
-const pasting = ref(false);
-const editing = ref<{ row: number; column: number; text: string } | null>(null);
 const editInput = useTemplateRef<HTMLInputElement>("editInput");
-/**
- * The one cell the inspector edits: a multi-line or long value opened for
- * editing. Selecting any other cell only inspects it, so Apply can never
- * land on a cell nobody asked to edit.
- */
-const inspectorCell = ref<{ row: number; column: number } | null>(null);
-const inspectorEditing = computed(
-  () =>
-    !!inspectorCell.value &&
-    selection.value?.focus.row === inspectorCell.value.row &&
-    selection.value?.focus.column === inspectorCell.value.column,
-);
-const sortBlocked = computed(
-  () =>
-    !props.sortable &&
-    (localSort.value.busy ||
-      copying.value ||
-      editing.value !== null ||
-      inspectorEditing.value ||
-      props.edits?.reorderBlocked),
-);
-watch(inspectorEditing, (editing) => {
-  if (editing || !inspectorCell.value) return;
-  releaseRow(inspectorCell.value.row);
-  inspectorCell.value = null;
-});
 const referencedTarget = ref<RowTarget | null>(null);
 const referencingTargets = ref<RowTarget[]>([]);
 const at = ref({ x: 0, y: 0 });
@@ -154,12 +108,37 @@ const {
   onFocusOut,
 } = useMenu(() => host.value);
 void root;
-let dragging = false;
 const schema = computed(() => props.result.sets[props.setIndex]);
 const columns = computed(() => schema.value?.columns ?? []);
 const rowCount = computed(() => schema.value?.rowCount ?? 0);
 const newRows = computed(() => props.edits?.inserts ?? []);
 const displayCount = computed(() => rowCount.value + newRows.value.length);
+const isSorting = () => localSort.value.busy;
+const {
+  selection,
+  bounds,
+  selected,
+  select,
+  selectCell,
+  startDrag,
+  continueDrag,
+  reset: resetSelection,
+  copying,
+  copyError,
+  copied,
+  copy,
+  pasteError,
+  pasteMessage,
+  pasteRange,
+} = useResultGridSelection(props, {
+  host,
+  columns,
+  rowCount,
+  newRows,
+  displayCount,
+  isSorting,
+  isEditing: () => editing.value !== null,
+});
 const {
   widths,
   totalWidth,
@@ -203,12 +182,52 @@ const {
   offsets,
   pinned,
   pinnedWidth,
-  onReset: () => {
-    selection.value = null;
-    copyError.value = "";
-    copied.value = "";
-  },
+  onReset: resetSelection,
 });
+const {
+  editing,
+  inspectorEditing,
+  columnName,
+  changed,
+  shown,
+  startEdit,
+  applyInspector,
+  commitEdit,
+  cancelEdit,
+  nextEdit,
+  menuEdit,
+  addNewRow,
+  duplicateSelected,
+  deleteSelected,
+} = useResultGridEditing(props, {
+  host,
+  columns,
+  rowCount,
+  newRows,
+  displayCount,
+  cell,
+  selection,
+  bounds,
+  select,
+  closeMenu,
+  editInput,
+  isSorting,
+});
+const { exactRow, foreignKey, goToReference } = useResultGridReferences(props, {
+  columns,
+  rowCount,
+  columnName,
+  openRow: (target) => emit("openRow", target),
+});
+const sortBlocked = computed(
+  () =>
+    !props.sortable &&
+    (localSort.value.busy ||
+      copying.value ||
+      editing.value !== null ||
+      inspectorEditing.value ||
+      props.edits?.reorderBlocked),
+);
 const visibleColumns = computed(() => [
   ...pinned.value,
   ...scrolledColumns.value.filter(
@@ -267,11 +286,6 @@ watch(
 function fit(column: number) {
   fitColumn(column, data.value);
 }
-const bounds = computed(() =>
-  selection.value
-    ? selectionBounds(selection.value, displayCount.value, columns.value.length)
-    : null,
-);
 watch(bounds, (value) => emit("selection", value), { immediate: true });
 function matchParts(text: string): { text: string; match: boolean }[] {
   const term = props.findTerm?.trim();
@@ -290,56 +304,6 @@ function matchParts(text: string): { text: string; match: boolean }[] {
   if (from < text.length) parts.push({ text: text.slice(from), match: false });
   return parts;
 }
-function selected(row: number, column: number) {
-  const b = bounds.value;
-  return (
-    !!b &&
-    row >= b.rowStart &&
-    row < b.rowEnd &&
-    column >= b.columnStart &&
-    column < b.columnEnd
-  );
-}
-function select(
-  row: number,
-  column: number,
-  extend = false,
-  mode: GridSelection["mode"] = "cells",
-) {
-  const anchor =
-    extend && selection.value && selection.value.mode === mode
-      ? selection.value.anchor
-      : { row, column };
-  selection.value = { anchor, focus: { row, column }, mode };
-  copyError.value = "";
-  copied.value = "";
-}
-function selectCell(
-  row: number,
-  column: number,
-  event: MouseEvent | PointerEvent,
-) {
-  select(row, column, event.shiftKey);
-}
-function startDrag(row: number, column: number, event: PointerEvent) {
-  if (event.button !== 0) return;
-  dragging = true;
-  selectCell(row, column, event);
-}
-function continueDrag(row: number, column: number, event: PointerEvent) {
-  if (dragging && event.buttons === 1 && selection.value)
-    selection.value = {
-      anchor: selection.value.anchor,
-      focus: { row, column },
-      mode: "cells",
-    };
-}
-function stopDrag() {
-  dragging = false;
-}
-onMounted(() => document.addEventListener("pointerup", stopDrag));
-onBeforeUnmount(() => document.removeEventListener("pointerup", stopDrag));
-
 async function contextMenu(
   event: MouseEvent,
   position?: GridPosition,
@@ -387,381 +351,10 @@ async function contextMenu(
       y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
     };
 }
-/**
- * The exact values of the named cells of one row, read cell by cell: a copy
- * is bounded at 1 MiB, and a large value in a column navigation does not
- * use must not make a foreign key unreachable.
- */
-async function exactRow(
-  row: number,
-  names: string[],
-): Promise<Record<string, string | null>> {
-  const wanted = [...new Set(names)]
-    .map(
-      (name) =>
-        [name, columns.value.findIndex((c) => c.name === name)] as const,
-    )
-    .filter(([, index]) => index >= 0);
-  const read = await Promise.all(
-    wanted.map(async ([name, index]) => {
-      const copied = (
-        await resultApi.copyRange(
-          props.result.resultId,
-          props.setIndex,
-          row,
-          row + 1,
-          index,
-          index + 1,
-        )
-      )[0]?.[0];
-      return [name, !copied || copied.isNull ? null : copied.data] as const;
-    }),
-  );
-  return Object.fromEntries(read);
-}
-function foreignKey(column: number) {
-  return props.edits?.info?.foreignKeys.find((item) =>
-    item.columns.includes(columnName(column)),
-  );
-}
-async function goToReference() {
-  const focus = selection.value?.focus;
-  if (
-    !focus ||
-    !props.edits?.info ||
-    !foreignKey(focus.column) ||
-    focus.row >= rowCount.value
-  )
-    return;
-  try {
-    const target = referencedRow(
-      props.edits.info,
-      columnName(focus.column),
-      await exactRow(focus.row, foreignKey(focus.column)!.columns),
-    );
-    if (target) emit("openRow", target);
-  } catch {
-    /* Exact value unavailable; leave the tab as it is. */
-  }
-}
-
-async function copy(format: CopyFormat) {
-  const b = bounds.value;
-  if (!b || copying.value || localSort.value.busy) return;
-  copying.value = true;
-  copyError.value = "";
-  copied.value = "";
-  const headers = columns.value
-    .slice(b.columnStart, b.columnEnd)
-    .map((column) => column.name);
-  let exact: ReturnType<typeof resultApi.copyRange> | undefined;
-  try {
-    // Copy always reads the retained original result; pending edits are not submitted data.
-    exact = resultApi.copyRange(
-      props.result.resultId,
-      props.setIndex,
-      b.rowStart,
-      b.rowEnd,
-      b.columnStart,
-      b.columnEnd,
-    );
-    const content = exact.then((rows) =>
-      formatGridCopy(
-        format,
-        headers,
-        rows,
-        props.engine,
-        props.tableName,
-        columns.value[b.columnStart]?.nativeType,
-      ),
-    );
-    await writeClipboardText(content);
-    const labels: Partial<Record<CopyFormat, string>> = {
-      tsv: "Cells",
-      in: "IN clause",
-      markdown: "Markdown",
-    };
-    const label = labels[format] ?? format.toUpperCase();
-    copied.value = `${label} copied.`;
-  } catch (error) {
-    // WebKit turns a rejected ClipboardItem promise into a generic abort.
-    // Prefer the actual range-read error, such as the size limit, when one
-    // caused that abort.
-    if (exact) {
-      try {
-        await exact;
-      } catch (readError) {
-        error = readError;
-      }
-    }
-    copyError.value = copyErrorText(error, "selection");
-  } finally {
-    copying.value = false;
-  }
-}
 function copyFromMenu(format: CopyFormat) {
   closeMenu(false);
   host.value?.focus({ preventScroll: true });
   void copy(format);
-}
-async function pasteRange(event: ClipboardEvent) {
-  if (
-    localSort.value.busy ||
-    editing.value ||
-    !(event.target instanceof Node) ||
-    !host.value?.contains(event.target) ||
-    event.target instanceof HTMLInputElement ||
-    event.target instanceof HTMLTextAreaElement
-  )
-    return;
-  if (props.edits?.state !== "editable" || selection.value?.mode !== "cells")
-    return;
-  const content = event.clipboardData?.getData("text/plain");
-  if (!content) return;
-  event.preventDefault();
-  if (pasting.value) return;
-  pasteError.value = "";
-  pasteMessage.value = "";
-  pasting.value = true;
-  const edits = props.edits;
-  const resultId = props.result.resultId;
-  const start = bounds.value;
-  const preparedRows: number[] = [];
-  let applied = false;
-  try {
-    if (!start) throw new Error("Select the first destination cell.");
-    const rows = parseSpreadsheetPaste(content);
-    if (!rows.length) return;
-    const width = rows[0]!.length;
-    if (rows.length * width > 10_000)
-      throw new Error(
-        "This range is too large for a grid paste. Import it as CSV instead.",
-      );
-    if (start.columnStart + width > columns.value.length)
-      throw new Error("The pasted range extends beyond the table columns.");
-    const names = columns.value
-      .slice(start.columnStart, start.columnStart + width)
-      .map((column) => column.name);
-    const readonly = names.find((name) => !edits.editable(name));
-    if (readonly) throw new Error(`Column ${readonly} cannot be edited.`);
-    const end = start.rowStart + rows.length;
-    if (start.rowStart < rowCount.value && end > rowCount.value)
-      throw new Error(
-        "The pasted range extends beyond loaded rows. Add a new row before pasting new records.",
-      );
-    // Read every original and version before changing a cell. A failed read
-    // cannot leave a half-pasted rectangle in the pending changes.
-    const targets: number[] = [];
-    for (let row = start.rowStart; row < Math.min(end, rowCount.value); row++) {
-      if (edits.deleted(row))
-        throw new Error(`Row ${row + 1} is marked for deletion.`);
-      targets.push(row);
-    }
-    const problem = await edits.prepareRows(targets, names);
-    if (problem) throw new Error(problem);
-    preparedRows.push(...targets);
-    if (props.result.resultId !== resultId || props.edits?.state !== "editable")
-      return;
-    if (start.rowStart >= rowCount.value) {
-      while (rowCount.value + newRows.value.length < end) edits.addRow();
-    }
-    rows.forEach((values, rowIndex) => {
-      const row = start.rowStart + rowIndex;
-      values.forEach((text, columnIndex) => {
-        const name = names[columnIndex]!;
-        if (row < rowCount.value) edits.set(row, name, { text });
-        else {
-          const insert = newRows.value[row - rowCount.value];
-          if (insert) edits.setNew(insert.id, name, { text });
-        }
-      });
-    });
-    applied = true;
-    selection.value = {
-      anchor: { row: start.rowStart, column: start.columnStart },
-      focus: { row: end - 1, column: start.columnStart + width - 1 },
-      mode: "cells",
-    };
-    pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`;
-  } catch (error) {
-    pasteError.value =
-      error instanceof Error ? error.message : "Could not paste the range.";
-  } finally {
-    if (!applied) for (const row of preparedRows) edits.release(row);
-    pasting.value = false;
-  }
-}
-function columnName(column: number) {
-  return columns.value[column]?.name ?? "";
-}
-function changed(row: number, column: number) {
-  if (row >= rowCount.value) return true;
-  return props.edits?.value(row, columnName(column)) !== undefined;
-}
-function shown(row: number, column: number) {
-  if (row >= rowCount.value) {
-    const value =
-      newRows.value[row - rowCount.value]?.values[columnName(column)];
-    return value === undefined
-      ? {
-          text: "<default>",
-          isNull: false,
-          truncated: false,
-          encoding: "utf8" as const,
-        }
-      : {
-          text: value?.text ?? "",
-          isNull: value === null,
-          truncated: false,
-          encoding: "utf8" as const,
-        };
-  }
-  const pending = props.edits?.value(row, columnName(column));
-  if (pending !== undefined)
-    return {
-      text: pending?.text ?? "",
-      isNull: pending === null,
-      truncated: false,
-      encoding: "utf8" as const,
-    };
-  return cell(row, column);
-}
-async function startEdit(row: number, column: number, typed?: string) {
-  if (localSort.value.busy) return;
-  const edits = props.edits;
-  const name = columnName(column);
-  if (!edits || !edits.editable(name)) return;
-  select(row, column);
-  if (row >= rowCount.value) {
-    const prior = newRows.value[row - rowCount.value]?.values[name];
-    editing.value = { row, column, text: typed ?? prior?.text ?? "" };
-    await nextTick();
-    editInput.value?.focus();
-    if (typed === undefined) editInput.value?.select();
-    return;
-  }
-  const original = await edits.begin(row, name);
-  if (original === undefined) return;
-  const pending = edits.value(row, name);
-  const text =
-    typed ?? (pending === undefined ? (original ?? "") : (pending?.text ?? ""));
-  if (typed === undefined && (text.includes("\n") || text.length > 1000)) {
-    inspectorCell.value = { row, column };
-    return;
-  }
-  inspectorCell.value = null;
-  editing.value = { row, column, text };
-  await nextTick();
-  editInput.value?.focus();
-  if (typed === undefined) editInput.value?.select();
-}
-function applyInspector(value: CellValue) {
-  const target = inspectorCell.value;
-  if (!target) return;
-  props.edits?.set(target.row, columnName(target.column), value);
-  inspectorCell.value = null;
-}
-function commitEdit() {
-  const current = editing.value;
-  if (!current) return;
-  if (current.row >= rowCount.value) {
-    const insert = newRows.value[current.row - rowCount.value];
-    if (insert)
-      props.edits?.setNew(insert.id, columnName(current.column), {
-        text: current.text,
-      });
-  } else
-    props.edits?.set(current.row, columnName(current.column), {
-      text: current.text,
-    });
-  editing.value = null;
-  host.value?.focus({ preventScroll: true });
-}
-/** A row opened for editing and left unchanged is not a pending row. */
-function releaseRow(row: number) {
-  if (row < rowCount.value) props.edits?.release(row);
-}
-function cancelEdit() {
-  if (editing.value) releaseRow(editing.value.row);
-  editing.value = null;
-  host.value?.focus({ preventScroll: true });
-}
-function nextEdit(backward: boolean) {
-  const current = editing.value;
-  if (!current) return;
-  commitEdit();
-  const step = backward ? -1 : 1;
-  for (
-    let c = current.column + step;
-    c >= 0 && c < columns.value.length;
-    c += step
-  ) {
-    if (props.edits?.editable(columnName(c))) {
-      void startEdit(current.row, c);
-      break;
-    }
-  }
-}
-async function menuEdit(value: "null" | "revert") {
-  const focus = selection.value?.focus;
-  closeMenu(false);
-  if (!focus || !props.edits || localSort.value.busy) return;
-  const name = columnName(focus.column);
-  if (focus.row >= rowCount.value) {
-    const insert = newRows.value[focus.row - rowCount.value];
-    if (insert)
-      props.edits.setNew(
-        insert.id,
-        name,
-        value === "revert" ? undefined : null,
-      );
-  } else if (value === "revert") props.edits.revertCell(focus.row, name);
-  else if ((await props.edits.begin(focus.row, name)) !== undefined)
-    props.edits.set(focus.row, name, null);
-  host.value?.focus({ preventScroll: true });
-}
-function addNewRow() {
-  closeMenu(false);
-  props.edits?.addRow();
-  const row = displayCount.value - 1;
-  const column = columns.value.findIndex((item) =>
-    props.edits?.editable(item.name),
-  );
-  if (column >= 0) {
-    select(row, column);
-    host.value?.scrollTo({ top: row * ROW_HEIGHT });
-    void startEdit(row, column);
-  }
-}
-async function duplicateSelected() {
-  closeMenu(false);
-  const row = selection.value?.focus.row;
-  if (row !== undefined && row < rowCount.value)
-    await props.edits?.duplicate(row);
-}
-async function deleteSelected() {
-  closeMenu(false);
-  const selectionNow = selection.value;
-  if (!selectionNow || !props.edits) return;
-  const boundsNow = bounds.value;
-  const targets =
-    selectionNow.mode === "rows" && boundsNow
-      ? Array.from(
-          { length: boundsNow.rowEnd - boundsNow.rowStart },
-          (_, i) => boundsNow.rowStart + i,
-        )
-      : [selectionNow.focus.row];
-  const insertIds = targets
-    .filter((row) => row >= rowCount.value)
-    .map((row) => newRows.value[row - rowCount.value]?.id)
-    .filter((id): id is number => id !== undefined);
-  const existing = targets.filter((row) => row < rowCount.value);
-  const toDelete = existing.filter((row) => !props.edits!.deleted(row));
-  for (const row of existing) {
-    if (props.edits.deleted(row)) props.edits.restoreRow(row);
-  }
-  if (toDelete.length) await props.edits.deleteRows(toDelete);
-  for (const id of insertIds) props.edits.removeInsert(id);
 }
 function move(event: KeyboardEvent) {
   if (localSort.value.busy) return;
@@ -798,7 +391,7 @@ function move(event: KeyboardEvent) {
   ) {
     event.preventDefault();
     event.stopPropagation();
-    void goToReference();
+    void goToReference(selection.value?.focus);
     return;
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {

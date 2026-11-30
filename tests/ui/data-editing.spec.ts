@@ -1,14 +1,22 @@
+import type { CommandArgs } from "../../src/ipc/commands";
+import type { ExactCell } from "../../src/ipc/generated/ExactCell";
+import type { RelationInfo } from "../../src/ipc/generated/RelationInfo";
+import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
-const profile = {
+const profile: ConnectionProfile & { id: string } = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -19,421 +27,447 @@ const profile = {
   targetKey: "route-1",
 };
 
-async function native(
-  page: Page,
-  connection: typeof profile & { readOnly?: boolean } = profile,
-) {
-  await page.addInitScript((only) => {
-    const unit = String.fromCharCode(0x1f);
-    const clickhouse = only.engine === "clickhouse";
-    const state = {
-      sql: [] as string[],
-      historyTemplates: [] as string[],
-      relationCalls: [] as string[],
-      groupReads: 0,
-      failNext: false,
-      holdApply: false,
-      releaseApply: null as (() => void) | null,
-      rowKey: true,
-      cellDelayMs: 0,
-      cellReadsCompleted: 0,
-      imports: [] as any[],
-      importFailure: "",
-      failVersionRow: -1,
-      editReads: [] as { rows: number[]; columns: number[] }[],
-      transaction: "none" as "none" | "active" | "failed",
-      results: {} as Record<
-        string,
-        { columns: string[]; rows: (string | null)[][] }
-      >,
-      tables: {
-        accounts: {
-          columns: ["id", "name", "note"],
-          rows: [
-            ["1", "a", null],
-            ["2", "b", "x"],
-          ],
-        },
-        orders: {
-          columns: ["id", "user_id"],
-          rows: [
-            ["1", "42"],
-            ["2", null],
-          ],
-        },
-        users: { columns: ["id", "name"], rows: [["42", "Ada"]] },
-      } as Record<string, { columns: string[]; rows: (string | null)[][] }>,
-    };
-    Object.assign(window, {
-      __editTest: state,
-      isTauri: true,
-      __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
-    });
-    const reply = (nodes: unknown[]) => ({
-      nodes,
-      truncated: false,
-      source: "server",
-      loadedAtMs: Date.now(),
-      warning: null,
-    });
-    const node = (
-      id: string,
-      kind: string,
-      name: string,
-      expandable = true,
-      detail = "",
-      primaryKey = false,
-    ) => ({ id, kind, name, detail, expandable, primaryKey });
-    const relation = (name: string) =>
-      clickhouse
-        ? `t${unit}analytics${unit}${name}`
-        : `t${unit}analytics${unit}public${unit}${name}`;
-    const group = (name: string, slug: string) =>
-      `g${unit}analytics${unit}public${unit}${name}${unit}${slug}`;
-    const info = (name: string) => {
-      const columns = state.tables[name]!.columns.map((column) => ({
-        name: column,
-        dataType: column === "id" ? "bigint" : "text",
-        notNull: column === "id",
-        hasDefault: column === "id",
-        generated: clickhouse && column === "note",
-        identityAlways: false,
-      }));
-      return {
-        view: false,
-        columns,
-        rowKey: state.rowKey
-          ? { kind: "primary", name: `${name}_pkey`, columns: ["id"] }
-          : null,
-        keys: [{ kind: "primary", name: `${name}_pkey`, columns: ["id"] }],
-        foreignKeys:
-          name === "orders"
-            ? [
-                {
-                  name: "orders_user_id_fkey",
-                  columns: ["user_id"],
-                  targetNamespace: "public",
-                  targetRelation: "users",
-                  targetColumns: ["id"],
-                },
-              ]
-            : [],
-        referencedBy:
-          name === "users"
-            ? [
-                {
-                  name: "orders_user_id_fkey",
-                  sourceNamespace: "public",
-                  sourceRelation: "orders",
-                  columns: ["user_id"],
-                  targetColumns: ["id"],
-                },
-              ]
-            : [],
-        indexes: [
-          {
-            name: `${name}_pkey`,
-            columns: ["id"],
-            definition: "CREATE UNIQUE INDEX",
-            unique: true,
-            primary: true,
-            method: "btree",
-          },
-        ],
-      };
-    };
-    let handler = 0;
-    Object.assign(window.__TAURI_INTERNALS__ as object, {
-      transformCallback: () => ++handler,
-      invoke: async (
-        command: string,
-        args: Record<string, any> = {},
-      ): Promise<unknown> => {
-        if (command === "query_safety") return [];
-        if (command === "plugin:event|listen") return args.handler;
-        if (command === "plugin:event|unlisten") return null;
-        if (command === "list_connections") return [only];
-        if (command === "metadata_children") {
-          const parent = (args.parentId as string | null) ?? null;
-          if (parent === null)
-            return reply([node(`d${unit}analytics`, "database", "analytics")]);
-          if (clickhouse && parent === `d${unit}analytics`)
-            return reply(
-              Object.keys(state.tables).map((name) =>
-                node(relation(name), "table", name, true, "Memory"),
-              ),
-            );
-          if (parent === `d${unit}analytics`)
-            return reply([
-              node(`n${unit}analytics${unit}public`, "namespace", "public"),
-            ]);
-          if (parent === `n${unit}analytics${unit}public`)
-            return reply(
-              Object.keys(state.tables).map((name) =>
-                node(relation(name), "table", name),
-              ),
-            );
-          if (parent?.startsWith(`g${unit}`)) {
-            state.groupReads++;
-            if (parent === group("orders", "foreign-keys"))
-              return reply([
-                node(
-                  `e${unit}analytics${unit}public${unit}orders${unit}foreign-keys${unit}orders_user_id_fkey`,
-                  "foreignKey",
-                  "orders_user_id_fkey",
-                  false,
-                  "(user_id) → public.users(id)",
-                ),
-              ]);
-            return reply([]);
-          }
-          if (parent?.startsWith(`t${unit}`)) {
-            const name = parent.split(unit).at(-1)!;
-            return reply([
-              node(group(name, "keys"), "group", "keys"),
-              node(group(name, "foreign-keys"), "group", "foreign keys"),
-              node(group(name, "indexes"), "group", "indexes"),
-              ...state.tables[name]!.columns.map((column) =>
-                node(
-                  `c${unit}analytics${unit}public${unit}${name}${unit}${column}`,
-                  "column",
-                  column,
-                  false,
-                  column === "id" ? "bigint" : "text",
-                  column === "id",
-                ),
-              ),
-            ]);
-          }
-          return reply([]);
-        }
-        if (command === "metadata_search")
-          return { hits: [], truncated: false, scope: [] };
-        if (command === "metadata_relation") {
-          state.relationCalls.push(String(args.nodeId));
-          return info(String(args.nodeId).split(unit).at(-1)!);
-        }
-        if (command === "prepare_csv_import")
-          return {
-            status: "selected",
-            path: "/tmp/data.csv",
-            name: "data.csv",
-            fingerprint: "previewed",
-            headers: ["ID", "name", "extra"],
-            sample: [
-              ["3", "Cara", "unused"],
-              ["4", "Dan", "unused"],
+async function native(page: Page, connection = profile) {
+  await installNativeMock(
+    page,
+    (only) => {
+      const unit = String.fromCharCode(0x1f);
+      const clickhouse = only.engine === "clickhouse";
+      const state = {
+        sql: [] as string[],
+        historyTemplates: [] as string[],
+        relationCalls: [] as string[],
+        groupReads: 0,
+        failNext: false,
+        holdApply: false,
+        releaseApply: null as (() => void) | null,
+        rowKey: true,
+        cellDelayMs: 0,
+        cellReadsCompleted: 0,
+        imports: [] as CommandArgs<"import_csv">[],
+        importFailure: "",
+        failVersionRow: -1,
+        editReads: [] as { rows: number[]; columns: number[] }[],
+        transaction: "none" as "none" | "active" | "failed",
+        results: {} as Record<
+          string,
+          { columns: string[]; rows: (string | null)[][] }
+        >,
+        tables: {
+          accounts: {
+            columns: ["id", "name", "note"],
+            rows: [
+              ["1", "a", null],
+              ["2", "b", "x"],
             ],
-            rows: 2,
-          };
-        if (command === "import_csv") {
-          state.imports.push(args);
-          if (state.importFailure) throw state.importFailure;
-          state.tables.accounts.rows.push(
-            ["3", "Cara", null],
-            ["4", "Dan", null],
-          );
-          return { rowsImported: 2 };
-        }
-        if (command === "execute_query") {
-          const sql = String(args.sql ?? "");
-          state.sql.push(sql);
-          if (typeof args.historySql === "string")
-            state.historyTemplates.push(args.historySql);
-          const plainSelect =
-            /^SELECT \* FROM "public"\."accounts"(?: WHERE id = (?:1|\(1\)))?(?: ORDER BY id)?(?: LIMIT 1)?(?: OFFSET 0)?;?$/.test(
-              sql,
-            );
-          const edited = sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
-          if (edited && state.holdApply)
-            await new Promise<void>((resolve) => {
-              state.releaseApply = resolve;
-            });
-          const failed = edited && state.failNext;
-          if (failed) state.failNext = false;
-          const name =
-            /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ??
-            /FROM `analytics`\.`([^`]+)`/.exec(sql)?.[1] ??
-            "accounts";
-          const table = state.tables[name]!;
-          const count = sql.startsWith("SELECT count(*)");
-          const filter = /WHERE "([^"]+)" = E'([^']+)'/.exec(sql);
-          const allRows = edited
-            ? []
-            : count
-              ? [[String(table.rows.length)]]
-              : table.rows.filter(
-                  (row) =>
-                    !filter ||
-                    row[table.columns.indexOf(filter[1]!)] === filter[2],
-                );
-          const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
-          const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? allRows.length);
-          const rows = count ? allRows : allRows.slice(offset, offset + limit);
-          const columns = count ? ["count"] : table.columns;
-          const resultId = String(args.queryId);
-          state.results[resultId] = { columns, rows };
-          return {
-            queryId: args.queryId,
-            status: failed ? "failed" : "completed",
-            elapsedMs: 1,
-            rowsSeen: String(rows.length),
-            message: failed
-              ? "PostgreSQL rejected the operation (SQLSTATE P0001)."
-              : "Done",
-            session: {
-              profileId: only.id,
-              engine: only.engine,
-              activity: "idle",
-              transaction: state.transaction,
-              affinity: "clean",
-              connected: true,
-              queryId: null,
-              transactionStartedAt: null,
-              capabilities: ["sessionState"],
-            },
-            result: {
-              resultId,
-              status: failed ? "failed" : "completed",
-              sets: edited
-                ? []
-                : [
-                    {
-                      columns: columns.map((column) => ({
-                        name: column,
-                        nativeType: column === "id" ? "int8" : "text",
-                        nativeTypeId: null,
-                        typeModifier: null,
-                        nullable: column !== "id",
-                        representation: "text",
-                      })),
-                      rowCount: rows.length,
-                      rowVersions: (!!args.tableRead || plainSelect) && !count,
-                    },
-                  ],
-              rowsRetained: rows.length,
-              retainedBytes: rows.length * 8,
-              limitReason: null,
-              tableNodeId:
-                args.tableRead?.nodeId ??
-                (plainSelect ? relation("accounts") : null),
-            },
-            messages: failed
+          },
+          orders: {
+            columns: ["id", "user_id"],
+            rows: [
+              ["1", "42"],
+              ["2", null],
+            ],
+          },
+          users: { columns: ["id", "name"], rows: [["42", "Ada"]] },
+        } as Record<string, { columns: string[]; rows: (string | null)[][] }>,
+      };
+      Object.assign(window, {
+        __editTest: state,
+        isTauri: true,
+        __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+      });
+      const reply = (nodes: MetadataNode[]) => ({
+        nodes,
+        truncated: false,
+        source: "server" as const,
+        loadedAtMs: Date.now(),
+        warning: null,
+      });
+      const node = (
+        id: string,
+        kind: MetadataKind,
+        name: string,
+        expandable = true,
+        detail = "",
+        primaryKey = false,
+      ) => ({ id, kind, name, detail, expandable, primaryKey });
+      const relation = (name: string) =>
+        clickhouse
+          ? `t${unit}analytics${unit}${name}`
+          : `t${unit}analytics${unit}public${unit}${name}`;
+      const group = (name: string, slug: string) =>
+        `g${unit}analytics${unit}public${unit}${name}${unit}${slug}`;
+      const info = (name: string): RelationInfo => {
+        const columns = state.tables[name]!.columns.map((column) => ({
+          name: column,
+          dataType: column === "id" ? "bigint" : "text",
+          notNull: column === "id",
+          hasDefault: column === "id",
+          generated: clickhouse && column === "note",
+          identityAlways: false,
+        }));
+        return {
+          view: false,
+          columns,
+          rowKey: state.rowKey
+            ? { kind: "primary", name: `${name}_pkey`, columns: ["id"] }
+            : null,
+          keys: [{ kind: "primary", name: `${name}_pkey`, columns: ["id"] }],
+          foreignKeys:
+            name === "orders"
               ? [
                   {
-                    kind: "error",
-                    text: "ERROR: The row with id = 2 matched 0 rows, so nothing was saved.",
-                    sqlState: "P0001",
-                    position: null,
-                    truncated: false,
+                    name: "orders_user_id_fkey",
+                    columns: ["user_id"],
+                    targetNamespace: "public",
+                    targetRelation: "users",
+                    targetColumns: ["id"],
                   },
                 ]
               : [],
-            messagesTruncated: false,
-          };
-        }
-        if (command === "result_viewport" || command === "result_copy_range") {
-          const result = state.results[String(args.resultId)];
-          const start = Number(args.rowStart ?? 0);
-          const end =
-            command === "result_viewport"
-              ? start + Number(args.rowCount)
-              : Number(args.rowEnd);
-          const columnStart = Number(args.columnStart ?? 0);
-          const columnEnd =
-            command === "result_viewport"
-              ? columnStart + Number(args.columnCount)
-              : Number(args.columnEnd);
-          // The backend's 1 MiB bound on an exact copy, for a cell marked huge.
-          if (
-            command === "result_copy_range" &&
-            (result?.rows ?? [])
-              .slice(start, end)
-              .some((row) =>
-                row
-                  .slice(columnStart, columnEnd)
-                  .some((value) => value === "<huge>"),
-              )
-          )
-            throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
-          const rows = (result?.rows ?? []).slice(start, end).map((row) =>
-            row.slice(columnStart, columnEnd).map((value) =>
-              command === "result_viewport"
-                ? {
-                    text: value ?? "",
-                    isNull: value === null,
-                    truncated: false,
-                    encoding: "utf8",
-                  }
-                : {
-                    data: value ?? "",
-                    isNull: value === null,
-                    encoding: "utf8",
+          referencedBy:
+            name === "users"
+              ? [
+                  {
+                    name: "orders_user_id_fkey",
+                    sourceNamespace: "public",
+                    sourceRelation: "orders",
+                    columns: ["user_id"],
+                    targetColumns: ["id"],
                   },
-            ),
+                ]
+              : [],
+          indexes: [
+            {
+              name: `${name}_pkey`,
+              columns: ["id"],
+              definition: "CREATE UNIQUE INDEX",
+              unique: true,
+              primary: true,
+              method: "btree",
+            },
+          ],
+        };
+      };
+      async function readCell(
+        resultId: string,
+        row: number,
+        column: number,
+      ): Promise<ExactCell> {
+        if (state.cellDelayMs)
+          await new Promise((resolve) =>
+            setTimeout(resolve, state.cellDelayMs),
           );
-          return command === "result_viewport"
-            ? { rowStart: start, columnStart, rows }
-            : rows;
-        }
-        if (command === "result_edit_rows") {
-          const rows = args.rows as number[];
-          const columns = args.columns as number[];
-          state.editReads.push({ rows, columns });
-          const result = state.results[String(args.resultId)];
-          return rows.map((row) => {
-            if (row === state.failVersionRow || !result?.rows[row])
-              throw "This row has no reliable version. Reload the page before editing.";
-            return {
-              row,
-              cells: columns.map((column) => {
-                const data = result.rows[row]![column] ?? null;
-                if (data === "<huge>")
-                  throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
-                return {
-                  data: data ?? "",
-                  isNull: data === null,
-                  encoding: "utf8",
-                };
-              }),
-              version: { tableOid: "16384", xmin: "8", ctid: `(0,${row + 1})` },
-            };
-          });
-        }
-        if (command === "result_row_version") {
-          if (Number(args.row) === state.failVersionRow) return null;
-          const result = state.results[String(args.resultId)];
-          return result?.rows[Number(args.row)]
-            ? {
-                tableOid: "16384",
-                xmin: "8",
-                ctid: `(0,${Number(args.row) + 1})`,
+        state.cellReadsCompleted++;
+        const value = state.results[resultId]?.rows[row]?.[column] ?? null;
+        return {
+          data: value ?? "",
+          isNull: value === null,
+          encoding: "utf8",
+          offset: 0,
+          nextOffset: value?.length ?? 0,
+          totalBytes: value?.length ?? 0,
+        };
+      }
+      let handler = 0;
+      Object.assign(window.__TAURI_INTERNALS__, {
+        transformCallback: () => ++handler,
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [only],
+            metadata_children: (args) => {
+              const parent = args.parentId ?? null;
+              if (parent === null)
+                return reply([
+                  node(`d${unit}analytics`, "database", "analytics"),
+                ]);
+              if (clickhouse && parent === `d${unit}analytics`)
+                return reply(
+                  Object.keys(state.tables).map((name) =>
+                    node(relation(name), "table", name, true, "Memory"),
+                  ),
+                );
+              if (parent === `d${unit}analytics`)
+                return reply([
+                  node(`n${unit}analytics${unit}public`, "namespace", "public"),
+                ]);
+              if (parent === `n${unit}analytics${unit}public`)
+                return reply(
+                  Object.keys(state.tables).map((name) =>
+                    node(relation(name), "table", name),
+                  ),
+                );
+              if (parent?.startsWith(`g${unit}`)) {
+                state.groupReads++;
+                if (parent === group("orders", "foreign-keys"))
+                  return reply([
+                    node(
+                      `e${unit}analytics${unit}public${unit}orders${unit}foreign-keys${unit}orders_user_id_fkey`,
+                      "foreignKey",
+                      "orders_user_id_fkey",
+                      false,
+                      "(user_id) → public.users(id)",
+                    ),
+                  ]);
+                return reply([]);
               }
-            : null;
-        }
-        if (command === "result_copy_cell" || command === "result_cell") {
-          if (state.cellDelayMs)
-            await new Promise((resolve) =>
-              setTimeout(resolve, state.cellDelayMs),
-            );
-          state.cellReadsCompleted++;
-          const value =
-            state.results[String(args.resultId)]?.rows[
-              Number(args.row ?? args.rowIndex)
-            ]?.[Number(args.column ?? args.columnIndex)] ?? null;
-          return {
-            data: value ?? "",
-            isNull: value === null,
-            encoding: "utf8",
-            offset: 0,
-            nextOffset: value?.length ?? 0,
-            totalBytes: value?.length ?? 0,
-          };
-        }
-        return null;
-      },
-    });
-  }, connection);
+              if (parent?.startsWith(`t${unit}`)) {
+                const name = parent.split(unit).at(-1)!;
+                return reply([
+                  node(group(name, "keys"), "group", "keys"),
+                  node(group(name, "foreign-keys"), "group", "foreign keys"),
+                  node(group(name, "indexes"), "group", "indexes"),
+                  ...state.tables[name]!.columns.map((column) =>
+                    node(
+                      `c${unit}analytics${unit}public${unit}${name}${unit}${column}`,
+                      "column",
+                      column,
+                      false,
+                      column === "id" ? "bigint" : "text",
+                      column === "id",
+                    ),
+                  ),
+                ]);
+              }
+              return reply([]);
+            },
+            metadata_search: () => ({
+              failures: [],
+              hits: [],
+              truncated: false,
+              scope: [],
+            }),
+            metadata_relation: (args) => {
+              state.relationCalls.push(String(args.nodeId));
+              return info(String(args.nodeId).split(unit).at(-1)!);
+            },
+            prepare_csv_import: () => ({
+              status: "selected",
+              path: "/tmp/data.csv",
+              name: "data.csv",
+              fingerprint: "previewed",
+              headers: ["ID", "name", "extra"],
+              sample: [
+                ["3", "Cara", "unused"],
+                ["4", "Dan", "unused"],
+              ],
+              rows: 2,
+            }),
+            import_csv: (args) => {
+              state.imports.push(args);
+              if (state.importFailure) throw state.importFailure;
+              state.tables.accounts.rows.push(
+                ["3", "Cara", null],
+                ["4", "Dan", null],
+              );
+              return { rowsImported: 2 };
+            },
+            execute_query: async (args) => {
+              const sql = String(args.sql ?? "");
+              state.sql.push(sql);
+              if (typeof args.historySql === "string")
+                state.historyTemplates.push(args.historySql);
+              const plainSelect =
+                /^SELECT \* FROM "public"\."accounts"(?: WHERE id = (?:1|\(1\)))?(?: ORDER BY id)?(?: LIMIT 1)?(?: OFFSET 0)?;?$/.test(
+                  sql,
+                );
+              const edited =
+                sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
+              if (edited && state.holdApply)
+                await new Promise<void>((resolve) => {
+                  state.releaseApply = resolve;
+                });
+              const failed = edited && state.failNext;
+              if (failed) state.failNext = false;
+              const name =
+                /FROM "public"\."([^"]+)"/.exec(sql)?.[1] ??
+                /FROM `analytics`\.`([^`]+)`/.exec(sql)?.[1] ??
+                "accounts";
+              const table = state.tables[name]!;
+              const count = sql.startsWith("SELECT count(*)");
+              const filter = /WHERE "([^"]+)" = E'([^']+)'/.exec(sql);
+              const allRows = edited
+                ? []
+                : count
+                  ? [[String(table.rows.length)]]
+                  : table.rows.filter(
+                      (row) =>
+                        !filter ||
+                        row[table.columns.indexOf(filter[1]!)] === filter[2],
+                    );
+              const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+              const limit = Number(
+                /LIMIT (\d+)/.exec(sql)?.[1] ?? allRows.length,
+              );
+              const rows = count
+                ? allRows
+                : allRows.slice(offset, offset + limit);
+              const columns = count ? ["count"] : table.columns;
+              const resultId = String(args.queryId);
+              state.results[resultId] = { columns, rows };
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: failed ? ("failed" as const) : ("completed" as const),
+                elapsedMs: 1,
+                rowsSeen: String(rows.length),
+                message: failed
+                  ? "PostgreSQL rejected the operation (SQLSTATE P0001)."
+                  : "Done",
+                session: {
+                  currentDatabase: null,
+                  searchPath: null,
+                  profileId: only.id,
+                  engine: only.engine,
+                  activity: "idle" as const,
+                  transaction: state.transaction,
+                  affinity: "clean" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState"],
+                },
+                result: {
+                  resultId,
+                  status: failed ? ("failed" as const) : ("completed" as const),
+                  sets: edited
+                    ? []
+                    : [
+                        {
+                          columns: columns.map((column) => ({
+                            name: column,
+                            nativeType: column === "id" ? "int8" : "text",
+                            nativeTypeId: null,
+                            typeModifier: null,
+                            nullable: column !== "id",
+                            representation: "text" as const,
+                          })),
+                          rowCount: rows.length,
+                          rowVersions:
+                            (!!args.tableRead || plainSelect) && !count,
+                        },
+                      ],
+                  rowsRetained: rows.length,
+                  retainedBytes: rows.length * 8,
+                  limitReason: null,
+                  tableNodeId:
+                    args.tableRead?.nodeId ??
+                    (plainSelect ? relation("accounts") : null),
+                },
+                messages: failed
+                  ? [
+                      {
+                        kind: "error",
+                        text: "ERROR: The row with id = 2 matched 0 rows, so nothing was saved.",
+                        sqlState: "P0001",
+                        position: null,
+                        truncated: false,
+                      },
+                    ]
+                  : [],
+                messagesTruncated: false,
+              };
+            },
+            result_viewport: (args) => {
+              const result = state.results[String(args.resultId)];
+              const start = Number(args.rowStart ?? 0);
+              const end = start + Number(args.rowCount);
+              const columnStart = Number(args.columnStart ?? 0);
+              const columnEnd = columnStart + Number(args.columnCount);
+              // The backend's 1 MiB bound on an exact copy, for a cell marked huge.
+
+              const rows = (result?.rows ?? []).slice(start, end).map((row) =>
+                row.slice(columnStart, columnEnd).map((value) => ({
+                  text: value ?? "",
+                  isNull: value === null,
+                  truncated: false,
+                  encoding: "utf8" as const,
+                })),
+              );
+              return { rowStart: start, columnStart, rows };
+            },
+            result_copy_range: (args) => {
+              const result = state.results[String(args.resultId)];
+              const start = Number(args.rowStart ?? 0);
+              const end = Number(args.rowEnd);
+              const columnStart = Number(args.columnStart ?? 0);
+              const columnEnd = Number(args.columnEnd);
+              // The backend's 1 MiB bound on an exact copy, for a cell marked huge.
+              if (
+                (result?.rows ?? [])
+                  .slice(start, end)
+                  .some((row) =>
+                    row
+                      .slice(columnStart, columnEnd)
+                      .some((value) => value === "<huge>"),
+                  )
+              )
+                throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
+              const rows = (result?.rows ?? []).slice(start, end).map((row) =>
+                row.slice(columnStart, columnEnd).map((value) => ({
+                  data: value ?? "",
+                  isNull: value === null,
+                  encoding: "utf8" as const,
+                })),
+              );
+              return rows;
+            },
+            result_edit_rows: (args) => {
+              const rows = args.rows;
+              const columns = args.columns;
+              state.editReads.push({ rows, columns });
+              const result = state.results[String(args.resultId)];
+              return rows.map((row) => {
+                if (row === state.failVersionRow || !result?.rows[row])
+                  throw "This row has no reliable version. Reload the page before editing.";
+                return {
+                  row,
+                  cells: columns.map((column) => {
+                    const data = result.rows[row]![column] ?? null;
+                    if (data === "<huge>")
+                      throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
+                    return {
+                      data: data ?? "",
+                      isNull: data === null,
+                      encoding: "utf8" as const,
+                    };
+                  }),
+                  version: {
+                    tableOid: "16384",
+                    xmin: "8",
+                    ctid: `(0,${row + 1})`,
+                  },
+                };
+              });
+            },
+            result_row_version: (args) => {
+              if (Number(args.row) === state.failVersionRow) return null;
+              const result = state.results[String(args.resultId)];
+              return result?.rows[Number(args.row)]
+                ? {
+                    tableOid: "16384",
+                    xmin: "8",
+                    ctid: `(0,${Number(args.row) + 1})`,
+                  }
+                : null;
+            },
+            result_copy_cell: ({ resultId, row, column }) =>
+              readCell(resultId, row, column),
+            result_cell: ({ resultId, rowIndex, columnIndex }) =>
+              readCell(resultId, rowIndex, columnIndex),
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+          },
+        ),
+      });
+    },
+    connection,
+  );
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption(profile.id);
 }
@@ -625,12 +659,15 @@ test("a failed SQL safety check preserves pending edits without saving or reload
   await page.getByRole("textbox", { name: "Edit name" }).fill("Unsaved");
   await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
   await page.evaluate(() => {
-    const internal = (window as any).__TAURI_INTERNALS__;
-    const invoke = internal.invoke;
-    internal.invoke = (command: string, args: unknown) =>
-      command === "query_safety"
-        ? Promise.reject(new Error("Safety check unavailable"))
-        : invoke(command, args);
+    const internal = window.__TAURI_INTERNALS__;
+    internal.invoke = window.__createNativeInvoke(
+      {
+        query_safety: () => {
+          throw new Error("Safety check unavailable");
+        },
+      },
+      { fallback: internal.invoke },
+    );
   });
   await page.getByRole("grid", { name: "Query results" }).press("Meta+Enter");
   await expect(
@@ -1132,7 +1169,7 @@ test("CSV import reports the failing row and keeps the preview open", async ({
 test("ClickHouse CSV import maps writable columns and refreshes the table", async ({
   page,
 }) => {
-  await native(page, { ...profile, engine: "clickhouse", port: 8123 });
+  await native(page, { ...profile, engine: "clickhouse" as const, port: 8123 });
   await openTable(page, "accounts", true);
   await page.getByRole("button", { name: "Import CSV" }).click();
   const dialog = page.getByRole("dialog", {
@@ -1164,7 +1201,7 @@ test("ClickHouse CSV import maps writable columns and refreshes the table", asyn
 test("ClickHouse CSV import preserves an uncertain outcome", async ({
   page,
 }) => {
-  await native(page, { ...profile, engine: "clickhouse", port: 8123 });
+  await native(page, { ...profile, engine: "clickhouse" as const, port: 8123 });
   await page.evaluate(() => {
     (window as any).__editTest.importFailure =
       "ClickHouse import completion is unverified. Some rows may already have been inserted. Check the table before importing again.";

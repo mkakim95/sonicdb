@@ -1,4 +1,23 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { CommandResult } from "../../src/ipc/commands";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
+
+interface PagerControls {
+  hasKey: boolean;
+  sql: string[];
+  tabIds: string[];
+  holdCount?: boolean;
+  finishCount?: () => void;
+  adjustResult?: (sql: string, result: CommandResult<"execute_query">) => void;
+}
+
+declare global {
+  interface Window {
+    __pagerTest: PagerControls;
+  }
+}
 
 /**
  * The pager against a relation of a known size: 1,203 rows, so the third page
@@ -7,6 +26,7 @@ import { expect, test, type Page } from "@playwright/test";
 const ROWS = 1203;
 
 const profile = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
   engine: "postgresql",
@@ -23,31 +43,27 @@ const profile = {
   databases: [],
   hasPassword: true,
   targetKey: "pager-test-route",
-};
+} satisfies CommandResult<"list_connections">[number];
 
 async function native(page: Page, rows: number) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ([only, total]) => {
       const unit = String.fromCharCode(0x1f);
-      const state = {
-        sql: [] as string[],
-        tabIds: [] as string[],
-        keyReads: 0,
-        hasKey: true,
-        // Every result the mock has handed out, by id, so a viewport read can
-        // answer for the page or the count it belongs to.
-        results: {} as Record<
-          string,
-          {
-            count: boolean;
-            from: number;
-            descending: boolean;
-            /** The lowest id the statement's own `WHERE` let through. */
-            floor: number;
-            rows: number;
-          }
-        >,
-      };
+      const state: PagerControls = { sql: [], tabIds: [], hasKey: true };
+      // A viewport read uses the page or count stored under its result id.
+      const results = new Map<
+        string,
+        {
+          count: boolean;
+          from: number;
+          descending: boolean;
+          /** The lowest id the statement's WHERE allowed. */
+          floor: number;
+          rows: number;
+          descriptor: CommandResult<"result_descriptor">;
+        }
+      >();
       Object.assign(window, {
         __pagerTest: state,
         isTauri: true,
@@ -55,181 +71,215 @@ async function native(page: Page, rows: number) {
         // anything else; an unanswered one draws an error banner over the UI.
         __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
       });
-      const reply = (nodes: unknown[]) => ({
+      const reply = (
+        nodes: MetadataNode[],
+      ): CommandResult<"metadata_children"> => ({
         nodes,
         truncated: false,
         source: "server",
         loadedAtMs: Date.now(),
         warning: null,
       });
-      const node = (id: string, kind: string, name: string) => ({
+      const node = (
+        id: string,
+        kind: MetadataKind,
+        name: string,
+      ): MetadataNode => ({
         id,
         kind,
         name,
         detail: "",
         expandable: true,
+        primaryKey: false,
       });
       let handler = 0;
       Object.assign(window.__TAURI_INTERNALS__ as object, {
         transformCallback: () => ++handler,
-        invoke: async (
-          command: string,
-          args: Record<string, any> = {},
-        ): Promise<unknown> => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "list_connections") return [only];
-          if (command === "metadata_children") {
-            const parent = (args.parentId as string | null) ?? null;
-            if (parent === null)
-              return reply([
-                node(`d${unit}analytics`, "database", "analytics"),
-              ]);
-            if (parent === `d${unit}analytics`)
-              return reply([
-                node(`n${unit}analytics${unit}public`, "namespace", "public"),
-              ]);
-            if (parent === `n${unit}analytics${unit}public`)
-              return reply([
-                node(
-                  `t${unit}analytics${unit}public${unit}orders`,
-                  "table",
-                  "orders",
-                ),
-              ]);
-            return reply([]);
-          }
-          if (command === "metadata_search")
-            return { hits: [], truncated: false, scope: [] };
-          if (command === "metadata_relation") {
-            state.keyReads++;
-            return {
-              view: false,
-              columns: [
-                {
-                  name: "id",
-                  dataType: "integer",
-                  notNull: true,
-                  hasDefault: false,
-                  generated: false,
-                  identityAlways: false,
-                },
-              ],
-              rowKey: state.hasKey
-                ? { kind: "primary", name: "orders_pkey", columns: ["id"] }
-                : null,
-              keys: [],
-              foreignKeys: [],
-              referencedBy: [],
-              indexes: [],
-            };
-          }
-          if (command === "execute_query") {
-            const sql = String(args.sql ?? "");
-            state.sql.push(sql);
-            state.tabIds.push(String(args.tabId));
-            const count = sql.startsWith("SELECT count(*)");
-            const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
-            const from = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
-            // The only filter this mock understands, which is enough to
-            // observe that the clause reached the server: `id` runs 1..total,
-            // so `WHERE id > n` is the relation without its first n rows.
-            const floor = Number(/WHERE id > (\d+)/.exec(sql)?.[1] ?? 0);
-            const rows = (total as number) - floor;
-            const rowCount = count
-              ? 1
-              : Math.max(0, Math.min(limit, rows - from));
-            const resultId = String(args.queryId);
-            state.results[resultId] = {
-              count,
-              from,
-              descending: /\bDESC\b/i.test(sql),
-              floor,
-              rows,
-            };
-            return {
-              queryId: args.queryId,
-              status: "completed",
-              elapsedMs: 1,
-              rowsSeen: String(rowCount),
-              message: "Done",
-              session: {
-                profileId: only.id,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: "none",
-                affinity: "clean",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: ["sessionState"],
-              },
-              result: {
-                resultId,
-                tableNodeId:
-                  (args.tableRead as { nodeId?: string } | undefined)?.nodeId ??
-                  null,
-                status: "completed",
-                sets: [
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [only],
+            set_result_limits: () => {},
+            set_result_active: () => {},
+            release_result: () => {},
+            session_snapshot: () => null,
+            metadata_search_path: () => ["public"],
+            close_session: () => {},
+            close_session_keep_results: () => {},
+            result_descriptor: ({ resultId }) => {
+              const entry = results.get(resultId);
+              if (!entry)
+                throw new Error(`No pager fixture result: ${resultId}`);
+              return entry.descriptor;
+            },
+            metadata_children: (args) => {
+              const parent = args.parentId ?? null;
+              if (parent === null)
+                return reply([
+                  node(`d${unit}analytics`, "database", "analytics"),
+                ]);
+              if (parent === `d${unit}analytics`)
+                return reply([
+                  node(`n${unit}analytics${unit}public`, "namespace", "public"),
+                ]);
+              if (parent === `n${unit}analytics${unit}public`)
+                return reply([
+                  node(
+                    `t${unit}analytics${unit}public${unit}orders`,
+                    "table",
+                    "orders",
+                  ),
+                ]);
+              return reply([]);
+            },
+            metadata_search: () => ({
+              hits: [],
+              truncated: false,
+              scope: [],
+              failures: [],
+            }),
+            metadata_relation: () => {
+              return {
+                view: false,
+                columns: [
                   {
-                    columns: [
-                      {
-                        name: count ? "count" : "id",
-                        nativeType: "int8",
-                        nativeTypeId: null,
-                        typeModifier: null,
-                        nullable: false,
-                        representation: "text",
-                      },
-                    ],
-                    rowCount,
+                    name: "id",
+                    dataType: "integer",
+                    notNull: true,
+                    hasDefault: false,
+                    generated: false,
+                    identityAlways: false,
                   },
                 ],
-                rowsRetained: rowCount,
-                retainedBytes: rowCount * 8,
-                limitReason: null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          if (command === "result_viewport") {
-            const entry = state.results[String(args.resultId)];
-            const cells = [];
-            for (let row = 0; row < Number(args.rowCount); row++)
-              cells.push([
-                {
-                  // A count answers its total; a page answers the absolute
-                  // row number, so the grid says which rows are on screen.
-                  // Ascending numbers the relation from 1; descending counts
-                  // back from its last row, so the grid says which order
-                  // actually reached the server.
-                  text: entry?.count
-                    ? String(entry.rows)
-                    : String(
-                        entry?.descending
-                          ? (total as number) -
-                              ((entry?.from ?? 0) + Number(args.rowStart) + row)
-                          : (entry?.floor ?? 0) +
-                              (entry?.from ?? 0) +
-                              Number(args.rowStart) +
-                              row +
-                              1,
-                      ),
-                  isNull: false,
-                  truncated: false,
-                  encoding: "utf8",
+                rowKey: state.hasKey
+                  ? { kind: "primary", name: "orders_pkey", columns: ["id"] }
+                  : null,
+                keys: [],
+                foreignKeys: [],
+                referencedBy: [],
+                indexes: [],
+              };
+            },
+            execute_query: async (args) => {
+              const sql = args.sql;
+              const count = sql.startsWith("SELECT count(*)");
+              if (count && state.holdCount) {
+                await new Promise<void>((resolve) => {
+                  state.finishCount = resolve;
+                });
+              }
+              state.sql.push(sql);
+              state.tabIds.push(args.tabId);
+              const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 0);
+              const from = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+              // The only filter this mock understands, which is enough to
+              // observe that the clause reached the server: `id` runs 1..total,
+              // so `WHERE id > n` is the relation without its first n rows.
+              const floor = Number(/WHERE id > (\d+)/.exec(sql)?.[1] ?? 0);
+              const rows = total - floor;
+              const rowCount = count
+                ? 1
+                : Math.max(0, Math.min(limit, rows - from));
+              const resultId = args.queryId;
+              const outcome: CommandResult<"execute_query"> = {
+                queryId: args.queryId,
+                status: "completed",
+                elapsedMs: 1,
+                rowsSeen: String(rowCount),
+                message: "Done",
+                session: {
+                  profileId: only.id,
+                  engine: "postgresql",
+                  activity: "idle",
+                  transaction: "none",
+                  affinity: "clean",
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState"],
+                  searchPath: null,
+                  currentDatabase: null,
                 },
-              ]);
-            return {
-              rowStart: Number(args.rowStart),
-              columnStart: 0,
-              rows: cells,
-            };
-          }
-          return null;
-        },
+                result: {
+                  resultId,
+                  tableNodeId: args.tableRead?.nodeId ?? null,
+                  status: "completed",
+                  sets: [
+                    {
+                      columns: [
+                        {
+                          name: count ? "count" : "id",
+                          nativeType: "int8",
+                          nativeTypeId: null,
+                          typeModifier: null,
+                          nullable: false,
+                          representation: "text",
+                        },
+                      ],
+                      rowCount,
+                      rowVersions: false,
+                    },
+                  ],
+                  rowsRetained: rowCount,
+                  retainedBytes: rowCount * 8,
+                  limitReason: null,
+                },
+                messages: [],
+                messagesTruncated: false,
+                analysisAvailable: false,
+              };
+              state.adjustResult?.(sql, outcome);
+              results.set(resultId, {
+                count,
+                from,
+                descending: /\bDESC\b/i.test(sql),
+                floor,
+                rows,
+                descriptor: outcome.result,
+              });
+              return outcome;
+            },
+            result_viewport: (args) => {
+              const entry = results.get(args.resultId);
+              const cells: CommandResult<"result_viewport">["rows"] = [];
+              for (let row = 0; row < args.rowCount; row++)
+                cells.push([
+                  {
+                    // A count answers its total; a page answers the absolute
+                    // row number, so the grid says which rows are on screen.
+                    // Ascending numbers the relation from 1; descending counts
+                    // back from its last row, so the grid says which order
+                    // actually reached the server.
+                    text: entry?.count
+                      ? String(entry.rows)
+                      : String(
+                          entry?.descending
+                            ? total - ((entry?.from ?? 0) + args.rowStart + row)
+                            : (entry?.floor ?? 0) +
+                                (entry?.from ?? 0) +
+                                args.rowStart +
+                                row +
+                                1,
+                        ),
+                    isNull: false,
+                    truncated: false,
+                    encoding: "utf8",
+                  },
+                ]);
+              return {
+                rowStart: args.rowStart,
+                columnStart: 0,
+                rows: cells,
+              };
+            },
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+          },
+        ),
       });
     },
     [profile, rows] as const,
@@ -239,8 +289,7 @@ async function native(page: Page, rows: number) {
 }
 
 const pager = (page: Page) => page.getByRole("group", { name: "Result pages" });
-const statements = (page: Page) =>
-  page.evaluate(() => (window as any).__pagerTest.sql as string[]);
+const statements = (page: Page) => page.evaluate(() => window.__pagerTest.sql);
 
 async function openOrders(page: Page) {
   const tree = page.getByRole("tree", { name: "Connections and objects" });
@@ -442,7 +491,7 @@ test("missing row keys leave the SQL unchanged and explain the ordering limit", 
   await native(page, ROWS);
   await openOrders(page);
   await page.evaluate(() => {
-    (window as any).__pagerTest.hasKey = false;
+    window.__pagerTest.hasKey = false;
   });
   const before = await statements(page);
   await pager(page)
@@ -639,24 +688,11 @@ test("a statement runs from the keyboard, and a clause box keeps its own Enter",
 
 async function holdCount(page: Page) {
   await page.evaluate(() => {
-    const internal = (window as any).__TAURI_INTERNALS__;
-    const invoke = internal.invoke;
-    internal.invoke = async (command: string, args: any = {}) => {
-      if (
-        command === "execute_query" &&
-        String(args.sql).startsWith("SELECT count(*)")
-      ) {
-        (window as any).__countStarted = true;
-        await new Promise<void>(
-          (resolve) => ((window as any).__finishCount = resolve),
-        );
-      }
-      return invoke(command, args);
-    };
+    window.__pagerTest.holdCount = true;
   });
   await pager(page).getByRole("button", { name: "Count rows" }).click();
   await expect
-    .poll(() => page.evaluate(() => (window as any).__countStarted))
+    .poll(() => page.evaluate(() => !!window.__pagerTest.finishCount))
     .toBe(true);
 }
 
@@ -667,7 +703,7 @@ test("count completion preserves SQL edited while waiting", async ({
   await openOrders(page);
   await holdCount(page);
   await page.getByLabel("SQL editor").fill("SELECT 'edited while counting'");
-  await page.evaluate(() => (window as any).__finishCount());
+  await page.evaluate(() => window.__pagerTest.finishCount?.());
   await expect(
     page.getByRole("button", { name: "Run query", exact: true }),
   ).toBeEnabled();
@@ -712,14 +748,14 @@ test("count completion must not overwrite a different active tab", async ({
   await expect(page.getByLabel("SQL editor")).toContainText(
     "SELECT 'my unsaved query'",
   );
-  await page.evaluate(() => (window as any).__finishCount());
+  await page.evaluate(() => window.__pagerTest.finishCount?.());
   await expect
     .poll(async () => (await statements(page)).length)
     .toBeGreaterThanOrEqual(3);
   await expect(page.getByLabel("SQL editor")).toContainText(
     "SELECT 'my unsaved query'",
   );
-  const tabIds = await page.evaluate(() => (window as any).__pagerTest.tabIds);
+  const tabIds = await page.evaluate(() => window.__pagerTest.tabIds);
   expect(tabIds).toEqual(["sql-2", "sql-2", "sql-2"]);
   await page.getByRole("tab", { name: "public.orders", exact: true }).click();
   await expect(pager(page)).toContainText("1-500 of 1 203");
@@ -747,20 +783,13 @@ for (const status of ["cancelled", "timedOut", "truncated"] as const) {
     await native(page, ROWS);
     await openOrders(page);
     await page.evaluate((status) => {
-      const internal = (window as any).__TAURI_INTERNALS__;
-      const invoke = internal.invoke;
-      internal.invoke = async (command: string, args: any = {}) => {
-        const result = await invoke(command, args);
-        if (
-          command === "execute_query" &&
-          String(args.sql).includes("OFFSET 500")
-        ) {
+      window.__pagerTest.adjustResult = (sql, result) => {
+        if (sql.includes("OFFSET 500")) {
           result.status = status;
           result.result.status = status;
-          result.result.sets[0].rowCount = 17;
+          result.result.sets[0]!.rowCount = 17;
           result.result.rowsRetained = 17;
         }
-        return result;
       };
     }, status);
     await pager(page).getByRole("button", { name: "Next page" }).click();
@@ -783,16 +812,10 @@ for (const trigger of ["Run", "keyboard"] as const) {
       await native(page, change.initial);
       await openOrders(page);
       await page.evaluate((rows) => {
-        const internal = (window as any).__TAURI_INTERNALS__;
-        const invoke = internal.invoke;
-        internal.invoke = async (command: string, args: any = {}) => {
-          const result = await invoke(command, args);
-          if (command === "execute_query") {
-            result.result.sets[0].rowCount = rows;
-            result.result.rowsRetained = rows;
-            result.rowsSeen = String(rows);
-          }
-          return result;
+        window.__pagerTest.adjustResult = (_sql, result) => {
+          result.result.sets[0]!.rowCount = rows;
+          result.result.rowsRetained = rows;
+          result.rowsSeen = String(rows);
         };
       }, change.rows);
       if (trigger === "Run") {

@@ -1,9 +1,12 @@
+import type { OpenOutcome } from "../../src/ipc/generated/OpenOutcome";
+import type { SqlFileBinding } from "../../src/ipc/generated/SqlFileBinding";
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 
 const modifier = process.platform === "darwin" ? "Meta" : "Control";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const file = {
+const file: SqlFileBinding = {
   path: "/tmp/sonicdb-test/report.sql",
   diskRevision: "a".repeat(64),
   savedTextHash: hash("SELECT 1;"),
@@ -12,112 +15,121 @@ const file = {
 };
 
 async function native(page: Page) {
-  await page.addInitScript((binding) => {
-    const callbacks: Record<number, (event: unknown) => void> = {};
-    const eventHandlers: Record<string, number> = {};
-    let nextCallback = 0;
-    const state = {
-      saves: [] as string[],
-      saveBindings: [] as unknown[],
-      opens: 0,
-      openResults: [] as unknown[],
-      executed: 0,
-      confirmed: 0,
-      saveResult: "saved" as "saved" | "cancelled" | "conflict" | "error",
-      saveAsTexts: [] as string[],
-      emitClose: () => {
-        const callback = callbacks[eventHandlers["request-app-close"]];
-        callback?.({ event: "request-app-close", payload: null });
-      },
-      emitFileAction: (action: string) => {
-        const callback = callbacks[eventHandlers["sql-file-action"]];
-        callback?.({ event: "sql-file-action", payload: action });
-      },
-    };
-    Object.assign(window, {
-      isTauri: true,
-      __fileMock: state,
-      __TAURI_INTERNALS__: {
-        metadata: { currentWindow: { label: "main" } },
-        transformCallback: (callback: (event: unknown) => void) => {
-          const id = ++nextCallback;
-          callbacks[id] = callback;
-          return id;
+  await installNativeMock(
+    page,
+    (binding) => {
+      const callbacks: Record<number, (event: unknown) => void> = {};
+      const eventHandlers: Record<string, number> = {};
+      let nextCallback = 0;
+      const state = {
+        saves: [] as string[],
+        saveBindings: [] as SqlFileBinding[],
+        opens: 0,
+        openResults: [] as OpenOutcome[],
+        executed: 0,
+        confirmed: 0,
+        saveResult: "saved" as "saved" | "cancelled" | "conflict" | "error",
+        saveAsTexts: [] as string[],
+        emitClose: () => {
+          const callback = callbacks[eventHandlers["request-app-close"]];
+          callback?.({ event: "request-app-close", payload: null });
         },
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") {
-            eventHandlers[String(args.event)] = Number(args.handler);
-            return args.handler;
-          }
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "confirm_app_close") {
-            state.confirmed++;
-            return null;
-          }
-          if (command === "list_connections") return [];
-          if (command === "open_sql_file") {
-            state.opens++;
-            return (
-              state.openResults.shift() ?? {
-                status: "opened",
-                text: "SELECT 1;",
-                file: binding,
-                normalizationNotice: false,
-              }
-            );
-          }
-          if (command === "save_sql_file") {
-            state.saves.push(String(args.text));
-            state.saveBindings.push(args.file);
-            if (state.saveResult === "error") throw Error("disk unavailable");
-            if (state.saveResult === "cancelled")
-              return { status: "cancelled" };
-            if (state.saveResult === "conflict")
-              return { status: "conflict", reason: "changed" };
-            const digest = await crypto.subtle.digest(
-              "SHA-256",
-              new TextEncoder().encode(String(args.text)),
-            );
-            return {
-              status: "saved",
-              file: {
-                ...binding,
-                diskRevision: "c".repeat(64),
-                savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
-                  byte.toString(16).padStart(2, "0"),
-                ).join(""),
-              },
-            };
-          }
-          if (command === "save_sql_file_as") {
-            state.saveAsTexts.push(String(args.text));
-            if (state.saveResult === "cancelled")
-              return { status: "cancelled" };
-            const digest = await crypto.subtle.digest(
-              "SHA-256",
-              new TextEncoder().encode(String(args.text)),
-            );
-            return {
-              status: "saved",
-              file: {
-                ...binding,
-                path: "/tmp/sonicdb-test/copy.sql",
-                savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
-                  byte.toString(16).padStart(2, "0"),
-                ).join(""),
-              },
-            };
-          }
-          if (command === "execute_query") {
-            state.executed++;
-            throw Error("unexpected SQL execution");
-          }
-          return null;
+        emitFileAction: (action: string) => {
+          const callback = callbacks[eventHandlers["sql-file-action"]];
+          callback?.({ event: "sql-file-action", payload: action });
         },
-      },
-    });
-  }, file);
+      };
+      Object.assign(window, {
+        isTauri: true,
+        __fileMock: state,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: "main" } },
+          transformCallback: (callback: (event: unknown) => void) => {
+            const id = ++nextCallback;
+            callbacks[id] = callback;
+            return id;
+          },
+          invoke: window.__createNativeInvoke(
+            {
+              query_safety: () => [],
+              confirm_app_close: () => {
+                state.confirmed++;
+              },
+              list_connections: () => [],
+              open_sql_file: () => {
+                state.opens++;
+                return (
+                  state.openResults.shift() ?? {
+                    status: "opened",
+                    text: "SELECT 1;",
+                    file: binding,
+                    normalizationNotice: false,
+                  }
+                );
+              },
+              save_sql_file: async (args) => {
+                state.saves.push(String(args.text));
+                state.saveBindings.push(args.file);
+                if (state.saveResult === "error")
+                  throw Error("disk unavailable");
+                if (state.saveResult === "cancelled")
+                  return { status: "cancelled" };
+                if (state.saveResult === "conflict")
+                  return { status: "conflict", reason: "changed" };
+                const digest = await crypto.subtle.digest(
+                  "SHA-256",
+                  new TextEncoder().encode(String(args.text)),
+                );
+                return {
+                  status: "saved",
+                  file: {
+                    ...binding,
+                    diskRevision: "c".repeat(64),
+                    savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
+                      byte.toString(16).padStart(2, "0"),
+                    ).join(""),
+                  },
+                };
+              },
+              save_sql_file_as: async (args) => {
+                state.saveAsTexts.push(String(args.text));
+                if (state.saveResult === "cancelled")
+                  return { status: "cancelled" };
+                const digest = await crypto.subtle.digest(
+                  "SHA-256",
+                  new TextEncoder().encode(String(args.text)),
+                );
+                return {
+                  status: "saved",
+                  file: {
+                    ...binding,
+                    path: "/tmp/sonicdb-test/copy.sql",
+                    savedTextHash: Array.from(new Uint8Array(digest), (byte) =>
+                      byte.toString(16).padStart(2, "0"),
+                    ).join(""),
+                  },
+                };
+              },
+              execute_query: () => {
+                state.executed++;
+                throw Error("unexpected SQL execution");
+              },
+            },
+            {
+              plugins: {
+                "plugin:event|listen": (args) => {
+                  eventHandlers[String(args.event)] = Number(args.handler);
+                  return args.handler;
+                },
+                "plugin:event|unlisten": () => {},
+              },
+            },
+          ),
+        },
+      });
+    },
+    file,
+  );
   await page.goto("/");
 }
 

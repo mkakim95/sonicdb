@@ -1,16 +1,19 @@
+import type { CommandArgs } from "../../src/ipc/commands";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
-import type { ConnectionProfile } from "../../src/connections/types";
+import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
 
-const profile: ConnectionProfile = {
+const profile: ConnectionProfile & { id: string } = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "verify-full",
+  tlsMode: "verify-full" as const,
   caCertificatePem: null,
   clientCertificatePath: "",
   clientKeyPath: "",
@@ -35,7 +38,8 @@ async function native(
     sessionDatabase?: string | null;
   } = {},
 ) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ([only, options]) => {
       const row = (id: string, name: string, sql: string) => ({
         id,
@@ -57,11 +61,11 @@ async function native(
                 row("saved-1", "Daily count", "SELECT count(*) FROM orders;"),
                 row("saved-2", "Recent users", "SELECT * FROM users;"),
               ],
-        saves: [] as Record<string, any>[],
+        saves: [] as CommandArgs<"saved_query_save">["draft"][],
         pendingSql: false,
         releaseSql: null as (() => void) | null,
-        lists: [] as Record<string, any>[],
-        executed: [] as Record<string, any>[],
+        lists: [] as CommandArgs<"saved_query_list">[],
+        executed: [] as CommandArgs<"execute_query">[],
         history: [
           {
             id: 10,
@@ -84,55 +88,50 @@ async function native(
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any> = {}) => {
-            if (
-              (command === "saved_query_sql" ||
-                command === "query_history_sql") &&
-              state.pendingSql
-            ) {
-              await new Promise<void>((resolve) => {
-                state.releaseSql = resolve;
+          invoke: window.__createNativeInvoke({
+            list_connections: () => [only],
+            save_connection: (args) => {
+              Object.assign(only, args.draft, {
+                targetKey: "changed-target",
               });
-            }
-            if (command === "list_connections") return [only];
-            if (command === "save_connection") {
-              Object.assign(only, args.draft, { targetKey: "changed-target" });
               return { profile: { ...only }, warning: null };
-            }
-            if (command === "metadata_children")
-              return {
-                nodes: args.parentId
-                  ? []
-                  : ["analytics", "reporting"].map((name) => ({
-                      id: `d\x1f${name}`,
-                      kind: "database",
-                      name,
-                      detail: "",
-                      expandable: true,
-                    })),
-                truncated: false,
-                source: "server",
-                loadedAtMs: Date.now(),
-                warning: null,
-              };
-            if (command === "metadata_search_path") return ["public"];
-            if (command === "query_safety") return [];
-            if (command === "execute_query") {
+            },
+            metadata_children: (args) => ({
+              nodes: args.parentId
+                ? []
+                : ["analytics", "reporting"].map((name) => ({
+                    primaryKey: false,
+                    id: `d\x1f${name}`,
+                    kind: "database" as const,
+                    name,
+                    detail: "",
+                    expandable: true,
+                  })),
+              truncated: false,
+              source: "server" as const,
+              loadedAtMs: Date.now(),
+              warning: null,
+            }),
+            metadata_search_path: () => ["public"],
+            query_safety: () => [],
+            execute_query: (args) => {
               state.executed.push(args);
               if (options.sessionDatabase === undefined)
                 throw "This test must never execute SQL.";
               return {
+                analysisAvailable: false,
                 queryId: args.queryId,
-                status: "completed",
+                status: "completed" as const,
                 elapsedMs: 1,
                 rowsSeen: "0",
                 message: "Done",
                 session: {
+                  searchPath: null,
                   profileId: only.id,
-                  engine: "clickhouse",
-                  activity: "idle",
-                  transaction: "none",
-                  affinity: "clean",
+                  engine: "clickhouse" as const,
+                  activity: "idle" as const,
+                  transaction: "none" as const,
+                  affinity: "clean" as const,
                   connected: true,
                   queryId: null,
                   transactionStartedAt: null,
@@ -140,8 +139,9 @@ async function native(
                   currentDatabase: options.sessionDatabase,
                 },
                 result: {
+                  tableNodeId: null,
                   resultId: String(args.queryId),
-                  status: "completed",
+                  status: "completed" as const,
                   sets: [],
                   rowsRetained: 0,
                   retainedBytes: 0,
@@ -150,8 +150,8 @@ async function native(
                 messages: [],
                 messagesTruncated: false,
               };
-            }
-            if (command === "saved_query_list") {
+            },
+            saved_query_list: (args) => {
               state.lists.push(args);
               const needle = String(args.filter ?? "").toLowerCase();
               return state.rows.filter(
@@ -162,13 +162,18 @@ async function native(
                   (row.name.toLowerCase().includes(needle) ||
                     row.sql.toLowerCase().includes(needle)),
               );
-            }
-            if (command === "saved_query_sql") {
+            },
+            saved_query_sql: async (args) => {
+              if (state.pendingSql) {
+                await new Promise<void>((resolve) => {
+                  state.releaseSql = resolve;
+                });
+              }
               const row = state.rows.find((row) => row.id === args.id);
               if (!row) throw "This saved query no longer exists.";
               return row.sql;
-            }
-            if (command === "saved_query_save") {
+            },
+            saved_query_save: (args) => {
               state.saves.push({ ...args.draft });
               const draft = args.draft;
               let existing = state.rows.find((row) => row.id === draft.id);
@@ -186,17 +191,23 @@ async function native(
                 sqlTruncated: false,
               });
               return { ...existing };
-            }
-            if (command === "saved_query_delete") {
+            },
+            saved_query_delete: (args) => {
               state.rows = state.rows.filter((row) => row.id !== args.id);
-              return null;
-            }
-            if (command === "query_history_page")
-              return { entries: state.history, nextCursor: null };
-            if (command === "query_history_sql")
+            },
+            query_history_page: () => ({
+              entries: state.history,
+              nextCursor: null,
+            }),
+            query_history_sql: async () => {
+              if (state.pendingSql) {
+                await new Promise<void>((resolve) => {
+                  state.releaseSql = resolve;
+                });
+              }
               return "SELECT full_historic_statement;";
-            return null;
-          },
+            },
+          }),
         },
       });
     },
@@ -204,7 +215,9 @@ async function native(
       {
         ...profile,
         engine:
-          options.sessionDatabase !== undefined ? "clickhouse" : profile.engine,
+          options.sessionDatabase !== undefined
+            ? ("clickhouse" as const)
+            : profile.engine,
       },
       options,
     ] as const,

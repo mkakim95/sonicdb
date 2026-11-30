@@ -1,5 +1,5 @@
 //! In-memory row order for retained, read-only result sets.
-use super::{ResultStore, Value};
+use super::{packed::Value, ResultStore};
 use std::{
     cmp::Ordering,
     sync::{

@@ -1,3 +1,5 @@
+import type { DiagnosticData } from "../../src/ipc/generated/DiagnosticData";
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
 
@@ -5,195 +7,219 @@ async function setup(
   page: Page,
   engine: "postgresql" | "clickhouse" | "redshift",
 ) {
-  await page.addInitScript((engine) => {
-    const state = {
-      calls: [] as string[],
-      fail: false,
-      rowCount: 1,
-      limitedVisibility: false,
-      holdSection: "",
-      release: null as (() => void) | null,
-    };
-    const session = {
-      pid: "742",
-      user: "reporter",
-      database: "analytics",
-      application: "billing",
-      client: "10.0.0.8",
-      state: "active",
-      query: "UPDATE invoices SET paid = true WHERE id = 1",
-      queryAgeMs: 90000,
-      transactionAgeMs: 120000,
-      waitEventType: "Lock",
-      waitEvent: "transactionid",
-      blockers: [
-        {
-          pid: "741",
-          user: "writer",
-          state: "idle in transaction",
-          query: "UPDATE invoices SET total = 100 WHERE id = 1",
-        },
-      ],
-      blockerCount: 1,
-    };
-    Object.assign(window, {
-      isTauri: true,
-      __diagnosticsTest: state,
-      __TAURI_INTERNALS__: {
-        metadata: { currentWindow: { label: "main" } },
-        transformCallback: () => 1,
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "plugin:event|listen") return 1;
-          if (command === "list_connections")
-            return [
-              {
-                id: "profile-1",
-                name: "Warehouse",
-                engine,
-                host: "db.example.test",
-                port:
-                  engine === "postgresql"
-                    ? 5432
-                    : engine === "redshift"
-                      ? 5439
-                      : 8123,
-                database: "analytics",
-                username: "analyst",
-                tlsMode: "disable",
-                caCertificatePem: null,
-                connectTimeoutSeconds: 10,
-                queryTimeoutSeconds: 30,
-                ssh: null,
-                historyEnabled: false,
-                readOnly: true,
-                databases: [],
-                folder: "",
-                hasPassword: true,
-                targetKey: "route-1",
-              },
-            ].flatMap((profile) => [
-              profile,
-              {
-                ...profile,
-                id: "profile-2",
-                name: "Secondary",
-                targetKey: "route-2",
-              },
-            ]);
-          if (command === "list_active_queries") return [];
-          if (command === "database_diagnostics") {
-            if (!(
-              (args.profileId === "profile-1" &&
-                args.targetKey === "route-1") ||
-              (args.profileId === "profile-2" && args.targetKey === "route-2")
-            ))
-              throw new Error("Wrong connection route");
-            const kind = args.section as string;
-            state.calls.push(kind);
-            if (state.fail || kind === "merges")
-              throw new Error("This account cannot read system.merges.");
-            if (kind === "redshiftLocks") {
-              return {
-                data: {
-                  kind,
-                  rows: [
-                    {
-                      pid: "742",
-                      user: "reporter",
-                      database: "analytics",
-                      transactionId: "9007199254740993",
-                      startedAt: "2026-10-25 10:00:00",
-                      mode: "AccessExclusiveLock",
-                      objectType: "relation",
-                      relationId: "51",
-                      granted: false,
+  await installNativeMock(
+    page,
+    (engine) => {
+      const state = {
+        calls: [] as string[],
+        fail: false,
+        rowCount: 1,
+        limitedVisibility: false,
+        holdSection: "",
+        release: null as (() => void) | null,
+      };
+      const session = {
+        pid: "742",
+        user: "reporter",
+        database: "analytics",
+        application: "billing",
+        client: "10.0.0.8",
+        state: "active",
+        query: "UPDATE invoices SET paid = true WHERE id = 1",
+        queryAgeMs: 90000,
+        transactionAgeMs: 120000,
+        waitEventType: "Lock",
+        waitEvent: "transactionid",
+        blockers: [
+          {
+            pid: "741",
+            user: "writer",
+            state: "idle in transaction",
+            query: "UPDATE invoices SET total = 100 WHERE id = 1",
+          },
+        ],
+        blockerCount: 1,
+      };
+      Object.assign(window, {
+        isTauri: true,
+        __diagnosticsTest: state,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: "main" } },
+          transformCallback: () => 1,
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () =>
+                [
+                  {
+                    ...window.__nativeProfileDefaults,
+                    id: "profile-1",
+                    name: "Warehouse",
+                    engine,
+                    host: "db.example.test",
+                    port:
+                      engine === "postgresql"
+                        ? 5432
+                        : engine === "redshift"
+                          ? 5439
+                          : 8123,
+                    database: "analytics",
+                    username: "analyst",
+                    tlsMode: "disable" as const,
+                    caCertificatePem: null,
+                    connectTimeoutSeconds: 10,
+                    queryTimeoutSeconds: 30,
+                    ssh: null,
+                    historyEnabled: false,
+                    readOnly: true,
+                    databases: [],
+                    folder: "",
+                    hasPassword: true,
+                    targetKey: "route-1",
+                  },
+                ].flatMap((profile) => [
+                  profile,
+                  {
+                    ...profile,
+                    id: "profile-2",
+                    name: "Secondary",
+                    targetKey: "route-2",
+                  },
+                ]),
+              list_active_queries: () => [],
+              database_diagnostics: async (args) => {
+                if (!(
+                  (args.profileId === "profile-1" &&
+                    args.targetKey === "route-1") ||
+                  (args.profileId === "profile-2" &&
+                    args.targetKey === "route-2")
+                ))
+                  throw new Error("Wrong connection route");
+                const kind = args.section;
+                state.calls.push(kind);
+                if (state.fail || kind === "merges")
+                  throw new Error("This account cannot read system.merges.");
+                if (kind === "redshiftLocks") {
+                  return {
+                    data: {
+                      kind,
+                      rows: [
+                        {
+                          pid: "742",
+                          user: "reporter",
+                          database: "analytics",
+                          transactionId: "9007199254740993",
+                          startedAt: "2026-10-25 10:00:00",
+                          mode: "AccessExclusiveLock",
+                          objectType: "relation",
+                          relationId: "51",
+                          granted: false,
+                        },
+                        {
+                          pid: "741",
+                          user: "writer",
+                          database: "analytics",
+                          transactionId: "20",
+                          startedAt: "2026-10-25 09:59:00",
+                          mode: "AccessShareLock",
+                          objectType: "relation",
+                          relationId: "51",
+                          granted: true,
+                        },
+                      ],
                     },
-                    {
-                      pid: "741",
-                      user: "writer",
-                      database: "analytics",
-                      transactionId: "20",
-                      startedAt: "2026-10-25 09:59:00",
-                      mode: "AccessShareLock",
-                      objectType: "relation",
-                      relationId: "51",
-                      granted: true,
-                    },
-                  ],
-                },
+                    truncated: false,
+                    limitedVisibility: true,
+                  };
+                }
+                const data: DiagnosticData =
+                  kind === "blocking"
+                    ? {
+                        kind,
+                        rows: Array.from(
+                          { length: state.rowCount },
+                          (_, index) => ({
+                            ...session,
+                            pid: String(742 + index),
+                          }),
+                        ),
+                      }
+                    : kind === "transactions"
+                      ? {
+                          kind,
+                          rows: Array.from(
+                            { length: state.rowCount },
+                            (_, index) => ({
+                              ...session,
+                              pid: String(741 + index),
+                              state: "idle in transaction",
+                              blockers: [],
+                              blockerCount: 0,
+                            }),
+                          ),
+                        }
+                      : kind === "mutations"
+                        ? {
+                            kind,
+                            rows: [
+                              {
+                                database: "analytics",
+                                table: "events",
+                                id: "mutation_4.txt",
+                                command: "DELETE WHERE expired = 1",
+                                createdAt: "2026-10-25 10:00:00",
+                                partsToDo: "0",
+                                latestFailedPart: "all_1_4_1",
+                                latestFailReason: "Disk is full",
+                              },
+                            ],
+                          }
+                        : {
+                            kind,
+                            rows: [
+                              {
+                                database: "analytics",
+                                table: "events",
+                                replica: "replica-2",
+                                readOnly: true,
+                                sessionExpired: false,
+                                queueSize: "18446744073709551615",
+                                delaySeconds: "90",
+                                totalReplicas: "3",
+                                activeReplicas: "2",
+                                lastQueueError: "Cannot fetch part",
+                                keeperError: "",
+                              },
+                            ],
+                          };
+                if (state.holdSection === kind)
+                  await new Promise<void>((resolve) => {
+                    state.release = resolve;
+                  });
+                if (args.profileId === "profile-2") {
+                  for (const row of data.rows)
+                    if ("query" in row) row.query = "SELECT 'second target'";
+                }
+                return {
+                  data,
+                  truncated: kind === "replicas",
+                  limitedVisibility: state.limitedVisibility,
+                };
+              },
+              metadata_children: () => ({
+                nodes: [],
                 truncated: false,
-                limitedVisibility: true,
-              };
-            }
-            const rows =
-              kind === "blocking"
-                ? Array.from({ length: state.rowCount }, (_, index) => ({
-                    ...session,
-                    pid: String(742 + index),
-                  }))
-                : kind === "transactions"
-                  ? Array.from({ length: state.rowCount }, (_, index) => ({
-                      ...session,
-                      pid: String(741 + index),
-                      state: "idle in transaction",
-                      blockers: [],
-                      blockerCount: 0,
-                    }))
-                  : kind === "mutations"
-                    ? [
-                        {
-                          database: "analytics",
-                          table: "events",
-                          id: "mutation_4.txt",
-                          command: "DELETE WHERE expired = 1",
-                          createdAt: "2026-10-25 10:00:00",
-                          partsToDo: "0",
-                          latestFailedPart: "all_1_4_1",
-                          latestFailReason: "Disk is full",
-                        },
-                      ]
-                    : [
-                        {
-                          database: "analytics",
-                          table: "events",
-                          replica: "replica-2",
-                          readOnly: true,
-                          sessionExpired: false,
-                          queueSize: "18446744073709551615",
-                          delaySeconds: "90",
-                          totalReplicas: "3",
-                          activeReplicas: "2",
-                          lastQueueError: "Cannot fetch part",
-                          keeperError: "",
-                        },
-                      ];
-            if (state.holdSection === kind)
-              await new Promise<void>((resolve) => {
-                state.release = resolve;
-              });
-            if (args.profileId === "profile-2") {
-              for (const row of rows)
-                if ("query" in row) row.query = "SELECT 'second target'";
-            }
-            return {
-              data: { kind, rows },
-              truncated: kind === "replicas",
-              limitedVisibility: state.limitedVisibility,
-            };
-          }
-          if (command === "metadata_children")
-            return {
-              nodes: [],
-              truncated: false,
-              source: "server",
-              loadedAtMs: Date.now(),
-              warning: null,
-            };
-          return null;
+                source: "server" as const,
+                loadedAtMs: Date.now(),
+                warning: null,
+              }),
+            },
+            { plugins: { "plugin:event|listen": () => 1 } },
+          ),
         },
-      },
-    });
-  }, engine);
+      });
+    },
+    engine,
+  );
   await page.goto("/");
   await connectionAction(page, "Warehouse", "Database monitor…");
   return page.getByRole("dialog", { name: "Database monitor" });

@@ -1,3 +1,4 @@
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -7,10 +8,11 @@ import { expect, test, type Page } from "@playwright/test";
  * arrives after the tree moved opens nothing.
  */
 const base = {
-  engine: "postgresql",
+  ...nativeProfileDefaults,
+  engine: "postgresql" as const,
   port: 5432,
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -40,7 +42,8 @@ const guarded = {
 };
 
 async function native(page: Page) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     (profiles) => {
       const unit = String.fromCharCode(0x1f);
       const id = (...parts: string[]) => parts.join(unit);
@@ -53,8 +56,9 @@ async function native(page: Page) {
         ...over,
       });
       const group = (name: string, scope: string[], createKinds: string[]) => ({
+        primaryKey: false,
         id: id("o", ...scope, name),
-        kind: "group",
+        kind: "group" as const,
         name,
         detail: "",
         expandable: true,
@@ -91,8 +95,9 @@ async function native(page: Page) {
           return [
             group("roles", [id("", "", "")].slice(0, 0), ["role"]),
             {
+              primaryKey: false,
               id: id("d", "analytics"),
-              kind: "database",
+              kind: "database" as const,
               name: "analytics",
               detail: "queries run here",
               expandable: true,
@@ -105,8 +110,9 @@ async function native(page: Page) {
         if (parent === id("d", "analytics"))
           return [
             {
+              primaryKey: false,
               id: id("n", "analytics", "public"),
-              kind: "namespace",
+              kind: "namespace" as const,
               name: "public",
               detail: "",
               expandable: true,
@@ -126,8 +132,9 @@ async function native(page: Page) {
               ),
             })),
             {
+              primaryKey: false,
               id: id("t", "analytics", "public", "orders"),
-              kind: "table",
+              kind: "table" as const,
               name: "orders",
               detail: "",
               expandable: true,
@@ -137,16 +144,18 @@ async function native(page: Page) {
         if (parent === id("o", "analytics", "public", "", "functions"))
           return [
             {
+              primaryKey: false,
               id: functionId(INT),
-              kind: "function",
+              kind: "function" as const,
               name: "lookup",
               detail: "(value integer) → integer",
               expandable: false,
               capabilities: caps(),
             },
             {
+              primaryKey: false,
               id: functionId(TEXT),
-              kind: "function",
+              kind: "function" as const,
               name: "lookup",
               detail: "(value text) → text",
               expandable: false,
@@ -156,16 +165,18 @@ async function native(page: Page) {
         if (parent === id("o", "", "", "", "roles"))
           return [
             {
+              primaryKey: false,
               id: id("x", "", "", "", "role", "reader", ""),
-              kind: "role",
+              kind: "role" as const,
               name: "reader",
               detail: "can log in",
               expandable: false,
               capabilities: caps(),
             },
             {
+              primaryKey: false,
               id: id("x", "", "", "", "role", "pg_monitor", ""),
-              kind: "role",
+              kind: "role" as const,
               name: "pg_monitor",
               detail: "",
               expandable: false,
@@ -182,40 +193,33 @@ async function native(page: Page) {
         },
       });
       let handler = 0;
-      Object.assign(window.__TAURI_INTERNALS__ as object, {
+      Object.assign(window.__TAURI_INTERNALS__, {
         transformCallback: (callback: (event: unknown) => void) => {
           const next = ++handler;
           state.callbacks[next] = callback;
           return next;
         },
-        invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === "query_safety") return [];
-          state.calls.push({ command, ...args });
-          if (command === "plugin:event|listen") {
-            state.listeners[String(args.event)] = Number(args.handler);
-            return args.handler;
-          }
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "list_connections") return profiles;
-          if (command === "metadata_search_path") return ["public"];
-          if (command === "metadata_refresh") return null;
-          if (command === "metadata_children")
-            return {
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => profiles,
+            metadata_search_path: () => ["public"],
+            metadata_refresh: () => {},
+            metadata_children: (args) => ({
               nodes: listing(args.parentId ?? null),
               truncated: false,
-              source: "server",
+              source: "server" as const,
               loadedAtMs: Date.now(),
               warning: null,
-            };
-          if (command === "metadata_search")
-            return {
+            }),
+            metadata_search: () => ({
               hits: [
                 {
                   database: "analytics",
                   namespace: "public",
                   object: "lookup",
                   column: null,
-                  kind: "function",
+                  kind: "function" as const,
                   detail: "(value text) → text",
                   path: [
                     id("d", "analytics"),
@@ -230,50 +234,67 @@ async function native(page: Page) {
               failures: [
                 { database: null, group: "roles", message: "Not allowed." },
               ],
-            };
-          if (
-            command === "metadata_object_sql" ||
-            command === "metadata_object_definition"
-          ) {
-            if (state.failScripts) throw state.failScripts;
-            if (state.hold)
-              await new Promise<void>((resolve) => {
-                state.held = resolve;
-              });
-            const server = String(args.nodeId).startsWith(id("x", "", "", ""));
-            const verb =
-              command === "metadata_object_definition"
-                ? "definition"
-                : args.action;
-            return {
-              sql: `-- ${verb} ${String(args.nodeId).split(unit).slice(-2).join(" ")}\n`,
-              title: `${verb} script`,
-              // A server role has no database of its own, so the backend names
-              // the profile's own database for its console.
-              database: server ? "analytics" : "analytics",
-            };
-          }
-          if (command === "execute_query")
-            return {
+            }),
+            metadata_object_sql: async (args) => {
+              if (state.failScripts) throw state.failScripts;
+              if (state.hold)
+                await new Promise<void>((resolve) => {
+                  state.held = resolve;
+                });
+              const server = String(args.nodeId).startsWith(
+                id("x", "", "", ""),
+              );
+              const verb = args.action;
+              return {
+                sql: `-- ${verb} ${String(args.nodeId).split(unit).slice(-2).join(" ")}\n`,
+                title: `${verb} script`,
+                // A server role has no database of its own, so the backend names
+                // the profile's own database for its console.
+                database: server ? "analytics" : "analytics",
+              };
+            },
+            metadata_object_definition: async (args) => {
+              if (state.failScripts) throw state.failScripts;
+              if (state.hold)
+                await new Promise<void>((resolve) => {
+                  state.held = resolve;
+                });
+              const server = String(args.nodeId).startsWith(
+                id("x", "", "", ""),
+              );
+              const verb = "definition";
+              return {
+                sql: `-- ${verb} ${String(args.nodeId).split(unit).slice(-2).join(" ")}\n`,
+                title: `${verb} script`,
+                // A server role has no database of its own, so the backend names
+                // the profile's own database for its console.
+                database: server ? "analytics" : "analytics",
+              };
+            },
+            execute_query: (args) => ({
+              analysisAvailable: false,
               queryId: args.queryId,
-              status: "completed",
+              status: "completed" as const,
               elapsedMs: 1,
               rowsSeen: "0",
               message: "Done",
               session: {
+                currentDatabase: null,
+                searchPath: null,
                 profileId: args.profileId,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: "none",
-                affinity: "clean",
+                engine: "postgresql" as const,
+                activity: "idle" as const,
+                transaction: "none" as const,
+                affinity: "clean" as const,
                 connected: true,
                 queryId: null,
                 transactionStartedAt: null,
                 capabilities: [],
               },
               result: {
+                tableNodeId: null,
                 resultId: String(args.queryId),
-                status: "completed",
+                status: "completed" as const,
                 sets: [],
                 rowsRetained: 0,
                 retainedBytes: 0,
@@ -281,9 +302,22 @@ async function native(page: Page) {
               },
               messages: [],
               messagesTruncated: false,
-            };
-          return null;
-        },
+            }),
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => {
+                state.listeners[String(args.event)] = Number(args.handler);
+                return args.handler;
+              },
+              "plugin:event|unlisten": () => {},
+            },
+            onInvoke: (command, args) => {
+              if (command !== "query_safety")
+                state.calls.push({ command, ...args });
+            },
+          },
+        ),
       });
     },
     [warehouse, guarded],

@@ -75,8 +75,7 @@ test("the production JSON worker prepares exact values under the app policy", as
   page,
 }) => {
   const refused = await installPolicy(page);
-  await installNativeMock(page);
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const json = JSON.stringify(Array.from({ length: 15_000 }, (_, i) => i));
     const session: CommandResult<"session_snapshot"> = {
       profileId: "p",

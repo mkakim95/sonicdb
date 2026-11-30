@@ -1,3 +1,6 @@
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -6,9 +9,10 @@ import { expect, test, type Page } from "@playwright/test";
  * never wait on the catalog.
  */
 const base = {
+  ...nativeProfileDefaults,
   host: "db.example.test",
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -21,7 +25,7 @@ const postgres = {
   ...base,
   id: "pg",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   port: 5432,
   database: "analytics",
   targetKey: "route-pg",
@@ -30,7 +34,7 @@ const clickhouse = {
   ...base,
   id: "ch",
   name: "Events",
-  engine: "clickhouse",
+  engine: "clickhouse" as const,
   port: 8123,
   database: "default",
   targetKey: "route-ch",
@@ -38,7 +42,8 @@ const clickhouse = {
 
 /** A desktop whose catalog never answers, so only local words can appear. */
 async function native(page: Page) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     (profiles) => {
       const state = { catalogReads: [] as string[] };
       Object.assign(window, {
@@ -47,19 +52,38 @@ async function native(page: Page) {
         __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
       });
       let handler = 0;
-      Object.assign(window.__TAURI_INTERNALS__ as object, {
+      Object.assign(window.__TAURI_INTERNALS__, {
         transformCallback: () => ++handler,
-        invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "list_connections") return profiles;
-          if (command.startsWith("metadata_")) {
-            state.catalogReads.push(`${command} ${JSON.stringify(args)}`);
-            return new Promise(() => {});
-          }
-          return null;
-        },
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => profiles,
+            metadata_children: (args) => {
+              state.catalogReads.push(
+                `metadata_children ${JSON.stringify(args)}`,
+              );
+              return new Promise<never>(() => {});
+            },
+            metadata_search_path: (args) => {
+              state.catalogReads.push(
+                `metadata_search_path ${JSON.stringify(args)}`,
+              );
+              return new Promise<never>(() => {});
+            },
+            metadata_search: (args) => {
+              state.catalogReads.push(
+                `metadata_search ${JSON.stringify(args)}`,
+              );
+              return new Promise<never>(() => {});
+            },
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+          },
+        ),
       });
     },
     [postgres, clickhouse],
@@ -177,89 +201,99 @@ test("a silent catalog leaves keywords in place and says completion is partial",
  * the read-back cannot say.
  */
 async function clickhouseDesktop(page: Page) {
-  await page.addInitScript((profile) => {
-    const unit = String.fromCharCode(0x1f);
-    const node = (kind: string, name: string) => ({
-      id: name,
-      kind,
-      name,
-      detail: "",
-      expandable: kind !== "column",
-    });
-    const listings: Record<string, unknown[]> = {
-      "": [node("database", "default"), node("database", "analytics")],
-      [`d${unit}default`]: [node("table", "hits")],
-      [`d${unit}analytics`]: [node("table", "Events")],
-    };
-    let current: string | null = null;
-    Object.assign(window, {
-      isTauri: true,
-      __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
-    });
-    let handler = 0;
-    Object.assign(window.__TAURI_INTERNALS__ as object, {
-      transformCallback: () => ++handler,
-      invoke: async (command: string, args: Record<string, any> = {}) => {
-        if (command === "query_safety") return [];
-        if (command === "plugin:event|listen") return args.handler;
-        if (command === "plugin:event|unlisten") return null;
-        if (command === "list_connections") return [profile];
-        if (command === "metadata_children")
-          return {
-            nodes: listings[(args.parentId as string | null) ?? ""] ?? [],
-            truncated: false,
-            source: "server",
-            loadedAtMs: Date.now(),
-            warning: null,
-          };
-        if (
-          command === "close_session" ||
-          command === "close_session_keep_results"
-        ) {
-          current = null;
-          return null;
-        }
-        if (command === "execute_query") {
-          const sql = String(args.sql).trim();
-          current ??= "default";
-          const moved = /^USE\s+(\w+)/i.exec(sql)?.[1];
-          if (moved === "broken") current = null;
-          else if (moved) current = moved;
-          return {
-            queryId: args.queryId,
-            status: "completed",
-            elapsedMs: 1,
-            rowsSeen: "0",
-            message: "Done",
-            session: {
-              profileId: profile.id,
-              engine: "clickhouse",
-              activity: "idle",
-              transaction: "none",
-              affinity: "clean",
-              connected: true,
-              queryId: null,
-              transactionStartedAt: null,
-              capabilities: ["sessionState", "cancellation"],
-              searchPath: null,
-              currentDatabase: current,
+  await installNativeMock(
+    page,
+    (profile) => {
+      const unit = String.fromCharCode(0x1f);
+      const node = (kind: MetadataKind, name: string) => ({
+        primaryKey: false,
+        id: name,
+        kind,
+        name,
+        detail: "",
+        expandable: kind !== "column",
+      });
+      const listings: Record<string, MetadataNode[]> = {
+        "": [node("database", "default"), node("database", "analytics")],
+        [`d${unit}default`]: [node("table", "hits")],
+        [`d${unit}analytics`]: [node("table", "Events")],
+      };
+      let current: string | null = null;
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
+      });
+      let handler = 0;
+      Object.assign(window.__TAURI_INTERNALS__, {
+        transformCallback: () => ++handler,
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [profile],
+            metadata_children: (args) => ({
+              nodes: listings[args.parentId ?? ""] ?? [],
+              truncated: false,
+              source: "server" as const,
+              loadedAtMs: Date.now(),
+              warning: null,
+            }),
+            close_session: () => {
+              current = null;
             },
-            result: {
-              resultId: String(args.queryId),
-              status: "completed",
-              sets: [],
-              rowsRetained: 0,
-              retainedBytes: 0,
-              limitReason: null,
+            close_session_keep_results: () => {
+              current = null;
             },
-            messages: [],
-            messagesTruncated: false,
-          };
-        }
-        return null;
-      },
-    });
-  }, clickhouse);
+            execute_query: (args) => {
+              const sql = String(args.sql).trim();
+              current ??= "default";
+              const moved = /^USE\s+(\w+)/i.exec(sql)?.[1];
+              if (moved === "broken") current = null;
+              else if (moved) current = moved;
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: "completed" as const,
+                elapsedMs: 1,
+                rowsSeen: "0",
+                message: "Done",
+                session: {
+                  profileId: profile.id,
+                  engine: "clickhouse" as const,
+                  activity: "idle" as const,
+                  transaction: "none" as const,
+                  affinity: "clean" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState", "cancellation"],
+                  searchPath: null,
+                  currentDatabase: current,
+                },
+                result: {
+                  tableNodeId: null,
+                  resultId: String(args.queryId),
+                  status: "completed" as const,
+                  sets: [],
+                  rowsRetained: 0,
+                  retainedBytes: 0,
+                  limitReason: null,
+                },
+                messages: [],
+                messagesTruncated: false,
+              };
+            },
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+          },
+        ),
+      });
+    },
+    clickhouse,
+  );
   await page.goto("/");
 }
 

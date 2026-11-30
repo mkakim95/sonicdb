@@ -1,3 +1,6 @@
+import type { Engine } from "../../src/ipc/generated/Engine";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -7,10 +10,11 @@ import { expect, test, type Page } from "@playwright/test";
  * tab, and ⌘. to stop a statement.
  */
 const base = {
-  engine: "postgresql",
+  ...nativeProfileDefaults,
+  engine: "postgresql" as const,
   port: 5432,
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -37,12 +41,14 @@ const staging = {
   targetKey: "route-2",
 };
 
-async function native(page: Page, engine = "postgresql") {
-  await page.addInitScript(
+async function native(page: Page, engine: Engine = "postgresql") {
+  await installNativeMock(
+    page,
     (profiles) => {
       const unit = String.fromCharCode(0x1f);
       const id = (...parts: string[]) => parts.join(unit);
-      const node = (nodeId: string, kind: string, name: string) => ({
+      const node = (nodeId: string, kind: MetadataKind, name: string) => ({
+        primaryKey: false,
         id: nodeId,
         kind,
         name,
@@ -136,7 +142,7 @@ async function native(page: Page, engine = "postgresql") {
       });
       const state = {
         calls: [] as { command: string; [key: string]: unknown }[],
-        profiles: [...profiles] as Record<string, unknown>[],
+        profiles: [...profiles],
         pending: {} as Record<string, () => void>,
         holdMetadata: false,
         releaseMetadata: null as (() => void) | null,
@@ -150,35 +156,32 @@ async function native(page: Page, engine = "postgresql") {
         },
       });
       let handler = 0;
-      Object.assign(window.__TAURI_INTERNALS__ as object, {
+      Object.assign(window.__TAURI_INTERNALS__, {
         transformCallback: () => ++handler,
-        invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === "query_safety") return [];
-          state.calls.push({ command, ...args });
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "list_connections") return [...state.profiles];
-          if (command === "duplicate_connection") {
-            const original = state.profiles.find(
-              (profile) => profile.id === args.id,
-            )!;
-            const copy = {
-              ...original,
-              id: `${args.id}-copy`,
-              name: `${original.name} copy`,
-            };
-            state.profiles.push(copy);
-            return { profile: copy, warning: null };
-          }
-          if (command === "delete_connection") {
-            state.profiles = state.profiles.filter(
-              (profile) => profile.id !== args.id,
-            );
-            return { warning: null };
-          }
-          if (command === "metadata_search_path") return ["public"];
-          if (command === "metadata_relation")
-            return {
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [...state.profiles],
+            duplicate_connection: (args) => {
+              const original = state.profiles.find(
+                (profile) => profile.id === args.id,
+              )!;
+              const copy = {
+                ...original,
+                id: `${args.id}-copy`,
+                name: `${original.name} copy`,
+              };
+              state.profiles.push(copy);
+              return { profile: copy, warning: null };
+            },
+            delete_connection: (args) => {
+              state.profiles = state.profiles.filter(
+                (profile) => profile.id !== args.id,
+              );
+              return { warning: null };
+            },
+            metadata_search_path: () => ["public"],
+            metadata_relation: () => ({
               view: false,
               rowKey: { kind: "primary", name: "orders_pkey", columns: ["id"] },
               columns: [
@@ -211,91 +214,111 @@ async function native(page: Page, engine = "postgresql") {
               ],
               referencedBy: [],
               indexes: [],
-            };
-          if (command === "metadata_children") {
-            if (state.holdMetadata && args.parentId?.startsWith("n" + unit)) {
-              await new Promise<void>((resolve) => {
-                state.releaseMetadata = resolve;
-              });
-            }
-            return {
-              nodes: listing(args.profileId, args.parentId ?? null),
-              truncated: false,
-              source: "server",
-              loadedAtMs: Date.now(),
-              warning: null,
-            };
-          }
-          if (command === "metadata_search") {
-            const server = servers[args.profileId] ?? {};
-            const own = state.profiles.find(
-              (profile) => profile.id === args.profileId,
-            )?.database as string;
-            const scope: string[] = args.databases?.length
-              ? args.databases
-              : [own];
-            const term = String(args.term).toLowerCase();
-            const hits = scope.flatMap((database) =>
-              Object.entries(server[database] ?? {}).flatMap(
-                ([namespace, tables]) =>
-                  tables
-                    .filter((table) => table.includes(term))
-                    .map((table) => ({
-                      database,
-                      namespace,
-                      object: table,
-                      column: null,
-                      kind: "table",
-                      path: [
-                        id("d", database),
-                        id("n", database, namespace),
-                        id("t", database, namespace, table),
-                      ],
-                    })),
-              ),
-            );
-            return { hits, truncated: false, scope };
-          }
-          if (command === "metadata_ddl")
-            return "CREATE TABLE public.orders (\n    id bigint NOT NULL\n);";
-          if (command === "cancel_query") state.pending[args.tabId]?.();
-          if (command === "execute_query") {
-            const sleeping = /sleep/i.test(args.sql);
-            if (sleeping)
-              await new Promise<void>(
-                (resolve) => (state.pending[args.tabId] = resolve),
+            }),
+            metadata_children: async (args) => {
+              if (state.holdMetadata && args.parentId?.startsWith("n" + unit)) {
+                await new Promise<void>((resolve) => {
+                  state.releaseMetadata = resolve;
+                });
+              }
+              return {
+                nodes: listing(args.profileId, args.parentId ?? null),
+                truncated: false,
+                source: "server" as const,
+                loadedAtMs: Date.now(),
+                warning: null,
+              };
+            },
+            metadata_search: (args) => {
+              const server = servers[args.profileId] ?? {};
+              const own = state.profiles.find(
+                (profile) => profile.id === args.profileId,
+              )?.database as string;
+              const scope: string[] = args.databases?.length
+                ? args.databases
+                : [own];
+              const term = String(args.term).toLowerCase();
+              const hits = scope.flatMap((database) =>
+                Object.entries(server[database] ?? {}).flatMap(
+                  ([namespace, tables]) =>
+                    tables
+                      .filter((table) => table.includes(term))
+                      .map((table) => ({
+                        database,
+                        namespace,
+                        object: table,
+                        column: null,
+                        kind: "table" as const,
+                        detail: "",
+                        path: [
+                          id("d", database),
+                          id("n", database, namespace),
+                          id("t", database, namespace, table),
+                        ],
+                      })),
+                ),
               );
-            return {
-              queryId: args.queryId,
-              status: sleeping ? "cancelled" : "completed",
-              elapsedMs: 1,
-              rowsSeen: "0",
-              message: sleeping ? "Query cancelled." : "Done",
-              session: {
-                profileId: args.profileId,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: "none",
-                affinity: "clean",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: ["sessionState", "manualTransactions"],
-              },
-              result: {
-                resultId: String(args.queryId),
-                status: "completed",
-                sets: [],
-                rowsRetained: 0,
-                retainedBytes: 0,
-                limitReason: null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          return null;
-        },
+              return { failures: [], hits, truncated: false, scope };
+            },
+            metadata_ddl: () => {
+              return "CREATE TABLE public.orders (\n    id bigint NOT NULL\n);";
+            },
+            cancel_query: (args) => {
+              state.pending[args.tabId]?.();
+            },
+            execute_query: async (args) => {
+              const sleeping = /sleep/i.test(args.sql);
+              if (sleeping)
+                await new Promise<void>(
+                  (resolve) => (state.pending[args.tabId] = resolve),
+                );
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: sleeping
+                  ? ("cancelled" as const)
+                  : ("completed" as const),
+                elapsedMs: 1,
+                rowsSeen: "0",
+                message: sleeping ? "Query cancelled." : "Done",
+                session: {
+                  currentDatabase: null,
+                  searchPath: null,
+                  profileId: args.profileId,
+                  engine: "postgresql" as const,
+                  activity: "idle" as const,
+                  transaction: "none" as const,
+                  affinity: "clean" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState", "manualTransactions"],
+                },
+                result: {
+                  tableNodeId: null,
+                  resultId: String(args.queryId),
+                  status: "completed" as const,
+                  sets: [],
+                  rowsRetained: 0,
+                  retainedBytes: 0,
+                  limitReason: null,
+                },
+                messages: [],
+                messagesTruncated: false,
+              };
+            },
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+            onInvoke: (command, args) => {
+              if (command !== "query_safety")
+                state.calls.push({ command, ...args });
+            },
+          },
+        ),
       });
     },
     [{ ...warehouse, engine }, staging],

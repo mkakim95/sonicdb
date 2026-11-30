@@ -11,9 +11,10 @@ import {
 } from "vue";
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
-import CommandPalette, {
-  type PaletteCommand,
-} from "./components/CommandPalette.vue";
+import CommandPalette from "./components/CommandPalette.vue";
+import { workbenchCommands } from "./editor/workbenchCommands";
+import PendingEditsDialog from "./components/PendingEditsDialog.vue";
+import WorkspaceCloseDialog from "./components/WorkspaceCloseDialog.vue";
 import QueryParametersDialog from "./components/QueryParametersDialog.vue";
 import QuerySafetyDialog from "./components/QuerySafetyDialog.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
@@ -52,7 +53,6 @@ import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import AppUpdates from "./components/AppUpdates.vue";
-import { THEMES, type ThemePreference } from "./settings/preferences";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
 import "./style.css";
@@ -116,34 +116,16 @@ const {
   toggleVertical,
 } = useWorkbenchLayout();
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
-const dialog = useTemplateRef<HTMLDialogElement>("discardDialog");
-const pendingDialog = useTemplateRef<HTMLDialogElement>("pendingDialog");
-let pendingAction: (() => void | Promise<void>) | null = null;
-const pendingTab = ref("");
-const pendingTitle = ref("");
-const pendingCount = ref(0);
-const pendingError = computed(() => edits.tabs[pendingTab.value]?.error ?? "");
+const pendingEditsDialog =
+  useTemplateRef<InstanceType<typeof PendingEditsDialog>>("pendingEditsDialog");
 async function guarded(action: () => void | Promise<void>) {
   const id = activeId.value;
-  const count = edits.count(id);
-  if (!count) {
+  const title = tabs.value.find((tab) => tab.id === id)?.title;
+  if (pendingEditsDialog.value) {
+    await pendingEditsDialog.value.guarded(id, title, action);
+  } else if (!edits.count(id)) {
     await action();
-    return;
   }
-  pendingAction = action;
-  pendingTab.value = id;
-  pendingTitle.value =
-    tabs.value.find((tab) => tab.id === id)?.title ?? "this table";
-  pendingCount.value = count;
-  pendingDialog.value?.showModal();
-}
-async function resolvePending(choice: "submit" | "discard" | "cancel") {
-  const action = pendingAction;
-  if (choice === "submit" && !(await edits.submit(pendingTab.value))) return;
-  if (choice === "discard") edits.revertAll(pendingTab.value);
-  pendingDialog.value?.close();
-  pendingAction = null;
-  if (choice !== "cancel") await action?.();
 }
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
@@ -151,7 +133,8 @@ const savedQueriesDialog =
   useTemplateRef<InstanceType<typeof SavedQueries>>("savedQueries");
 const sessionMonitor =
   useTemplateRef<InstanceType<typeof SessionMonitor>>("sessionMonitor");
-const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
+const closeDialog =
+  useTemplateRef<InstanceType<typeof WorkspaceCloseDialog>>("closeDialog");
 const palette = useTemplateRef<InstanceType<typeof CommandPalette>>("palette");
 const queryControls =
   useTemplateRef<InstanceType<typeof QueryControls>>("queryControls");
@@ -730,6 +713,24 @@ const selectedStatus = computed(() => {
 watch(activeId, () => {
   selectionSummary.value = null;
 });
+const shortcuts = {
+  addTab,
+  restoreTab,
+  runQuery: runFromKeyboard,
+  submitEdits: (target: HTMLElement | null) =>
+    !!target?.closest(".grid-scroll") &&
+    edits.count(activeId.value) > 0 &&
+    (void edits.submit(activeId.value), true),
+  goToTable: () => connectionManager.value?.goToTable(),
+  recentTabs: () => recentTabs.value?.open(),
+  commandPalette: () => palette.value?.open(),
+  cancelQuery: cancelActive,
+  formatSql: () => void formatActive(),
+  findInResults,
+  openSqlFile: () => void openSqlFile(),
+  saveSqlFile: () => void saveSqlFile(),
+  saveSqlFileAs: () => void saveSqlFileAs(),
+};
 const {
   pendingClose,
   platformError,
@@ -753,18 +754,11 @@ const {
   fileDirty,
   saveFile: saveSqlFile,
   persistWorkspace: persist,
-  dialog,
-  keepButton,
-  addTab,
-  restoreTab,
+  dialog: computed(() => closeDialog.value?.dialog ?? null),
+  keepButton: computed(() => closeDialog.value?.keepButton ?? null),
   closeTab,
-  runQuery: runFromKeyboard,
   needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
   needsTabProtection: (id) => sessions.needsProtection(id),
-  submitEdits: (target) =>
-    !!target?.closest(".grid-scroll") &&
-    edits.count(activeId.value) > 0 &&
-    (void edits.submit(activeId.value), true),
   pendingEdits: (id) => edits.count(id),
   pendingTransaction: (id) => {
     const transaction = sessions.get(id).snapshot?.transaction;
@@ -773,15 +767,15 @@ const {
   submitPending: (id) => edits.submit(id),
   closeSessions: () => sessions.closeAll(),
   focusEditor: () => editor.value?.focus(),
-  goToTable: () => connectionManager.value?.goToTable(),
-  recentTabs: () => recentTabs.value?.open(),
-  commandPalette: () => palette.value?.open(),
-  cancelQuery: cancelActive,
-  formatSql: () => void formatActive(),
-  findInResults,
-  openSqlFile: () => void openSqlFile(),
-  saveSqlFile: () => void saveSqlFile(),
-  saveSqlFileAs: () => void saveSqlFileAs(),
+  shortcuts,
+});
+
+const hasCloseEdits = computed(() => {
+  const pending = pendingClose.value;
+  if (pending?.kind === "tab") return edits.count(pending.id) > 0;
+  return (
+    pending?.kind === "app" && tabs.value.some((tab) => edits.count(tab.id))
+  );
 });
 
 function transferProfiles(action: "import" | "export") {
@@ -789,117 +783,29 @@ function transferProfiles(action: "import" | "export") {
   void connectionManager.value?.transfer(action);
 }
 
-const themeNames: Record<ThemePreference, string> = {
-  dark: "Dark",
-  light: "Light",
-  umber: "Umber",
-  system: "System",
-};
-const paletteCommands = computed<PaletteCommand[]>(() => [
-  { label: "Saved Queries", run: () => savedQueriesDialog.value?.open() },
-  ...(QUERY_HISTORY_VISIBLE
-    ? [{ label: "Query History", run: () => historyDialog.value?.open() }]
-    : []),
-  {
-    label: "Go to Table",
-    keywords: "schema explorer",
-    keys: "Mod+O",
-    run: () => connectionManager.value?.goToTable(),
-  },
-  { label: "Recent Tabs", keys: "Mod+E", run: () => recentTabs.value?.open() },
-  { label: "New SQL Tab", keys: "Mod+T", run: addTab },
-  { label: "Reopen Closed Tab", keys: "Shift+Mod+T", run: restoreTab },
-  {
-    label: "Close Tab",
-    keys: "Mod+W",
-    run: () => requestTabClose(activeId.value),
-  },
-  {
-    label: "Open SQL File",
-    keys: "Shift+Mod+O",
-    run: () => void openSqlFile(),
-  },
-  { label: "Save SQL File", keys: "Mod+S", run: () => void saveSqlFile() },
-  {
-    label: "Save SQL File As",
-    keys: "Shift+Mod+S",
-    run: () => void saveSqlFileAs(),
-  },
-  {
-    label: "Run Query or Selection",
-    keys: "Mod+Enter",
-    run: () => runFromKeyboard(),
-  },
-  {
-    label: "Run Entire Script",
-    keys: "Shift+Mod+Enter",
-    run: () => runFromKeyboard(true),
-  },
-  ...(session.value.busy
-    ? [{ label: "Cancel Query", keys: "Mod+.", run: cancelActive }]
-    : []),
-  { label: "Format SQL", keys: "Alt+Mod+L", run: () => void formatActive() },
-  { label: "Find in Results", run: () => void resultOutput.value?.openFind() },
-  {
-    label: sidebarHidden.value
-      ? "Show Connection Tree"
-      : "Hide Connection Tree",
-    run: toggleTree,
-  },
-  {
-    label:
-      verticalMode.value === "editor"
-        ? "Restore Editor Panel"
-        : "Expand Editor Panel",
-    run: () => toggleVertical("editor"),
-  },
-  {
-    label:
-      verticalMode.value === "results"
-        ? "Restore Results Panel"
-        : "Expand Results Panel",
-    run: () => toggleVertical("results"),
-  },
-  ...(desktop
-    ? [
-        {
-          label: "Import Connection Profiles",
-          run: () => transferProfiles("import"),
-        },
-      ]
-    : []),
-  ...(profiles.value.length
-    ? [
-        {
-          label: "Export Connection Profiles",
-          run: () => transferProfiles("export"),
-        },
-      ]
-    : []),
-  { label: "Settings", run: () => settingsDialog.value?.open() },
-  ...THEMES.map((theme) => ({
-    label: `Theme · ${themeNames[theme]}`,
-    run: () => preferences.update({ theme }),
-  })),
-  ...profiles.value.flatMap((profile) => [
-    ...(session.value.profileId !== profile.id &&
-    !session.value.checking &&
-    !session.value.closing
-      ? [
-          {
-            label: `Switch Connection · ${profile.name}`,
-            detail: profile.host,
-            run: () => queryControls.value?.chooseConnection(profile.id),
-          },
-        ]
-      : []),
-    {
-      label: `Session Monitor · ${profile.name}`,
-      detail: profile.host,
-      run: () => sessionMonitor.value?.open(profile),
+const paletteCommands = computed(() =>
+  workbenchCommands({
+    session: session.value,
+    profiles: profiles.value,
+    desktop,
+    sidebarHidden: sidebarHidden.value,
+    verticalMode: verticalMode.value,
+    actions: {
+      ...shortcuts,
+      savedQueries: () => savedQueriesDialog.value?.open(),
+      queryHistory: () => historyDialog.value?.open(),
+      closeTab: () => requestTabClose(activeId.value),
+      findInResults: () => void resultOutput.value?.openFind(),
+      toggleTree,
+      toggleVertical,
+      transferProfiles,
+      settings: () => settingsDialog.value?.open(),
+      setTheme: (theme) => preferences.update({ theme }),
+      chooseConnection: (id) => queryControls.value?.chooseConnection(id),
+      openMonitor: (profile) => sessionMonitor.value?.open(profile),
     },
-  ]),
-]);
+  }),
+);
 </script>
 
 <template>
@@ -1215,135 +1121,21 @@ const paletteCommands = computed<PaletteCommand[]>(() => [
       @open="openSavedQuery"
     />
     <SessionMonitor ref="sessionMonitor" />
-    <dialog
-      ref="discardDialog"
-      class="discard-dialog"
-      @cancel.prevent="keepEditing"
-    >
-      <template v-if="pendingClose?.kind === 'file'">
-        <div class="dialog-symbol" aria-hidden="true">!</div>
-        <h2>Save {{ pendingClose.title }}?</h2>
-        <p>This SQL file has changes that are not saved to disk.</p>
-        <p v-if="closeError" role="alert" class="query-error">
-          {{ closeError }}
-        </p>
-        <div class="dialog-actions">
-          <button
-            ref="keepButton"
-            class="secondary-button"
-            :disabled="fileSaving"
-            @click="keepEditing"
-          >
-            Cancel
-          </button>
-          <button class="danger-button" :disabled="fileSaving" @click="discard">
-            Don't Save
-          </button>
-          <button :disabled="fileSaving" @click="saveFileAndClose">Save</button>
-        </div>
-      </template>
-      <template v-else-if="pendingClose?.kind === 'app-files'">
-        <div class="dialog-symbol" aria-hidden="true">!</div>
-        <h2>Save SQL files before quitting?</h2>
-        <p>File changes can be saved to disk or kept as workspace drafts.</p>
-        <p v-if="closeError" role="alert" class="query-error">
-          {{ closeError }}
-        </p>
-        <div class="dialog-actions">
-          <button
-            ref="keepButton"
-            class="secondary-button"
-            :disabled="fileSaving"
-            @click="keepEditing"
-          >
-            Cancel
-          </button>
-          <button
-            class="secondary-button"
-            :disabled="fileSaving || !!saveError"
-            @click="keepDraftsAndQuit"
-          >
-            Keep Drafts
-          </button>
-          <button :disabled="fileSaving" @click="saveFilesAndQuit">
-            Save to Files
-          </button>
-        </div>
-      </template>
-      <form v-else method="dialog" @submit.prevent="discard">
-        <div class="dialog-symbol" aria-hidden="true">!</div>
-        <h2>
-          {{
-            pendingClose?.kind === "tab"
-              ? `Close ${pendingClose.title}?`
-              : "Close SonicDB?"
-          }}
-        </h2>
-        <p>
-          {{
-            pendingClose?.kind === "tab"
-              ? `Active work will be cancelled and open transactions rolled back.${edits.count(pendingClose.id) ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ⌘⇧T.`
-              : saveError
-                ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
-                : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."
-          }}
-        </p>
-        <p v-if="closeError" role="alert" class="query-error">
-          {{ closeError }}
-        </p>
-        <div class="dialog-actions">
-          <button
-            v-if="
-              (pendingClose?.kind === 'tab' && edits.count(pendingClose.id)) ||
-              (pendingClose?.kind === 'app' &&
-                tabs.some((tab) => edits.count(tab.id)))
-            "
-            type="button"
-            @click="submitAndClose"
-          >
-            Apply and close
-          </button>
-          <button
-            ref="keepButton"
-            type="button"
-            class="secondary-button"
-            @click="keepEditing"
-          >
-            Keep editing</button
-          ><button class="danger-button" type="submit">
-            {{
-              pendingClose?.kind === "tab"
-                ? "Discard and close"
-                : "Close SonicDB"
-            }}
-          </button>
-        </div>
-      </form>
-    </dialog>
-    <dialog
-      ref="pendingDialog"
-      class="discard-dialog"
-      aria-label="Unsaved changes"
-      @cancel.prevent="resolvePending('cancel')"
-    >
-      <h2>Unsaved changes</h2>
-      <p>
-        You have {{ pendingCount }} unsaved
-        {{ pendingCount === 1 ? "change" : "changes" }} in {{ pendingTitle }}.
-      </p>
-      <p v-if="pendingError" role="alert" class="query-error">
-        {{ pendingError }}
-      </p>
-      <div class="dialog-actions">
-        <button @click="resolvePending('submit')">Apply</button>
-        <button class="danger-button" @click="resolvePending('discard')">
-          Discard
-        </button>
-        <button class="secondary-button" @click="resolvePending('cancel')">
-          Cancel
-        </button>
-      </div>
-    </dialog>
+    <WorkspaceCloseDialog
+      ref="closeDialog"
+      :pending-close="pendingClose"
+      :has-pending-edits="hasCloseEdits"
+      :file-saving="fileSaving"
+      :close-error="closeError"
+      :save-error="saveError"
+      @keep-editing="keepEditing"
+      @discard="discard"
+      @save-file-and-close="saveFileAndClose"
+      @keep-drafts-and-quit="keepDraftsAndQuit"
+      @save-files-and-quit="saveFilesAndQuit"
+      @submit-and-close="submitAndClose"
+    />
+    <PendingEditsDialog ref="pendingEditsDialog" :edits="edits" />
     <QueryExportDialog
       v-if="exportDialogOpen"
       @close="closeQueryExport()"

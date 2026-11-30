@@ -61,121 +61,126 @@ const tunnelProfile: ConnectionProfile & { id: string } = {
 };
 
 async function native(page: Page, initial: (typeof profile)[] = []) {
-  await installNativeMock(page);
-  await page.addInitScript((profiles) => {
-    const state = {
-      profiles,
-      transferred: [] as string[],
-      testFailure: "",
-      pendingTest: false,
-      pendingSave: false,
-      chosenKeyPath: null as string | null,
-      keyPickerFailure: "",
-      databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
-      databasesFailure: "",
-      databaseCalls: [] as { password: string; databases: string[] }[],
-      calls: [] as { command: string; draft: unknown; password: unknown }[],
-    };
-    Object.assign(window, { __connectionTest: state });
-    Object.assign(window, { isTauri: true });
-    const handlers: NativeMockHandlers = {
-      list_connections: () => state.profiles,
-      import_connection_profiles: () => {
-        state.transferred.push("import");
-        state.profiles = [
-          ...state.profiles,
-          {
-            ...state.profiles[0]!,
-            id: "imported-1",
-            name: "Imported Warehouse",
-            hasPassword: false,
-          },
-        ];
-        return 1;
-      },
-      export_connection_profiles: () => {
-        state.transferred.push("export");
-        return true;
-      },
-      save_connection: async ({ draft, password, sshPassphrase }) => {
-        state.calls.push({ command: "save_connection", draft, password });
-        if (state.pendingSave)
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        const oldProfile = state.profiles.find((item) => item.id === draft.id);
-        const saved: ConnectionProfile & { id: string } = {
-          ...draft,
-          id: draft.id ?? `profile-${state.profiles.length + 1}`,
-          targetKey: "original-target",
-          hasPassword:
-            password.action === "replace" ||
-            (password.action === "keep" && Boolean(oldProfile?.hasPassword)),
-          hasSshPassphrase:
-            sshPassphrase?.action === "replace"
-              ? true
-              : sshPassphrase?.action === "forget"
-                ? false
-                : Boolean(oldProfile?.hasSshPassphrase && draft.ssh),
-        };
-        state.profiles = [
-          ...state.profiles.filter((item) => item.id !== saved.id),
-          saved,
-        ];
-        return { profile: saved, warning: null };
-      },
-      delete_connection: ({ id }) => {
-        state.profiles = state.profiles.filter((item) => item.id !== id);
-        return { warning: null };
-      },
-      list_aws_profiles: () => [
-        {
-          name: "dev-sso",
-          region: "us-east-1",
-          isSso: true,
-          hasRoleArn: false,
-          ssoSession: "dev",
+  await installNativeMock(
+    page,
+    (profiles) => {
+      const state = {
+        profiles,
+        transferred: [] as string[],
+        testFailure: "",
+        pendingTest: false,
+        pendingSave: false,
+        chosenKeyPath: null as string | null,
+        keyPickerFailure: "",
+        databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
+        databasesFailure: "",
+        databaseCalls: [] as { password: string; databases: string[] }[],
+        calls: [] as { command: string; draft: unknown; password: unknown }[],
+      };
+      Object.assign(window, { __connectionTest: state });
+      Object.assign(window, { isTauri: true });
+      const handlers: NativeMockHandlers = {
+        list_connections: () => state.profiles,
+        import_connection_profiles: () => {
+          state.transferred.push("import");
+          state.profiles = [
+            ...state.profiles,
+            {
+              ...state.profiles[0]!,
+              id: "imported-1",
+              name: "Imported Warehouse",
+              hasPassword: false,
+            },
+          ];
+          return 1;
         },
-      ],
-      read_ca_certificate_file: () =>
-        "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----",
-      choose_client_tls_file: () => "/tmp/client.pem",
-      choose_ssh_private_key: () => {
-        if (state.keyPickerFailure) throw state.keyPickerFailure;
-        return state.chosenKeyPath;
-      },
-      list_databases: ({ draft, password }) => {
-        state.databaseCalls.push({
-          password: password.action,
-          databases: draft.databases,
-        });
-        if (state.databasesFailure) throw state.databasesFailure;
-        return state.databases;
-      },
-      test_connection: async ({ draft, password }) => {
-        state.calls.push({ command: "test_connection", draft, password });
-        if (state.pendingTest)
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        if (state.testFailure) throw state.testFailure;
-        return { elapsedMs: 12, message: "SELECT 1 completed" };
-      },
-      session_snapshot: () => null,
-      close_session: () => {},
-      close_session_keep_results: () => {},
-      close_all_sessions: () => {},
-      metadata_disconnect: () => {},
-      metadata_refresh: () => {},
-      metadata_search_path: () => [],
-      metadata_children: () => ({
-        nodes: [],
-        truncated: false,
-        source: "server",
-        loadedAtMs: 0,
-        warning: null,
-      }),
-    };
-    Object.assign(window, {
-      __TAURI_INTERNALS__: { invoke: window.__createNativeInvoke(handlers) },
-    });
-  }, initial);
+        export_connection_profiles: () => {
+          state.transferred.push("export");
+          return true;
+        },
+        save_connection: async ({ draft, password, sshPassphrase }) => {
+          state.calls.push({ command: "save_connection", draft, password });
+          if (state.pendingSave)
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          const oldProfile = state.profiles.find(
+            (item) => item.id === draft.id,
+          );
+          const saved: ConnectionProfile & { id: string } = {
+            ...draft,
+            id: draft.id ?? `profile-${state.profiles.length + 1}`,
+            targetKey: "original-target",
+            hasPassword:
+              password.action === "replace" ||
+              (password.action === "keep" && Boolean(oldProfile?.hasPassword)),
+            hasSshPassphrase:
+              sshPassphrase?.action === "replace"
+                ? true
+                : sshPassphrase?.action === "forget"
+                  ? false
+                  : Boolean(oldProfile?.hasSshPassphrase && draft.ssh),
+          };
+          state.profiles = [
+            ...state.profiles.filter((item) => item.id !== saved.id),
+            saved,
+          ];
+          return { profile: saved, warning: null };
+        },
+        delete_connection: ({ id }) => {
+          state.profiles = state.profiles.filter((item) => item.id !== id);
+          return { warning: null };
+        },
+        list_aws_profiles: () => [
+          {
+            name: "dev-sso",
+            region: "us-east-1",
+            isSso: true,
+            hasRoleArn: false,
+            ssoSession: "dev",
+          },
+        ],
+        read_ca_certificate_file: () =>
+          "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----",
+        choose_client_tls_file: () => "/tmp/client.pem",
+        choose_ssh_private_key: () => {
+          if (state.keyPickerFailure) throw state.keyPickerFailure;
+          return state.chosenKeyPath;
+        },
+        list_databases: ({ draft, password }) => {
+          state.databaseCalls.push({
+            password: password.action,
+            databases: draft.databases,
+          });
+          if (state.databasesFailure) throw state.databasesFailure;
+          return state.databases;
+        },
+        test_connection: async ({ draft, password }) => {
+          state.calls.push({ command: "test_connection", draft, password });
+          if (state.pendingTest)
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          if (state.testFailure) throw state.testFailure;
+          return { elapsedMs: 12, message: "SELECT 1 completed" };
+        },
+        session_snapshot: () => null,
+        close_session: () => {},
+        close_session_keep_results: () => {},
+        close_all_sessions: () => {},
+        metadata_disconnect: () => {},
+        metadata_refresh: () => {},
+        metadata_search_path: () => [],
+        metadata_children: () => ({
+          nodes: [],
+          truncated: false,
+          source: "server",
+          loadedAtMs: 0,
+          warning: null,
+        }),
+      };
+      Object.assign(window, {
+        __TAURI_INTERNALS__: { invoke: window.__createNativeInvoke(handlers) },
+      });
+    },
+    initial,
+  );
   await page.goto("/");
 }
 

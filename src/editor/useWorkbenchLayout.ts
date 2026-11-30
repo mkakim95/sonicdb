@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 const LAYOUT_STORAGE_KEY = "sonicdb:workbench-layout:v1";
 
-type VerticalMode = "split" | "results" | "editor";
+export type VerticalMode = "split" | "results" | "editor";
 type SavedLayout = {
   sidebarWidth: number;
   resultsHeight: number;

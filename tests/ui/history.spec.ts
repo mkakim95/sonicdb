@@ -1,3 +1,4 @@
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
 
@@ -9,14 +10,15 @@ test.skip(
 );
 
 const profile = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "verify-full",
+  tlsMode: "verify-full" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -36,7 +38,8 @@ async function native(
   page: Page,
   options: { failing?: boolean; profileDatabase?: string } = {},
 ) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ([only, failing]) => {
       const entry = (id: number, sql: string, extra: object = {}) => ({
         id,
@@ -71,14 +74,16 @@ async function native(
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any> = {}) => {
-            if (command === "list_connections") return [only];
-            if (command === "save_connection") {
-              Object.assign(only, args.draft, { targetKey: "changed-target" });
+          invoke: window.__createNativeInvoke({
+            list_connections: () => [only],
+            save_connection: (args) => {
+              Object.assign(only, args.draft, {
+                targetKey: "changed-target",
+              });
               return { profile: { ...only }, warning: null };
-            }
-            if (command === "saved_query_list") return [];
-            if (command === "saved_query_save") {
+            },
+            saved_query_list: () => [],
+            saved_query_save: (args) => {
               state.saves.push(args.draft);
               return {
                 ...args.draft,
@@ -88,8 +93,8 @@ async function native(
                 createdAtMs: 1000,
                 updatedAtMs: 1000,
               };
-            }
-            if (command === "query_history_page") {
+            },
+            query_history_page: (args) => {
               state.calls.push({ ...args });
               if (failing) throw "Query history is unavailable.";
               const filter = String(args.filter ?? "");
@@ -101,20 +106,22 @@ async function native(
                   nextCursor: null,
                 };
               if (args.before === 29)
-                return { entries: [entry(28, "SELECT 28")], nextCursor: null };
+                return {
+                  entries: [entry(28, "SELECT 28")],
+                  nextCursor: null,
+                };
               if (args.before == null)
                 return { entries: state.entries, nextCursor: 29 };
               return { entries: [], nextCursor: null };
-            }
-            if (command === "query_history_sql")
-              return `SELECT * FROM the whole statement ${args.id}`;
-            if (command === "query_history_clear") {
-              state.cleared.push((args.profileId as string | null) ?? null);
+            },
+            query_history_sql: (args) =>
+              `SELECT * FROM the whole statement ${args.id}`,
+            query_history_clear: (args) => {
+              state.cleared.push(args.profileId ?? null);
               state.entries = [];
               return 2;
-            }
-            return null;
-          },
+            },
+          }),
         },
       });
     },

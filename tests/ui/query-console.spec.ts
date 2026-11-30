@@ -1,3 +1,6 @@
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -6,14 +9,15 @@ import { expect, test, type Page } from "@playwright/test";
  * tables and views of whichever database it is in.
  */
 const profile = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -25,7 +29,8 @@ const profile = {
 };
 
 async function native(page: Page, schemaCount = 2) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ([only, schemaCount]) => {
       const unit = String.fromCharCode(0x1f);
       const state = {
@@ -44,14 +49,15 @@ async function native(page: Page, schemaCount = 2) {
         __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
       });
       const id = (...parts: string[]) => parts.join(unit);
-      const node = (nodeId: string, kind: string, name: string) => ({
+      const node = (nodeId: string, kind: MetadataKind, name: string) => ({
+        primaryKey: false,
         id: nodeId,
         kind,
         name,
         detail: "",
         expandable: kind !== "column",
       });
-      const listings: Record<string, unknown[]> = {
+      const listings: Record<string, MetadataNode[]> = {
         "": [
           node(id("d", "analytics"), "database", "analytics"),
           node(id("d", "reporting"), "database", "reporting"),
@@ -98,15 +104,13 @@ async function native(page: Page, schemaCount = 2) {
         );
       }
       let handler = 0;
-      Object.assign(window.__TAURI_INTERNALS__ as object, {
+      Object.assign(window.__TAURI_INTERNALS__, {
         transformCallback: () => ++handler,
-        invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "plugin:event|unlisten") return null;
-          if (command === "list_connections") return [only];
-          if (command === "open_sql_file")
-            return {
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [only],
+            open_sql_file: () => ({
               status: "opened",
               text: "BEGIN",
               file: {
@@ -117,35 +121,38 @@ async function native(page: Page, schemaCount = 2) {
                 bom: false,
               },
               normalizationNotice: false,
-            };
-          if (command === "save_sql_file") {
-            state.fileSaves.push(String(args.text));
-            return {
-              status: "saved",
-              file: {
-                ...args.file,
-                diskRevision: "c".repeat(64),
-                savedTextHash: "d".repeat(64),
-              },
-            };
-          }
-          if (command === "metadata_search_path")
-            return args.database === "reporting" ? ["marts"] : ["public"];
-          if (command === "metadata_children") {
-            const parent = (args.parentId as string | null) ?? null;
-            state.children.push(parent);
-            return {
-              nodes: listings[parent ?? ""] ?? [],
+            }),
+            save_sql_file: (args) => {
+              state.fileSaves.push(String(args.text));
+              return {
+                status: "saved",
+                file: {
+                  ...args.file,
+                  diskRevision: "c".repeat(64),
+                  savedTextHash: "d".repeat(64),
+                },
+              };
+            },
+            metadata_search_path: (args) =>
+              args.database === "reporting" ? ["marts"] : ["public"],
+            metadata_children: (args) => {
+              const parent = args.parentId ?? null;
+              state.children.push(parent);
+              return {
+                nodes: listings[parent ?? ""] ?? [],
+                truncated: false,
+                source: "server" as const,
+                loadedAtMs: Date.now(),
+                warning: null,
+              };
+            },
+            metadata_search: () => ({
+              failures: [],
+              hits: [],
               truncated: false,
-              source: "server",
-              loadedAtMs: Date.now(),
-              warning: null,
-            };
-          }
-          if (command === "metadata_search")
-            return { hits: [], truncated: false, scope: [] };
-          if (command === "result_viewport")
-            return {
+              scope: [],
+            }),
+            result_viewport: (args) => ({
               rowStart: args.rowStart,
               columnStart: args.columnStart,
               rows: [
@@ -154,90 +161,103 @@ async function native(page: Page, schemaCount = 2) {
                     text: String(args.resultId),
                     isNull: false,
                     truncated: false,
-                    encoding: "utf8",
+                    encoding: "utf8" as const,
                   },
                 ],
               ],
-            };
-          if (
-            command === "close_session" ||
-            command === "close_session_keep_results"
-          ) {
-            state.closed.push(String(args.tabId));
-            open.delete(String(args.tabId));
-            delete paths[String(args.tabId)];
-            return null;
-          }
-          if (command === "execute_query") {
-            const sql = String(args.sql ?? "");
-            const failed = sql.includes("bad_name");
-            const tab = String(args.tabId);
-            state.executed.push(`${args.database ?? ""}|${sql}`);
-            if (/^\s*BEGIN/i.test(sql)) open.add(tab);
-            if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
-              paths[tab] = ["sales", "public"];
-            if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
-            return {
-              queryId: args.queryId,
-              status: failed ? "failed" : "completed",
-              elapsedMs: 1,
-              rowsSeen: "0",
-              message: failed ? "Query failed." : "Done",
-              session: {
-                profileId: only.id,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: open.has(tab) ? "active" : "none",
-                affinity: "clean",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: open.has(tab) ? Date.now() : null,
-                capabilities: ["sessionState", "manualTransactions"],
-                searchPath: paths[tab] ?? [
-                  args.database === "reporting" ? "marts" : "public",
-                ],
-              },
-              result: {
-                resultId: String(args.queryId),
-                status: failed ? "failed" : "completed",
-                sets:
-                  /^\s*SELECT/i.test(sql) && !failed
-                    ? [
-                        {
-                          rowCount: 1,
-                          columns: [
-                            {
-                              name: "n",
-                              nativeType: "int4",
-                              nativeTypeId: 23,
-                              typeModifier: -1,
-                              nullable: false,
-                              representation: "textOrBinary",
-                            },
-                          ],
-                        },
-                      ]
-                    : [],
-                rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
-                retainedBytes: 0,
-                limitReason: null,
-              },
-              messages: failed
-                ? [
-                    {
-                      kind: "error",
-                      text: "column bad_name does not exist",
-                      sqlState: "42703",
-                      position: 8,
-                      truncated: false,
-                    },
-                  ]
-                : [],
-              messagesTruncated: false,
-            };
-          }
-          return null;
-        },
+            }),
+            close_session: (args) => {
+              state.closed.push(String(args.tabId));
+              open.delete(String(args.tabId));
+              delete paths[String(args.tabId)];
+            },
+            close_session_keep_results: (args) => {
+              state.closed.push(String(args.tabId));
+              open.delete(String(args.tabId));
+              delete paths[String(args.tabId)];
+            },
+            execute_query: (args) => {
+              const sql = String(args.sql ?? "");
+              const failed = sql.includes("bad_name");
+              const tab = String(args.tabId);
+              state.executed.push(`${args.database ?? ""}|${sql}`);
+              if (/^\s*BEGIN/i.test(sql)) open.add(tab);
+              if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
+                paths[tab] = ["sales", "public"];
+              if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: failed ? ("failed" as const) : ("completed" as const),
+                elapsedMs: 1,
+                rowsSeen: "0",
+                message: failed ? "Query failed." : "Done",
+                session: {
+                  currentDatabase: null,
+                  profileId: only.id,
+                  engine: "postgresql" as const,
+                  activity: "idle" as const,
+                  transaction: open.has(tab)
+                    ? ("active" as const)
+                    : ("none" as const),
+                  affinity: "clean" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: open.has(tab) ? Date.now() : null,
+                  capabilities: ["sessionState", "manualTransactions"],
+                  searchPath: paths[tab] ?? [
+                    args.database === "reporting" ? "marts" : "public",
+                  ],
+                },
+                result: {
+                  tableNodeId: null,
+                  resultId: String(args.queryId),
+                  status: failed ? ("failed" as const) : ("completed" as const),
+                  sets:
+                    /^\s*SELECT/i.test(sql) && !failed
+                      ? [
+                          {
+                            rowVersions: false,
+                            rowCount: 1,
+                            columns: [
+                              {
+                                name: "n",
+                                nativeType: "int4",
+                                nativeTypeId: 23,
+                                typeModifier: -1,
+                                nullable: false,
+                                representation: "textOrBinary" as const,
+                              },
+                            ],
+                          },
+                        ]
+                      : [],
+                  rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
+                  retainedBytes: 0,
+                  limitReason: null,
+                },
+                messages: failed
+                  ? [
+                      {
+                        kind: "error",
+                        text: "column bad_name does not exist",
+                        sqlState: "42703",
+                        position: 8,
+                        truncated: false,
+                      },
+                    ]
+                  : [],
+                messagesTruncated: false,
+              };
+            },
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+          },
+        ),
       });
     },
     [profile, schemaCount] as const,

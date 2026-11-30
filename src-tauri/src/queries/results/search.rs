@@ -1,5 +1,8 @@
 //! One bounded match index, with value scanning outside the result-store lock.
-use super::{contains_folded, hex, FoundCell, ResultStore, Row, Value};
+use super::{
+    packed::{hex, Row, Value},
+    FoundCell, ResultStore,
+};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -235,5 +238,88 @@ impl ResultSearch {
             return Err(RETIRED.into());
         }
         Ok(answer)
+    }
+}
+
+/// Case-insensitive containment. An ASCII needle is compared byte by byte,
+/// which is exact for UTF-8 haystacks too; anything else is lowered first.
+fn contains_folded(haystack: &[u8], needle: &str) -> bool {
+    if needle.is_ascii() {
+        let needle = needle.as_bytes();
+        return haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    // A non-ASCII needle cannot occur in ASCII text. Avoid allocating two
+    // strings per cell (including for the common ASCII-only result).
+    !haystack.is_ascii()
+        && String::from_utf8_lossy(haystack)
+            .to_lowercase()
+            .contains(needle)
+}
+
+#[cfg(test)]
+impl ResultStore {
+    /// The next cell, in row-major order from `start` (a cell index that may
+    /// lie one past either end), whose text contains `term` ignoring case,
+    /// wrapping round; `backward` looks the other way. NULL matches nothing;
+    /// binary is searched as the hex the grid draws. Every retained cell is
+    /// read, which is what the total needs anyway.
+    // Keep the original scanner only as an oracle for navigation parity tests.
+    pub fn find(
+        &mut self,
+        id: &str,
+        set: usize,
+        term: &str,
+        start: i64,
+        backward: bool,
+    ) -> Result<Option<FoundCell>, String> {
+        if term.is_empty() || term.chars().count() > 1024 {
+            return Err("Search for between 1 and 1,024 characters.".into());
+        }
+        let needle = term.to_lowercase();
+        let e = self.get(id)?;
+        let set = e.sets.get(set).ok_or("Invalid result set.")?;
+        let width = set.columns.len();
+        let mut matches = 0usize;
+        let mut chosen: Option<(usize, usize)> = None;
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for row_index in 0..set.rows.len() {
+            let row = set.row_at(row_index).expect("retained row");
+            for column in 0..width {
+                let hit = match row.get(column, width) {
+                    Some(Value::Text(bytes)) => contains_folded(bytes, &needle),
+                    Some(Value::Binary(bytes)) => hex(bytes).contains(&needle),
+                    _ => false,
+                };
+                if !hit {
+                    continue;
+                }
+                matches += 1;
+                let at = row_index * width + column;
+                first.get_or_insert(at);
+                last = Some(at);
+                if backward {
+                    if (at as i64) <= start {
+                        chosen = Some((at, matches));
+                    }
+                } else if chosen.is_none() && (at as i64) >= start {
+                    chosen = Some((at, matches));
+                }
+            }
+        }
+        let wrapped = if backward {
+            last.map(|at| (at, matches))
+        } else {
+            first.map(|at| (at, 1))
+        };
+        Ok(chosen.or(wrapped).map(|(at, index)| FoundCell {
+            row: at / width,
+            column: at % width,
+            index,
+            matches,
+        }))
     }
 }

@@ -1,14 +1,20 @@
+import type { TableTabSnapshot } from "../../src/queries/tableTabSnapshot";
+import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 const pg = {
+  ...nativeProfileDefaults,
   id: "pg",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -22,78 +28,84 @@ const ch = {
   ...pg,
   id: "ch",
   name: "ClickHouse",
-  engine: "clickhouse",
+  engine: "clickhouse" as const,
   port: 8123,
   targetKey: "ch-route",
 };
 
 async function native(
   page: Page,
-  options: { seed?: unknown; profiles?: unknown[] } = {},
+  options: {
+    seed?: unknown;
+    profiles?: (ConnectionProfile & { id: string })[];
+  } = {},
 ) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ({ seed, profiles }) => {
       const unit = String.fromCharCode(31);
       if (seed && !localStorage.getItem("sonicdb.sql-workspace.v2"))
         localStorage.setItem("sonicdb.sql-workspace.v2", JSON.stringify(seed));
-      const calls: { command: string; args: Record<string, any> }[] = [];
+      const calls: { command: string; args: Record<string, unknown> }[] = [];
       const results: Record<
         string,
         { offset: number; rows: number; table: boolean }
       > = {};
-      const activeProfiles = profiles as any[];
+      const activeProfiles = profiles;
       Object.assign(window, {
         isTauri: true,
         __restoreTest: { calls },
         __TAURI_INTERNALS__: { metadata: { currentWindow: { label: "main" } } },
       });
       let handler = 0;
-      const node = (id: string, kind: string, name: string) => ({
+      const node = (id: string, kind: MetadataKind, name: string) => ({
+        primaryKey: false,
         id,
         kind,
         name,
         detail: "",
         expandable: true,
       });
-      const reply = (nodes: unknown[]) => ({
+      const reply = (nodes: MetadataNode[]) => ({
         nodes,
         truncated: false,
-        source: "server",
+        source: "server" as const,
         loadedAtMs: Date.now(),
         warning: null,
       });
-      Object.assign(window.__TAURI_INTERNALS__ as object, {
+      Object.assign(window.__TAURI_INTERNALS__, {
         transformCallback: () => ++handler,
-        invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "plugin:event|unlisten") return null;
-          calls.push({ command, args });
-          if (command === "list_connections") return activeProfiles;
-          if (command === "metadata_children") {
-            const parent = args.parentId ?? null;
-            if (parent === null)
-              return reply([
-                node(`d${unit}analytics`, "database", "analytics"),
-              ]);
-            if (parent === `d${unit}analytics`)
-              return reply([
-                node(`n${unit}analytics${unit}public`, "namespace", "public"),
-              ]);
-            if (parent === `n${unit}analytics${unit}public`)
-              return reply([
-                node(
-                  `t${unit}analytics${unit}public${unit}orders`,
-                  "table",
-                  "orders",
-                ),
-              ]);
-            return reply([]);
-          }
-          if (command === "metadata_search")
-            return { hits: [], truncated: false, scope: [] };
-          if (command === "metadata_relation")
-            return {
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => activeProfiles,
+            metadata_children: (args) => {
+              const parent = args.parentId ?? null;
+              if (parent === null)
+                return reply([
+                  node(`d${unit}analytics`, "database", "analytics"),
+                ]);
+              if (parent === `d${unit}analytics`)
+                return reply([
+                  node(`n${unit}analytics${unit}public`, "namespace", "public"),
+                ]);
+              if (parent === `n${unit}analytics${unit}public`)
+                return reply([
+                  node(
+                    `t${unit}analytics${unit}public${unit}orders`,
+                    "table",
+                    "orders",
+                  ),
+                ]);
+              return reply([]);
+            },
+            metadata_search: () => ({
+              failures: [],
+              hits: [],
+              truncated: false,
+              scope: [],
+            }),
+            metadata_relation: () => ({
               view: false,
               columns: ["id", "name"].map((name) => ({
                 name,
@@ -108,120 +120,148 @@ async function native(
               foreignKeys: [],
               referencedBy: [],
               indexes: [],
-            };
-          if (command === "execute_query") {
-            const profile = activeProfiles.find(
-              (item) => item.id === args.profileId,
-            );
-            const sql = String(args.sql);
-            const count = sql.startsWith("SELECT count(*)");
-            const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
-            const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 100);
-            const rows = count
-              ? 1
-              : Math.max(0, Math.min(limit, 1000 - offset));
-            results[String(args.queryId)] = {
-              offset,
-              rows,
-              table: !!args.tableRead,
-            };
-            return {
-              queryId: args.queryId,
-              status: "completed",
-              elapsedMs: 1,
-              rowsSeen: String(rows),
-              message: "Done",
-              session: {
-                profileId: args.profileId,
-                engine: profile.engine,
-                activity: "idle",
-                transaction: "none",
-                affinity: "clean",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: ["sessionState"],
-              },
-              result: {
-                resultId: args.queryId,
-                status: "completed",
-                sets: [
-                  {
-                    columns: ["id", "name"].map((name) => ({
-                      name,
-                      nativeType: name === "id" ? "int8" : "text",
-                      nativeTypeId: null,
-                      typeModifier: null,
-                      nullable: name !== "id",
-                      representation: "text",
+            }),
+            execute_query: (args) => {
+              const profile = activeProfiles.find(
+                (item) => item.id === args.profileId,
+              );
+              if (!profile)
+                throw new Error(`No connection fixture for ${args.profileId}`);
+              const sql = String(args.sql);
+              const count = sql.startsWith("SELECT count(*)");
+              const offset = Number(/OFFSET (\d+)/.exec(sql)?.[1] ?? 0);
+              const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 100);
+              const rows = count
+                ? 1
+                : Math.max(0, Math.min(limit, 1000 - offset));
+              results[String(args.queryId)] = {
+                offset,
+                rows,
+                table: !!args.tableRead,
+              };
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: "completed" as const,
+                elapsedMs: 1,
+                rowsSeen: String(rows),
+                message: "Done",
+                session: {
+                  currentDatabase: null,
+                  searchPath: null,
+                  profileId: args.profileId,
+                  engine: profile.engine,
+                  activity: "idle" as const,
+                  transaction: "none" as const,
+                  affinity: "clean" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState"],
+                },
+                result: {
+                  resultId: args.queryId,
+                  status: "completed" as const,
+                  sets: [
+                    {
+                      columns: ["id", "name"].map((name) => ({
+                        name,
+                        nativeType: name === "id" ? "int8" : "text",
+                        nativeTypeId: null,
+                        typeModifier: null,
+                        nullable: name !== "id",
+                        representation: "text" as const,
+                      })),
+                      rowCount: rows,
+                      rowVersions:
+                        !!args.tableRead && profile.engine === "postgresql",
+                    },
+                  ],
+                  rowsRetained: rows,
+                  retainedBytes: rows * 16,
+                  limitReason: null,
+                  tableNodeId: args.tableRead?.nodeId ?? null,
+                },
+                messages: [],
+                messagesTruncated: false,
+              };
+            },
+            result_viewport: (args) => {
+              const result = results[String(args.resultId)];
+              const start = Number(args.rowStart);
+              const end = start + Number(args.rowCount);
+              const first = Number(args.columnStart);
+              const last = first + Number(args.columnCount);
+              const rows = Array.from(
+                {
+                  length: Math.max(0, Math.min(end, result?.rows ?? 0) - start),
+                },
+                (_, n) =>
+                  [
+                    String((result?.offset ?? 0) + start + n + 1),
+                    `name ${start + n + 1}`,
+                  ]
+                    .slice(first, last)
+                    .map((value) => ({
+                      text: value,
+                      isNull: false,
+                      truncated: false,
+                      encoding: "utf8" as const,
                     })),
-                    rowCount: rows,
-                    rowVersions:
-                      !!args.tableRead && profile.engine === "postgresql",
-                  },
-                ],
-                rowsRetained: rows,
-                retainedBytes: rows * 16,
-                limitReason: null,
-                tableNodeId: args.tableRead?.nodeId ?? null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          if (
-            command === "result_viewport" ||
-            command === "result_copy_range"
-          ) {
-            const result = results[String(args.resultId)];
-            const start = Number(args.rowStart);
-            const end =
-              command === "result_viewport"
-                ? start + Number(args.rowCount)
-                : Number(args.rowEnd);
-            const first = Number(args.columnStart);
-            const last =
-              command === "result_viewport"
-                ? first + Number(args.columnCount)
-                : Number(args.columnEnd);
-            const rows = Array.from(
-              { length: Math.max(0, Math.min(end, result?.rows ?? 0) - start) },
-              (_, n) =>
-                [
-                  String((result?.offset ?? 0) + start + n + 1),
-                  `name ${start + n + 1}`,
-                ]
-                  .slice(first, last)
-                  .map((value) =>
-                    command === "result_viewport"
-                      ? {
-                          text: value,
-                          isNull: false,
-                          truncated: false,
-                          encoding: "utf8",
-                        }
-                      : { data: value, isNull: false, encoding: "utf8" },
-                  ),
-            );
-            return command === "result_viewport"
-              ? { rowStart: start, columnStart: first, rows }
-              : rows;
-          }
-          if (command === "result_row_version")
-            return {
+              );
+              return { rowStart: start, columnStart: first, rows };
+            },
+            result_copy_range: (args) => {
+              const result = results[String(args.resultId)];
+              const start = Number(args.rowStart);
+              const end = Number(args.rowEnd);
+              const first = Number(args.columnStart);
+              const last = Number(args.columnEnd);
+              const rows = Array.from(
+                {
+                  length: Math.max(0, Math.min(end, result?.rows ?? 0) - start),
+                },
+                (_, n) =>
+                  [
+                    String((result?.offset ?? 0) + start + n + 1),
+                    `name ${start + n + 1}`,
+                  ]
+                    .slice(first, last)
+                    .map((value) => ({
+                      data: value,
+                      isNull: false,
+                      encoding: "utf8" as const,
+                    })),
+              );
+              return rows;
+            },
+            result_row_version: (args) => ({
               tableOid: "16384",
               xmin: "8",
               ctid: `(0,${Number(args.row) + 1})`,
-            };
-          if (
-            command === "close_session" ||
-            command === "close_session_keep_results" ||
-            command === "set_result_active" ||
-            command === "release_result"
-          )
-            return null;
-          return null;
-        },
+            }),
+            close_session: () => {},
+            close_session_keep_results: () => {},
+            set_result_active: () => {},
+            release_result: () => {},
+          },
+          {
+            plugins: {
+              "plugin:event|listen": (args) => args.handler,
+              "plugin:event|unlisten": () => {},
+            },
+            onInvoke: (command, args) => {
+              if (
+                ![
+                  "query_safety",
+                  "plugin:event|listen",
+                  "plugin:event|unlisten",
+                ].includes(command)
+              )
+                calls.push({ command, args });
+            },
+          },
+        ),
       });
     },
     { seed: options.seed ?? null, profiles: options.profiles ?? [pg, ch] },
@@ -238,7 +278,7 @@ const calls = (page: Page, command: string) =>
   );
 const pager = (page: Page) => page.getByRole("group", { name: "Result pages" });
 const pgTable = {
-  engine: "postgresql",
+  engine: "postgresql" as const,
   nodeId: ["t", "analytics", "public", "orders"].join("\x1f"),
   sql: 'SELECT * FROM "public"."orders" WHERE id > 10 ORDER BY id DESC LIMIT 100 OFFSET 200',
   size: 100,
@@ -247,7 +287,7 @@ const pgTable = {
   order: "id DESC",
 };
 const seed = (
-  table: typeof pgTable,
+  table: TableTabSnapshot,
   binding = { profileId: "pg", database: "", targetKey: "pg-route" },
 ) => ({
   version: 2,
@@ -389,7 +429,7 @@ test("a restored ClickHouse page waits for Load data and enables CSV import afte
 }) => {
   const table = {
     ...pgTable,
-    engine: "clickhouse",
+    engine: "clickhouse" as const,
     nodeId: ["t", "analytics", "orders"].join("\x1f"),
     sql: "SELECT * FROM `analytics`.`orders` LIMIT 100",
     filter: "",
@@ -397,7 +437,7 @@ test("a restored ClickHouse page waits for Load data and enables CSV import afte
     offset: 0,
   };
   await native(page, {
-    seed: seed(table as typeof pgTable, {
+    seed: seed(table, {
       profileId: "ch",
       database: "",
       targetKey: "ch-route",

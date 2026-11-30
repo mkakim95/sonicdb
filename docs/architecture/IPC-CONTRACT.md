@@ -1,7 +1,7 @@
 # IPC Contract Check
 
 Status: command coverage and generated structured response coverage, 2026-10-25.
-All 64 commands registered in `src-tauri/src/lib.rs` have generated argument
+All commands registered in `src-tauri/src/lib.rs` have generated argument
 and result contracts. Application IPC calls in connections, metadata, queries,
 SQL files, saved queries and desktop lifecycle use `invokeCommand`.
 
@@ -25,8 +25,8 @@ re-export; a different re-export shape must be added explicitly.
 The generator also removes trailing whitespace from payload declarations so
 Git whitespace checks and repeatable generation agree without manual edits.
 
-`npm run check:all` generates both layers before checking TypeScript, and
-reject changes or new files in the committed generated directory. Generated
+`npm run check:all` generates both layers before checking TypeScript and
+rejects changes or new files in the committed generated directory. Generated
 files must be reviewed and committed with the corresponding Rust change.
 They are not edited or formatted manually.
 
@@ -79,11 +79,13 @@ syntax, stale exports, incorrect registration paths and comment/string text.
 ## UI mocks and remaining limits
 
 `tests/ui/nativeMock.ts` provides command-specific fixture handlers with typed
-arguments and results. Its runtime dispatch contains the string-key bridge
-cast. Missing app handlers fail explicitly; Tauri plugin window/event messages
-are a separate protocol. `tests/ui/connections.spec.ts` adopts this boundary
-and complete generated connection fixtures. Other UI spec mocks still need
-migration and are not claimed as covered.
+arguments and results. Every Playwright spec that simulates app IPC uses this
+boundary. The helper installs the bridge and the fixture in one browser init
+script. Its runtime dispatch contains the string-key bridge cast. Fixtures
+define their command behavior, with shared typed defaults for startup,
+session cleanup and retained-result housekeeping. Missing app handlers fail
+explicitly. A fixture can layer overrides over its original mock. Tauri
+plugin messages use their own protocol types.
 
 PostgreSQL EXPLAIN returns `serde_json::Value`: its generated command result is
 `unknown`, with its existing runtime plan reader responsible for validation.

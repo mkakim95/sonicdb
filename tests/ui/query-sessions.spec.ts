@@ -1,26 +1,29 @@
+import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
+import { installNativeMock } from "./nativeMock";
 import { test, expect } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
 test("executes selection, preserves per-tab binding, cancels and protects erased SQL sessions", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const profiles = [
       {
+        ...window.__nativeProfileDefaults,
         id: "p",
         name: "Local",
-        engine: "postgresql",
+        engine: "postgresql" as const,
         host: "localhost",
         port: 5432,
         database: "test",
         username: "me",
-        tlsMode: "disable",
+        tlsMode: "disable" as const,
         connectTimeoutSeconds: 10,
         queryTimeoutSeconds: 30,
         hasPassword: false,
       },
     ];
-    const calls: any[] = [];
-    const snapshots: Record<string, any> = {};
+    const calls: { command: string; [key: string]: unknown }[] = [];
+    const snapshots: Record<string, SessionSnapshot> = {};
     const pending: Record<string, () => void> = {};
     const reads: Record<string, number> = {};
     const columns = [
@@ -30,7 +33,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
         nativeTypeId: 23,
         typeModifier: -1,
         nullable: false,
-        representation: "textOrBinary",
+        representation: "textOrBinary" as const,
       },
     ];
     Object.assign(window, {
@@ -39,65 +42,77 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: any = {}) => {
-          if (command === "query_safety") return [];
-          calls.push({ command, ...args });
-          if (command === "list_connections") return profiles;
-          if (command === "save_connection") {
-            const profile = { ...args.draft, hasPassword: false };
-            return { profile, warning: null };
-          }
-          if (command === "execute_query") {
-            const session = {
-              profileId: args.profileId,
-              engine: "postgresql",
-              activity: "running",
-              transaction: "active",
-              affinity: "dirty",
-              connected: true,
-              queryId: args.queryId,
-              transactionStartedAt: Date.now() - 61000,
-              capabilities: ["manualTransactions"],
-            };
-            snapshots[args.tabId] = session;
-            if (args.sql.includes("sleep"))
-              await new Promise<void>(
-                (resolve) => (pending[args.tabId] = resolve),
-              );
-            session.activity = "idle";
-            session.queryId = null;
-            return {
-              queryId: args.queryId,
-              status: args.sql.includes("sleep") ? "cancelled" : "completed",
-              elapsedMs: 5,
-              rowsSeen: "1",
-              message: "Query complete",
-              session,
-              result: {
-                resultId: args.queryId,
-                status: "completed",
-                sets: [{ columns, rowCount: 1 }],
-                rowsRetained: 1,
-                retainedBytes: 128,
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => profiles,
+            save_connection: (args) => {
+              const profile = {
+                ...window.__nativeProfileDefaults,
+                ...args.draft,
+              };
+              return { profile, warning: null };
+            },
+            execute_query: async (args) => {
+              const session: SessionSnapshot = {
+                currentDatabase: null,
+                searchPath: null,
+                profileId: args.profileId,
+                engine: "postgresql" as const,
+                activity: "running",
+                transaction: "active",
+                affinity: "dirty",
+                connected: true,
+                queryId: args.queryId,
+                transactionStartedAt: Date.now() - 61000,
+                capabilities: ["manualTransactions"],
+              };
+              snapshots[args.tabId] = session;
+              if (args.sql.includes("sleep"))
+                await new Promise<void>(
+                  (resolve) => (pending[args.tabId] = resolve),
+                );
+              session.activity = "idle";
+              session.queryId = null;
+              return {
+                analysisAvailable: false,
+                queryId: args.queryId,
+                status: args.sql.includes("sleep")
+                  ? ("cancelled" as const)
+                  : ("completed" as const),
+                elapsedMs: 5,
+                rowsSeen: "1",
+                message: "Query complete",
+                session,
+                result: {
+                  tableNodeId: null,
+                  resultId: args.queryId,
+                  status: "completed" as const,
+                  sets: [{ rowVersions: false, columns, rowCount: 1 }],
+                  rowsRetained: 1,
+                  retainedBytes: 128,
+                  limitReason: null,
+                },
+                messages: [],
+                messagesTruncated: false,
+              };
+            },
+            result_descriptor: (args) => {
+              reads[args.resultId] = (reads[args.resultId] ?? 0) + 1;
+              return {
+                tableNodeId: null,
+                resultId: args.resultId,
+                status:
+                  reads[args.resultId] > 1
+                    ? ("evicted" as const)
+                    : ("completed" as const),
+                sets: [{ rowVersions: false, columns, rowCount: 1 }],
+                rowsRetained: 0,
+                retainedBytes: 0,
                 limitReason: null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          if (command === "result_descriptor") {
-            reads[args.resultId] = (reads[args.resultId] ?? 0) + 1;
-            return {
-              resultId: args.resultId,
-              status: reads[args.resultId] > 1 ? "evicted" : "completed",
-              sets: [{ columns, rowCount: 1 }],
-              rowsRetained: 0,
-              retainedBytes: 0,
-              limitReason: null,
-            };
-          }
-          if (command === "result_viewport")
-            return {
+              };
+            },
+            result_viewport: (args) => ({
               rowStart: args.rowStart,
               columnStart: args.columnStart,
               rows: [
@@ -106,17 +121,25 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
                     text: "1",
                     isNull: false,
                     truncated: false,
-                    encoding: "utf8",
+                    encoding: "utf8" as const,
                   },
                 ],
               ],
-            };
-          if (command === "session_snapshot")
-            return snapshots[args.tabId] ?? null;
-          if (command === "cancel_query") pending[args.tabId]?.();
-          if (command === "close_session") delete snapshots[args.tabId];
-          return null;
-        },
+            }),
+            session_snapshot: (args) => snapshots[args.tabId] ?? null,
+            cancel_query: (args) => {
+              pending[args.tabId]?.();
+            },
+            close_session: (args) => {
+              delete snapshots[args.tabId];
+            },
+          },
+          {
+            onInvoke: (command, args) => {
+              if (command !== "query_safety") calls.push({ command, ...args });
+            },
+          },
+        ),
       },
     });
   });
@@ -196,21 +219,22 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
 // The sidebar shows each connection's session state; the query toolbar shows
 // only activity that needs attention.
 async function workbench(page: import("@playwright/test").Page) {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const profiles = ["Warehouse", "Analytics"].map((name, index) => ({
+      ...window.__nativeProfileDefaults,
       id: `p${index + 1}`,
       name,
-      engine: "postgresql",
+      engine: "postgresql" as const,
       host: "localhost",
       port: 5432,
       database: "test",
       username: "me",
-      tlsMode: "disable",
+      tlsMode: "disable" as const,
       connectTimeoutSeconds: 10,
       queryTimeoutSeconds: 30,
       hasPassword: false,
     }));
-    const snapshots: Record<string, any> = {};
+    const snapshots: Record<string, SessionSnapshot> = {};
     const pending: Record<string, () => void> = {};
     const viewports: string[] = [];
     const statements: string[] = [];
@@ -221,10 +245,10 @@ async function workbench(page: import("@playwright/test").Page) {
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: any = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "list_connections") return profiles;
-          if (command === "execute_query") {
+        invoke: window.__createNativeInvoke({
+          query_safety: () => [],
+          list_connections: () => profiles,
+          execute_query: async (args) => {
             statements.push(args.sql);
             // `lose` reports a session the server no longer holds; `hold`
             // stays running until the test cancels or closes it.
@@ -242,9 +266,11 @@ async function workbench(page: import("@playwright/test").Page) {
               : ends
                 ? "none"
                 : (previous?.transaction ?? "none");
-            const session = {
+            const session: SessionSnapshot = {
+              currentDatabase: null,
+              searchPath: null,
               profileId: args.profileId,
-              engine: "postgresql",
+              engine: "postgresql" as const,
               activity: "running",
               transaction,
               affinity: "clean",
@@ -265,17 +291,20 @@ async function workbench(page: import("@playwright/test").Page) {
             session.queryId = null;
             session.connected = !lost;
             return {
+              analysisAvailable: false,
               queryId: args.queryId,
-              status: "completed",
+              status: "completed" as const,
               elapsedMs: 5,
               rowsSeen: "3",
               message: "Query complete",
               session,
               result: {
+                tableNodeId: null,
                 resultId: args.queryId,
-                status: "completed",
+                status: "completed" as const,
                 sets: [
                   {
+                    rowVersions: false,
                     rowCount: 3,
                     columns: [
                       {
@@ -284,7 +313,7 @@ async function workbench(page: import("@playwright/test").Page) {
                         nativeTypeId: 23,
                         typeModifier: -1,
                         nullable: false,
-                        representation: "textOrBinary",
+                        representation: "textOrBinary" as const,
                       },
                     ],
                   },
@@ -296,8 +325,8 @@ async function workbench(page: import("@playwright/test").Page) {
               messages: [],
               messagesTruncated: false,
             };
-          }
-          if (command === "result_viewport") {
+          },
+          result_viewport: (args) => {
             viewports.push(args.resultId);
             return {
               rowStart: args.rowStart,
@@ -307,14 +336,13 @@ async function workbench(page: import("@playwright/test").Page) {
                   text: String(args.rowStart + r),
                   isNull: false,
                   truncated: false,
-                  encoding: "utf8",
+                  encoding: "utf8" as const,
                 })),
               ),
             };
-          }
-          if (command === "session_snapshot")
-            return snapshots[args.tabId] ?? null;
-          if (command === "reconnect_session") {
+          },
+          session_snapshot: (args) => snapshots[args.tabId] ?? null,
+          reconnect_session: (args) => {
             if ((window as any).__failReconnectOnce) {
               (window as any).__failReconnectOnce = false;
               throw new Error("Connection timed out.");
@@ -329,14 +357,15 @@ async function workbench(page: import("@playwright/test").Page) {
               currentDatabase: null,
             };
             return snapshots[args.tabId];
-          }
-          if (command === "cancel_query") pending[args.tabId]?.();
-          if (command === "close_session") {
+          },
+          cancel_query: (args) => {
+            pending[args.tabId]?.();
+          },
+          close_session: (args) => {
             pending[args.tabId]?.();
             delete snapshots[args.tabId];
-          }
-          return null;
-        },
+          },
+        }),
       },
     });
   });

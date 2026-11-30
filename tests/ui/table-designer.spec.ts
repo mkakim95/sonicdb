@@ -1,17 +1,21 @@
+import type { TableStructure } from "../../src/ipc/generated/TableStructure";
+import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-const orders = JSON.parse(
+const orders: TableStructure = JSON.parse(
   readFileSync(
     new URL("../fixtures/designer/postgres-orders.json", import.meta.url),
     "utf8",
   ),
 );
 const base = {
-  engine: "postgresql",
+  ...nativeProfileDefaults,
+  engine: "postgresql" as const,
   port: 5432,
   username: "analyst",
-  tlsMode: "disable",
+  tlsMode: "disable" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -50,7 +54,8 @@ async function native(
     holdFirst?: boolean;
   } = {},
 ) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ({ profiles, orders, options }) => {
       const unit = String.fromCharCode(0x1f);
       const id = (...parts: string[]) => parts.join(unit);
@@ -70,8 +75,9 @@ async function native(
         if (parent === null)
           return [
             {
+              primaryKey: false,
               id: id("d", "sonicdb"),
-              kind: "database",
+              kind: "database" as const,
               name: "sonicdb",
               detail: "",
               expandable: true,
@@ -80,8 +86,9 @@ async function native(
         if (parent === id("d", "sonicdb"))
           return [
             {
+              primaryKey: false,
               id: id("n", "sonicdb", "designer_fixture"),
-              kind: "namespace",
+              kind: "namespace" as const,
               name: "designer_fixture",
               detail: "",
               expandable: true,
@@ -90,8 +97,9 @@ async function native(
         if (parent === id("n", "sonicdb", "designer_fixture"))
           return [
             {
+              primaryKey: false,
               id: id("t", "sonicdb", "designer_fixture", "orders"),
-              kind: "table",
+              kind: "table" as const,
               name: "orders",
               detail: "",
               expandable: true,
@@ -99,95 +107,109 @@ async function native(
             },
           ];
         if (parent === id("t", "sonicdb", "designer_fixture", "orders"))
-          return orders.columns.map(
-            (column: { name: string; dataType: string }) => ({
-              id: id("c", "sonicdb", "designer_fixture", "orders", column.name),
-              kind: "column",
-              name: column.name,
-              detail: column.dataType,
-              expandable: false,
-            }),
-          );
+          return orders.columns.map((column) => ({
+            primaryKey: false,
+            id: id("c", "sonicdb", "designer_fixture", "orders", column.name),
+            kind: "column" as const,
+            name: column.name,
+            detail: column.dataType,
+            expandable: false,
+          }));
         return [];
       };
-      const session = (profileId: unknown) => ({
+      const session = (profileId: string): SessionSnapshot => ({
+        currentDatabase: null,
+        searchPath: null,
         profileId,
-        engine: "postgresql",
-        activity: "idle",
-        transaction: "none",
-        affinity: "clean",
+        engine: "postgresql" as const,
+        activity: "idle" as const,
+        transaction: "none" as const,
+        affinity: "clean" as const,
         connected: true,
         queryId: null,
         transactionStartedAt: null,
         capabilities: [],
       });
+      const sessions: Record<string, SessionSnapshot> = {};
       Object.assign(window, {
         __designer: state,
         isTauri: true,
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any> = {}) => {
-            state.calls.push({ command, ...args });
-            if (command === "plugin:event|listen") return args.handler;
-            if (command === "list_connections") return profiles;
-            if (command === "metadata_search_path") return ["designer_fixture"];
-            if (command === "metadata_children")
-              return {
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () => profiles,
+              metadata_search_path: () => ["designer_fixture"],
+              metadata_children: (args) => ({
                 nodes: listing(args.parentId ?? null),
                 truncated: false,
-                source: "server",
+                source: "server" as const,
                 loadedAtMs: Date.now(),
                 warning: null,
-              };
-            if (command === "metadata_column_types")
-              return ["bigint", "integer", "text", "timestamp with time zone"];
-            if (command === "metadata_table_structure") {
-              state.structureReads++;
-              return options.changedOnApply && state.structureReads > 1
-                ? { ...orders, comment: "Changed elsewhere" }
-                : orders;
-            }
-            if (command === "query_safety")
-              return options.dropWarnings &&
-                /DROP COLUMN/.test(String(args.sql))
-                ? ["alterDrop"]
-                : [];
-            if (command === "execute_query") {
-              const firstFailure =
-                options.failFirst &&
-                state.calls.filter((call) => call.command === "execute_query")
-                  .length === 1;
-              if (firstFailure && options.holdFirst)
-                await new Promise<void>((resolve) => {
-                  state.release = resolve;
-                });
-              if (firstFailure && options.failFirst === "transport")
-                throw new Error("The connection was closed.");
-              return {
-                queryId: args.queryId,
-                status: firstFailure ? "failed" : "completed",
-                elapsedMs: 1,
-                rowsSeen: "0",
-                message: firstFailure
-                  ? "Permission denied for table orders."
-                  : "Done",
-                session: session(args.profileId),
-                result: {
-                  resultId: String(args.queryId),
-                  status: "completed",
-                  sets: [],
-                  rowsRetained: 0,
-                  retainedBytes: 0,
-                  limitReason: null,
-                },
-                messages: [],
-                messagesTruncated: false,
-              };
-            }
-            if (command === "session_snapshot") return session(args.profileId);
-            return null;
-          },
+              }),
+              metadata_column_types: () => [
+                "bigint",
+                "integer",
+                "text",
+                "timestamp with time zone",
+              ],
+              metadata_table_structure: () => {
+                state.structureReads++;
+                return options.changedOnApply && state.structureReads > 1
+                  ? { ...orders, comment: "Changed elsewhere" }
+                  : orders;
+              },
+              query_safety: (args) =>
+                options.dropWarnings && /DROP COLUMN/.test(String(args.sql))
+                  ? ["alterDrop"]
+                  : [],
+              execute_query: async (args) => {
+                sessions[args.tabId] = session(args.profileId);
+                const firstFailure =
+                  options.failFirst &&
+                  state.calls.filter((call) => call.command === "execute_query")
+                    .length === 1;
+                if (firstFailure && options.holdFirst)
+                  await new Promise<void>((resolve) => {
+                    state.release = resolve;
+                  });
+                if (firstFailure && options.failFirst === "transport")
+                  throw new Error("The connection was closed.");
+                return {
+                  analysisAvailable: false,
+                  queryId: args.queryId,
+                  status: firstFailure
+                    ? ("failed" as const)
+                    : ("completed" as const),
+                  elapsedMs: 1,
+                  rowsSeen: "0",
+                  message: firstFailure
+                    ? "Permission denied for table orders."
+                    : "Done",
+                  session: session(args.profileId),
+                  result: {
+                    tableNodeId: null,
+                    resultId: String(args.queryId),
+                    status: "completed" as const,
+                    sets: [],
+                    rowsRetained: 0,
+                    retainedBytes: 0,
+                    limitReason: null,
+                  },
+                  messages: [],
+                  messagesTruncated: false,
+                };
+              },
+              session_snapshot: ({ tabId }) => sessions[tabId] ?? null,
+            },
+            {
+              plugins: { "plugin:event|listen": (args) => args.handler },
+              onInvoke: (command, args) => {
+                state.calls.push({ command, ...args });
+              },
+            },
+          ),
         },
       });
     },
@@ -683,7 +705,7 @@ test("closing with changes asks first; Escape without changes just closes", asyn
   expect(await calls(page, "execute_query")).toEqual([]);
 });
 
-const clickhouseEvents = JSON.parse(
+const clickhouseEvents: TableStructure = JSON.parse(
   readFileSync(
     new URL("../fixtures/designer/clickhouse-events.json", import.meta.url),
     "utf8",
@@ -691,7 +713,7 @@ const clickhouseEvents = JSON.parse(
 );
 const clicks = {
   ...base,
-  engine: "clickhouse",
+  engine: "clickhouse" as const,
   port: 8123,
   id: "profile-3",
   name: "Clicks",
@@ -703,7 +725,8 @@ const clicks = {
 
 /** A ClickHouse server: databases hold tables directly, and one table is designable. */
 async function nativeClickHouse(page: Page) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ({ profile, events }) => {
       const unit = String.fromCharCode(0x1f);
       const id = (...parts: string[]) => parts.join(unit);
@@ -721,8 +744,9 @@ async function nativeClickHouse(page: Page) {
         if (parent === null)
           return [
             {
+              primaryKey: false,
               id: id("d", "designer_fixture"),
-              kind: "database",
+              kind: "database" as const,
               name: "designer_fixture",
               detail: "",
               expandable: true,
@@ -731,8 +755,9 @@ async function nativeClickHouse(page: Page) {
         if (parent === id("d", "designer_fixture"))
           return [
             {
+              primaryKey: false,
               id: id("t", "designer_fixture", "events"),
-              kind: "table",
+              kind: "table" as const,
               name: "events",
               detail: "MergeTree",
               expandable: true,
@@ -740,15 +765,14 @@ async function nativeClickHouse(page: Page) {
             },
           ];
         if (parent === id("t", "designer_fixture", "events"))
-          return events.columns.map(
-            (column: { name: string; dataType: string }) => ({
-              id: id("c", "designer_fixture", "events", column.name),
-              kind: "column",
-              name: column.name,
-              detail: column.dataType,
-              expandable: false,
-            }),
-          );
+          return events.columns.map((column) => ({
+            primaryKey: false,
+            id: id("c", "designer_fixture", "events", column.name),
+            kind: "column" as const,
+            name: column.name,
+            detail: column.dataType,
+            expandable: false,
+          }));
         return [];
       };
       Object.assign(window, {
@@ -757,23 +781,26 @@ async function nativeClickHouse(page: Page) {
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any> = {}) => {
-            state.calls.push({ command, ...args });
-            if (command === "plugin:event|listen") return args.handler;
-            if (command === "list_connections") return [profile];
-            if (command === "metadata_children")
-              return {
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () => [profile],
+              metadata_children: (args) => ({
                 nodes: listing(args.parentId ?? null),
                 truncated: false,
-                source: "server",
+                source: "server" as const,
                 loadedAtMs: Date.now(),
                 warning: null,
-              };
-            if (command === "metadata_column_types")
-              return ["DateTime", "String", "UInt64"];
-            if (command === "metadata_table_structure") return events;
-            return null;
-          },
+              }),
+              metadata_column_types: () => ["DateTime", "String", "UInt64"],
+              metadata_table_structure: () => events,
+            },
+            {
+              plugins: { "plugin:event|listen": (args) => args.handler },
+              onInvoke: (command, args) => {
+                state.calls.push({ command, ...args });
+              },
+            },
+          ),
         },
       });
     },

@@ -1,7 +1,8 @@
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 async function nativeClickHouse(page: Page) {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const calls: Array<{ command: string; [key: string]: unknown }> = [];
     let analysisLoads = 0;
     let scriptResult = false;
@@ -12,19 +13,20 @@ async function nativeClickHouse(page: Page) {
         nativeTypeId: null,
         typeModifier: null,
         nullable: false,
-        representation: "textOrBinary",
+        representation: "textOrBinary" as const,
       },
     ];
     const profiles = [
       {
+        ...window.__nativeProfileDefaults,
         id: "ch",
         name: "Analytics",
-        engine: "clickhouse",
+        engine: "clickhouse" as const,
         host: "localhost",
         port: 8123,
         database: "analytics",
         username: "default",
-        tlsMode: "disable",
+        tlsMode: "disable" as const,
         connectTimeoutSeconds: 10,
         queryTimeoutSeconds: 30,
         hasPassword: false,
@@ -36,56 +38,57 @@ async function nativeClickHouse(page: Page) {
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "query_safety") return [];
-          calls.push({ command, ...args });
-          if (command === "list_connections") return profiles;
-          if (command === "execute_query") {
-            const script = String(args.sql).includes(";");
-            scriptResult = script;
-            const failed = String(args.sql).includes("bad_name");
-            return {
-              queryId: args.queryId,
-              status: failed ? "failed" : "completed",
-              analysisAvailable: !script && !failed,
-              elapsedMs: 24,
-              rowsSeen: script ? "2" : "1",
-              message: failed
-                ? "Statement 3 of 3: ClickHouse rejected the query (code 47). Script stopped."
-                : script
-                  ? "Script completed: 2 statements."
-                  : "Query completed.",
-              session: {
-                profileId: "ch",
-                engine: "clickhouse",
-                activity: "idle",
-                transaction: "none",
-                affinity: "unknown",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: ["sessionState", "cancellation"],
-                currentDatabase: "analytics",
-              },
-              result: {
-                resultId: args.queryId,
-                status: failed ? "failed" : "completed",
-                sets: script
-                  ? [
-                      { columns, rowCount: 1 },
-                      { columns, rowCount: 1 },
-                    ]
-                  : [{ columns, rowCount: 1 }],
-                rowsRetained: script ? 2 : 1,
-                retainedBytes: 8,
-                limitReason: null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          if (command === "result_viewport")
-            return {
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => profiles,
+            execute_query: (args) => {
+              const script = String(args.sql).includes(";");
+              scriptResult = script;
+              const failed = String(args.sql).includes("bad_name");
+              return {
+                queryId: args.queryId,
+                status: failed ? ("failed" as const) : ("completed" as const),
+                analysisAvailable: !script && !failed,
+                elapsedMs: 24,
+                rowsSeen: script ? "2" : "1",
+                message: failed
+                  ? "Statement 3 of 3: ClickHouse rejected the query (code 47). Script stopped."
+                  : script
+                    ? "Script completed: 2 statements."
+                    : "Query completed.",
+                session: {
+                  searchPath: null,
+                  profileId: "ch",
+                  engine: "clickhouse" as const,
+                  activity: "idle" as const,
+                  transaction: "none" as const,
+                  affinity: "unknown" as const,
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["sessionState", "cancellation"],
+                  currentDatabase: "analytics",
+                },
+                result: {
+                  tableNodeId: null,
+                  resultId: args.queryId,
+                  status: failed ? ("failed" as const) : ("completed" as const),
+                  sets: script
+                    ? [
+                        { rowVersions: false, columns, rowCount: 1 },
+                        { rowVersions: false, columns, rowCount: 1 },
+                      ]
+                    : [{ rowVersions: false, columns, rowCount: 1 }],
+                  rowsRetained: script ? 2 : 1,
+                  retainedBytes: 8,
+                  limitReason: null,
+                },
+                messages: [],
+                messagesTruncated: false,
+              };
+            },
+            result_viewport: (args) => ({
               rowStart: 0,
               columnStart: 0,
               rows: [
@@ -96,34 +99,39 @@ async function nativeClickHouse(page: Page) {
                     ),
                     isNull: false,
                     truncated: false,
-                    encoding: "utf8",
+                    encoding: "utf8" as const,
                   },
                 ],
               ],
-            };
-          if (command === "analyze_clickhouse_query") {
-            analysisLoads++;
-            return {
-              metrics:
-                analysisLoads === 1
-                  ? null
-                  : {
-                      durationMs: "12",
-                      readRows: "12345",
-                      readBytes: "67890",
-                      memoryBytes: "987654",
-                    },
-              metricsNote:
-                analysisLoads === 1
-                  ? "Metrics are not in system.query_log yet."
-                  : null,
-              metricsPending: analysisLoads === 1,
-              plan: "ReadFromMergeTree\n  Indexes: PrimaryKey",
-              planNote: null,
-            };
-          }
-          return null;
-        },
+            }),
+            analyze_clickhouse_query: () => {
+              analysisLoads++;
+              return {
+                metrics:
+                  analysisLoads === 1
+                    ? null
+                    : {
+                        durationMs: "12",
+                        readRows: "12345",
+                        readBytes: "67890",
+                        memoryBytes: "987654",
+                      },
+                metricsNote:
+                  analysisLoads === 1
+                    ? "Metrics are not in system.query_log yet."
+                    : null,
+                metricsPending: analysisLoads === 1,
+                plan: "ReadFromMergeTree\n  Indexes: PrimaryKey",
+                planNote: null,
+              };
+            },
+          },
+          {
+            onInvoke: (command, args) => {
+              if (command !== "query_safety") calls.push({ command, ...args });
+            },
+          },
+        ),
       },
     });
   });

@@ -1,3 +1,4 @@
+import { installNativeMock } from "./nativeMock";
 import { test, expect, type Page } from "@playwright/test";
 
 const KEY = "sonicdb.preferences";
@@ -12,32 +13,33 @@ const DEFAULTS = {
 
 /** A desktop shell with one connection: enough for the Tx menu to open. */
 async function desktop(page: Page) {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string) => {
-          if (command === "list_connections")
-            return [
+        invoke: window.__createNativeInvoke(
+          {
+            list_connections: () => [
               {
+                ...window.__nativeProfileDefaults,
                 id: "p1",
                 name: "Warehouse",
-                engine: "postgresql",
+                engine: "postgresql" as const,
                 host: "localhost",
                 port: 5432,
                 database: "test",
                 username: "me",
-                tlsMode: "disable",
+                tlsMode: "disable" as const,
                 connectTimeoutSeconds: 10,
                 queryTimeoutSeconds: 30,
                 hasPassword: false,
               },
-            ];
-          if (command.startsWith("plugin:event|")) return 1;
-          return null;
-        },
+            ],
+          },
+          { plugins: { "plugin:event|listen": () => 1 } },
+        ),
       },
     });
   });
@@ -604,7 +606,7 @@ test("the editor follows the theme, and its selection stays visible in Light", a
 });
 
 test("changing settings asks the backend for nothing", async ({ page }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const calls: string[] = [];
     (window as any).__calls = calls;
     Object.assign(window, {
@@ -612,12 +614,15 @@ test("changing settings asks the backend for nothing", async ({ page }) => {
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string) => {
-          calls.push(command);
-          if (command === "list_connections") return [];
-          if (command.startsWith("plugin:event|")) return 1;
-          return null;
-        },
+        invoke: window.__createNativeInvoke(
+          { list_connections: () => [] },
+          {
+            plugins: { "plugin:event|listen": () => 1 },
+            onInvoke: (command) => {
+              calls.push(command);
+            },
+          },
+        ),
       },
     });
   });
@@ -661,18 +666,18 @@ test("the palette opens by shortcut, runs a command and shows keyboard help", as
 test("result limits are applied to the native store and restored after reload", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: unknown) => {
-          if (command === "set_result_limits")
+        invoke: window.__createNativeInvoke({
+          set_result_limits: (args) => {
             Object.assign(window, { __appliedResultLimits: args });
-          if (command === "list_connections") return [];
-          return null;
-        },
+          },
+          list_connections: () => [],
+        }),
       },
     });
   });

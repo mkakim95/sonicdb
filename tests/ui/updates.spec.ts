@@ -1,7 +1,9 @@
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
 async function native(page: Page, available = true, supported = true) {
-  await page.addInitScript(
+  await installNativeMock(
+    page,
     ({ hasUpdate, support }) => {
       const state = {
         available: hasUpdate,
@@ -10,7 +12,7 @@ async function native(page: Page, available = true, supported = true) {
         restarts: 0,
         failDownload: false,
         failCheck: false,
-        downloadTimeout: 0,
+        downloadTimeout: 0 as number | undefined,
       };
       Object.assign(window, {
         isTauri: true,
@@ -18,54 +20,64 @@ async function native(page: Page, available = true, supported = true) {
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any>) => {
-            if (command === "list_connections") return [];
-            if (command === "app_updates_enabled") return support;
-            if (command === "plugin:updater|check") {
-              state.checks++;
-              if (state.failCheck) throw new Error("Network unavailable");
-              return state.available
-                ? {
-                    rid: 11,
-                    version: "0.1.1",
-                    currentVersion: "0.1.0",
-                    body: "Improved SQL completion.",
-                    rawJson: {},
-                  }
-                : null;
-            }
-            if (command === "plugin:updater|download") {
-              state.downloadTimeout = args.timeout;
-              if (state.failDownload)
-                throw new Error("Invalid update signature");
-              args.onEvent.onmessage({
-                event: "Started",
-                data: { contentLength: 100 },
-              });
-              args.onEvent.onmessage({
-                event: "Progress",
-                data: { chunkLength: 100 },
-              });
-              return 12;
-            }
-            if (command === "plugin:updater|install") state.installs++;
-            if (command === "confirm_app_restart") state.restarts++;
-            if (command === "open_sql_file")
-              return {
-                status: "opened",
-                text: "SELECT 1;",
-                normalizationNotice: false,
-                file: {
-                  path: "/tmp/update-test.sql",
-                  diskRevision: "a".repeat(64),
-                  savedTextHash:
-                    "17db4fd369edb9244b9f91d9aeed145c3d04ad8ba6e95d06247f07a63527d11a",
-                  lineEnding: "lf",
-                  bom: false,
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () => [],
+              app_updates_enabled: () => support,
+              confirm_app_restart: () => {
+                state.restarts++;
+              },
+              open_sql_file: () => {
+                return {
+                  status: "opened",
+                  text: "SELECT 1;",
+                  normalizationNotice: false,
+                  file: {
+                    path: "/tmp/update-test.sql",
+                    diskRevision: "a".repeat(64),
+                    savedTextHash:
+                      "17db4fd369edb9244b9f91d9aeed145c3d04ad8ba6e95d06247f07a63527d11a",
+                    lineEnding: "lf",
+                    bom: false,
+                  },
+                };
+              },
+            },
+            {
+              plugins: {
+                "plugin:updater|check": () => {
+                  state.checks++;
+                  if (state.failCheck) throw new Error("Network unavailable");
+                  return state.available
+                    ? {
+                        rid: 11,
+                        version: "0.1.1",
+                        currentVersion: "0.1.0",
+                        body: "Improved SQL completion.",
+                        rawJson: {},
+                      }
+                    : null;
                 },
-              };
-            return null;
-          },
+                "plugin:updater|download": (args) => {
+                  state.downloadTimeout = args.timeout;
+                  if (state.failDownload)
+                    throw new Error("Invalid update signature");
+                  args.onEvent.onmessage({
+                    event: "Started",
+                    data: { contentLength: 100 },
+                  });
+                  args.onEvent.onmessage({
+                    event: "Progress",
+                    data: { chunkLength: 100 },
+                  });
+                  return 12;
+                },
+                "plugin:updater|install": () => {
+                  state.installs++;
+                },
+              },
+            },
+          ),
         },
       });
     },

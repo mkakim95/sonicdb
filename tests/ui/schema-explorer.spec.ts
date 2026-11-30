@@ -1,3 +1,5 @@
+import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
+import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
 
@@ -9,14 +11,15 @@ const PUBLIC = `n${UNIT}analytics${UNIT}public`;
 const ORDERS = `t${UNIT}analytics${UNIT}public${UNIT}orders`;
 
 const profile = {
+  ...nativeProfileDefaults,
   id: "profile-1",
   name: "Warehouse",
-  engine: "postgresql",
+  engine: "postgresql" as const,
   host: "db.example.test",
   port: 5432,
   database: "analytics",
   username: "analyst",
-  tlsMode: "verify-full",
+  tlsMode: "verify-full" as const,
   caCertificatePem: null,
   connectTimeoutSeconds: 10,
   queryTimeoutSeconds: 30,
@@ -28,226 +31,248 @@ const profile = {
  * explorer follows, the way a user picks a connection for the active tab.
  */
 async function native(page: Page) {
-  await page.addInitScript((only) => {
-    const unit = String.fromCharCode(0x1f);
-    const state = {
-      calls: [] as { parentId: string | null; refresh: boolean }[],
-      queries: [] as string[],
-      refreshes: 0,
-      failNode: "",
-      truncated: false,
-      extraTable: false,
-      callbacks: {} as Record<number, (event: unknown) => void>,
-      listeners: {} as Record<string, number>,
-    };
-    Object.assign(window, { __metadataTest: state });
-    Object.assign(window, { isTauri: true });
-    const reply = (nodes: unknown[], truncated = false) => ({
-      nodes,
-      truncated,
-      source: "server",
-      loadedAtMs: Date.now(),
-      warning: null,
-    });
-    const listing = (parentId: string | null) => {
-      // The root is the server's databases; only the one the profile names is
-      // where queries run, and the other is there to be browsed.
-      if (parentId === null) {
-        const chosen: string[] =
-          (only as { databases?: string[] }).databases ?? [];
-        return reply(
-          [
+  await installNativeMock(
+    page,
+    (only) => {
+      const unit = String.fromCharCode(0x1f);
+      const state = {
+        calls: [] as { parentId: string | null; refresh: boolean }[],
+        queries: [] as string[],
+        refreshes: 0,
+        failNode: "",
+        truncated: false,
+        extraTable: false,
+        callbacks: {} as Record<number, (event: unknown) => void>,
+        listeners: {} as Record<string, number>,
+      };
+      Object.assign(window, { __metadataTest: state });
+      Object.assign(window, { isTauri: true });
+      const reply = (nodes: MetadataNode[], truncated = false) => ({
+        nodes,
+        truncated,
+        source: "server" as const,
+        loadedAtMs: Date.now(),
+        warning: null,
+      });
+      const listing = (parentId: string | null) => {
+        // The root is the server's databases; only the one the profile names is
+        // where queries run, and the other is there to be browsed.
+        if (parentId === null) {
+          const chosen: string[] =
+            (only as { databases?: string[] }).databases ?? [];
+          return reply(
+            [
+              {
+                primaryKey: false,
+                id: `d${unit}analytics`,
+                kind: "database" as const,
+                name: "analytics",
+                detail: "queries run here",
+                expandable: true,
+              },
+              {
+                primaryKey: false,
+                id: `d${unit}reporting`,
+                kind: "database" as const,
+                name: "reporting",
+                detail: "",
+                expandable: true,
+              },
+              // Chosen databases narrow the listing itself, as they do on the
+              // server: an empty choice is every one of them.
+            ].filter((node) => !chosen.length || chosen.includes(node.name)),
+          );
+        }
+        if (parentId === `d${unit}analytics`)
+          return reply([
             {
-              id: `d${unit}analytics`,
-              kind: "database",
-              name: "analytics",
-              detail: "queries run here",
-              expandable: true,
-            },
-            {
-              id: `d${unit}reporting`,
-              kind: "database",
-              name: "reporting",
+              primaryKey: false,
+              id: `n${unit}analytics${unit}public`,
+              kind: "namespace" as const,
+              name: "public",
               detail: "",
               expandable: true,
             },
-            // Chosen databases narrow the listing itself, as they do on the
-            // server: an empty choice is every one of them.
-          ].filter((node) => !chosen.length || chosen.includes(node.name)),
-        );
-      }
-      if (parentId === `d${unit}analytics`)
-        return reply([
-          {
-            id: `n${unit}analytics${unit}public`,
-            kind: "namespace",
-            name: "public",
-            detail: "",
-            expandable: true,
-          },
-          {
-            id: `n${unit}analytics${unit}sales`,
-            kind: "namespace",
-            name: "sales",
-            detail: "",
-            expandable: true,
-          },
-        ]);
-      if (parentId === `d${unit}reporting`)
-        return reply([
-          {
-            id: `n${unit}reporting${unit}marts`,
-            kind: "namespace",
-            name: "marts",
-            detail: "",
-            expandable: true,
-          },
-        ]);
-      if (parentId === `n${unit}reporting${unit}marts`)
-        return reply([
-          {
-            id: `t${unit}reporting${unit}marts${unit}revenue`,
-            kind: "table",
-            name: "revenue",
-            detail: "",
-            expandable: true,
-          },
-        ]);
-      if (parentId === `n${unit}analytics${unit}public`)
-        return reply(
-          [
             {
-              id: `t${unit}analytics${unit}public${unit}orders`,
-              kind: "table",
-              name: "orders",
+              primaryKey: false,
+              id: `n${unit}analytics${unit}sales`,
+              kind: "namespace" as const,
+              name: "sales",
               detail: "",
               expandable: true,
             },
-            ...(state.extraTable
-              ? [
-                  {
-                    id: `t${unit}analytics${unit}public${unit}shipments`,
-                    kind: "table",
-                    name: "shipments",
-                    detail: "",
-                    expandable: true,
-                  },
-                ]
-              : []),
-          ],
-          state.truncated,
-        );
-      if (parentId === `t${unit}analytics${unit}public${unit}orders`)
-        return reply([
-          {
-            id: `c${unit}analytics${unit}public${unit}orders${unit}id`,
-            kind: "column",
-            name: "id",
-            detail: "int4",
-            expandable: false,
-          },
-        ]);
-      return reply([]);
-    };
-    Object.assign(window, {
-      __TAURI_INTERNALS__: {
-        transformCallback: (callback: (event: unknown) => void) => {
-          const id = Object.keys(state.callbacks).length + 1;
-          state.callbacks[id] = callback;
-          return id;
-        },
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") {
-            state.listeners[String(args.event)] = Number(args.handler);
-            return args.handler;
-          }
-          if (command === "list_connections") return [only];
-          if (command === "execute_query") {
-            state.queries.push(
-              `${String(args.database ?? "")}|${String(args.sql ?? "")}`,
-            );
-            return {
-              queryId: args.queryId,
-              status: "completed",
-              elapsedMs: 1,
-              rowsSeen: "0",
-              message: "Done",
-              session: {
-                profileId: only.id,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: "none",
-                affinity: "unknown",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: [],
+          ]);
+        if (parentId === `d${unit}reporting`)
+          return reply([
+            {
+              primaryKey: false,
+              id: `n${unit}reporting${unit}marts`,
+              kind: "namespace" as const,
+              name: "marts",
+              detail: "",
+              expandable: true,
+            },
+          ]);
+        if (parentId === `n${unit}reporting${unit}marts`)
+          return reply([
+            {
+              primaryKey: false,
+              id: `t${unit}reporting${unit}marts${unit}revenue`,
+              kind: "table" as const,
+              name: "revenue",
+              detail: "",
+              expandable: true,
+            },
+          ]);
+        if (parentId === `n${unit}analytics${unit}public`)
+          return reply(
+            [
+              {
+                primaryKey: false,
+                id: `t${unit}analytics${unit}public${unit}orders`,
+                kind: "table" as const,
+                name: "orders",
+                detail: "",
+                expandable: true,
               },
-              result: {
-                resultId: args.queryId,
-                status: "completed",
-                sets: [],
-                rowsRetained: 0,
-                retainedBytes: 0,
-                limitReason: null,
-              },
-              messages: [],
-              messagesTruncated: false,
-            };
-          }
-          if (command === "close_session") {
-            state.callbacks[state.listeners["metadata-disconnected"]]?.({
-              payload: only.id,
-            });
-            return null;
-          }
-          if (command === "save_connection") {
-            Object.assign(only, args.draft);
-            state.extraTable = true;
-            return { profile: { ...only }, warning: null };
-          }
-          if (command === "metadata_children") {
-            const parentId = (args.parentId as string | null) ?? null;
-            state.calls.push({ parentId, refresh: !!args.refresh });
-            if (state.failNode && parentId === state.failNode)
-              throw "Could not reach db.example.test.";
-            return listing(parentId);
-          }
-          if (command === "metadata_search") {
-            const term = String(args.term ?? "");
-            return {
-              hits: "orders".includes(term)
+              ...(state.extraTable
                 ? [
                     {
-                      database: "analytics",
-                      namespace: "public",
-                      object: "orders",
-                      column: "id",
-                      kind: "column",
-                      path: [
-                        `d${unit}analytics`,
-                        `n${unit}analytics${unit}public`,
-                        `t${unit}analytics${unit}public${unit}orders`,
-                        `c${unit}analytics${unit}public${unit}orders${unit}id`,
-                      ],
+                      primaryKey: false,
+                      id: `t${unit}analytics${unit}public${unit}shipments`,
+                      kind: "table" as const,
+                      name: "shipments",
+                      detail: "",
+                      expandable: true,
                     },
                   ]
-                : [],
-              truncated: false,
-              // One database's catalog: the other one in the tree was not read.
-              scope: ["analytics"],
-            };
-          }
-          if (command === "metadata_refresh") {
-            state.refreshes++;
-            return null;
-          }
-          return null;
+                : []),
+            ],
+            state.truncated,
+          );
+        if (parentId === `t${unit}analytics${unit}public${unit}orders`)
+          return reply([
+            {
+              primaryKey: false,
+              id: `c${unit}analytics${unit}public${unit}orders${unit}id`,
+              kind: "column" as const,
+              name: "id",
+              detail: "int4",
+              expandable: false,
+            },
+          ]);
+        return reply([]);
+      };
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {
+          transformCallback: (callback: (event: unknown) => void) => {
+            const id = Object.keys(state.callbacks).length + 1;
+            state.callbacks[id] = callback;
+            return id;
+          },
+          invoke: window.__createNativeInvoke(
+            {
+              query_safety: () => [],
+              list_connections: () => [only],
+              execute_query: (args) => {
+                state.queries.push(
+                  `${String(args.database ?? "")}|${String(args.sql ?? "")}`,
+                );
+                return {
+                  analysisAvailable: false,
+                  queryId: args.queryId,
+                  status: "completed" as const,
+                  elapsedMs: 1,
+                  rowsSeen: "0",
+                  message: "Done",
+                  session: {
+                    currentDatabase: null,
+                    searchPath: null,
+                    profileId: only.id,
+                    engine: "postgresql" as const,
+                    activity: "idle" as const,
+                    transaction: "none" as const,
+                    affinity: "unknown" as const,
+                    connected: true,
+                    queryId: null,
+                    transactionStartedAt: null,
+                    capabilities: [],
+                  },
+                  result: {
+                    tableNodeId: null,
+                    resultId: args.queryId,
+                    status: "completed" as const,
+                    sets: [],
+                    rowsRetained: 0,
+                    retainedBytes: 0,
+                    limitReason: null,
+                  },
+                  messages: [],
+                  messagesTruncated: false,
+                };
+              },
+              close_session: () => {
+                state.callbacks[state.listeners["metadata-disconnected"]]?.({
+                  payload: only.id,
+                });
+              },
+              save_connection: (args) => {
+                Object.assign(only, args.draft);
+                state.extraTable = true;
+                return { profile: { ...only }, warning: null };
+              },
+              metadata_children: (args) => {
+                const parentId = args.parentId ?? null;
+                state.calls.push({ parentId, refresh: !!args.refresh });
+                if (state.failNode && parentId === state.failNode)
+                  throw "Could not reach db.example.test.";
+                return listing(parentId);
+              },
+              metadata_search: (args) => {
+                const term = String(args.term ?? "");
+                return {
+                  failures: [],
+                  hits: "orders".includes(term)
+                    ? [
+                        {
+                          database: "analytics",
+                          namespace: "public",
+                          object: "orders",
+                          column: "id",
+                          detail: "",
+                          kind: "column" as const,
+                          path: [
+                            `d${unit}analytics`,
+                            `n${unit}analytics${unit}public`,
+                            `t${unit}analytics${unit}public${unit}orders`,
+                            `c${unit}analytics${unit}public${unit}orders${unit}id`,
+                          ],
+                        },
+                      ]
+                    : [],
+                  truncated: false,
+                  // One database's catalog: the other one in the tree was not read.
+                  scope: ["analytics"],
+                };
+              },
+              metadata_refresh: () => {
+                state.refreshes++;
+              },
+            },
+            {
+              plugins: {
+                "plugin:event|listen": (args) => {
+                  state.listeners[String(args.event)] = Number(args.handler);
+                  return args.handler;
+                },
+              },
+            },
+          ),
         },
-      },
-    });
-  }, profile);
+      });
+    },
+    profile,
+  );
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption(profile.id);
 }
@@ -442,17 +467,14 @@ test("routing the active profile through a bastion drops the previous server's t
  * columns, the shape a review measured the tree growing without bound on.
  */
 async function huge(page: Page, tables = 10, columns = 1000) {
-  await page.addInitScript(
-    ([only, tableCount, columnCount]: [
-      Record<string, unknown>,
-      number,
-      number,
-    ]) => {
+  await installNativeMock(
+    page,
+    ([only, tableCount, columnCount]) => {
       const unit = String.fromCharCode(0x1f);
-      const reply = (nodes: unknown[]) => ({
+      const reply = (nodes: MetadataNode[]) => ({
         nodes,
         truncated: false,
-        source: "server",
+        source: "server" as const,
         loadedAtMs: Date.now(),
         warning: null,
       });
@@ -460,8 +482,9 @@ async function huge(page: Page, tables = 10, columns = 1000) {
         if (parentId === null)
           return reply([
             {
+              primaryKey: false,
               id: `d${unit}analytics`,
-              kind: "database",
+              kind: "database" as const,
               name: "analytics",
               detail: "queries run here",
               expandable: true,
@@ -470,8 +493,9 @@ async function huge(page: Page, tables = 10, columns = 1000) {
         if (parentId === `d${unit}analytics`)
           return reply([
             {
+              primaryKey: false,
               id: `n${unit}analytics${unit}public`,
-              kind: "namespace",
+              kind: "namespace" as const,
               name: "public",
               detail: "",
               expandable: true,
@@ -480,8 +504,9 @@ async function huge(page: Page, tables = 10, columns = 1000) {
         if (parentId === `n${unit}analytics${unit}public`)
           return reply(
             Array.from({ length: tableCount }, (_, index) => ({
+              primaryKey: false,
               id: `t${unit}analytics${unit}public${unit}table_${index}`,
-              kind: "table",
+              kind: "table" as const,
               name: `table_${index}`,
               detail: "",
               expandable: true,
@@ -493,8 +518,9 @@ async function huge(page: Page, tables = 10, columns = 1000) {
         if (table)
           return reply(
             Array.from({ length: columnCount }, (_, index) => ({
+              primaryKey: false,
               id: `c${unit}analytics${unit}public${unit}${table}${unit}column_${index}`,
-              kind: "column",
+              kind: "column" as const,
               name: `column_${index}`,
               detail: "int4",
               expandable: false,
@@ -506,17 +532,13 @@ async function huge(page: Page, tables = 10, columns = 1000) {
       Object.assign(window, {
         __TAURI_INTERNALS__: {
           transformCallback: () => 1,
-          invoke: async (
-            command: string,
-            args: Record<string, unknown> = {},
-          ) => {
-            if (command === "query_safety") return [];
-            if (command === "plugin:event|listen") return args.handler;
-            if (command === "list_connections") return [only];
-            if (command === "metadata_children")
-              return listing((args.parentId as string | null) ?? null);
-            if (command === "metadata_search")
-              return {
+          invoke: window.__createNativeInvoke(
+            {
+              query_safety: () => [],
+              list_connections: () => [only],
+              metadata_children: (args) => listing(args.parentId ?? null),
+              metadata_search: () => ({
+                failures: [],
                 // The one column the tree could never draw by scrolling: the
                 // last column of the last table.
                 hits: [
@@ -525,7 +547,8 @@ async function huge(page: Page, tables = 10, columns = 1000) {
                     namespace: "public",
                     object: `table_${tableCount - 1}`,
                     column: `column_${columnCount - 1}`,
-                    kind: "column",
+                    detail: "",
+                    kind: "column" as const,
                     path: [
                       `d${unit}analytics`,
                       `n${unit}analytics${unit}public`,
@@ -536,13 +559,16 @@ async function huge(page: Page, tables = 10, columns = 1000) {
                 ],
                 truncated: false,
                 scope: ["analytics"],
-              };
-            return null;
-          },
+              }),
+            },
+            {
+              plugins: { "plugin:event|listen": (args) => args.handler },
+            },
+          ),
         },
       });
     },
-    [profile, tables, columns] as [Record<string, unknown>, number, number],
+    [profile, tables, columns] as const,
   );
   await page.goto("/");
   await page.getByLabel("Query connection").selectOption(profile.id);
@@ -875,7 +901,7 @@ test("narrowing a profile's databases reloads the tree without asking for the pa
 
 /** Two profiles, so the tree has to keep each server's objects to itself. */
 async function pair(page: Page) {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const unit = String.fromCharCode(0x1f);
     const state = {
       calls: [] as { profileId: string; parentId: string | null }[],
@@ -885,10 +911,11 @@ async function pair(page: Page) {
     Object.assign(window, { __metadataTest: state });
     Object.assign(window, { isTauri: true });
     const base = {
-      engine: "postgresql",
+      ...window.__nativeProfileDefaults,
+      engine: "postgresql" as const,
       port: 5432,
       username: "analyst",
-      tlsMode: "verify-full",
+      tlsMode: "verify-full" as const,
       caCertificatePem: null,
       connectTimeoutSeconds: 10,
       queryTimeoutSeconds: 30,
@@ -899,11 +926,10 @@ async function pair(page: Page) {
     Object.assign(window, {
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "query_safety") return [];
-          if (command === "plugin:event|listen") return args.handler;
-          if (command === "list_connections")
-            return [
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [
               {
                 ...base,
                 id: "primary",
@@ -918,34 +944,39 @@ async function pair(page: Page) {
                 host: "two.example.test",
                 database: "billing",
               },
-            ];
-          if (command === "metadata_children") {
-            const profileId = String(args.profileId);
-            const parentId = (args.parentId as string | null) ?? null;
-            state.calls.push({ profileId, parentId });
-            // Each server answers with a database only it has.
-            const database = profileId === "primary" ? "analytics" : "billing";
-            return {
-              nodes:
-                parentId === null
-                  ? [
-                      {
-                        id: `d${unit}${database}`,
-                        kind: "database",
-                        name: database,
-                        detail: "queries run here",
-                        expandable: true,
-                      },
-                    ]
-                  : [],
-              truncated: false,
-              source: "server",
-              loadedAtMs: Date.now(),
-              warning: null,
-            };
-          }
-          return null;
-        },
+            ],
+            metadata_children: (args) => {
+              const profileId = String(args.profileId);
+              const parentId = args.parentId ?? null;
+              state.calls.push({ profileId, parentId });
+              // Each server answers with a database only it has.
+              const database =
+                profileId === "primary" ? "analytics" : "billing";
+              return {
+                nodes:
+                  parentId === null
+                    ? [
+                        {
+                          primaryKey: false,
+                          id: `d${unit}${database}`,
+                          kind: "database" as const,
+                          name: database,
+                          detail: "queries run here",
+                          expandable: true,
+                        },
+                      ]
+                    : [],
+                truncated: false,
+                source: "server" as const,
+                loadedAtMs: Date.now(),
+                warning: null,
+              };
+            },
+          },
+          {
+            plugins: { "plugin:event|listen": (args) => args.handler },
+          },
+        ),
       },
     });
   });

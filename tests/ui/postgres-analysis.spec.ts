@@ -1,9 +1,10 @@
+import { installNativeMock } from "./nativeMock";
 import { expect, test } from "@playwright/test";
 
 test("PostgreSQL analysis runs only on request and marks the slowest own-time node", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
+  await installNativeMock(page, () => {
     const calls: Array<{ command: string; [key: string]: unknown }> = [];
     let analysisRuns = 0;
     Object.assign(window, {
@@ -12,39 +13,39 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
-        invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === "query_safety") return [];
-          calls.push({ command, ...args });
-          if (command === "list_connections")
-            return [
+        invoke: window.__createNativeInvoke(
+          {
+            query_safety: () => [],
+            list_connections: () => [
               {
+                ...window.__nativeProfileDefaults,
                 id: "pg",
                 name: "Postgres",
-                engine: "postgresql",
+                engine: "postgresql" as const,
                 host: "localhost",
                 port: 5432,
                 database: "app",
                 username: "postgres",
-                tlsMode: "disable",
+                tlsMode: "disable" as const,
                 connectTimeoutSeconds: 10,
                 queryTimeoutSeconds: 30,
                 hasPassword: false,
               },
-            ];
-          if (command === "execute_query")
-            return {
+            ],
+            execute_query: (args) => ({
               queryId: args.queryId,
-              status: "truncated",
+              status: "truncated" as const,
               elapsedMs: 30,
               rowsSeen: "1",
               message: "Query completed.",
               analysisAvailable: true,
               session: {
+                currentDatabase: null,
                 profileId: "pg",
-                engine: "postgresql",
-                activity: "idle",
-                transaction: "none",
-                affinity: "unknown",
+                engine: "postgresql" as const,
+                activity: "idle" as const,
+                transaction: "none" as const,
+                affinity: "unknown" as const,
                 connected: true,
                 queryId: null,
                 transactionStartedAt: null,
@@ -52,51 +53,57 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
                 searchPath: ["public"],
               },
               result: {
+                tableNodeId: null,
                 resultId: args.queryId,
-                status: "truncated",
-                sets: [{ columns: [], rowCount: 1 }],
+                status: "truncated" as const,
+                sets: [{ rowVersions: false, columns: [], rowCount: 1 }],
                 rowsRetained: 1,
                 retainedBytes: 8,
                 limitReason: null,
               },
               messages: [],
               messagesTruncated: false,
-            };
-          if (command === "analyze_postgres_query") {
-            analysisRuns++;
-            if (analysisRuns === 2) throw new Error("Plan failed");
-            return [
-              {
-                Plan: {
-                  "Node Type": "Nested Loop",
-                  "Actual Total Time": 20,
-                  "Actual Loops": 1,
-                  "Actual Rows": 5,
-                  Plans: [
-                    {
-                      "Node Type": "Seq Scan",
-                      "Relation Name": "orders",
-                      "Actual Total Time": 5,
-                      "Actual Loops": 1,
-                      "Actual Rows": 5,
-                    },
-                    {
-                      "Node Type": "Index Scan",
-                      "Index Name": "items_order_idx",
-                      "Actual Total Time": 2,
-                      "Actual Loops": 5,
-                      "Actual Rows": 1,
-                      "Shared Hit Blocks": 12,
-                    },
-                  ],
+            }),
+            analyze_postgres_query: () => {
+              analysisRuns++;
+              if (analysisRuns === 2) throw new Error("Plan failed");
+              return [
+                {
+                  Plan: {
+                    "Node Type": "Nested Loop",
+                    "Actual Total Time": 20,
+                    "Actual Loops": 1,
+                    "Actual Rows": 5,
+                    Plans: [
+                      {
+                        "Node Type": "Seq Scan",
+                        "Relation Name": "orders",
+                        "Actual Total Time": 5,
+                        "Actual Loops": 1,
+                        "Actual Rows": 5,
+                      },
+                      {
+                        "Node Type": "Index Scan",
+                        "Index Name": "items_order_idx",
+                        "Actual Total Time": 2,
+                        "Actual Loops": 5,
+                        "Actual Rows": 1,
+                        "Shared Hit Blocks": 12,
+                      },
+                    ],
+                  },
+                  "Planning Time": 0.4,
+                  "Execution Time": 21,
                 },
-                "Planning Time": 0.4,
-                "Execution Time": 21,
-              },
-            ];
-          }
-          return null;
-        },
+              ];
+            },
+          },
+          {
+            onInvoke: (command, args) => {
+              if (command !== "query_safety") calls.push({ command, ...args });
+            },
+          },
+        ),
       },
     });
   });

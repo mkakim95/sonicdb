@@ -1,72 +1,88 @@
+import type { Warning } from "../../src/ipc/generated/Warning";
+import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
+import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
-async function workbench(page: Page, dangerousSql: string, warnings: string[]) {
-  await page.addInitScript(
+async function workbench(
+  page: Page,
+  dangerousSql: string,
+  warnings: Warning[],
+) {
+  await installNativeMock(
+    page,
     ({ dangerousSql, warnings }) => {
       const calls: { command: string; [key: string]: unknown }[] = [];
-      const snapshots: Record<string, any> = {};
+      const snapshots: Record<string, SessionSnapshot> = {};
       Object.assign(window, {
         isTauri: true,
         __safetyCalls: calls,
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
           transformCallback: () => 1,
-          invoke: async (command: string, args: Record<string, any> = {}) => {
-            calls.push({ command, ...args });
-            if (command === "list_connections")
-              return [
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () => [
                 {
+                  ...window.__nativeProfileDefaults,
                   id: "pg",
                   name: "Warehouse",
-                  engine: "postgresql",
+                  engine: "postgresql" as const,
                   host: "localhost",
                   port: 5432,
                   database: "app",
                   username: "postgres",
-                  tlsMode: "disable",
+                  tlsMode: "disable" as const,
                   connectTimeoutSeconds: 10,
                   queryTimeoutSeconds: 30,
                   hasPassword: false,
                 },
-              ];
-            if (command === "query_safety")
-              return args.sql === dangerousSql ? warnings : [];
-            if (command === "execute_query") {
-              const session = {
-                profileId: args.profileId,
-                engine: "postgresql",
-                activity: "idle",
-                transaction: args.sql === "BEGIN" ? "active" : "none",
-                affinity: "clean",
-                connected: true,
-                queryId: null,
-                transactionStartedAt: null,
-                capabilities: ["manualTransactions"],
-              };
-              snapshots[args.tabId] = session;
-              return {
-                queryId: args.queryId,
-                status: "completed",
-                elapsedMs: 1,
-                rowsSeen: "0",
-                message: "Query completed.",
-                session,
-                result: {
-                  resultId: args.queryId,
-                  status: "completed",
-                  sets: [],
-                  rowsRetained: 0,
-                  retainedBytes: 0,
-                  limitReason: null,
-                },
-                messages: [],
-                messagesTruncated: false,
-              };
-            }
-            if (command === "session_snapshot")
-              return snapshots[args.tabId] ?? null;
-            return null;
-          },
+              ],
+              query_safety: (args) =>
+                args.sql === dangerousSql ? warnings : [],
+              execute_query: (args) => {
+                const session: SessionSnapshot = {
+                  currentDatabase: null,
+                  searchPath: null,
+                  profileId: args.profileId,
+                  engine: "postgresql" as const,
+                  activity: "idle",
+                  transaction: args.sql === "BEGIN" ? "active" : "none",
+                  affinity: "clean",
+                  connected: true,
+                  queryId: null,
+                  transactionStartedAt: null,
+                  capabilities: ["manualTransactions"],
+                };
+                snapshots[args.tabId] = session;
+                return {
+                  analysisAvailable: false,
+                  queryId: args.queryId,
+                  status: "completed" as const,
+                  elapsedMs: 1,
+                  rowsSeen: "0",
+                  message: "Query completed.",
+                  session,
+                  result: {
+                    tableNodeId: null,
+                    resultId: args.queryId,
+                    status: "completed" as const,
+                    sets: [],
+                    rowsRetained: 0,
+                    retainedBytes: 0,
+                    limitReason: null,
+                  },
+                  messages: [],
+                  messagesTruncated: false,
+                };
+              },
+              session_snapshot: (args) => snapshots[args.tabId] ?? null,
+            },
+            {
+              onInvoke: (command, args) => {
+                calls.push({ command, ...args });
+              },
+            },
+          ),
         },
       });
     },
@@ -172,13 +188,15 @@ test("selection and cursor check only the SQL they will execute", async ({
 test("a failed safety check does not execute anything", async ({ page }) => {
   await workbench(page, "DELETE FROM users", ["deleteWithoutWhere"]);
   await page.evaluate(() => {
-    const internal = (window as any).__TAURI_INTERNALS__;
-    const original = internal.invoke;
-    internal.invoke = (command: string, args: any) => {
-      if (command === "query_safety")
-        return Promise.reject(new Error("Unavailable"));
-      return original(command, args);
-    };
+    const internal = window.__TAURI_INTERNALS__;
+    internal.invoke = window.__createNativeInvoke(
+      {
+        query_safety: () => {
+          throw new Error("Unavailable");
+        },
+      },
+      { fallback: internal.invoke },
+    );
   });
   await page.locator(".cm-content").fill("DELETE FROM users");
   await page.getByRole("button", { name: "Run query" }).click();

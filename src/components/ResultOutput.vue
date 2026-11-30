@@ -3,41 +3,23 @@ import { computed, ref, toRaw, useTemplateRef, watch } from "vue";
 import type { QueryOutcome, ResultTab } from "../queries/sessions";
 import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
-import { copyErrorText, resultErrorText } from "../queries/resultError";
-import { writeClipboardText } from "../platform/clipboard";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
-import { formatGridCopy } from "../queries/gridCopy";
-import {
-  canNext,
-  canPrevious,
-  knownTotal,
-  lastOffset,
-  orderSort,
-  pageLabel,
-  pagesMayShift,
-  PAGE_SIZES,
-  type PageState,
-} from "../queries/paging";
+import { orderSort, PAGE_SIZES, type PageState } from "../queries/paging";
 import ClauseBar from "./ClauseBar.vue";
 import EditBar from "./EditBar.vue";
 import type { GridEdits } from "../queries/useTableEdits";
 import type { RowTarget } from "../queries/references";
 import ResultGrid from "./ResultGrid.vue";
 import type { GridBounds } from "../queries/gridCopy";
-import {
-  csvImportApi,
-  type CsvImportTarget,
-  type CsvPreview,
-} from "../queries/csvImport";
-import { metadataApi } from "../metadata/api";
-import type { RelationInfo } from "../metadata/types";
-import { errorText } from "../connections/errors";
+import type { CsvImportTarget } from "../queries/csvImport";
+import { useCsvResultImport } from "../queries/useCsvResultImport";
+import { useLoadedResultExport } from "./useLoadedResultExport";
+import ResultPager from "./ResultPager.vue";
 import CsvImportDialog from "./CsvImportDialog.vue";
 import {
   summarizeSelection,
   type SelectionSummary,
 } from "../queries/selectionSummary";
-import { useMenu } from "./useMenu";
 import { useQueryAnalysis } from "../queries/useQueryAnalysis";
 import { useResultSearch } from "../queries/useResultSearch";
 import QueryAnalysisPanel from "./QueryAnalysisPanel.vue";
@@ -115,7 +97,6 @@ watch(
   },
   { immediate: true },
 );
-const total = computed(() => (props.page ? knownTotal(props.page) : null));
 function openFullExport() {
   if (props.outcome?.exportSource)
     emit("exportQuery", props.outcome.exportSource);
@@ -147,100 +128,40 @@ const {
   busy: () => props.busy,
   panel,
 });
-const csvImport = ref<{
-  tabId: string;
-  target: CsvImportTarget;
-  preview: CsvPreview;
-  info: RelationInfo;
-} | null>(null);
-const importBusy = ref(false);
-const importMessage = ref("");
-const importable = computed(() => {
-  const target = props.importTarget;
-  return (
-    !props.busy &&
-    !!props.page &&
-    !!target &&
-    setIndex.value === 0 &&
-    props.outcome?.session.engine === target.engine &&
-    (target.engine === "clickhouse" ||
-      (!!props.edits?.info && !props.edits.info.view))
-  );
-});
-function ownsCsvTarget(tabId: string, target: CsvImportTarget) {
-  const current = props.importTarget;
-  return (
-    tabId === props.tabId &&
-    current?.profileId === target.profileId &&
-    current.nodeId === target.nodeId &&
-    current.expectedTargetKey === target.expectedTargetKey &&
-    current.engine === target.engine
-  );
-}
-watch(
-  () => [props.tabId, props.importTarget],
-  () => {
-    const selected = csvImport.value;
-    if (selected && !ownsCsvTarget(selected.tabId, selected.target))
-      csvImport.value = null;
-  },
-);
-async function chooseCsv() {
-  const target = props.importTarget;
-  const tabId = props.tabId;
-  if (
-    !target ||
-    !importable.value ||
-    importBusy.value ||
-    props.importDisabledReason
-  )
-    return;
-  importBusy.value = true;
-  importMessage.value = "";
-  try {
-    const info =
-      target.engine === "clickhouse"
-        ? await metadataApi.relation(target.profileId, target.nodeId)
-        : props.edits?.info;
-    const stillCurrent = () =>
-      ownsCsvTarget(tabId, target) &&
-      importable.value &&
-      !props.importDisabledReason;
-    if (!stillCurrent()) return;
-    if (!info || info.view)
-      throw new Error("CSV import requires a writable table.");
-    const preview = await csvImportApi.prepare();
-    if (preview && stillCurrent())
-      csvImport.value = { tabId, target, preview, info };
-  } catch (cause) {
-    if (ownsCsvTarget(tabId, target)) importMessage.value = errorText(cause);
-  } finally {
-    importBusy.value = false;
-  }
-}
-function csvImported(rows: number) {
-  const selected = csvImport.value;
-  if (!selected || !ownsCsvTarget(selected.tabId, selected.target)) return;
-  importMessage.value = `${formatCount(rows)} rows imported.`;
-  emit("imported");
-}
-const setIndex = ref(0),
-  busyAction = ref<"csv" | "json" | "copy" | null>(null),
-  exportMessage = ref("");
+const setIndex = ref(0);
+const result = computed(() => props.outcome?.result);
+const previewing = computed(() => props.outcome?.status === "running");
 const exportTrigger = ref<HTMLButtonElement | null>(null);
 const {
-  root: exportRoot,
-  menu: exportMenu,
-  open: exportMenuOpen,
-  move: moveExportMenu,
-  openMenu: openExportMenu,
-  closeMenu: closeExportMenu,
-  onEscape: escapeExportMenu,
-  onFocusOut: exportFocusOut,
-} = useMenu(() => exportTrigger.value);
+  csvImport,
+  importBusy,
+  importMessage,
+  importable,
+  chooseCsv,
+  csvImported,
+} = useCsvResultImport(props, setIndex, () => emit("imported"));
+const {
+  busyAction,
+  exportMessage,
+  exportRoot,
+  exportMenu,
+  exportMenuOpen,
+  moveExportMenu,
+  openExportMenu,
+  escapeExportMenu,
+  exportFocusOut,
+  toggleExportMenu,
+  chooseExport,
+  resetLoadedExport,
+} = useLoadedResultExport({
+  result,
+  outcome: computed(() => props.outcome),
+  previewing,
+  setIndex,
+  exportTrigger,
+});
 void exportRoot;
 void exportMenu;
-let generation = 0;
 const grid = useTemplateRef<InstanceType<typeof ResultGrid>>("grid");
 const findInput = useTemplateRef<HTMLInputElement>("findInput");
 const {
@@ -320,14 +241,11 @@ watch(
       previous[2] === undefined
     )
       return;
-    generation++;
     selectedRange(null);
     resetSearch();
     setIndex.value = props.selectedSetIndex;
-    exportMessage.value = "";
-    busyAction.value = null;
     resetAnalysis();
-    closeExportMenu(false);
+    resetLoadedExport();
     // A new failure opens Messages; selecting a retained result opens its grid.
     const newExecution = !previous || finishedId !== previous[2];
     panel.value =
@@ -337,8 +255,6 @@ watch(
   },
   { immediate: true },
 );
-const result = computed(() => props.outcome?.result);
-const previewing = computed(() => props.outcome?.status === "running");
 // The result descriptor is refreshed on activation. The outcome itself
 // stays with its retained result tabs and identifies which reads were pages.
 const openDataResults = new WeakSet<QueryOutcome>();
@@ -393,93 +309,6 @@ const outputStatus = computed(() => {
   }[outcome.status];
   return `${state} · ${summary}`;
 });
-function toggleExportMenu() {
-  if (previewing.value) return;
-  if (exportMenuOpen.value) closeExportMenu();
-  else void openExportMenu();
-}
-function chooseExport(action: "csv" | "json" | "copy") {
-  closeExportMenu();
-  if (action === "copy") void copyResult();
-  else void exportResult(action);
-}
-async function exportResult(format: "csv" | "json") {
-  if (!result.value || previewing.value || busyAction.value) return;
-  const token = generation;
-  const id = result.value.resultId;
-  const set = setIndex.value;
-  busyAction.value = format;
-  exportMessage.value = "";
-  try {
-    const outcome =
-      format === "csv"
-        ? await resultApi.exportCsv(id, set)
-        : await resultApi.exportJson(id, set);
-    if (token === generation)
-      exportMessage.value =
-        outcome.status === "cancelled"
-          ? "Export cancelled."
-          : `Exported ${formatRows(outcome.rowsExported)}${outcome.incomplete ? " (incomplete result)" : ""}.${
-              outcome.renamedKeys
-                ? ` ${formatCount(outcome.renamedKeys)} duplicate or empty column names were renamed.`
-                : ""
-            }`;
-  } catch (e) {
-    if (token === generation)
-      exportMessage.value = resultErrorText(e, "Could not export this result.");
-  } finally {
-    if (token === generation) busyAction.value = null;
-  }
-}
-async function copyResult() {
-  const selected = result.value?.sets[setIndex.value];
-  if (
-    !result.value ||
-    previewing.value ||
-    !selected ||
-    busyAction.value ||
-    !props.outcome
-  )
-    return;
-  const token = generation;
-  const engine = props.outcome.session.engine;
-  busyAction.value = "copy";
-  exportMessage.value = "";
-  let exact: ReturnType<typeof resultApi.copyRange> | undefined;
-  try {
-    exact = resultApi.copyRange(
-      result.value.resultId,
-      setIndex.value,
-      0,
-      selected.rowCount,
-      0,
-      selected.columns.length,
-    );
-    const content = exact.then((rows) =>
-      formatGridCopy(
-        "tsv",
-        selected.columns.map((column) => column.name),
-        rows,
-        engine,
-      ),
-    );
-    await writeClipboardText(content);
-    if (token === generation)
-      exportMessage.value = `Copied ${formatRows(selected.rowCount)}.`;
-  } catch (error) {
-    if (exact) {
-      try {
-        await exact;
-      } catch (readError) {
-        error = readError;
-      }
-    }
-    if (token === generation)
-      exportMessage.value = copyErrorText(error, "result");
-  } finally {
-    if (token === generation) busyAction.value = null;
-  }
-}
 </script>
 <template>
   <section class="result-region" aria-label="Query output">
@@ -868,105 +697,15 @@ async function copyResult() {
             @local-sorted="onLocalSorted"
             @open-row="emit('openRow', $event)"
           />
-          <!-- Floating over the grid, as DataGrip's own pager is. The grid
-               scrolls underneath it, so nothing is permanently covered. -->
-          <div
+          <ResultPager
             v-if="page && page.rows >= 0"
-            class="pager"
-            role="group"
-            aria-label="Result pages"
-          >
-            <button
-              aria-label="First page"
-              title="First page"
-              :disabled="busy || !canPrevious(page)"
-              @click="emit('goto', 0)"
-            >
-              |‹</button
-            ><button
-              aria-label="Previous page"
-              title="Previous page"
-              :disabled="busy || !canPrevious(page)"
-              @click="emit('goto', Math.max(0, page.offset - page.size))"
-            >
-              ‹
-            </button>
-            <span class="pager-range">{{ pageLabel(page) }}</span>
-            <!-- Said only where it can bite: with one page there is no other
-                 page for a row to move to. -->
-            <span
-              v-if="pagesMayShift(page)"
-              class="pager-unsorted"
-              role="status"
-              :title="
-                page.order
-                  ? 'This order has no verified unique key. Rows can repeat or be skipped between pages.'
-                  : 'Without a unique order, rows can repeat or be skipped between pages.'
-              "
-              >{{ page.order ? "order not verified" : "unsorted" }}</span
-            >
-            <button
-              v-if="page.source.engine === 'postgresql' && pagesMayShift(page)"
-              aria-label="Add row key to order"
-              title="Add the row key to ORDER BY. Rows can still move when data changes."
-              :disabled="busy"
-              @click="emit('stabilizeOrder')"
-            >
-              Add row key
-            </button>
-            <!-- The `+` is a lower bound the pager got for free. Making it
-                 exact costs a count over the whole relation, so it is asked
-                 for rather than run behind the user's back. -->
-            <button
-              v-if="total && !total.exact"
-              class="pager-count"
-              aria-label="Count rows"
-              title="Count every row"
-              :disabled="busy"
-              @click="emit('count', false)"
-            >
-              count
-            </button>
-            <button
-              aria-label="Next page"
-              title="Next page"
-              :disabled="busy || !canNext(page)"
-              @click="emit('goto', page.offset + page.size)"
-            >
-              ›</button
-            ><button
-              aria-label="Last page"
-              title="Last page"
-              :disabled="
-                busy || (!!total?.exact && !canNext(page) && !canPrevious(page))
-              "
-              @click="
-                total?.exact
-                  ? emit('goto', lastOffset(total.rows, page.size))
-                  : emit('count', true)
-              "
-            >
-              ›|
-            </button>
-            <label class="pager-size"
-              >Rows
-              <select
-                aria-label="Rows per page"
-                :value="page.size"
-                :disabled="busy"
-                @change="
-                  emit(
-                    'resize',
-                    Number(($event.target as HTMLSelectElement).value),
-                  )
-                "
-              >
-                <option v-for="size in PAGE_SIZES" :key="size" :value="size">
-                  {{ formatCount(size) }}
-                </option>
-              </select></label
-            >
-          </div>
+            :page="page"
+            :busy="busy"
+            @goto="emit('goto', $event)"
+            @resize="emit('resize', $event)"
+            @count="emit('count', $event)"
+            @stabilize-order="emit('stabilizeOrder')"
+          />
         </div>
       </template>
       <div v-else class="output-empty" role="tabpanel" aria-label="Results">
