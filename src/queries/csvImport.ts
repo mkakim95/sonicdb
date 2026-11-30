@@ -36,21 +36,24 @@ export function suggestColumnMapping(
   headers: string[],
   columns: RelationColumn[],
 ): (string | null)[] {
-  const writable = columns.filter(
-    (column) => !column.generated && !column.identityAlways,
+  const available = new Set(
+    columns
+      .filter((column) => !column.generated && !column.identityAlways)
+      .map((column) => column.name),
   );
-  const used = new Set<string>();
-  return headers.map((header) => {
-    const name = header.trim();
-    const matches = writable.filter(
-      (column) =>
-        !used.has(column.name) &&
-        column.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
-    );
-    const exact = matches.find((column) => column.name === name);
-    const selected = exact ?? (matches.length === 1 ? matches[0] : null);
-    if (selected) used.add(selected.name);
-    return selected?.name ?? null;
+  const names = headers.map((header) => header.trim());
+  const mapping = names.map((name) => (available.delete(name) ? name : null));
+  const byLowerCase = new Map<string, string | null>();
+  for (const name of available) {
+    const folded = name.toLocaleLowerCase();
+    byLowerCase.set(folded, byLowerCase.has(folded) ? null : name);
+  }
+  return mapping.map((exact, index) => {
+    if (exact !== null) return exact;
+    const folded = names[index].toLocaleLowerCase();
+    const match = byLowerCase.get(folded) ?? null;
+    byLowerCase.delete(folded);
+    return match;
   });
 }
 

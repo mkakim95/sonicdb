@@ -71,6 +71,7 @@ const {
   activeTab,
   activeId,
   saveError,
+  recoveryNotice,
   cursor,
   add,
   activate,
@@ -1010,11 +1011,15 @@ const {
       </div>
     </footer>
     <div
-      v-if="platformError || saveError || fileError || fileNotice"
+      v-if="
+        platformError || saveError || fileError || fileNotice || recoveryNotice
+      "
       class="platform-error"
       role="alert"
     >
-      {{ platformError || saveError || fileError || fileNotice }}
+      {{
+        platformError || saveError || fileError || fileNotice || recoveryNotice
+      }}
     </div>
     <SettingsDialog ref="settingsDialog" />
     <QuerySafetyDialog ref="querySafetyDialog" />

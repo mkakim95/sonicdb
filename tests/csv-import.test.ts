@@ -12,6 +12,17 @@ const column = (name: string, generated = false): RelationColumn => ({
 });
 
 describe("CSV column mapping", () => {
+  it("reserves exact matches before assigning case-insensitive headers", () => {
+    expect(
+      suggestColumnMapping(
+        ["NAME", "name", "VALUE"],
+        [column("name"), column("value")],
+      ),
+    ).toEqual([null, "name", "value"]);
+    expect(
+      suggestColumnMapping(["NaMe", "name"], [column("NAME"), column("name")]),
+    ).toEqual(["NAME", "name"]);
+  });
   it("matches names and avoids assigning a column twice", () => {
     expect(
       suggestColumnMapping(

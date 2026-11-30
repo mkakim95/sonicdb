@@ -149,9 +149,56 @@ describe("workspace presentation state", () => {
     const ws = useWorkspace((doc = "") => EditorState.create({ doc }), storage);
     expect(ws.getState("sql-1")?.doc.toString()).toBe("SELECT 1");
     expect(ws.getTable("sql-1")).toBeUndefined();
-    expect(ws.saveError.value).toMatch(/table context was invalid/i);
+    expect(ws.recoveryNotice).toMatch(/table context was invalid/i);
     ws.setText("sql-1", "SELECT 2");
     expect(values.get("sonicdb.sql-workspace.v2")).toBe(raw);
+    expect(
+      useWorkspace(
+        (doc) => EditorState.create({ doc }),
+        storage,
+      ).activeTab.value.state.doc.toString(),
+    ).toBe("SELECT 2");
+  });
+  it("preserves the original file binding snapshot and autosaves recovered drafts across reloads", () => {
+    vi.useFakeTimers();
+    try {
+      const key = "sonicdb.sql-workspace.v3";
+      const raw = JSON.stringify({
+        version: 3,
+        nextId: 2,
+        activeId: "sql-1",
+        tabs: [{ id: "sql-1", title: "report.sql", doc: "SELECT 1", file: {} }],
+      });
+      const values = new Map([[key, raw]]);
+      let backupBlocked = true;
+      const open = () =>
+        useWorkspace((doc) => EditorState.create({ doc }), {
+          getItem: (key) => values.get(key) ?? null,
+          setItem: (destination, value) => {
+            if (backupBlocked && destination !== key) throw new Error("quota");
+            values.set(destination, value);
+          },
+        });
+      const ws = open();
+      ws.add("SELECT 2");
+      expect(ws.persist()).toBe(false);
+      expect(ws.saveError.value).toBeTruthy();
+      expect(values.get(key)).toBe(raw);
+      backupBlocked = false;
+      ws.update(
+        ws.activeTab.value.state.update({ changes: { from: 8, insert: ";" } })
+          .state,
+      );
+      vi.advanceTimersByTime(1500);
+      const restored = open();
+      expect(restored.activeTab.value.state.doc.toString()).toBe("SELECT 2;");
+      expect(restored.getState("sql-1")?.doc.toString()).toBe("SELECT 1");
+      expect(restored.getFile("sql-1")).toBeUndefined();
+      expect(ws.saveError.value).toBe("");
+      expect([...values.values()]).toContain(raw);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it.each([
     "{",

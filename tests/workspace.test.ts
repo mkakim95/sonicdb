@@ -23,6 +23,19 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("reopens a saved workspace with more than a thousand tabs", () => {
+    const create = (doc = "") => EditorState.create({ doc });
+    const workspace = new Workspace(create);
+    for (let i = 2; i <= 1001; i++) workspace.add(`SELECT ${i}`);
+    const snapshot = workspace.snapshot();
+    const restored = new Workspace(
+      create,
+      parseWorkspace(JSON.stringify(snapshot)),
+    );
+    expect(restored.tabs).toHaveLength(1001);
+    expect(restored.snapshot()).toEqual(snapshot);
+    expect(restored.add().id).toBe("sql-1002");
+  });
   it("reuses unchanged tab text across snapshots and converts an edited document once", () => {
     const ws = new Workspace((doc = "") => EditorState.create({ doc }));
     const background = ws.active;

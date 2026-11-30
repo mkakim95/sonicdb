@@ -85,8 +85,7 @@ export function parseWorkspaceDetailed(raw: string): {
       !Number.isSafeInteger(saved.nextId) ||
       saved.nextId < 1 ||
       !Array.isArray(saved.tabs) ||
-      !saved.tabs.length ||
-      saved.tabs.length > 1000
+      !saved.tabs.length
     )
       return null;
     const ids = new Set<string>();
@@ -171,8 +170,8 @@ export class Workspace {
   ) {
     if (saved) {
       this.nextId = saved.nextId;
-      this.tabs.push(
-        ...saved.tabs.map((tab) => ({
+      for (const tab of saved.tabs) {
+        this.tabs.push({
           id: tab.id,
           title: tab.title,
           state: this.createState(tab.doc),
@@ -184,8 +183,8 @@ export class Workspace {
           // Saved before titles followed anything: an untitled tab still
           // carries the name it was given, and that is the one to replace.
           auto: tab.auto ?? DEFAULT_TITLE.test(tab.title),
-        })),
-      );
+        });
+      }
       this.activeId = saved.activeId;
     } else this.add();
   }

@@ -48,45 +48,32 @@ export function useWorkspace(
   let saved: WorkspaceSnapshot | null = null;
   let lastSaved = "";
   let canOverwrite = true;
-  let migrated = false;
+  let recoveryNotice = "";
+  let backupBeforeSave: string | null = null;
+  let needsSave = false;
   try {
-    const raw = storage?.getItem(STORAGE_KEY);
-    if (raw !== null && raw !== undefined) {
+    for (const key of [STORAGE_KEY, ...OLD_STORAGE_KEYS]) {
+      const raw = storage?.getItem(key);
+      if (raw == null) continue;
       const parsed = parseWorkspaceDetailed(raw);
-      saved = parsed?.snapshot ?? null;
-      if (saved) {
-        lastSaved = raw;
-        if (parsed?.discardedTable || parsed?.discardedFile) {
-          canOverwrite = false;
-          saveError.value = parsed.discardedFile
-            ? "Saved file binding was invalid. SQL was restored; the stored workspace has been left untouched."
-            : "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
-        }
-      } else {
+      if (!parsed) {
         canOverwrite = false;
         saveError.value =
           "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
+        break;
       }
-    } else {
-      const old = OLD_STORAGE_KEYS.map((key) => storage?.getItem(key)).find(
-        (item) => item != null,
-      );
-      if (old !== null && old !== undefined) {
-        const parsed = parseWorkspaceDetailed(old);
-        saved = parsed?.snapshot ?? null;
-        if (saved && !parsed?.discardedTable && !parsed?.discardedFile)
-          migrated = true;
-        if (!saved) {
-          canOverwrite = false;
-          saveError.value =
-            "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
-        } else if (parsed?.discardedTable || parsed?.discardedFile) {
-          canOverwrite = false;
-          saveError.value = parsed.discardedFile
-            ? "Saved file binding was invalid. SQL was restored; the stored workspace has been left untouched."
-            : "Saved table context was invalid. SQL was restored; the stored workspace has been left untouched.";
-        }
+      saved = parsed.snapshot;
+      needsSave = key !== STORAGE_KEY;
+      if (parsed.discardedFile || parsed.discardedTable) {
+        recoveryNotice = parsed.discardedFile
+          ? "A saved file binding was invalid. Its SQL was restored as a draft."
+          : "A saved table context was invalid. Its SQL was restored as a draft.";
+        // Migration already preserves the original under its legacy key.
+        if (key === STORAGE_KEY) backupBeforeSave = raw;
+        needsSave = true;
       }
+      if (key === STORAGE_KEY) lastSaved = raw;
+      break;
     }
   } catch {
     canOverwrite = false;
@@ -173,6 +160,10 @@ export function useWorkspace(
         saveError.value = "";
         return true;
       }
+      if (backupBeforeSave !== null) {
+        storage.setItem(`${STORAGE_KEY}.recovery`, backupBeforeSave);
+        backupBeforeSave = null;
+      }
       storage.setItem(STORAGE_KEY, next);
       lastSaved = next;
       saveError.value = "";
@@ -183,7 +174,7 @@ export function useWorkspace(
       return false;
     }
   }
-  if (migrated) persist();
+  if (needsSave) persist();
 
   // The native close guard calls persist explicitly. These events also cover
   // ordinary browser navigation, minimization, and switching applications.
@@ -244,6 +235,7 @@ export function useWorkspace(
     activeId,
     hasText,
     saveError,
+    recoveryNotice,
     persist,
     cursor,
     recent,
