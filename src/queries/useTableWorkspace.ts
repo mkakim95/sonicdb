@@ -1,10 +1,11 @@
-import { computed, reactive, watch, type Ref } from "vue";
+import { computed, markRaw, reactive, watch, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { ConsoleBinding } from "../editor/workspace";
 import type { useWorkspace } from "../editor/useWorkspace";
 import { metadataApi } from "../metadata/api";
 import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
 import { relationId } from "../metadata/tree";
+import type { ExecutionOrigin } from "./errors";
 import type { CsvImportTarget } from "./csvImport";
 import type { RowTarget } from "./references";
 import { resultApi } from "./results";
@@ -41,7 +42,10 @@ export interface TableWorkspaceOptions {
   profiles: Ref<ConnectionProfile[]>;
   activeProfile: Ref<ConnectionProfile | undefined>;
   session: Ref<QueryTab>;
-  sessions: Pick<QuerySessions, "get" | "run" | "select" | "rebind" | "states">;
+  sessions: Pick<
+    QuerySessions,
+    "get" | "origin" | "run" | "select" | "rebind" | "states"
+  >;
   desktop: boolean;
   openTab: TableBrowserOptions["openTab"];
   runQuery: TableBrowserOptions["runQuery"];
@@ -123,7 +127,9 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     openTableRows,
     closePage,
   } = browser;
-  const selectSources = reactive<Record<string, SelectEditSource>>({});
+  const selectSources = reactive<
+    Record<string, SelectEditSource & { origin?: ExecutionOrigin }>
+  >({});
   function editContext(
     id: string,
     draft?: { nodeId: string; resultId: string | null },
@@ -238,7 +244,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         // Refresh what produced this result, including a selection inside a
         // larger document. Applying edits never runs newly typed editor text.
         if (!editContext(id).routeCurrent) return;
-        await sessions.run(id, source.sql);
+        await sessions.run(id, source.sql, source.origin);
       } else await reloadPage(id);
     },
   });
@@ -300,11 +306,13 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         const sameSource = sameEditSource(previous, { ...source, binding });
         // A draft never changes table just because another result is shown.
         if (edits.count(id) && !sameSource) return;
+        const origin = sessions.origin(id);
         selectSources[id] = {
           ...source,
           sql,
           binding: { ...binding },
           projection,
+          origin: origin?.parameters?.sql === sql ? markRaw(origin) : undefined,
         };
         if (edits.count(id)) {
           void edits.relocate(
@@ -360,6 +368,18 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       void beginTableEdits(id, profile, page.source);
     },
   );
+  const rowReads = reactive(new Map<string, number>());
+  async function withRowRead<T>(id: string, read: () => Promise<T>) {
+    rowReads.set(id, (rowReads.get(id) ?? 0) + 1);
+    try {
+      return await read();
+    } finally {
+      const pending = rowReads.get(id) ?? 0;
+      if (pending <= 1) rowReads.delete(id);
+      else rowReads.set(id, pending - 1);
+    }
+  }
+
   const activeEdits = computed<GridEdits | null>(() => {
     const id = activeId.value;
     const tab = edits.tabs[id];
@@ -369,6 +389,12 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     const { ownsResult, ownsDrafts } = context;
     const versioned = context.state === "editable";
     const readOnly = !!activeProfile.value?.readOnly;
+    const reorderBlocked = () =>
+      ownsResult &&
+      (rowReads.has(id) ||
+        tab.submitting ||
+        tab.relocating ||
+        edits.count(id) > 0);
     const guardedState = versioned && !readOnly ? tab.state : "readonly";
     const guardedReason = readOnly
       ? ""
@@ -422,12 +448,14 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         if (!versioned || readOnly) return undefined;
         const result = sessions.get(id).outcome?.result;
         if (!result?.resultId) return undefined;
-        const pending = await edits.begin(
-          id,
-          result.resultId,
-          row,
-          result.sets[0]?.columns.map((item) => item.name) ?? [],
-          [column],
+        const pending = await withRowRead(id, () =>
+          edits.begin(
+            id,
+            result.resultId,
+            row,
+            result.sets[0]?.columns.map((item) => item.name) ?? [],
+            [column],
+          ),
         );
         return pending?.original[column];
       },
@@ -437,12 +465,14 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         const result = sessions.get(id).outcome?.result;
         if (!result?.resultId)
           return "The table result is no longer available.";
-        const ready = await edits.prepareRows(
-          id,
-          result.resultId,
-          rows,
-          result.sets[0]?.columns.map((item) => item.name) ?? [],
-          wanted,
+        const ready = await withRowRead(id, () =>
+          edits.prepareRows(
+            id,
+            result.resultId,
+            rows,
+            result.sets[0]?.columns.map((item) => item.name) ?? [],
+            wanted,
+          ),
         );
         return ready
           ? null
@@ -450,6 +480,12 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
               "Could not prepare the selected rows for editing.";
       },
       release: (row) => edits.release(id, row),
+      reorderBlocked: reorderBlocked(),
+      beforeReorder: () => {
+        if (reorderBlocked()) return false;
+        if (ownsDrafts) tab.rows = {};
+        return true;
+      },
       set: (row, column, value) => edits.set(id, row, column, value),
       revertCell: (row, column) => edits.revertCell(id, row, column),
       revertAll: () => edits.revertAll(id),

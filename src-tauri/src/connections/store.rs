@@ -228,6 +228,38 @@ impl ProfileStore {
         .collect()
     }
 
+    pub fn import_profiles(&self, mut drafts: Vec<ConnectionDraft>) -> Result<usize, String> {
+        // Validate every profile before changing storage or opening any connection.
+        for (index, draft) in drafts.iter().enumerate() {
+            draft
+                .validate()
+                .map_err(|error| format!("Profile {}: {error}", index + 1))?;
+        }
+        let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE_ERROR)?;
+        let mut taken: Vec<String> = self
+            .list()?
+            .into_iter()
+            .map(|profile| profile.draft.name)
+            .collect();
+        for draft in &mut drafts {
+            if taken.contains(&draft.name) {
+                draft.name = copy_name(&draft.name, &taken);
+            }
+            taken.push(draft.name.clone());
+            draft.id = Some(uuid::Uuid::new_v4().to_string());
+            let json = serde_json::to_string(draft).map_err(|_| STORAGE_ERROR)?;
+            transaction
+                .execute(
+                    "INSERT INTO connection_profiles (id, config) VALUES (?1, ?2)",
+                    params![draft.id.as_deref(), json],
+                )
+                .map_err(|_| STORAGE_ERROR)?;
+        }
+        transaction.commit().map_err(|_| STORAGE_ERROR)?;
+        Ok(drafts.len())
+    }
+
     #[cfg(test)]
     pub fn save(
         &self,
@@ -520,6 +552,51 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn profile_backup_import_is_atomic_and_does_not_copy_credentials() {
+        use crate::connections::backup;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(dir.path(), vault.clone()).unwrap();
+        let original = store
+            .save_with_ssh(
+                ssh_draft(),
+                replace("database-secret"),
+                replace("ssh-secret"),
+            )
+            .unwrap()
+            .profile;
+        let bytes = backup::encode(vec![original.draft.clone()]).unwrap();
+        let json = String::from_utf8_lossy(&bytes);
+        assert!(!json.contains("database-secret"));
+        assert!(!json.contains("ssh-secret"));
+        assert!(!json.contains(original.draft.id.as_ref().unwrap()));
+        let mut parsed = backup::parse(&bytes).unwrap();
+        assert_eq!(
+            parsed[0].ssh.as_ref().unwrap().host,
+            original.draft.ssh.as_ref().unwrap().host
+        );
+        let mut invalid = parsed[0].clone();
+        invalid.port = 0;
+        parsed.push(invalid);
+        assert!(store.import_profiles(parsed).is_err());
+        assert_eq!(store.list().unwrap().len(), 1);
+
+        assert_eq!(
+            store
+                .import_profiles(backup::parse(&bytes).unwrap())
+                .unwrap(),
+            1
+        );
+        let profiles = store.list().unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_ne!(profiles[1].draft.id, original.draft.id);
+        assert_ne!(profiles[1].draft.name, original.draft.name);
+        assert!(!profiles[1].has_password);
+        assert!(!profiles[1].has_ssh_passphrase);
+        assert_eq!(*vault.set_calls.lock().unwrap(), 2);
+    }
+
     #[test]
     fn saving_an_iam_profile_rejects_and_forgets_static_passwords() {
         use crate::aws::model::{AwsAuthMode, AwsSettings};

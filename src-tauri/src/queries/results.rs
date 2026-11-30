@@ -10,7 +10,9 @@ use std::{
 mod edit_rows;
 pub use edit_rows::EditRow;
 mod search;
+mod sort;
 pub use search::ResultSearch;
+pub use sort::sort_result;
 
 #[cfg(test)]
 mod edit_rows_tests;
@@ -367,10 +369,26 @@ struct ResultSet {
     // its immutable allocation without holding the store's global mutex.
     rows: Arc<Vec<Row>>,
     versions: Option<Vec<Option<RowVersion>>>,
+    order: Option<Arc<Vec<u32>>>,
 }
 impl ResultSet {
     fn cell(&self, row: usize, column: usize) -> Option<Value<'_>> {
-        self.rows.get(row)?.get(column, self.columns.len())
+        self.row_at(row)?.get(column, self.columns.len())
+    }
+
+    fn source_row(&self, row: usize) -> Option<usize> {
+        match &self.order {
+            Some(order) => order.get(row).map(|&row| row as usize),
+            None => Some(row),
+        }
+    }
+
+    fn row_at(&self, row: usize) -> Option<&Row> {
+        self.rows.get(self.source_row(row)?)
+    }
+
+    fn version_at(&self, row: usize) -> Option<&RowVersion> {
+        self.versions.as_ref()?.get(self.source_row(row)?)?.as_ref()
     }
 }
 struct StoredResult {
@@ -586,6 +604,7 @@ impl ResultStore {
             columns: columns.into_boxed_slice(),
             rows: Arc::new(Vec::new()),
             versions: None,
+            order: None,
         });
         true
     }
@@ -699,12 +718,7 @@ impl ResultStore {
         if row >= set.rows.len() {
             return Err("The row is no longer in this result.".into());
         }
-        Ok(set
-            .versions
-            .as_ref()
-            .and_then(|versions| versions.get(row))
-            .cloned()
-            .flatten())
+        Ok(set.version_at(row).cloned())
     }
     /// `push_row` for a row built by hand.
     #[cfg(test)]
@@ -897,7 +911,8 @@ impl ResultStore {
         let mut chosen: Option<(usize, usize)> = None;
         let mut first: Option<usize> = None;
         let mut last: Option<usize> = None;
-        for (row_index, row) in set.rows.iter().enumerate() {
+        for row_index in 0..set.rows.len() {
+            let row = set.row_at(row_index).expect("retained row");
             for column in 0..width {
                 let hit = match row.get(column, width) {
                     Some(Value::Text(bytes)) => contains_folded(bytes, &needle),
@@ -969,11 +984,8 @@ impl ResultStore {
         let cell_limit = (256 * 1024 / cells.max(1)).min(1024);
         let width = set.columns.len();
         let column_end = column_start.saturating_add(column_count).min(width);
-        let rows = set
-            .rows
-            .iter()
-            .skip(row_start)
-            .take(row_count)
+        let rows = (row_start..row_start.saturating_add(row_count).min(set.rows.len()))
+            .filter_map(|row| set.row_at(row))
             .map(|row| {
                 (column_start..column_end)
                     .filter_map(|column| row.get(column, width))

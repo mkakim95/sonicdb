@@ -1,3 +1,4 @@
+import { invokeCommand as invoke } from "../ipc/commands";
 import { readonly, ref } from "vue";
 import {
   connectionsAvailable,
@@ -22,12 +23,17 @@ export function useConnections() {
   const notice = ref("");
   const busy = ref(false);
 
+  let loadRevision = 0;
   async function load() {
     if (!desktop) return;
+    const version = ++loadRevision;
     try {
-      profiles.value = await listConnections();
+      const saved = await listConnections();
+      if (version !== loadRevision) return;
+      profiles.value = saved;
+      listError.value = "";
     } catch (error) {
-      listError.value = errorText(error);
+      if (version === loadRevision) listError.value = errorText(error);
     }
   }
 
@@ -106,6 +112,25 @@ export function useConnections() {
     }
   }
 
+  async function transfer(action: "import" | "export") {
+    try {
+      await run(async () => {
+        listError.value = "";
+        if (action === "export") {
+          if (await invoke("export_connection_profiles"))
+            notice.value = "Connection profiles exported without credentials.";
+        } else {
+          const count = await invoke("import_connection_profiles");
+          if (count === null) return;
+          await load();
+          notice.value = `Imported ${count} connection ${count === 1 ? "profile" : "profiles"}. Add any required credentials in Edit Connection.`;
+        }
+      });
+    } catch (error) {
+      listError.value = errorText(error);
+    }
+  }
+
   return {
     desktop,
     profiles,
@@ -118,5 +143,6 @@ export function useConnections() {
     databases,
     duplicate,
     remove,
+    transfer,
   };
 }

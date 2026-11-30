@@ -1,9 +1,11 @@
 import type { EditorState, Text } from "@codemirror/state";
 import type { Engine } from "../connections/types";
+import type { ParameterizedSql } from "./sqlParameters";
 import { statementAt } from "./statement";
 export interface ExecutionOrigin {
   document: Text;
   sql: string;
+  parameters?: ParameterizedSql;
   from: number;
 }
 export interface ErrorRange {
@@ -35,18 +37,29 @@ export function positionInEditor(
     position < 1
   )
     return null;
-  let index = 1,
-    offset = 0;
-  for (const char of origin.sql) {
-    if (index === position)
-      return {
-        from: origin.from + offset,
-        to: origin.from + offset + char.length,
-      };
+  const sql = origin.parameters?.sql ?? origin.sql;
+  let index = 1;
+  let offset = 0;
+  for (const char of sql) {
+    if (index === position) return sourceRange(origin, offset, char.length);
     index++;
     offset += char.length;
   }
-  return index === position
-    ? { from: origin.from + offset, to: origin.from + offset }
-    : null;
+  return index === position ? sourceRange(origin, offset, 0) : null;
+}
+
+function sourceRange(origin: ExecutionOrigin, offset: number, length: number) {
+  let adjustment = 0;
+  for (const parameter of origin.parameters?.replacements ?? []) {
+    const start = parameter.from + adjustment;
+    if (offset < start) break;
+    if (offset < start + parameter.length)
+      return {
+        from: origin.from + parameter.from,
+        to: origin.from + parameter.to,
+      };
+    adjustment += parameter.length - (parameter.to - parameter.from);
+  }
+  const from = origin.from + offset - adjustment;
+  return { from, to: from + length };
 }

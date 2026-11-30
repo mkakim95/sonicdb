@@ -25,6 +25,9 @@ import { ROW_HEIGHT, HEADER_HEIGHT, ROW_LABEL_WIDTH } from "../queries/window";
 import { MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH } from "../queries/columnSizing";
 import { useResultViewport } from "../queries/useResultViewport";
 import { useResultColumnSizing } from "../queries/useResultColumnSizing";
+import ResultColumns from "./ResultColumns.vue";
+import ResultRowView from "./ResultRowView.vue";
+import { resultPins, useLocalResultSort } from "../queries/localResultSort";
 import type { ColumnSort } from "../queries/paging";
 import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
@@ -41,6 +44,9 @@ import {
 const props = withDefaults(
   defineProps<{
     result: ResultDescriptor;
+    outcomeKey: object;
+    pinKey: object;
+    fromOpenData?: boolean;
     setIndex: number;
     /**
      * The row this result starts at in the relation behind it, so a paged
@@ -48,12 +54,9 @@ const props = withDefaults(
      * that is the whole of its own result.
      */
     rowOffset?: number;
-    /**
-     * Headers sort only where something owns the statement and may rewrite
-     * it — a tab opened from the tree. A result of SQL a user typed is read,
-     * never reordered.
-     */
+    /** Open Data sorts by changing its server-side ORDER BY. */
     sortable?: boolean;
+    previewing?: boolean;
     sort?: ColumnSort | null;
     engine: Engine;
     tableName?: string;
@@ -66,9 +69,41 @@ const emit = defineEmits<{
   sort: [column: string];
   openRow: [target: RowTarget];
   selection: [bounds: GridBounds | null];
+  localSorted: [];
 }>();
-const sortOf = (name: string) =>
-  props.sort?.column === name ? props.sort.direction : "";
+const { current: localSort, cycle: cycleLocalSort } = useLocalResultSort(props);
+const canLocalSort = computed(
+  () =>
+    !props.sortable &&
+    !props.previewing &&
+    !props.fromOpenData &&
+    !["running", "cancelling", "evicted"].includes(props.result.status) &&
+    rowCount.value > 0,
+);
+const canSort = computed(() => props.sortable || canLocalSort.value);
+const sortOf = (column: number) =>
+  props.sortable
+    ? props.sort?.column === columns.value[column]?.name
+      ? props.sort.direction
+      : ""
+    : localSort.value.column === column
+      ? localSort.value.direction
+      : "";
+function sortColumn(column: number) {
+  if (props.sortable) emit("sort", columns.value[column]!.name);
+  else if (
+    canLocalSort.value &&
+    !sortBlocked.value &&
+    (props.edits?.beforeReorder() ?? true)
+  ) {
+    void cycleLocalSort(column);
+  }
+}
+const columnsDialog =
+  useTemplateRef<InstanceType<typeof ResultColumns>>("columnsDialog");
+const rowView = useTemplateRef<InstanceType<typeof ResultRowView>>("rowView");
+const pinned = computed(() => resultPins(props.pinKey, props.setIndex).value);
+
 const host = useTemplateRef<HTMLDivElement>("scroller");
 const selection = shallowRef<GridSelection | null>(null);
 const copying = ref(false);
@@ -90,6 +125,15 @@ const inspectorEditing = computed(
     !!inspectorCell.value &&
     selection.value?.focus.row === inspectorCell.value.row &&
     selection.value?.focus.column === inspectorCell.value.column,
+);
+const sortBlocked = computed(
+  () =>
+    !props.sortable &&
+    (localSort.value.busy ||
+      copying.value ||
+      editing.value !== null ||
+      inspectorEditing.value ||
+      props.edits?.reorderBlocked),
 );
 watch(inspectorEditing, (editing) => {
   if (editing || !inspectorCell.value) return;
@@ -118,23 +162,108 @@ const newRows = computed(() => props.edits?.inserts ?? []);
 const displayCount = computed(() => rowCount.value + newRows.value.length);
 const {
   widths,
-  offsets,
   totalWidth,
   resize,
   fit: fitColumn,
-} = useResultColumnSizing(columns, host, () => props.sortable);
-const { data, error, visible, rows, visibleColumns, scroll, cell } =
-  useResultViewport(props, {
-    host,
-    columns,
-    rowCount,
-    offsets,
-    onReset: () => {
-      selection.value = null;
-      copyError.value = "";
-      copied.value = "";
-    },
-  });
+} = useResultColumnSizing(columns, host, () => canSort.value);
+const pinnedGeometry = computed(() => {
+  let width = 0;
+  const offsets = new Map<number, number>();
+  for (const column of pinned.value) {
+    offsets.set(column, width);
+    width += widths.value[column] ?? 0;
+  }
+  return { width, offsets };
+});
+const pinnedWidth = computed(() => pinnedGeometry.value.width);
+const offsets = computed(() => {
+  const positions = [0];
+  for (const [column, width] of widths.value.entries()) {
+    positions.push(
+      positions[positions.length - 1]! +
+        (pinnedGeometry.value.offsets.has(column) ? 0 : width),
+    );
+  }
+  return positions;
+});
+const {
+  data,
+  error,
+  visible,
+  rows,
+  visibleColumns: scrolledColumns,
+  scroll,
+  cell,
+  left,
+  invalidate,
+} = useResultViewport(props, {
+  host,
+  columns,
+  rowCount,
+  offsets,
+  pinned,
+  pinnedWidth,
+  onReset: () => {
+    selection.value = null;
+    copyError.value = "";
+    copied.value = "";
+  },
+});
+const visibleColumns = computed(() => [
+  ...pinned.value,
+  ...scrolledColumns.value.filter(
+    (column) => !pinnedGeometry.value.offsets.has(column),
+  ),
+]);
+function columnLeft(column: number) {
+  const pinnedLeft = pinnedGeometry.value.offsets.get(column);
+  return (
+    ROW_LABEL_WIDTH +
+    (pinnedLeft === undefined
+      ? pinnedWidth.value + offsets.value[column]!
+      : left.value + pinnedLeft)
+  );
+}
+function pinColumn(column: number) {
+  const pins = resultPins(props.pinKey, props.setIndex);
+  if (pins.value.includes(column))
+    pins.value = pins.value.filter((pin) => pin !== column);
+  else if (canPin(column)) pins.value = [...pins.value, column];
+}
+function canPin(column: number) {
+  if (pinned.value.includes(column)) return true;
+  const available = (host.value?.clientWidth ?? 0) - ROW_LABEL_WIDTH;
+  const reserve = pinned.value.length + 1 < columns.value.length ? 112 : 0;
+  return pinnedWidth.value + widths.value[column]! + reserve <= available;
+}
+function jumpToColumn(column: number) {
+  const row = selection.value?.focus.row ?? visible.value.rowStart;
+  reveal(Math.min(Math.max(0, rowCount.value - 1), row), column);
+  host.value?.focus({ preventScroll: true });
+}
+function openRowView() {
+  if (localSort.value.busy || !rowCount.value) return;
+  const index =
+    selection.value?.mode === "columns"
+      ? visible.value.rowStart
+      : (selection.value?.focus.row ?? visible.value.rowStart);
+  if (open.value) {
+    closeMenu(false);
+    host.value?.focus({ preventScroll: true });
+  }
+  rowView.value?.open(Math.min(index, rowCount.value - 1));
+}
+watch(
+  () => localSort.value.revision,
+  () => {
+    invalidate();
+    if (host.value) {
+      host.value.scrollTop = 0;
+      scroll();
+    }
+    emit("localSorted");
+  },
+);
 function fit(column: number) {
   fitColumn(column, data.value);
 }
@@ -217,6 +346,8 @@ async function contextMenu(
   mode: GridSelection["mode"] = "cells",
 ) {
   event.preventDefault();
+  if (localSort.value.busy) return;
+  const revision = localSort.value.revision;
   if (
     position &&
     (!selected(position.row, position.column) || selection.value?.mode !== mode)
@@ -245,6 +376,7 @@ async function contextMenu(
       /* Navigation stays unavailable if the exact row cannot be read. */
     }
   }
+  if (localSort.value.busy || localSort.value.revision !== revision) return;
   at.value = { x: event.clientX, y: event.clientY };
   await openMenu();
   await nextTick();
@@ -315,7 +447,7 @@ async function goToReference() {
 
 async function copy(format: CopyFormat) {
   const b = bounds.value;
-  if (!b || copying.value) return;
+  if (!b || copying.value || localSort.value.busy) return;
   copying.value = true;
   copyError.value = "";
   copied.value = "";
@@ -334,10 +466,23 @@ async function copy(format: CopyFormat) {
       b.columnEnd,
     );
     const content = exact.then((rows) =>
-      formatGridCopy(format, headers, rows, props.engine, props.tableName),
+      formatGridCopy(
+        format,
+        headers,
+        rows,
+        props.engine,
+        props.tableName,
+        columns.value[b.columnStart]?.nativeType,
+      ),
     );
     await writeClipboardText(content);
-    copied.value = `${format === "tsv" ? "Cells" : format.toUpperCase()} copied.`;
+    const labels: Partial<Record<CopyFormat, string>> = {
+      tsv: "Cells",
+      in: "IN clause",
+      markdown: "Markdown",
+    };
+    const label = labels[format] ?? format.toUpperCase();
+    copied.value = `${label} copied.`;
   } catch (error) {
     // WebKit turns a rejected ClipboardItem promise into a generic abort.
     // Prefer the actual range-read error, such as the size limit, when one
@@ -361,6 +506,7 @@ function copyFromMenu(format: CopyFormat) {
 }
 async function pasteRange(event: ClipboardEvent) {
   if (
+    localSort.value.busy ||
     editing.value ||
     !(event.target instanceof Node) ||
     !host.value?.contains(event.target) ||
@@ -481,6 +627,7 @@ function shown(row: number, column: number) {
   return cell(row, column);
 }
 async function startEdit(row: number, column: number, typed?: string) {
+  if (localSort.value.busy) return;
   const edits = props.edits;
   const name = columnName(column);
   if (!edits || !edits.editable(name)) return;
@@ -558,7 +705,7 @@ function nextEdit(backward: boolean) {
 async function menuEdit(value: "null" | "revert") {
   const focus = selection.value?.focus;
   closeMenu(false);
-  if (!focus || !props.edits) return;
+  if (!focus || !props.edits || localSort.value.busy) return;
   const name = columnName(focus.column);
   if (focus.row >= rowCount.value) {
     const insert = newRows.value[focus.row - rowCount.value];
@@ -617,6 +764,7 @@ async function deleteSelected() {
   for (const id of insertIds) props.edits.removeInsert(id);
 }
 function move(event: KeyboardEvent) {
+  if (localSort.value.busy) return;
   if (editing.value) return;
   if (
     props.edits?.state === "editable" &&
@@ -700,8 +848,9 @@ function move(event: KeyboardEvent) {
     if (row < visible.value.rowStart || row >= visible.value.rowEnd - 1)
       host.value.scrollTop = row * ROW_HEIGHT;
     if (
-      column < visible.value.columnStart ||
-      column >= visible.value.columnEnd - 1
+      !pinned.value.includes(column) &&
+      (column < visible.value.columnStart ||
+        column >= visible.value.columnEnd - 1)
     )
       host.value.scrollLeft = offsets.value[column]!;
   }
@@ -721,14 +870,17 @@ function reveal(row: number, column: number) {
     top + ROW_HEIGHT > scroller.scrollTop + height
   )
     scroller.scrollTop = Math.max(0, top - height / 2);
+  if (pinned.value.includes(column)) return;
   const left = offsets.value[column] ?? 0;
   const width = widths.value[column] ?? 0;
-  const span = scroller.clientWidth - ROW_LABEL_WIDTH;
+  const span = scroller.clientWidth - ROW_LABEL_WIDTH - pinnedWidth.value;
   if (left < scroller.scrollLeft || left + width > scroller.scrollLeft + span)
     scroller.scrollLeft = Math.max(0, left - span / 3);
 }
 defineExpose({
   reveal,
+  openColumns: () => columnsDialog.value?.open(),
+  openRowView,
   /** The cell the selection ends at, which a search starts from. */
   focusedCell: () => selection.value?.focus ?? null,
   focus: () => host.value?.focus({ preventScroll: true }),
@@ -741,8 +893,12 @@ defineExpose({
     @keydown.esc="onEscape()"
     @focusout="onFocusOut"
   >
-    <div v-if="error" class="grid-error query-error" role="alert">
-      {{ error }}
+    <div
+      v-if="error || localSort.error"
+      class="grid-error query-error"
+      role="alert"
+    >
+      {{ error || localSort.error }}
     </div>
     <div v-if="copyError" class="grid-error query-error" role="alert">
       {{ copyError }}
@@ -762,6 +918,8 @@ defineExpose({
     <div
       ref="scroller"
       class="grid-scroll"
+      :class="{ 'grid-sorting': localSort.busy }"
+      :aria-busy="localSort.busy"
       role="grid"
       aria-label="Query results"
       :aria-rowcount="displayCount + 1"
@@ -795,23 +953,24 @@ defineExpose({
             :aria-colindex="column + 1"
             :aria-label="`${columns[column]!.name} ${columns[column]!.nativeType}`"
             :aria-sort="
-              !sortable
+              !canSort
                 ? undefined
-                : sortOf(columns[column]!.name) === 'asc'
+                : sortOf(column) === 'asc'
                   ? 'ascending'
-                  : sortOf(columns[column]!.name) === 'desc'
+                  : sortOf(column) === 'desc'
                     ? 'descending'
                     : 'none'
             "
             class="grid-column"
+            :class="{ 'grid-pinned': pinned.includes(column) }"
             :title="`${columns[column]!.name} · ${columns[column]!.nativeType}`"
             :style="{
-              left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
+              left: `${columnLeft(column)}px`,
               width: `${widths[column]}px`,
             }"
           >
             <button
-              v-if="sortable"
+              v-if="canSort"
               class="grid-select-column"
               :aria-label="`Select column ${columns[column]!.name}`"
               @click="select(0, column, $event.shiftKey, 'columns')"
@@ -821,18 +980,23 @@ defineExpose({
             >
               ▦
             </button>
-            <!-- Every header selects a column from the keyboard; table tabs
-                 keep their separate sort action on this label. -->
+
             <button
               class="grid-column-label"
+              :aria-disabled="canSort && sortBlocked ? true : undefined"
+              :title="
+                canLocalSort && edits?.count
+                  ? 'Apply or revert pending edits to sort this result.'
+                  : undefined
+              "
               :aria-label="
-                sortable
+                canSort
                   ? `Sort by ${columns[column]!.name}`
                   : `Select column ${columns[column]!.name}`
               "
               @click="
-                sortable
-                  ? emit('sort', columns[column]!.name)
+                canSort
+                  ? sortColumn(column)
                   : select(0, column, $event.shiftKey, 'columns')
               "
               @contextmenu.stop="
@@ -847,10 +1011,10 @@ defineExpose({
                 :aria-label="`Foreign key to ${foreignKey(column)!.targetNamespace}.${foreignKey(column)!.targetRelation}`"
                 >↗</span
               ><span
-                v-if="sortOf(columns[column]!.name)"
+                v-if="sortOf(column)"
                 class="grid-sort-arrow"
                 aria-hidden="true"
-                >{{ sortOf(columns[column]!.name) === "asc" ? "▲" : "▼" }}</span
+                >{{ sortOf(column) === "asc" ? "▲" : "▼" }}</span
               >
             </button>
           </div>
@@ -864,13 +1028,14 @@ defineExpose({
             :key="`grip-${column}`"
             axis="x"
             class="column-grip"
+            :class="{ 'grid-pinned-grip': pinned.includes(column) }"
             @keydown.stop
             :label="`Resize column ${columns[column]!.name}`"
             :title="`Drag to resize ${columns[column]!.name} · double-click to fit its widest value`"
             :value="widths[column]!"
             :min="MIN_COLUMN_WIDTH"
             :max="MAX_COLUMN_WIDTH"
-            :style="{ left: `${ROW_LABEL_WIDTH + offsets[column + 1]! - 1}px` }"
+            :style="{ left: `${columnLeft(column) + widths[column]! - 1}px` }"
             @change="resize(column, $event)"
             @dblclick="fit(column)"
           />
@@ -915,9 +1080,10 @@ defineExpose({
               'cell-loading': !cell(row, column),
               'cell-selected': selected(row, column),
               'cell-changed': changed(row, column),
+              'grid-pinned': pinned.includes(column),
             }"
             :style="{
-              left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
+              left: `${columnLeft(column)}px`,
               width: `${widths[column]}px`,
             }"
             @pointerdown="startDrag(row, column, $event)"
@@ -979,10 +1145,11 @@ defineExpose({
             :key="column"
             role="gridcell"
             class="grid-cell cell-changed"
+            :class="{ 'grid-pinned': pinned.includes(column) }"
             :aria-colindex="column + 1"
             :aria-label="`New row ${index + 1}, ${columns[column]!.name}`"
             :style="{
-              left: `${ROW_LABEL_WIDTH + offsets[column]!}px`,
+              left: `${columnLeft(column)}px`,
               width: `${widths[column]}px`,
             }"
             @click="select(rowCount + index, column)"
@@ -1014,7 +1181,7 @@ defineExpose({
           autocorrect="off"
           spellcheck="false"
           :style="{
-            left: `${ROW_LABEL_WIDTH + offsets[editing.column]!}px`,
+            left: `${columnLeft(editing.column)}px`,
             top: `${HEADER_HEIGHT + editing.row * ROW_HEIGHT}px`,
             width: `${widths[editing.column]}px`,
             height: `${ROW_HEIGHT}px`,
@@ -1029,6 +1196,22 @@ defineExpose({
         />
       </div>
     </div>
+    <ResultColumns
+      ref="columnsDialog"
+      :columns="columns"
+      :pinned="pinned"
+      :can-pin="canPin"
+      @jump="jumpToColumn"
+      @pin="pinColumn"
+    />
+    <ResultRowView
+      ref="rowView"
+      :result-id="result.resultId"
+      :set-index="setIndex"
+      :columns="columns"
+      :row-count="rowCount"
+      :row-offset="rowOffset"
+    />
     <ValueInspector
       v-if="selection"
       :result-id="result.resultId"
@@ -1146,6 +1329,30 @@ defineExpose({
       >
         Revert cell
       </button>
+      <button
+        v-if="selection.mode !== 'columns' && selection.focus.row < rowCount"
+        role="menuitem"
+        class="menu-item"
+        @click="openRowView"
+      >
+        Row View
+      </button>
+      <button
+        v-if="selection.mode === 'columns'"
+        role="menuitem"
+        class="menu-item"
+        :disabled="!canPin(selection.focus.column)"
+        @click="
+          pinColumn(selection.focus.column);
+          closeMenu();
+        "
+      >
+        {{
+          pinned.includes(selection.focus.column)
+            ? "Unpin column"
+            : "Pin column"
+        }}
+      </button>
       <button role="menuitem" class="menu-item" @click="copyFromMenu('tsv')">
         Copy
       </button>
@@ -1154,6 +1361,21 @@ defineExpose({
       </button>
       <button role="menuitem" class="menu-item" @click="copyFromMenu('json')">
         Copy as JSON
+      </button>
+      <button
+        v-if="bounds && bounds.columnEnd - bounds.columnStart === 1"
+        role="menuitem"
+        class="menu-item"
+        @click="copyFromMenu('in')"
+      >
+        Copy as IN (...)
+      </button>
+      <button
+        role="menuitem"
+        class="menu-item"
+        @click="copyFromMenu('markdown')"
+      >
+        Copy as Markdown
       </button>
       <button role="menuitem" class="menu-item" @click="copyFromMenu('insert')">
         Copy as INSERT

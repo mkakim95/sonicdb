@@ -17,7 +17,7 @@ export interface GridBounds {
   columnStart: number;
   columnEnd: number;
 }
-export type CopyFormat = "tsv" | "csv" | "json" | "insert";
+export type CopyFormat = "tsv" | "csv" | "json" | "insert" | "in" | "markdown";
 
 export function selectionBounds(
   selected: GridSelection,
@@ -79,13 +79,53 @@ function sqlValue(cell: CopyCell, engine: Engine): string {
   return `${engine === "postgresql" ? "E" : ""}'${escaped}'`;
 }
 
+function markdownField(field: string): string {
+  return field
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\\|`*_~\[\]]/g, "\\$&")
+    .replace(/\r\n|\r|\n/g, "<br>");
+}
+
 export function formatGridCopy(
   format: CopyFormat,
   headers: string[],
   cells: CopyCell[][],
   engine: Engine,
   table = quoteIdentifier(engine, "table_name"),
+  nativeType = "",
 ): string {
+  if (format === "in") {
+    if (headers.length !== 1 || !cells.length)
+      throw new Error("Select one column to copy as an IN clause.");
+    const numeric =
+      /^(?:Nullable\(|LowCardinality\()*(?:u?int\d*|integer|bigint|smallint|numeric|decimal\d*|real|float\d*|double precision)\b/i.test(
+        nativeType,
+      );
+    const values = cells.map(([cell]) =>
+      numeric &&
+      cell &&
+      !cell.isNull &&
+      cell.encoding === "utf8" &&
+      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(cell.data)
+        ? cell.data
+        : sqlValue(cell!, engine),
+    );
+    return `IN (${values.join(", ")})`;
+  }
+  if (format === "markdown") {
+    const line = (fields: string[]) => `| ${fields.join(" | ")} |`;
+    return [
+      line(headers.map(markdownField)),
+      line(headers.map(() => "---")),
+      ...cells.map((row) =>
+        line(
+          row.map((cell) => markdownField(cell.isNull ? "NULL" : value(cell))),
+        ),
+      ),
+    ].join("\n");
+  }
   if (format === "json") {
     const keys = jsonKeys(headers);
     return JSON.stringify(

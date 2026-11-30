@@ -11,6 +11,10 @@ import {
 } from "vue";
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
+import CommandPalette, {
+  type PaletteCommand,
+} from "./components/CommandPalette.vue";
+import QueryParametersDialog from "./components/QueryParametersDialog.vue";
 import QuerySafetyDialog from "./components/QuerySafetyDialog.vue";
 import { useQueryExecution } from "./queries/useQueryExecution";
 import { useTableWorkspace } from "./queries/useTableWorkspace";
@@ -48,6 +52,7 @@ import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import AppUpdates from "./components/AppUpdates.vue";
+import { THEMES, type ThemePreference } from "./settings/preferences";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
 import "./style.css";
@@ -147,6 +152,9 @@ const savedQueriesDialog =
 const sessionMonitor =
   useTemplateRef<InstanceType<typeof SessionMonitor>>("sessionMonitor");
 const keepButton = useTemplateRef<HTMLButtonElement>("keepButton");
+const palette = useTemplateRef<InstanceType<typeof CommandPalette>>("palette");
+const queryControls =
+  useTemplateRef<InstanceType<typeof QueryControls>>("queryControls");
 const settingsDialog =
   useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
 const showDiagnostics = ref(false);
@@ -155,6 +163,9 @@ const designerSafety = new Map<
   string,
   { sql: string; context: NonNullable<ConsoleRequest["dropContext"]> }
 >();
+const queryParametersDialog = useTemplateRef<
+  InstanceType<typeof QueryParametersDialog>
+>("queryParametersDialog");
 const querySafetyDialog =
   useTemplateRef<InstanceType<typeof QuerySafetyDialog>>("querySafetyDialog");
 const {
@@ -530,7 +541,9 @@ const saveableTargetKey = computed(() =>
  * sent without replacing the editor selection the user was typing with.
  */
 type RunMode = "default" | "current" | "selection" | "all";
-function doRun(mode: RunMode = "default") {
+async function doRun(mode: RunMode = "default") {
+  const id = activeId.value;
+  const { profileId, database } = session.value;
   const state = activeTab.value.state;
   const fullDocument = mode === "all";
   const selection = state.selection.main;
@@ -543,8 +556,21 @@ function doRun(mode: RunMode = "default") {
         mode === "current",
       );
   if (canRunQuery(session.value, desktop, !!range.sql.trim())) {
+    const request =
+      activePage.value && range.sql === state.doc.toString()
+        ? undefined
+        : queryParametersDialog.value?.open(range, activeEngine.value);
+    const parameters = request ? await request : undefined;
+    if (
+      parameters === null ||
+      id !== activeId.value ||
+      getState(id)?.doc !== state.doc ||
+      profileId !== session.value.profileId ||
+      database !== session.value.database
+    )
+      return;
     editor.value?.highlightExecution(range.from, range.from + range.sql.length);
-    void runQuery(fullDocument, range);
+    await runQuery(fullDocument, parameters ? { ...range, parameters } : range);
   }
 }
 function runFromKeyboard(fullDocument = false) {
@@ -552,7 +578,7 @@ function runFromKeyboard(fullDocument = false) {
 }
 function runWithMode(mode: RunMode) {
   if (edits.count(activeId.value)) void guarded(() => doRun(mode));
-  else doRun(mode);
+  else void doRun(mode);
 }
 const {
   queryExport,
@@ -749,6 +775,7 @@ const {
   focusEditor: () => editor.value?.focus(),
   goToTable: () => connectionManager.value?.goToTable(),
   recentTabs: () => recentTabs.value?.open(),
+  commandPalette: () => palette.value?.open(),
   cancelQuery: cancelActive,
   formatSql: () => void formatActive(),
   findInResults,
@@ -756,6 +783,123 @@ const {
   saveSqlFile: () => void saveSqlFile(),
   saveSqlFileAs: () => void saveSqlFileAs(),
 });
+
+function transferProfiles(action: "import" | "export") {
+  if (sidebarHidden.value) toggleTree();
+  void connectionManager.value?.transfer(action);
+}
+
+const themeNames: Record<ThemePreference, string> = {
+  dark: "Dark",
+  light: "Light",
+  umber: "Umber",
+  system: "System",
+};
+const paletteCommands = computed<PaletteCommand[]>(() => [
+  { label: "Saved Queries", run: () => savedQueriesDialog.value?.open() },
+  ...(QUERY_HISTORY_VISIBLE
+    ? [{ label: "Query History", run: () => historyDialog.value?.open() }]
+    : []),
+  {
+    label: "Go to Table",
+    keywords: "schema explorer",
+    keys: "Mod+O",
+    run: () => connectionManager.value?.goToTable(),
+  },
+  { label: "Recent Tabs", keys: "Mod+E", run: () => recentTabs.value?.open() },
+  { label: "New SQL Tab", keys: "Mod+T", run: addTab },
+  { label: "Reopen Closed Tab", keys: "Shift+Mod+T", run: restoreTab },
+  {
+    label: "Close Tab",
+    keys: "Mod+W",
+    run: () => requestTabClose(activeId.value),
+  },
+  {
+    label: "Open SQL File",
+    keys: "Shift+Mod+O",
+    run: () => void openSqlFile(),
+  },
+  { label: "Save SQL File", keys: "Mod+S", run: () => void saveSqlFile() },
+  {
+    label: "Save SQL File As",
+    keys: "Shift+Mod+S",
+    run: () => void saveSqlFileAs(),
+  },
+  {
+    label: "Run Query or Selection",
+    keys: "Mod+Enter",
+    run: () => runFromKeyboard(),
+  },
+  {
+    label: "Run Entire Script",
+    keys: "Shift+Mod+Enter",
+    run: () => runFromKeyboard(true),
+  },
+  ...(session.value.busy
+    ? [{ label: "Cancel Query", keys: "Mod+.", run: cancelActive }]
+    : []),
+  { label: "Format SQL", keys: "Alt+Mod+L", run: () => void formatActive() },
+  { label: "Find in Results", run: () => void resultOutput.value?.openFind() },
+  {
+    label: sidebarHidden.value
+      ? "Show Connection Tree"
+      : "Hide Connection Tree",
+    run: toggleTree,
+  },
+  {
+    label:
+      verticalMode.value === "editor"
+        ? "Restore Editor Panel"
+        : "Expand Editor Panel",
+    run: () => toggleVertical("editor"),
+  },
+  {
+    label:
+      verticalMode.value === "results"
+        ? "Restore Results Panel"
+        : "Expand Results Panel",
+    run: () => toggleVertical("results"),
+  },
+  ...(desktop
+    ? [
+        {
+          label: "Import Connection Profiles",
+          run: () => transferProfiles("import"),
+        },
+      ]
+    : []),
+  ...(profiles.value.length
+    ? [
+        {
+          label: "Export Connection Profiles",
+          run: () => transferProfiles("export"),
+        },
+      ]
+    : []),
+  { label: "Settings", run: () => settingsDialog.value?.open() },
+  ...THEMES.map((theme) => ({
+    label: `Theme · ${themeNames[theme]}`,
+    run: () => preferences.update({ theme }),
+  })),
+  ...profiles.value.flatMap((profile) => [
+    ...(session.value.profileId !== profile.id &&
+    !session.value.checking &&
+    !session.value.closing
+      ? [
+          {
+            label: `Switch Connection · ${profile.name}`,
+            detail: profile.host,
+            run: () => queryControls.value?.chooseConnection(profile.id),
+          },
+        ]
+      : []),
+    {
+      label: `Session Monitor · ${profile.name}`,
+      detail: profile.host,
+      run: () => sessionMonitor.value?.open(profile),
+    },
+  ]),
+]);
 </script>
 
 <template>
@@ -824,6 +968,7 @@ const {
           </template>
         </WorkspaceTabs>
         <QueryControls
+          ref="queryControls"
           :session="session"
           :color="colorOf(session.profileId)"
           :warn-after-seconds="preferences.values.transactionWarningSeconds"
@@ -997,6 +1142,13 @@ const {
             {{ sidebarHidden ? "Show tree" : "Hide tree" }}
           </button>
         </div>
+        <button
+          class="panel-action"
+          title="Command palette (⌘K or Ctrl+K)"
+          @click="palette?.open()"
+        >
+          Commands
+        </button>
         <button class="settings-toggle" @click="settingsDialog?.open()">
           Settings
         </button>
@@ -1021,7 +1173,9 @@ const {
         platformError || saveError || fileError || fileNotice || recoveryNotice
       }}
     </div>
+    <CommandPalette ref="palette" :commands="paletteCommands" />
     <SettingsDialog ref="settingsDialog" />
+    <QueryParametersDialog ref="queryParametersDialog" />
     <QuerySafetyDialog ref="querySafetyDialog" />
     <component
       :is="DiagnosticsPanel"

@@ -12,6 +12,7 @@ export const queryApi: QueryApi = {
     database,
     tableRead,
     dangerousConfirmed,
+    historySql,
   ) =>
     invoke("execute_query", {
       tabId,
@@ -21,6 +22,7 @@ export const queryApi: QueryApi = {
       database,
       tableRead,
       dangerousConfirmed,
+      historySql,
     }),
   resultDescriptor: resultApi.descriptor,
   resultProgress: resultApi.progress,

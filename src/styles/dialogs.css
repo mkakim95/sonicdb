@@ -232,3 +232,81 @@
     display: inline;
   }
 }
+
+.parameter-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) minmax(80px, auto) minmax(0, 2fr);
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.parameter-row :is(input, select),
+.palette-dialog input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--editor);
+  color: var(--text);
+}
+
+.palette-dialog {
+  width: min(530px, calc(var(--ui-viewport-width) - 32px));
+}
+.palette-heading,
+.palette-list li,
+.palette-shortcuts div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.palette-heading h2 {
+  margin-bottom: 0;
+}
+.palette-dialog input {
+  width: 100%;
+  margin-top: 12px;
+}
+.palette-list,
+.palette-shortcuts {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(340px, calc(var(--ui-viewport-height) - 160px));
+  overflow: auto;
+}
+.palette-list li,
+.palette-shortcuts div {
+  padding: 6px 8px;
+  min-height: 30px;
+}
+.palette-list li {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.palette-list li[aria-selected="true"] {
+  background: var(--active-line);
+}
+.palette-list small {
+  display: block;
+  color: var(--muted);
+}
+.palette-shortcuts dd {
+  margin: 0;
+}
+.palette-dialog kbd {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.settings-dialog
+  input:is(
+    #settings-result-rows,
+    #settings-query-budget,
+    #settings-global-budget
+  ) {
+  width: 92px;
+}

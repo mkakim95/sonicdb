@@ -1,3 +1,4 @@
+mod backup;
 pub mod clickhouse_transport;
 pub(crate) mod client_identity;
 #[cfg(any(target_os = "macos", test))]
@@ -51,6 +52,46 @@ pub async fn list_connections<R: tauri::Runtime>(
     state: tauri::State<'_, ConnectionsState>,
 ) -> Result<Vec<ConnectionProfile>, String> {
     with_store(app, state.0.clone(), |store| store.list()).await
+}
+
+#[tauri::command]
+pub async fn import_connection_profiles(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ConnectionsState>,
+) -> Result<Option<usize>, String> {
+    let Some(path) = crate::sql_files::choose_open_path(&app).await? else {
+        return Ok(None);
+    };
+    with_store(app, state.0.clone(), move |store| {
+        store.import_profiles(backup::read(&path)?).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_connection_profiles(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ConnectionsState>,
+) -> Result<bool, String> {
+    let bytes = with_store(app.clone(), state.0.clone(), |store| {
+        backup::encode(
+            store
+                .list()?
+                .into_iter()
+                .map(|profile| profile.draft)
+                .collect(),
+        )
+    })
+    .await?;
+    let Some(path) =
+        crate::queries::export::choose_destination(&app, "sonicdb-connections.json").await?
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || backup::write(&path, &bytes))
+        .await
+        .map_err(|_| "Could not save the connection profiles file.")??;
+    Ok(true)
 }
 
 pub(crate) async fn connection_query_policy<R: tauri::Runtime>(

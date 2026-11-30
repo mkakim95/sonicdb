@@ -121,3 +121,38 @@ describe("result grid copy", () => {
     ).toBe('"v"\n"\\N"\n\\N');
   });
 });
+
+it("copies a single column as a SQL IN clause", () => {
+  expect(
+    formatGridCopy(
+      "in",
+      ["name"],
+      cells.map((row) => [row[0]!]),
+      "postgresql",
+    ),
+  ).toBe("IN (E'O''Reilly\\tbook', E'')");
+});
+
+it("escapes Markdown table delimiters and line breaks", () => {
+  expect(
+    formatGridCopy(
+      "markdown",
+      ["a|b"],
+      [[{ data: "x\ny", encoding: "utf8", isNull: false }]],
+      "postgresql",
+    ),
+  ).toBe("| a\\|b |\n| --- |\n| x<br>y |");
+});
+
+it("preserves exact numeric IDs in an IN clause", () => {
+  expect(
+    formatGridCopy(
+      "in",
+      ["id"],
+      [[{ data: "18446744073709551615", encoding: "utf8", isNull: false }]],
+      "clickhouse",
+      undefined,
+      "Nullable(UInt64)",
+    ),
+  ).toBe("IN (18446744073709551615)");
+});

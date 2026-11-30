@@ -66,19 +66,9 @@ The invariant is more important than either metric:
 
 ## 5. Result Memory Budget
 
-Default global result-memory budget proposal:
+The result store defaults to 256 MiB globally, 64 MiB per query and 100,000 retained rows per query. Users can change these in **Settings → Result limits**. The store refuses a lower limit when existing results exceed it.
 
-```text
-256 MiB
-```
-
-This value is provisional.
-
-When exceeded, inactive result handles may be evicted in v1.
-
-Frontend viewport cache remains separately bounded.
-
-Automatic spill-to-disk is deferred.
+The result store can evict inactive results to make room for other queries. It retains results in memory and keeps the frontend viewport cache separately bounded.
 
 ## 6. Interactive Fetch Safety
 

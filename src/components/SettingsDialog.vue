@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useTemplateRef } from "vue";
+import { reactive, useTemplateRef } from "vue";
 import { PAGE_SIZES } from "../queries/paging";
 import {
   INTERFACE_SCALES,
@@ -9,6 +9,39 @@ import {
   type ThemePreference,
 } from "../settings/preferences";
 import { usePreferences } from "../settings/usePreferences";
+
+import {
+  DEFAULT_RESULT_LIMITS,
+  KIB,
+  useResultLimits,
+} from "../settings/resultLimits";
+
+const limits = useResultLimits();
+const limitFields = reactive({ maxRows: 0, queryKiB: 0, globalKiB: 0 });
+function readLimits() {
+  const value = limits.values.value;
+  Object.assign(limitFields, {
+    maxRows: value.maxRows,
+    queryKiB: value.queryBytes / KIB,
+    globalKiB: value.globalBytes / KIB,
+  });
+}
+async function applyLimits() {
+  if (
+    await limits.apply({
+      maxRows: Number(limitFields.maxRows),
+      queryBytes: Number(limitFields.queryKiB) * KIB,
+      globalBytes: Number(limitFields.globalKiB) * KIB,
+    })
+  )
+    readLimits();
+}
+async function reset() {
+  if (await limits.apply(DEFAULT_RESULT_LIMITS)) {
+    preferences.reset();
+    readLimits();
+  }
+}
 
 const preferences = usePreferences();
 const { values } = preferences;
@@ -28,6 +61,7 @@ const themes: { value: ThemePreference; label: string }[] = [
 /** Whatever had focus when the dialog opened gets it back when it closes. */
 let opener: HTMLElement | null = null;
 function open() {
+  readLimits();
   opener = document.activeElement as HTMLElement | null;
   dialog.value?.showModal();
 }
@@ -152,6 +186,62 @@ defineExpose({ open });
         Applies to new Open Data tabs.
       </p>
     </fieldset>
+    <fieldset class="settings-group" :disabled="limits.busy.value">
+      <legend>Result limits</legend>
+      <div class="settings-row">
+        <label for="settings-result-rows">Maximum rows per query</label>
+        <input
+          id="settings-result-rows"
+          type="number"
+          min="1"
+          max="1000000"
+          v-model.number="limitFields.maxRows"
+        />
+      </div>
+      <div class="settings-row">
+        <label for="settings-query-budget">Memory per query</label>
+        <span class="settings-unit">
+          <input
+            id="settings-query-budget"
+            type="number"
+            min="1"
+            max="65536"
+            v-model.number="limitFields.queryKiB"
+          />
+          KiB
+        </span>
+      </div>
+      <div class="settings-row">
+        <label for="settings-global-budget">Total result memory</label>
+        <span class="settings-unit">
+          <input
+            id="settings-global-budget"
+            type="number"
+            min="1"
+            max="262144"
+            v-model.number="limitFields.globalKiB"
+          />
+          KiB
+        </span>
+      </div>
+      <p class="settings-note">
+        Applies to retained query results. Release large results before lowering
+        their limits.
+      </p>
+      <p v-if="limits.error.value" class="settings-save-error" role="alert">
+        {{ limits.error.value }}
+      </p>
+      <p
+        v-if="limits.saveFailed.value"
+        class="settings-save-error"
+        role="status"
+      >
+        Result limits apply for this session. They could not be saved.
+      </p>
+      <button class="secondary-button" @click="applyLimits">
+        Apply result limits
+      </button>
+    </fieldset>
     <fieldset class="settings-group">
       <legend>Transactions</legend>
       <div class="settings-row">
@@ -183,7 +273,8 @@ defineExpose({ open });
       <button
         class="secondary-button"
         aria-describedby="settings-reset-note"
-        @click="preferences.reset()"
+        :disabled="limits.busy.value"
+        @click="reset"
       >
         Reset settings
       </button>

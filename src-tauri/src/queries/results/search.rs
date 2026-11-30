@@ -13,6 +13,7 @@ struct Snapshot {
     generation: u64,
     width: usize,
     rows: Arc<Vec<Row>>,
+    order: Option<Arc<Vec<u32>>>,
     live: Arc<AtomicBool>,
 }
 impl Snapshot {
@@ -26,6 +27,7 @@ impl Snapshot {
             generation: entry.generation,
             width: set.columns.len(),
             rows: set.rows.clone(),
+            order: set.order.clone(),
             live: entry.searchable.clone(),
         })
     }
@@ -60,7 +62,11 @@ impl MatchIndex {
         };
         let mut at = 0;
         let binary_possible = needle.bytes().all(|byte| byte.is_ascii_hexdigit());
-        for row in snapshot.rows.iter() {
+        for row_index in 0..snapshot.rows.len() {
+            let row = &snapshot.rows[snapshot
+                .order
+                .as_ref()
+                .map_or(row_index, |order| order[row_index] as usize)];
             for column in 0..snapshot.width {
                 if at % CANCEL_INTERVAL == 0 {
                     checkpoint()?;

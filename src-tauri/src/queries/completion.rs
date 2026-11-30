@@ -70,7 +70,7 @@ pub(super) async fn complete_query<R: tauri::Runtime>(
     host: &tauri::AppHandle<R>,
     session: &SessionSlot,
     profile: &str,
-    submitted: String,
+    submitted: crate::history::RecordedSql,
     started_at_ms: u64,
     may_change_schema: bool,
     outcome: &QueryOutcome,

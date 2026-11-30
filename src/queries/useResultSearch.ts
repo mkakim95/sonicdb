@@ -106,6 +106,8 @@ export function useResultSearch(options: {
   }
 
   function resetSearch() {
+    findToken++;
+    clearTimeout(findDebounce);
     found.value = null;
     findStatus.value = "";
   }

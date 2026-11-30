@@ -8,12 +8,20 @@ export interface SqlRange {
 }
 
 /** Split only at SQL terminators outside quoted text and comments. */
-function statementRanges(doc: string, engine: Engine) {
+function statementRanges(
+  doc: string,
+  engine: Engine,
+  parameter?: (from: number, to: number, name: string) => void,
+) {
   const statements: { from: number; to: number }[] = [];
   let start = -1;
   let i = 0;
   let depth = 0;
   let topTokens: string[] = [];
+  let nativePositional = false;
+  let headerWords: string[] = [];
+  const brackets: number[] = [];
+  const identifierPart = /[A-Za-z0-9_$\u0080-\uFFFF]/;
   while (i < doc.length) {
     const char = doc[i]!;
     const next = doc[i + 1];
@@ -50,6 +58,23 @@ function statementRanges(doc: string, engine: Engine) {
       continue;
     }
     if (start < 0) start = i;
+    if (
+      parameter &&
+      engine !== "clickhouse" &&
+      depth === 0 &&
+      headerWords.length < 4 &&
+      /[A-Za-z_\u0080-\uFFFF]/.test(char)
+    ) {
+      const wordStart = i++;
+      while (i < doc.length && identifierPart.test(doc[i]!)) i++;
+      headerWords.push(doc.slice(wordStart, i).toUpperCase());
+      const [first, second, third, fourth] = headerWords;
+      const kind = second === "OR" && third === "REPLACE" ? fourth : second;
+      nativePositional =
+        first === "PREPARE" ||
+        (first === "CREATE" && (kind === "FUNCTION" || kind === "PROCEDURE"));
+      continue;
+    }
     if (char === "'" || char === '"' || char === "`") {
       const quote = char;
       if (engine === "clickhouse" && depth === 0) topTokens.push("<quoted>");
@@ -73,11 +98,41 @@ function statementRanges(doc: string, engine: Engine) {
       }
       continue;
     }
-    if (char === "$") {
-      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(doc.slice(i))?.[0];
+    if (parameter && engine === "clickhouse" && char === "{") {
+      const prefix = /^\{\s*[A-Za-z_][A-Za-z0-9_]*\s*:/.exec(doc.slice(i))?.[0];
+      if (prefix) {
+        i += prefix.length;
+        continue;
+      }
+    }
+    const previous = doc[i - 1] ?? "";
+    if (char === "$" && !identifierPart.test(previous)) {
+      const tag =
+        /^\$(?:[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/.exec(
+          doc.slice(i),
+        )?.[0];
       if (tag) {
         const end = doc.indexOf(tag, i + tag.length);
         i = end < 0 ? doc.length : end + tag.length;
+        continue;
+      }
+    }
+    if (
+      parameter &&
+      ((char === ":" &&
+        previous !== ":" &&
+        !identifierPart.test(previous) &&
+        (engine === "clickhouse" || brackets[brackets.length - 1] !== depth)) ||
+        (char === "$" && !nativePositional && !identifierPart.test(previous)))
+    ) {
+      const name = (
+        char === ":" ? /^:[A-Za-z_][A-Za-z0-9_]*/ : /^\$[1-9][0-9]*/
+      ).exec(doc.slice(i))?.[0];
+      if (name && !identifierPart.test(doc[i + name.length] ?? "")) {
+        parameter(i, i + name.length, name);
+        i += name.length;
+        if (engine === "clickhouse" && depth === 0)
+          topTokens.push("<parameter>");
         continue;
       }
     }
@@ -108,15 +163,30 @@ function statementRanges(doc: string, engine: Engine) {
       statements.push({ from: start, to: i + 1 });
       start = -1;
       topTokens = [];
+      headerWords = [];
+      nativePositional = false;
+      brackets.length = 0;
     }
     if (engine === "clickhouse" && depth === 0 && char !== ";")
       topTokens.push(char);
+    // A bare colon at subscript depth is the PostgreSQL slice operator.
+    // Parentheses allow an unambiguous named value in a subscript.
+    if (parameter && char === "[") brackets.push(depth);
+    if (parameter && char === "]") brackets.pop();
     if (char === "(") depth++;
     if (char === ")") depth = Math.max(0, depth - 1);
     i++;
   }
   if (start >= 0) statements.push({ from: start, to: doc.length });
   return statements;
+}
+
+export function scanSqlParameters(
+  sql: string,
+  engine: Engine,
+  visit: (from: number, to: number, name: string) => void,
+) {
+  statementRanges(sql, engine, visit);
 }
 
 export function splitSqlStatements(

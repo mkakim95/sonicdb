@@ -27,6 +27,7 @@ async function native(
     const unit = String.fromCharCode(0x1f);
     const state = {
       sql: [] as string[],
+      historyTemplates: [] as string[],
       relationCalls: [] as string[],
       groupReads: 0,
       failNext: false,
@@ -228,8 +229,10 @@ async function native(
         if (command === "execute_query") {
           const sql = String(args.sql ?? "");
           state.sql.push(sql);
+          if (typeof args.historySql === "string")
+            state.historyTemplates.push(args.historySql);
           const plainSelect =
-            /^SELECT \* FROM "public"\."accounts"(?: WHERE id = 1)?(?: ORDER BY id)?(?: LIMIT 1)?(?: OFFSET 0)?;?$/.test(
+            /^SELECT \* FROM "public"\."accounts"(?: WHERE id = (?:1|\(1\)))?(?: ORDER BY id)?(?: LIMIT 1)?(?: OFFSET 0)?;?$/.test(
               sql,
             );
           const edited = sql.startsWith("DO ") || sql.startsWith("SAVEPOINT ");
@@ -464,6 +467,31 @@ test("plain SELECT stages an update and Apply refreshes that SELECT", async ({
     'UPDATE "public"."accounts" SET "name" = E\'Changed in SELECT\' WHERE "id" = E\'1\'',
   );
   expect(statements[2]).toBe(statement);
+  await expect(editor).toHaveText(statement);
+});
+
+test("applying edits reruns the parameterized SELECT and keeps its history template", async ({
+  page,
+}) => {
+  await native(page);
+  const statement = 'SELECT * FROM "public"."accounts" WHERE id = :id;';
+  const editor = page.locator(".cm-content");
+  await editor.fill(statement);
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  const params = page.getByRole("dialog", { name: "Query parameters" });
+  await params.getByLabel("Type for :id").selectOption("number");
+  await params.getByLabel(":id", { exact: true }).fill("1");
+  await params.getByRole("button", { name: "Run query", exact: true }).click();
+  await cell(page, 1, "name").dblclick();
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await input.fill("Updated");
+  await input.press("Enter");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__editTest.historyTemplates),
+    )
+    .toEqual([statement, statement]);
   await expect(editor).toHaveText(statement);
 });
 

@@ -137,6 +137,7 @@ These runners are separate from `npm run check:all`. The regular suite uses loca
 
 | Action | macOS | Other |
 |---|---|---|
+| Command palette and keyboard shortcut reference | ⌘K or ⇧⌘P | Ctrl+K or Shift+Ctrl+P |
 | New tab / close tab | ⌘T / ⌘W | Ctrl+T / Ctrl+W |
 | Reopen closed tab | ⇧⌘T | Shift+Ctrl+T |
 | Recent tabs | ⌘E | Ctrl+E |
@@ -196,6 +197,10 @@ What completion does not see, and does not promise:
 - **Full SQL analysis.** Recursive CTEs offer only their explicit column list. Past the supported size (more than 32 nested query blocks, or a statement over 100,000 characters), only keywords and functions are offered.
 
 Completion is not a full SQL analyser, and editing and running SQL never depend on it. Latency is measured in [the completion reference](docs/benchmarks/2026-09-25-completion.md).
+
+### Transfer connections
+
+Use **Connections → New → Export Connection Profiles** to save a JSON file, or **Import Connection Profiles** to add profiles from one. Import validates the full file and creates new profiles. Name conflicts get a copy suffix. The file includes connection, TLS, SSH and AWS settings and local paths to certificate and key files. It contains no Keychain credentials, private key contents or AWS credentials. Set up credentials and any machine-specific settings on the destination Mac. The Session Manager plugin is resolved from the destination Mac's configuration.
 
 ## Connections
 
@@ -283,13 +288,13 @@ SonicDB asks the server once per session how to read typed results. A server tha
 
 PostgreSQL accepts simple-query batches with its own transaction semantics. ClickHouse scripts are split at statement terminators outside strings, quoted identifiers and comments, then sent sequentially in the same session. Use **Entire script** (⇧⌘/Ctrl+Enter), or select several commands and run the selection. Each command has a result tab, including empty results for commands without rows. Execution stops on the first error, cancellation, timeout or result limit; earlier commands remain applied because the script is not a transaction. Messages identify the command that stopped the script. The timeout and retained-result budgets cover the whole script, with at most 32 result sets. Raw `INSERT … FORMAT` data consumes the rest of the submission and must be the final command. Query analysis and the result's full-export shortcut are available for single ClickHouse statements; loaded rows from any script result can still be exported. `COPY` streaming from the editor is unsupported. There are at most 32 open backend sessions, and each execution is limited to 1 MiB of SQL. Native execution requires the desktop app.
 
-Results stay in Rust as exact values. PostgreSQL keeps the server's text plus native OID and type modifiers from the original response; ClickHouse uses binary RowBinaryWithNamesAndTypes. Only descriptors and bounded viewport and exact-cell requests cross IPC. The defaults are 100,000 retained rows and 64 MiB of decoded data per query, and 256 MiB globally. Runtime settings can lower those budgets or change row limits within validated bounds. Old inactive results can be evicted; reactivating their tab shows an explicit rerun message. Rerunning, disconnecting, releasing or closing the owner cleans up the data. Nothing spills to disk. These limits cover result storage only; they do not bound the whole process's memory. See the [acceptance method](docs/benchmarks/M1-results.md) and the [retained row reference](docs/benchmarks/2026-09-24-result-memory.md).
+Results stay in Rust as exact values. PostgreSQL keeps the server's text plus native OID and type modifiers from the original response; ClickHouse uses binary RowBinaryWithNamesAndTypes. Only descriptors and bounded viewport and exact-cell requests cross IPC. The defaults are 100,000 retained rows and 64 MiB of decoded data per query, and 256 MiB globally. Change these in **Settings → Result limits**. The row cap accepts 1–1,000,000 rows, the per-query budget accepts 1 KiB–64 MiB, and the global budget accepts at least the per-query budget and up to 256 MiB. The app saves accepted values and applies them on launch. Old inactive results can be evicted; reactivating their tab shows an explicit rerun message. Rerunning, disconnecting, releasing or closing the owner cleans up the data. Nothing spills to disk. These limits cover result storage only; they do not bound the whole process's memory. See the [acceptance method](docs/benchmarks/M1-results.md) and the [retained row reference](docs/benchmarks/2026-09-24-result-memory.md).
 
 ## Results
 
 Rows appear while a query is still running and the grid grows in place. Completion, cancellation or a late failure updates the status without resetting the selected result or the scroll position. Each run adds one result tab per result set. A tab is named after the table the statement reads, or an excerpt of its SQL, and shows the start time, row count and duration; hovering shows the full SQL. Truncated, cancelled and failed results are marked partial, and an evicted result says so. A new run replaces the tab's earlier results except the pinned ones.
 
-The grid virtualizes rows and columns. Click a cell to inspect its exact value. Arrow keys move the selection and Escape closes the inspector. NULL is distinct from empty text, and truncated previews end with an ellipsis. Columns can be resized, and in an Open Data tab a column header sorts. The status bar shows Count for the selection, plus Sum and Avg when the values are numeric. ⌘C copies the selection as tab-separated text, and the grid menu also offers **Copy as CSV**, **Copy as JSON** and **Copy as INSERT**. Exact copy supports up to 1 MiB of encoded text. **Find in results** searches the retained values in the background.
+The grid virtualizes rows and columns. Click a cell to inspect its exact value. Arrow keys move the selection and Escape closes the inspector. NULL is distinct from empty text, and truncated previews end with an ellipsis. Click a column name to cycle ascending, descending and original order. In the SQL console this sorts retained rows in memory. Open Data updates its server-side ORDER BY and returns to the first page. Use **Columns** to find a column by name, jump to it or pin it on the left. **Row View** lists the selected row's fields and values vertically, with column search and controls for moving between rows. The status bar shows Count for the selection, plus Sum and Avg when the values are numeric. ⌘C copies tab-separated text. The grid menu offers CSV, JSON, SQL INSERT, Markdown and a SQL IN clause for a one-column selection. Exact copy supports up to 1 MiB of encoded text. **Find in results** searches the retained values in the background.
 
 JSON objects and arrays open in a formatted, collapsible view with search across keys and values, including collapsed branches. Valid `json` and `jsonb` values larger than one source page load in full for this view, up to 1 MiB, and other JSON-like text can be loaded on demand. In text mode, the inspector replaces each 64 KiB source page instead of accumulating a large value. Native binary values are shown as hexadecimal.
 
@@ -426,6 +431,8 @@ Search covers these objects too, reports a group or database it could not search
 ## Saved queries
 
 **Saved** keeps a query under a name, for one connection or for any connection. A selection is saved when present, otherwise the whole tab. Search covers names and SQL. **Open** creates a tab and never executes SQL. The original server route must still match before a connection is selected automatically; an unknown ClickHouse database also requires an explicit connection choice. An any-connection query inherits the active tab's confirmed connection and database. **Save…** in History preserves the entry's original route. Rename, copy and delete are available in the list.
+
+Use `:name` or `$1` in value positions in SQL. When you run the query, **Query parameters** prompts once per placeholder and lets you choose Text, Number, Boolean or NULL. Repeated placeholders share a value. Use a SQL cast for database-specific types. In a PostgreSQL or Redshift array subscript, write a named parameter as `array[(:index)]` so its colon is distinct from a slice operator. The editor and query history keep the template, and the database receives the expanded statement.
 
 Saved queries live in the private `saved-queries` application data directory beside history. They are kept when a connection is deleted and are never automatically evicted. The store accepts at most 1,000 entries and 1 MiB of SQL per entry.
 

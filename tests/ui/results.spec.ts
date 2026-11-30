@@ -62,6 +62,8 @@ async function fixture(page: Page) {
             const limited = args.sql.includes("limited_result");
             const result = {
               resultId: args.queryId,
+              tableNodeId:
+                args.sql === "SELECT * FROM results" ? "test-table" : null,
               status: failed ? "failed" : limited ? "truncated" : "completed",
               rowsRetained: 100000,
               retainedBytes: 1024,
@@ -308,7 +310,7 @@ test("result cells, rows and columns can be selected and copied in multiple form
   await expect(
     grid.getByRole("gridcell", { name: "Row 2, column_1" }),
   ).toHaveAttribute("aria-selected", "true");
-  await grid.getByRole("columnheader", { name: "column_1 String" }).click();
+  await grid.getByRole("button", { name: "Select column column_1" }).click();
   await expect(
     grid.getByRole("gridcell", { name: "Row 1, column_1" }),
   ).toHaveAttribute("aria-selected", "true");
@@ -1206,4 +1208,105 @@ test("toolbar export saves loaded rows without executing another query", async (
         ).length,
     ),
   ).toBe(callsBefore);
+});
+
+test("ordinary results sort locally and expose row view and pinned columns", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "SELECT * FROM results");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const header = grid.getByRole("columnheader", { name: "exact_id UInt64" });
+  for (const order of ["ascending", "descending", "none"]) {
+    await header.getByRole("button", { name: "Sort by exact_id" }).click();
+    await expect(header).toHaveAttribute("aria-sort", order);
+    if (order === "ascending") {
+      const tabs = page
+        .getByRole("tablist", { name: "Query result tabs" })
+        .getByRole("tab");
+      await tabs.nth(2).click();
+      await tabs.first().click();
+      await expect(header).toHaveAttribute("aria-sort", "ascending");
+    }
+  }
+  const sortCalls: { column?: number; descending: boolean }[] =
+    await page.evaluate(() =>
+      (window as any).__resultCalls.filter(
+        (call: any) => call.command === "sort_result_rows",
+      ),
+    );
+  expect(
+    sortCalls.map(({ column, descending }) => [column, descending]),
+  ).toEqual([
+    [0, false],
+    [0, true],
+    [undefined, false],
+  ]);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__resultCalls.filter(
+          (call: any) => call.command === "execute_query",
+        ).length,
+    ),
+  ).toBe(1);
+
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  const columns = page.getByRole("dialog", { name: "Result columns" });
+  await columns
+    .getByRole("textbox", { name: "Search column names" })
+    .fill("column_900");
+  await columns.getByRole("button", { name: "Pin column_900" }).click();
+  await columns.getByRole("button", { name: "Done" }).click();
+  const pinned = grid.getByRole("gridcell", {
+    name: "Row 1, column_900",
+    exact: true,
+  });
+  await expect(pinned).toHaveText("r0c900");
+  const left = (await pinned.boundingBox())!.x;
+  await grid.evaluate((element) => {
+    element.scrollLeft = 6000;
+  });
+  await expect.poll(async () => (await pinned.boundingBox())?.x).toBe(left);
+
+  await page.getByRole("button", { name: "Row View", exact: true }).click();
+  const row = page.getByRole("dialog", { name: "Row View" });
+  await row
+    .getByRole("textbox", { name: "Filter row columns" })
+    .fill("column_900");
+  await expect(
+    row.getByRole("button", { name: "Inspect column_900" }),
+  ).toHaveText("r0c900");
+  await row.getByRole("button", { name: "Next row" }).click();
+  await expect(
+    row.getByRole("button", { name: "Inspect column_900" }),
+  ).toHaveText("r1c900");
+});
+
+test("parameters run against the template's connection without rewriting the editor", async ({
+  page,
+}) => {
+  await fixture(page);
+  const sql = "SELECT :id::integer, $1, :id, ':ignored'";
+  await run(page, sql);
+  const dialog = page.getByRole("dialog", { name: "Query parameters" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Type for :id").selectOption("number");
+  await dialog.getByLabel(":id", { exact: true }).fill("42");
+  await dialog.getByLabel("Type for $1").selectOption("null");
+  await dialog.getByRole("button", { name: "Run query" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".cm-content")).toHaveText(sql);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__resultCalls.find(
+          (call: any) => call.command === "execute_query",
+        ),
+      ),
+    )
+    .toMatchObject({
+      sql: "SELECT (42)::integer, (NULL), (42), ':ignored'",
+      historySql: sql,
+    });
 });

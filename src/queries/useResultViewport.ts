@@ -30,12 +30,16 @@ export function useResultViewport(
     columns,
     rowCount,
     offsets,
+    pinned,
+    pinnedWidth,
     onReset,
   }: {
     host: Readonly<Ref<HTMLElement | null>>;
     columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
     rowCount: Readonly<Ref<number>>;
     offsets: Readonly<Ref<readonly number[]>>;
+    pinned: Readonly<Ref<readonly number[]>>;
+    pinnedWidth: Readonly<Ref<number>>;
     onReset: () => void;
   },
 ) {
@@ -66,7 +70,11 @@ export function useResultViewport(
       columnEnd: Math.min(
         columns.value.length,
         columnStart + 32,
-        columnAt(offsets.value, left.value + width.value - ROW_LABEL_WIDTH) + 1,
+        columnAt(
+          offsets.value,
+          left.value +
+            Math.max(0, width.value - ROW_LABEL_WIDTH - pinnedWidth.value),
+        ) + 1,
       ),
     };
   });
@@ -87,21 +95,68 @@ export function useResultViewport(
       (_, i) => visible.value.columnStart + i,
     ),
   );
-  const cache = new WindowCache(
-    (r) =>
-      resultApi.viewport(
-        props.result.resultId,
-        props.setIndex,
-        r.rowStart,
-        r.rowCount,
-        r.columnStart,
-        r.columnCount,
-      ),
-    () => {
-      data.value = cache.data;
-      error.value = cache.error;
-    },
-  );
+  const fetchWindow: ConstructorParameters<typeof WindowCache>[0] = (r) =>
+    resultApi.viewport(
+      props.result.resultId,
+      props.setIndex,
+      r.rowStart,
+      r.rowCount,
+      r.columnStart,
+      r.columnCount,
+    );
+  const cache = new WindowCache(fetchWindow, () => {
+    data.value = cache.data;
+    error.value = cache.error;
+  });
+  const pinnedCaches = new Map<number, WindowCache>();
+  const pinnedRevision = ref(0);
+
+  function refreshPinned() {
+    for (const [column, window] of pinnedCaches) {
+      if (pinned.value.includes(column)) continue;
+      window.reset();
+      pinnedCaches.delete(column);
+    }
+    const v = visible.value;
+    for (const column of pinned.value) {
+      if (column >= v.columnStart && column < v.columnEnd) continue;
+      let window = pinnedCaches.get(column);
+      if (!window) {
+        window = new WindowCache(fetchWindow, () => {
+          pinnedRevision.value++;
+        });
+        pinnedCaches.set(column, window);
+      }
+      const guard = {
+        rowStart: Math.max(0, v.rowStart - 4),
+        rowCount:
+          Math.min(rowCount.value, v.rowEnd + 4) - Math.max(0, v.rowStart - 4),
+        columnStart: column,
+        columnCount: 1,
+      };
+      if (!window.useCached(guard)) {
+        const rowStart = Math.max(0, v.rowStart - 16);
+        void window.load({
+          ...guard,
+          rowStart,
+          rowCount: Math.min(rowCount.value, v.rowEnd + 24) - rowStart,
+        });
+      }
+    }
+  }
+
+  function reset() {
+    cache.reset();
+    for (const window of pinnedCaches.values()) window.reset();
+    pinnedCaches.clear();
+  }
+
+  function invalidate() {
+    reset();
+    onReset();
+    refresh();
+  }
+
   function refresh() {
     if (
       !rowCount.value ||
@@ -120,6 +175,7 @@ export function useResultViewport(
     };
     if (!cache.useCached(guard))
       void cache.load(planWindow(v, rowCount.value, columns.value.length));
+    refreshPinned();
   }
   function scroll() {
     if (host.value) {
@@ -127,11 +183,11 @@ export function useResultViewport(
       top.value = host.value.scrollTop;
     }
   }
-  watch(visible, refresh);
+  watch([visible, pinned], refresh);
   watch(
     [() => props.result.resultId, () => props.setIndex],
     () => {
-      cache.reset();
+      reset();
       onReset();
       top.value = left.value = 0;
       if (host.value) host.value.scrollTop = host.value.scrollLeft = 0;
@@ -142,7 +198,7 @@ export function useResultViewport(
   watch(
     () => props.result.status,
     (status) => {
-      if (status === "evicted") cache.reset();
+      if (status === "evicted") reset();
       else refresh();
     },
   );
@@ -160,12 +216,27 @@ export function useResultViewport(
   });
   onBeforeUnmount(() => {
     observer?.disconnect();
-    cache.reset();
+    reset();
   });
   function cell(row: number, column: number) {
     const block = data.value;
-    return block?.rows[row - block.rowStart]?.[column - block.columnStart];
+    const regular =
+      block?.rows[row - block.rowStart]?.[column - block.columnStart];
+    if (regular) return regular;
+    void pinnedRevision.value;
+    const extra = pinnedCaches.get(column)?.data;
+    return extra?.rows[row - extra.rowStart]?.[0];
   }
 
-  return { data, error, visible, rows, visibleColumns, scroll, cell };
+  return {
+    data,
+    error,
+    visible,
+    rows,
+    visibleColumns,
+    scroll,
+    cell,
+    left,
+    invalidate,
+  };
 }

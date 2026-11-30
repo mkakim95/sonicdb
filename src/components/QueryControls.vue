@@ -196,6 +196,13 @@ function chooseDatabase(name: string) {
   });
 }
 function chooseConnection(profileId: string) {
+  if (
+    !props.desktop ||
+    props.session.closing ||
+    props.session.checking ||
+    profileId === props.session.profileId
+  )
+    return;
   const currentProfile = props.profiles.find(
     (profile) => profile.id === props.session.profileId,
   );
@@ -244,6 +251,7 @@ const manualTransactions = computed(() =>
     ? props.session.snapshot?.capabilities.includes("manualTransactions")
     : engine.value === "postgresql" || engine.value === "redshift",
 );
+defineExpose({ chooseConnection });
 </script>
 <template>
   <div

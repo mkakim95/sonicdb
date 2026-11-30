@@ -106,7 +106,7 @@ export function useQueryExecution(options: {
           ));
     await sessions.run(
       id,
-      origin.sql,
+      origin.parameters?.sql ?? origin.sql,
       origin,
       tableRead && origin.sql === state.doc.toString() ? tableRead : undefined,
     );

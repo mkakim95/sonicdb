@@ -37,6 +37,7 @@ async fn run(
         None,
         None,
         None,
+        None,
     )
     .await
     .expect("a submission that cannot connect is still an outcome")
@@ -152,7 +153,9 @@ async fn history_redaction_uses_the_submission_engine_after_a_profile_edit() {
     super::record(
         &app,
         &profile,
-        "ALTER ROLE app PASSWORD 'first-part'\n'suffix-secret'".into(),
+        super::RecordedSql::Original(
+            "ALTER ROLE app PASSWORD 'first-part'\n'suffix-secret'".into(),
+        ),
         super::now_ms(),
         &outcome,
         Some("original_database".into()),

@@ -167,6 +167,9 @@ async function native(page: Page, rows: number) {
               },
               result: {
                 resultId,
+                tableNodeId:
+                  (args.tableRead as { nodeId?: string } | undefined)?.nodeId ??
+                  null,
                 status: "completed",
                 sets: [
                   {
@@ -451,7 +454,7 @@ test("missing row keys leave the SQL unchanged and explain the ordering limit", 
   expect(await statements(page)).toEqual(before);
 });
 
-test("a relation of one page is never called unsorted, and never sorts a typed query", async ({
+test("a single table page shows no unsorted warning and loses its server sort when edited", async ({
   page,
 }) => {
   await native(page, 42);
@@ -459,7 +462,7 @@ test("a relation of one page is never called unsorted, and never sorts a typed q
   // One page: there is no other page for a row to move to.
   await expect(pager(page).getByText("unsorted")).toBeHidden();
 
-  // A tab the user wrote themselves is read, never reordered.
+  // Editing a table statement retires its server-side sort controls.
   await page.getByLabel("SQL editor").click();
   await page.keyboard.type(" ");
   await expect(pager(page)).toBeHidden();

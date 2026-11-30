@@ -5,24 +5,13 @@ import { useMenu } from "./useMenu";
 import { connectionPresets } from "../connections/aws";
 import type { ConnectionPreset } from "../connections/types";
 
-/**
- * The sidebar's New menu, the one behind DataGrip's `+`: a data source of a
- * named engine, or a folder to file data sources into. DataGrip's own menu
- * carries a dozen more entries — consoles, templates, drivers, imports — and
- * none of them exist here, so the menu is the two things SonicDB can
- * actually make rather than a copy of the reference with ten dead rows.
- *
- * The engine is chosen here rather than inside the dialog because it is what
- * a new connection is: picking `PostgreSQL` from the menu is the same act as
- * picking a driver in the reference, and the dialog opens already on it.
- *
- * A folder's own row carries the same menu, minus what a folder cannot hold.
- * See `FolderMenu.vue`.
- */
+/** Connection creation, folders and profile transfer from the sidebar. */
+defineProps<{ canImport?: boolean; canExport?: boolean }>();
 const emit = defineEmits<{
   /** A new data source on this engine: the dialog opens on it. */
   dataSource: [engine: ConnectionPreset];
   folder: [];
+  transfer: [action: "import" | "export"];
 }>();
 
 const trigger = ref<HTMLButtonElement | null>(null);
@@ -57,6 +46,10 @@ function choose(engine: ConnectionPreset) {
 function chooseFolder() {
   closeMenu(false);
   emit("folder");
+}
+function transfer(action: "import" | "export") {
+  closeMenu();
+  emit("transfer", action);
 }
 </script>
 
@@ -121,6 +114,24 @@ function chooseFolder() {
       >
         <TreeIcon kind="folder" />
         <span class="menu-label">Folder</span>
+      </button>
+      <button
+        v-if="canImport"
+        class="menu-item"
+        role="menuitem"
+        @pointermove="sub = false"
+        @click="transfer('import')"
+      >
+        Import Connection Profiles…
+      </button>
+      <button
+        v-if="canExport"
+        class="menu-item"
+        role="menuitem"
+        @pointermove="sub = false"
+        @click="transfer('export')"
+      >
+        Export Connection Profiles…
       </button>
     </div>
   </div>

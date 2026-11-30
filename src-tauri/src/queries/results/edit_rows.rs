@@ -50,10 +50,7 @@ impl ResultStore {
         rows.iter()
             .map(|&row| {
                 let version = set
-                    .versions
-                    .as_ref()
-                    .and_then(|versions| versions.get(row))
-                    .and_then(Option::as_ref)
+                    .version_at(row)
                     .filter(|version| version.valid())
                     .ok_or("This row has no reliable version. Reload the page before editing.")?
                     .clone();

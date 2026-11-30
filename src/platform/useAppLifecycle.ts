@@ -37,6 +37,7 @@ interface LifecycleOptions {
   goToTable?: () => void;
   /** ⌘E: the tabs most recently in front. */
   recentTabs?: () => void;
+  commandPalette?: () => void;
   /** ⌘. or ⌘F2: cancel what the tab in front is running. */
   cancelQuery?: () => void;
   /** ⌥⌘L: format the selection, or the whole statement text. */
@@ -64,6 +65,7 @@ export type Shortcut =
   | "runAll"
   | "goToTable"
   | "recentTabs"
+  | "palette"
   | "cancel"
   | "format"
   | "find"
@@ -86,11 +88,13 @@ export function shortcutOf(
   if (code === "Enter" || code === "NumpadEnter" || key === "enter")
     return event.shiftKey ? "runAll" : "run";
   if (event.shiftKey) {
+    if (is("p")) return "palette";
     if (is("t")) return "restoreTab";
     if (is("o")) return "openSqlFile";
     if (is("s")) return "saveSqlFileAs";
     return null;
   }
+  if (is("k")) return "palette";
   if (is("t")) return "newTab";
   if (is("w")) return "closeTab";
   if (is("o")) return "goToTable";
@@ -374,6 +378,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     else if (shortcut === "closeTab") requestTabClose(options.activeId.value);
     else if (shortcut === "goToTable") options.goToTable?.();
     else if (shortcut === "recentTabs") options.recentTabs?.();
+    else if (shortcut === "palette") options.commandPalette?.();
     else if (shortcut === "cancel") options.cancelQuery?.();
     else if (shortcut === "format") options.formatSql?.();
   }

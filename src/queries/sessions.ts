@@ -70,6 +70,7 @@ export interface QueryApi {
     database: string,
     tableRead?: TableReadContext,
     dangerousConfirmed?: boolean,
+    historySql?: string,
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
   snapshot(tabId: string): Promise<SessionSnapshot | null>;
@@ -424,12 +425,12 @@ export class QuerySessions {
       this.previews.set(id, {
         queryId,
         startedAt,
-        sql,
+        sql: origin?.sql ?? sql,
         published: false,
         selectedElsewhere: false,
       });
     let accepted = false;
-    const execution = dangerousConfirmed
+    const execution = origin?.parameters
       ? this.api.execute(
           id,
           s.profileId,
@@ -437,18 +438,29 @@ export class QuerySessions {
           sql,
           s.database,
           tableRead,
-          true,
+          dangerousConfirmed || undefined,
+          origin.sql,
         )
-      : tableRead === undefined
-        ? this.api.execute(id, s.profileId, queryId, sql, s.database)
-        : this.api.execute(
+      : dangerousConfirmed
+        ? this.api.execute(
             id,
             s.profileId,
             queryId,
             sql,
             s.database,
             tableRead,
-          );
+            true,
+          )
+        : tableRead === undefined
+          ? this.api.execute(id, s.profileId, queryId, sql, s.database)
+          : this.api.execute(
+              id,
+              s.profileId,
+              queryId,
+              sql,
+              s.database,
+              tableRead,
+            );
     const work = execution
       .then(async (outcome) => {
         if (
@@ -473,8 +485,9 @@ export class QuerySessions {
               outcome.result?.sets?.length ??
               (outcome.result?.resultId ? 1 : 0);
             if (count) {
+              const displaySql = origin?.sql ?? sql;
               const statements = splitSqlStatements(
-                sql,
+                displaySql,
                 outcome.session.engine,
               );
               if (
@@ -487,7 +500,7 @@ export class QuerySessions {
                 (outcome.session.engine === "clickhouse" &&
                   statements.length >= count)
                   ? statements[setIndex]!
-                  : sql;
+                  : displaySql;
               const previous = new Set(
                 s.results.map((tab) => tab.outcome.result.resultId),
               );

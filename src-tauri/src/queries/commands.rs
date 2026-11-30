@@ -44,6 +44,7 @@ pub async fn execute_query<R: tauri::Runtime>(
     database: Option<String>,
     table_read: Option<super::table_read::TableReadRequest>,
     dangerous_confirmed: Option<bool>,
+    history_sql: Option<String>,
 ) -> Result<QueryOutcome, String> {
     let (read_only, engine) = connections::connection_query_policy(
         app.clone(),
@@ -69,12 +70,17 @@ pub async fn execute_query<R: tauri::Runtime>(
     // grid stays read-only because the result carries no versions.
     let read =
         table_read.and_then(|request| super::table_read::TableRead::validate(request, &sql).ok());
+    // Kept for history, which records what was submitted whatever becomes of
+    // it. The submission is already bounded at 1 MiB by `reserve`.
+    use crate::history::RecordedSql;
+    let submitted = match history_sql {
+        Some(template) if template.len() <= 1024 * 1024 => RecordedSql::Parameterized(template),
+        Some(_) => return Err("The SQL template must fit within 1 MiB.".into()),
+        None => RecordedSql::Original(sql.clone()),
+    };
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
     *control.table_read.lock().unwrap() = read;
     let session = slot.clone();
-    // Kept for history, which records what was submitted whatever becomes of
-    // it. The submission is already bounded at 1 MiB by `reserve`.
-    let submitted = sql.clone();
     let started_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -317,6 +323,22 @@ pub fn result_edit_rows(
         .unwrap()
         .edit_rows(&result_id, &tab_id, &node_id, &rows, &columns)
 }
+#[tauri::command]
+pub async fn sort_result_rows(
+    state: tauri::State<'_, SessionManager>,
+    result_id: String,
+    set_index: usize,
+    column: Option<usize>,
+    descending: bool,
+) -> Result<(), String> {
+    let store = state.results.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        results::sort_result(&store, &result_id, set_index, column, descending)
+    })
+    .await
+    .map_err(|_| "Could not sort result rows.")?
+}
+
 #[tauri::command]
 pub fn result_viewport(
     state: tauri::State<'_, SessionManager>,

@@ -159,6 +159,7 @@ async fn dangerous_sql_is_refused_before_reserving_a_session_and_cannot_override
                 None,
                 None,
                 confirmed,
+                None,
             )
             .await
             .unwrap_err();
@@ -781,6 +782,7 @@ async fn an_open_data_context_that_does_not_match_the_sql_still_runs_the_read() 
             size: 100,
             offset: 0,
         }),
+        None,
         None,
     )
     .await

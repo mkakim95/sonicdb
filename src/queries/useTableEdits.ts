@@ -99,6 +99,8 @@ export interface GridEdits {
   prepareRows(rows: number[], columns: string[]): Promise<string | null>;
   /** Forget a row an editor was opened on and closed without a change. */
   release(row: number): void;
+  reorderBlocked: boolean;
+  beforeReorder(): boolean;
   set(row: number, column: string, value: CellValue): void;
   revertCell(row: number, column: string): void;
   revertAll(): void;

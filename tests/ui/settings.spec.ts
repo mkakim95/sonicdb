@@ -636,3 +636,65 @@ test("changing settings asks the backend for nothing", async ({ page }) => {
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as any).__calls)).toEqual(before);
 });
+
+test("the palette opens by shortcut, runs a command and shows keyboard help", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("Meta+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const search = palette.getByRole("combobox", { name: "Search commands" });
+  await expect(search).toBeFocused();
+  await search.fill("theme light");
+  await search.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.keyboard.press("Shift+Meta+P");
+  await palette.getByRole("button", { name: "Keyboard shortcuts" }).click();
+  await expect(
+    palette.getByText("Open command palette", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+});
+
+test("result limits are applied to the native store and restored after reload", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        invoke: async (command: string, args: unknown) => {
+          if (command === "set_result_limits")
+            Object.assign(window, { __appliedResultLimits: args });
+          if (command === "list_connections") return [];
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await openFromFooter(page);
+  const dialog = settings(page);
+  await dialog.getByLabel("Maximum rows per query").fill("25000");
+  await dialog.getByLabel("Memory per query").fill("4096");
+  await dialog.getByLabel("Total result memory").fill("8192");
+  await dialog.getByRole("button", { name: "Apply result limits" }).click();
+  const limits = { maxRows: 25000, queryBytes: 4194304, globalBytes: 8388608 };
+  const applied = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __appliedResultLimits: unknown })
+          .__appliedResultLimits,
+    );
+  await expect.poll(applied).toEqual({ limits });
+  await page.reload();
+  await openFromFooter(page);
+  await expect(dialog.getByLabel("Maximum rows per query")).toHaveValue(
+    "25000",
+  );
+  await expect.poll(applied).toEqual({ limits });
+});

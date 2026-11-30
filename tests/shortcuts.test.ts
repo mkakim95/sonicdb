@@ -64,3 +64,10 @@ describe("workbench shortcuts", () => {
     expect(shortcutOf(key("", "o"), true)).toBe("goToTable");
   });
 });
+
+it("opens the palette with either shortcut", () => {
+  expect(shortcutOf(key("KeyK", "k"), true)).toBe("palette");
+  expect(shortcutOf(key("KeyP", "p", { shiftKey: true }), true)).toBe(
+    "palette",
+  );
+});

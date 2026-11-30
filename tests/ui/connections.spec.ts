@@ -65,6 +65,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
   await page.addInitScript((profiles) => {
     const state = {
       profiles,
+      transferred: [] as string[],
       testFailure: "",
       pendingTest: false,
       pendingSave: false,
@@ -79,6 +80,23 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
     Object.assign(window, { isTauri: true });
     const handlers: NativeMockHandlers = {
       list_connections: () => state.profiles,
+      import_connection_profiles: () => {
+        state.transferred.push("import");
+        state.profiles = [
+          ...state.profiles,
+          {
+            ...state.profiles[0]!,
+            id: "imported-1",
+            name: "Imported Warehouse",
+            hasPassword: false,
+          },
+        ];
+        return 1;
+      },
+      export_connection_profiles: () => {
+        state.transferred.push("export");
+        return true;
+      },
       save_connection: async ({ draft, password, sshPassphrase }) => {
         state.calls.push({ command: "save_connection", draft, password });
         if (state.pendingSave)
@@ -1161,13 +1179,10 @@ test("folders group connections in the tree, and the form files one into them", 
   ).toHaveValue("mock-server");
 });
 
-test("the New menu makes exactly the two things this app has", async ({
+test("the New menu offers creation and profile import in an empty sidebar", async ({
   page,
 }) => {
   await native(page);
-  // DataGrip's `+` carries a dozen entries — consoles, templates, drivers,
-  // imports. SonicDB makes a data source and a folder, so the menu is those
-  // two rather than the reference's list with ten dead rows in it.
   const trigger = page.getByRole("button", { name: "New", exact: true });
   await trigger.click();
   const menu = page.getByRole("menu", { name: "New" });
@@ -1176,6 +1191,7 @@ test("the New menu makes exactly the two things this app has", async ({
   await expect(menu.getByRole("menuitem")).toHaveText([
     /^Data Source/,
     "Folder",
+    "Import Connection Profiles…",
   ]);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
 
@@ -1586,3 +1602,42 @@ for (const [preset, service, engine, host] of [
     );
   });
 }
+
+test("imports profiles from the connection menu and reports a successful export", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  const sidebar = page.locator(".connection-manager");
+  await sidebar.getByRole("button", { name: "New", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Import Connection Profiles…" })
+    .click();
+  await expect(
+    sidebar
+      .getByRole("status")
+      .filter({ hasText: "Imported 1 connection profile" }),
+  ).toBeVisible();
+  await expect(
+    sidebar.getByText("Imported Warehouse", { exact: true }),
+  ).toBeVisible();
+
+  await sidebar.getByRole("button", { name: "New", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Export Connection Profiles…" })
+    .click();
+  await expect(
+    sidebar
+      .getByRole("status")
+      .filter({ hasText: "exported without credentials" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __connectionTest: { transferred: string[] };
+          }
+        ).__connectionTest.transferred,
+    ),
+  ).toEqual(["import", "export"]);
+});

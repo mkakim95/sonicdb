@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from "vue";
+import { computed, ref, toRaw, useTemplateRef, watch } from "vue";
 import type { QueryOutcome, ResultTab } from "../queries/sessions";
 import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
@@ -208,6 +208,10 @@ const {
   grid: () => grid.value,
   input: () => findInput.value,
 });
+function onLocalSorted() {
+  resetSearch();
+  if (findOpen.value && findTerm.value) void findNext(0);
+}
 let selectionToken = 0;
 let selectionDebounce: ReturnType<typeof setTimeout> | undefined;
 function selectedRange(bounds: GridBounds | null) {
@@ -282,6 +286,16 @@ watch(
 );
 const result = computed(() => props.outcome?.result);
 const previewing = computed(() => props.outcome?.status === "running");
+// The result descriptor is refreshed on activation. The outcome itself
+// stays with its retained result tabs and identifies which reads were pages.
+const openDataResults = new WeakSet<QueryOutcome>();
+watch(
+  [() => props.outcome, () => props.page, previewing],
+  ([outcome, page, running]) => {
+    if (outcome && page && !running) openDataResults.add(toRaw(outcome));
+  },
+  { immediate: true },
+);
 const messageOutcome = computed(() => props.latestExecution ?? props.outcome);
 const selectedTab = computed(() =>
   props.tabs.find(
@@ -626,6 +640,20 @@ async function copyResult() {
             Find
           </button>
           <button
+            class="secondary-button"
+            :disabled="previewing"
+            @click="grid?.openColumns()"
+          >
+            Columns
+          </button>
+          <button
+            class="secondary-button"
+            :disabled="previewing || !result.sets[setIndex]?.rowCount"
+            @click="grid?.openRowView()"
+          >
+            Row View
+          </button>
+          <button
             v-if="importable"
             class="secondary-button"
             :disabled="importBusy || !!importDisabledReason"
@@ -772,8 +800,12 @@ async function copyResult() {
             ref="grid"
             :key="`${result.resultId}:${setIndex}`"
             :result="result"
+            :outcome-key="outcome!"
+            :pin-key="page && setIndex === 0 ? page.source : outcome!"
+            :from-open-data="openDataResults.has(toRaw(outcome!))"
             :set-index="setIndex"
             :row-offset="page && setIndex === 0 ? page.offset : 0"
+            :previewing="previewing"
             :sortable="!!page && setIndex === 0"
             :sort="setIndex === 0 ? sort : null"
             :engine="outcome!.session.engine"
@@ -782,6 +814,7 @@ async function copyResult() {
             :find-term="findOpen ? findTerm : ''"
             @selection="selectedRange"
             @sort="emit('sort', $event)"
+            @local-sorted="onLocalSorted"
             @open-row="emit('openRow', $event)"
           />
           <!-- Floating over the grid, as DataGrip's own pager is. The grid

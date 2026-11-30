@@ -64,10 +64,12 @@ export interface CommandContract {
   "diagnostics_snapshot": { args: { tabCount: number }; result: DiagnosticSnapshot };
   "duplicate_connection": { args: { id: string }; result: SaveConnectionResult };
   "editor_ready": { args: { tabCount: number }; result: DiagnosticSnapshot };
-  "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null }; result: QueryOutcome };
+  "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null }; result: QueryOutcome };
+  "export_connection_profiles": { args: Record<string, never>; result: boolean };
   "export_query": { args: { exportId: string; profileId: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
   "export_result_csv": { args: { resultId: string; set: number }; result: ExportOutcome };
   "export_result_json": { args: { resultId: string; set: number }; result: ExportOutcome };
+  "import_connection_profiles": { args: Record<string, never>; result: number | null };
   "import_csv": { args: { profileId: string; expectedTargetKey: string; nodeId: string; path: string; expectedFingerprint: string; mapping: Array<string | null> }; result: CsvImportResult };
   "list_active_queries": { args: { profileId: string; targetKey: string }; result: Array<ActiveQuery> };
   "list_aws_profiles": { args: Record<string, never>; result: Array<AwsProfileSummary> };
@@ -113,5 +115,6 @@ export interface CommandContract {
   "session_snapshot": { args: { tabId: string }; result: SessionSnapshot | null };
   "set_result_active": { args: { resultId: string; active: boolean }; result: void };
   "set_result_limits": { args: { limits: ResultLimits }; result: void };
+  "sort_result_rows": { args: { resultId: string; setIndex: number; column?: number | null; descending: boolean }; result: void };
   "test_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: ConnectionTestResult };
 }

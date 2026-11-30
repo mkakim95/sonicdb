@@ -158,6 +158,12 @@ export const resultApi = {
       columnStart,
       columnEnd,
     }),
+  sortRows: (
+    resultId: string,
+    setIndex: number,
+    column?: number,
+    descending = false,
+  ) => invoke("sort_result_rows", { resultId, setIndex, column, descending }),
   setLimits: (limits: ResultLimits) => invoke("set_result_limits", { limits }),
   descriptor: (resultId: string) => invoke("result_descriptor", { resultId }),
   progress: (resultId: string) => invoke("result_progress", { resultId }),

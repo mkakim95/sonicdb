@@ -1,3 +1,5 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { createResultLimits, resultLimitsKey } from "./settings/resultLimits";
 import { createApp, watch } from "vue";
 import App from "./App.vue";
 import { createPreferences, preferencesKey } from "./settings/usePreferences";
@@ -29,7 +31,11 @@ window.addEventListener("resize", () =>
   applyInterfaceScale(preferences.values.interfaceScale),
 );
 
-createApp(App)
+const resultLimits = createResultLimits(isTauri());
+const app = createApp(App)
+  .provide(resultLimitsKey, resultLimits)
   .provide(preferencesKey, preferences)
-  .provide(resolvedThemeKey, resolvedTheme)
-  .mount("#app");
+  .provide(resolvedThemeKey, resolvedTheme);
+const restored = resultLimits.restore();
+if (restored) void restored.then(() => app.mount("#app"));
+else app.mount("#app");

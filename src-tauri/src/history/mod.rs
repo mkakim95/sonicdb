@@ -47,6 +47,11 @@ async fn with_history<R: tauri::Runtime, T: Send + 'static>(
     .map_err(|_| "Could not complete the query history operation.")?
 }
 
+pub(crate) enum RecordedSql {
+    Original(String),
+    Parameterized(String),
+}
+
 /// Record one submission. Called after the outcome exists, so a storage failure
 /// can lose an entry but never a result: the caller ignores what this returns.
 ///
@@ -56,7 +61,7 @@ async fn with_history<R: tauri::Runtime, T: Send + 'static>(
 pub(crate) async fn record<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     profile_id: &str,
-    sql: String,
+    sql: RecordedSql,
     started_at_ms: u64,
     outcome: &QueryOutcome,
     database: Option<String>,
@@ -74,6 +79,10 @@ pub(crate) async fn record<R: tauri::Runtime>(
     }
     // The server received the original submission; only the durable recall copy
     // is cleaned, so a history secret can never change what was executed.
+    let (sql, has_parameters) = match sql {
+        RecordedSql::Original(sql) => (sql, false),
+        RecordedSql::Parameterized(sql) => (sql, true),
+    };
     let sql = crate::queries::redact::for_history(&sql, &outcome.session.engine);
     // A credential failure can precede the session learning its engine. With
     // no reached database, a differing saved engine is also cleaned rather
@@ -101,8 +110,15 @@ pub(crate) async fn record<R: tauri::Runtime>(
         rows_seen: outcome.rows_seen.parse().unwrap_or_default(),
         // Only a failure has a summary worth keeping: every other status
         // explains itself, while a server's message does not repeat.
-        error_summary: matches!(outcome.status, crate::queries::model::QueryStatus::Failed)
-            .then(|| outcome.message.clone()),
+        error_summary: matches!(outcome.status, crate::queries::model::QueryStatus::Failed).then(
+            || {
+                if has_parameters {
+                    "Parameterized query failed.".into()
+                } else {
+                    outcome.message.clone()
+                }
+            },
+        ),
     };
     let state = app.state::<HistoryState>();
     with_history(app.clone(), state.0.clone(), move |store| {

@@ -36,6 +36,7 @@ const {
   databases,
   duplicate,
   remove,
+  transfer,
 } = useConnections();
 const { setColor } = useConnectionColors();
 const emit = defineEmits<{
@@ -51,6 +52,7 @@ const explorer =
 defineExpose({
   /** ⌘O: find a table in every database open in the tree. */
   goToTable: () => explorer.value?.goToTable(),
+  transfer,
   revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
     explorer.value?.revealTable(request),
 });
@@ -151,6 +153,9 @@ onMounted(load);
       <SidebarAddMenu
         @data-source="openForm(undefined, $event)"
         @folder="openFolderDialog"
+        :can-import="desktop && !busy"
+        :can-export="desktop && !busy && profiles.length > 0"
+        @transfer="transfer"
       />
     </div>
     <div v-if="listError" class="connection-sidebar-error" role="alert">
