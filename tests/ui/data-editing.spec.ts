@@ -33,6 +33,8 @@ async function native(page: Page, connection = profile) {
     (only) => {
       const unit = String.fromCharCode(0x1f);
       const clickhouse = only.engine === "clickhouse";
+      const callbacks = new Map<number, (event: unknown) => void>();
+      const events = new Map<string, number>();
       const state = {
         sql: [] as string[],
         historyTemplates: [] as string[],
@@ -41,6 +43,16 @@ async function native(page: Page, connection = profile) {
         failNext: false,
         holdApply: false,
         releaseApply: null as (() => void) | null,
+        confirmedQuits: 0,
+        requestQuit: () => {
+          const handler = events.get("request-app-close");
+          if (handler === undefined)
+            throw new Error("Quit handler is missing.");
+          callbacks.get(handler)?.({
+            event: "request-app-close",
+            payload: null,
+          });
+        },
         rowKey: true,
         cellDelayMs: 0,
         cellReadsCompleted: 0,
@@ -171,11 +183,17 @@ async function native(page: Page, connection = profile) {
       }
       let handler = 0;
       Object.assign(window.__TAURI_INTERNALS__, {
-        transformCallback: () => ++handler,
+        transformCallback: (callback: (event: unknown) => void) => {
+          callbacks.set(++handler, callback);
+          return handler;
+        },
         invoke: window.__createNativeInvoke(
           {
             query_safety: () => [],
             list_connections: () => [only],
+            confirm_app_close: () => {
+              state.confirmedQuits++;
+            },
             metadata_children: (args) => {
               const parent = args.parentId ?? null;
               if (parent === null)
@@ -459,8 +477,14 @@ async function native(page: Page, connection = profile) {
           },
           {
             plugins: {
-              "plugin:event|listen": (args) => args.handler,
-              "plugin:event|unlisten": () => {},
+              "plugin:event|listen": ({ event, handler }) => {
+                events.set(event, handler);
+                return handler;
+              },
+              "plugin:event|unlisten": ({ event, eventId }) => {
+                callbacks.delete(eventId);
+                events.delete(event);
+              },
             },
           },
         ),
@@ -849,6 +873,87 @@ test("Apply and close keeps a tab with an open user transaction", async ({
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("alert")).toContainText("Commit or roll back");
   expect(await sql(page)).toHaveLength(1);
+});
+
+test("closing a tab with pending table edits asks before discarding them", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  const editor = page.getByRole("textbox", { name: "Edit name" });
+  await editor.fill("Ann");
+  await editor.press("Enter");
+
+  const close = page.getByRole("button", { name: "Close public.accounts" });
+  await close.click();
+  const dialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "Close public.accounts?" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect(cell(page, 1, "name")).toHaveText("Ann");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeVisible();
+
+  await close.click();
+  await dialog.getByRole("button", { name: "Discard and close" }).click();
+  await expect(close).toHaveCount(0);
+  expect(await sql(page)).toHaveLength(1);
+});
+
+test("the tab close shortcut protects text still in a grid cell editor", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  const editor = page.getByRole("textbox", { name: "Edit name" });
+  await editor.fill("Ann");
+  await editor.press("Meta+w");
+
+  const dialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "Close public.accounts?" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect(cell(page, 1, "name")).toHaveText("Ann");
+});
+
+test("Keep editing cancels Quit while a table save is in flight", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  const editor = page.getByRole("textbox", { name: "Edit name" });
+  await editor.fill("Ann");
+  await editor.press("Enter");
+  await page.evaluate(() => {
+    const state = (window as any).__editTest;
+    state.holdApply = true;
+    state.requestQuit();
+  });
+
+  const dialog = page.getByRole("dialog").filter({ hasText: "Close SonicDB?" });
+  await dialog.getByRole("button", { name: "Apply and close" }).click();
+  await page.waitForFunction(() => !!(window as any).__editTest.releaseApply);
+  await dialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => (window as any).__editTest.releaseApply());
+
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+  await expect.poll(() => sql(page)).toHaveLength(3);
+  await expect(
+    page.getByRole("button", { name: "Run query", exact: true }),
+  ).toBeEnabled();
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__editTest.confirmedQuits),
+  ).toBe(0);
 });
 
 test("row shortcuts add, delete, and duplicate without reusing a default key", async ({

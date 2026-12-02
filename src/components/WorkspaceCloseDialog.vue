@@ -6,6 +6,7 @@ defineProps<{
   pendingClose: PendingClose | null;
   hasPendingEdits: boolean;
   fileSaving: boolean;
+  applyingClose: boolean;
   closeError: string;
   saveError: string;
 }>();
@@ -112,6 +113,7 @@ defineExpose({ dialog, keepButton });
             hasPendingEdits
           "
           type="button"
+          :disabled="applyingClose"
           @click="emit('submitAndClose')"
         >
           Apply and close
@@ -123,7 +125,7 @@ defineExpose({ dialog, keepButton });
           @click="emit('keepEditing')"
         >
           Keep editing</button
-        ><button class="danger-button" type="submit">
+        ><button class="danger-button" type="submit" :disabled="applyingClose">
           {{
             pendingClose?.kind === "tab" ? "Discard and close" : "Close SonicDB"
           }}

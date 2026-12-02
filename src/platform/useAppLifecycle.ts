@@ -27,6 +27,7 @@ interface LifecycleOptions {
   fileDirty?: (id: string) => boolean;
   saveFile?: (id: string) => Promise<boolean>;
   persistWorkspace?: () => boolean;
+  commitCellEdit: () => void;
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
   closeTab: (id: string, discard?: boolean) => void | Promise<void>;
@@ -34,7 +35,6 @@ interface LifecycleOptions {
   pendingTransaction?: (id: string) => boolean;
   submitPending?: (id: string) => Promise<boolean>;
   needsProtection?: (id: string) => boolean;
-  needsTabProtection?: (id: string) => boolean;
   closeSessions?: () => Promise<void>;
   focusEditor: () => void;
   shortcuts: Omit<WorkbenchShortcutActions, "closeTab" | "closing">;
@@ -50,6 +50,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   let appFilesResolved = false;
   let restarting = false;
   const fileSaving = ref(false);
+  const applyingClose = ref(false);
   let draining = false;
   const nativeCloseReady = ref(false);
   let stopClose: (() => void) | undefined;
@@ -69,6 +70,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   }
   function requestTabsClose(ids: string[]) {
     if (pendingClose.value) return;
+    if (ids.includes(options.activeId.value)) options.commitCellEdit();
     closeQueue = [...new Set(ids)];
     void drainCloseQueue();
   }
@@ -87,7 +89,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
           await showCloseDialog({ kind: "file", id, title: tab.title });
           return;
         }
-        if ((options.needsTabProtection ?? options.needsProtection)?.(id)) {
+        if (options.needsProtection?.(id)) {
           await showCloseDialog({ kind: "tab", id, title: tab.title });
           return;
         }
@@ -101,6 +103,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
   }
   async function requestAppClose() {
+    options.commitCellEdit();
     // A document edit may still be waiting for its short autosave timer.
     // Flush before deciding whether quitting needs a warning.
     options.persistWorkspace?.();
@@ -153,6 +156,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     await requestAppClose();
   }
   async function discard() {
+    if (applyingClose.value) return;
     const pending = pendingClose.value;
     dialog.value?.close();
     pendingClose.value = null;
@@ -231,7 +235,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   }
   async function submitAndClose() {
     const pending = pendingClose.value;
-    if (!pending) return;
+    if (!pending || applyingClose.value) return;
     const ids =
       pending.kind === "tab"
         ? [pending.id]
@@ -247,15 +251,21 @@ export function useAppLifecycle(options: LifecycleOptions) {
         "Commit or roll back the open transaction before submitting changes and closing.";
       return;
     }
-    for (const id of ids) {
-      if (
-        (options.pendingEdits?.(id) ?? 0) > 0 &&
-        !(await options.submitPending?.(id))
-      ) {
-        closeError.value =
-          "The changes could not be submitted. Keep editing to see the server's reason.";
-        return;
+    applyingClose.value = true;
+    closeError.value = "";
+    try {
+      for (const id of ids) {
+        if (!(options.pendingEdits?.(id) ?? 0)) continue;
+        const submitted = await options.submitPending?.(id);
+        if (pendingClose.value !== pending) return;
+        if (!submitted) {
+          closeError.value =
+            "The changes could not be submitted. Keep editing to see the server's reason.";
+          return;
+        }
       }
+    } finally {
+      applyingClose.value = false;
     }
     dialog.value?.close();
     pendingClose.value = null;
@@ -337,6 +347,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     saveFilesAndQuit,
     keepDraftsAndQuit,
     fileSaving,
+    applyingClose,
     editorReady,
     requestAppRestart,
   };

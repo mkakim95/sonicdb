@@ -92,3 +92,54 @@ it("preserves PostgreSQL array slice operators and permits explicit subscript pa
     "$1",
   ]);
 });
+
+it("leaves PostgreSQL JSON object separators intact", () => {
+  const sql =
+    "SELECT json_object('ok':true, 'nested':json_object('date':current_date)), " +
+    "json_objectagg /* comment */ (('key') :false), json_object(k:v)";
+  expect(sqlParameters(sql, "postgresql")).toEqual([]);
+});
+
+it("finds parameters in PostgreSQL JSON key and value expressions", () => {
+  const sql =
+    "SELECT json_object(:key VALUE :value, 'ok': :flag, " +
+    "('prefix' || :suffix):current_date, :other : :data), " +
+    "json_object('prefix' || :last :true), json_object(:keys, :values)";
+  expect(sqlParameters(sql, "postgresql").map(({ name }) => name)).toEqual([
+    ":key",
+    ":value",
+    ":flag",
+    ":suffix",
+    ":other",
+    ":data",
+    ":last",
+    ":keys",
+    ":values",
+  ]);
+});
+
+it("preserves separators after complete PostgreSQL JSON key expressions", () => {
+  const sql =
+    "SELECT json_object('abc' SIMILAR TO :pattern :true), " +
+    "json_object('prefix' OPERATOR(pg_catalog.||) :suffix :true), " +
+    "json_object('1' IS JSON VALUE :true), " +
+    "json_object(ts::timestamp WITH TIME ZONE :true), " +
+    "json_object(ts AT TIME ZONE :zone :true), " +
+    "json_object(5 BETWEEN SYMMETRIC :start AND 10 :true)";
+  expect(sqlParameters(sql, "postgresql").map(({ name }) => name)).toEqual([
+    ":pattern",
+    ":suffix",
+    ":zone",
+    ":start",
+  ]);
+});
+
+it("recognizes unquoted PostgreSQL JSON keys named like infix operators", () => {
+  const sql =
+    "SELECT json_object(escape :true, between :false, NOT between :true), " +
+    "json_object(5 NOT BETWEEN :low AND 10 :false) " +
+    "FROM (VALUES ('key', false)) AS t(escape, between)";
+  expect(sqlParameters(sql, "postgresql").map(({ name }) => name)).toEqual([
+    ":low",
+  ]);
+});

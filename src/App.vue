@@ -744,6 +744,7 @@ const {
   saveFilesAndQuit,
   keepDraftsAndQuit,
   fileSaving,
+  applyingClose,
   editorReady,
   requestAppRestart,
 } = useAppLifecycle({
@@ -754,11 +755,11 @@ const {
   fileDirty,
   saveFile: saveSqlFile,
   persistWorkspace: persist,
+  commitCellEdit: () => resultOutput.value?.commitCellEdit(),
   dialog: computed(() => closeDialog.value?.dialog ?? null),
   keepButton: computed(() => closeDialog.value?.keepButton ?? null),
   closeTab,
   needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
-  needsTabProtection: (id) => sessions.needsProtection(id),
   pendingEdits: (id) => edits.count(id),
   pendingTransaction: (id) => {
     const transaction = sessions.get(id).snapshot?.transaction;
@@ -1126,6 +1127,7 @@ const paletteCommands = computed(() =>
       :pending-close="pendingClose"
       :has-pending-edits="hasCloseEdits"
       :file-saving="fileSaving"
+      :applying-close="applyingClose"
       :close-error="closeError"
       :save-error="saveError"
       @keep-editing="keepEditing"

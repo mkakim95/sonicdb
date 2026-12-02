@@ -58,6 +58,12 @@ describe("statement at cursor", () => {
     expect(at("-- only a note", 3).sql).toBe("");
     expect(at("-- note\nDELETE FROM items;", 3).sql).toBe("");
   });
+
+  it("runs the next statement when the cursor is at its first character", () => {
+    const doc = "SELECT 1;SELECT 2;";
+    expect(at(doc, doc.indexOf("SELECT 2")).sql).toBe("SELECT 2;");
+    expect(at(doc, doc.length).sql).toBe("SELECT 2;");
+  });
   it("does not mistake a PostgreSQL plain-string backslash for an escaped quote", () => {
     const sql = String.raw`SELECT '\'; DELETE FROM important;`;
     expect(at(sql, 3).sql).toBe(String.raw`SELECT '\';`);

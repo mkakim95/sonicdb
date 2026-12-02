@@ -7,6 +7,19 @@ export interface SqlRange {
   sql: string;
 }
 
+interface JsonObjectArguments {
+  depth: number;
+  bracketDepth: number;
+  hasSeparator: boolean;
+  keyCanEnd: boolean;
+}
+
+const identifierStart = /[A-Za-z_\u0080-\uFFFF]/;
+const identifierPart = /[A-Za-z0-9_$\u0080-\uFFFF]/;
+const expectsOperand =
+  /^(?:AND|CASE|ELSE|FROM|IN|INFIX NOT|IS|IS NOT|NOT|OR|THEN|WHEN)$/;
+const infixOperator = /^(?:BETWEEN|ESCAPE|ILIKE|LIKE|SIMILAR)$/;
+
 /** Split only at SQL terminators outside quoted text and comments. */
 function statementRanges(
   doc: string,
@@ -21,7 +34,9 @@ function statementRanges(
   let nativePositional = false;
   let headerWords: string[] = [];
   const brackets: number[] = [];
-  const identifierPart = /[A-Za-z0-9_$\u0080-\uFFFF]/;
+  const postgresParameters = parameter && engine === "postgresql";
+  const jsonObjects: JsonObjectArguments[] = [];
+  let token = "";
   while (i < doc.length) {
     const char = doc[i]!;
     const next = doc[i + 1];
@@ -58,24 +73,62 @@ function statementRanges(
       continue;
     }
     if (start < 0) start = i;
+    const previousToken = token;
+    token = char;
+    const jsonObject = jsonObjects[jsonObjects.length - 1];
+    const json =
+      jsonObject?.depth === depth && jsonObject.bracketDepth === brackets.length
+        ? jsonObject
+        : undefined;
+    const readingJsonKey = json && !json.hasSeparator;
+    const readHeader = depth === 0 && headerWords.length < 4;
     if (
       parameter &&
       engine !== "clickhouse" &&
-      depth === 0 &&
-      headerWords.length < 4 &&
-      /[A-Za-z_\u0080-\uFFFF]/.test(char)
+      (postgresParameters || readHeader) &&
+      identifierStart.test(char)
     ) {
       const wordStart = i++;
       while (i < doc.length && identifierPart.test(doc[i]!)) i++;
-      headerWords.push(doc.slice(wordStart, i).toUpperCase());
-      const [first, second, third, fourth] = headerWords;
-      const kind = second === "OR" && third === "REPLACE" ? fourth : second;
-      nativePositional =
-        first === "PREPARE" ||
-        (first === "CREATE" && (kind === "FUNCTION" || kind === "PROCEDURE"));
+      const word = doc.slice(wordStart, i).toUpperCase();
+      token = previousToken === "." ? ".identifier" : word;
+      if (word === "NOT" && previousToken === "IS") token = "IS NOT";
+      if (
+        word === "JSON" &&
+        (previousToken === "IS" || previousToken === "IS NOT")
+      )
+        token = "IS JSON";
+      if (word === "TIME" && previousToken === "AT") token = "AT TIME";
+      if (readHeader) {
+        headerWords.push(word);
+        const [first, second, third, fourth] = headerWords;
+        const kind = second === "OR" && third === "REPLACE" ? fourth : second;
+        nativePositional =
+          first === "PREPARE" ||
+          (first === "CREATE" && (kind === "FUNCTION" || kind === "PROCEDURE"));
+      }
+      if (readingJsonKey) {
+        if (token === "NOT" && json.keyCanEnd) token = "INFIX NOT";
+        if (token === "VALUE" && previousToken !== "IS JSON" && json.keyCanEnd)
+          json.hasSeparator = true;
+        else
+          json.keyCanEnd =
+            !expectsOperand.test(token) &&
+            !(
+              (json.keyCanEnd || previousToken === "INFIX NOT") &&
+              infixOperator.test(token)
+            ) &&
+            !(token === "TO" && previousToken === "SIMILAR") &&
+            !(token === "ZONE" && previousToken === "AT TIME") &&
+            !(
+              (token === "SYMMETRIC" || token === "ASYMMETRIC") &&
+              previousToken === "BETWEEN"
+            );
+      }
       continue;
     }
     if (char === "'" || char === '"' || char === "`") {
+      if (readingJsonKey) json.keyCanEnd = true;
       const quote = char;
       if (engine === "clickhouse" && depth === 0) topTokens.push("<quoted>");
       const backslashEscapes =
@@ -114,8 +167,22 @@ function statementRanges(
       if (tag) {
         const end = doc.indexOf(tag, i + tag.length);
         i = end < 0 ? doc.length : end + tag.length;
+        if (readingJsonKey) json.keyCanEnd = true;
         continue;
       }
+    }
+    // JSON_OBJECT and JSON_OBJECTAGG accept either VALUE or a single colon
+    // between expressions. Only the constructor's own argument level counts.
+    if (
+      readingJsonKey &&
+      json.keyCanEnd &&
+      char === ":" &&
+      previous !== ":" &&
+      next !== ":"
+    ) {
+      json.hasSeparator = true;
+      i++;
+      continue;
     }
     if (
       parameter &&
@@ -130,13 +197,14 @@ function statementRanges(
       ).exec(doc.slice(i))?.[0];
       if (name && !identifierPart.test(doc[i + name.length] ?? "")) {
         parameter(i, i + name.length, name);
+        if (readingJsonKey) json.keyCanEnd = true;
         i += name.length;
         if (engine === "clickhouse" && depth === 0)
           topTokens.push("<parameter>");
         continue;
       }
     }
-    if (engine === "clickhouse" && /[A-Za-z_\u0080-\uFFFF]/.test(char)) {
+    if (engine === "clickhouse" && identifierStart.test(char)) {
       const wordStart = i++;
       while (i < doc.length && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(doc[i]!)) i++;
       if (depth === 0) {
@@ -166,6 +234,16 @@ function statementRanges(
       headerWords = [];
       nativePositional = false;
       brackets.length = 0;
+      jsonObjects.length = 0;
+    }
+    if (json && char === ",") {
+      json.hasSeparator = false;
+      json.keyCanEnd = false;
+    } else if (readingJsonKey) {
+      json.keyCanEnd =
+        char === "[" ||
+        (char === "(" && previousToken !== "OPERATOR") ||
+        /[0-9]/.test(char);
     }
     if (engine === "clickhouse" && depth === 0 && char !== ";")
       topTokens.push(char);
@@ -173,8 +251,23 @@ function statementRanges(
     // Parentheses allow an unambiguous named value in a subscript.
     if (parameter && char === "[") brackets.push(depth);
     if (parameter && char === "]") brackets.pop();
-    if (char === "(") depth++;
-    if (char === ")") depth = Math.max(0, depth - 1);
+    if (char === "(") {
+      depth++;
+      if (
+        postgresParameters &&
+        (previousToken === "JSON_OBJECT" || previousToken === "JSON_OBJECTAGG")
+      )
+        jsonObjects.push({
+          depth,
+          bracketDepth: brackets.length,
+          hasSeparator: false,
+          keyCanEnd: false,
+        });
+    }
+    if (char === ")") {
+      if (jsonObject?.depth === depth) jsonObjects.pop();
+      depth = Math.max(0, depth - 1);
+    }
     i++;
   }
   if (start >= 0) statements.push({ from: start, to: doc.length });
@@ -210,8 +303,8 @@ export function statementAt(
   const doc = state.doc.toString();
   const statements = statementRanges(doc, engine);
   const chosen =
-    statements.find((span) => span.from <= head && head <= span.to) ??
-    [...statements].reverse().find((span) => span.to < head);
+    statements.find((span) => span.from <= head && head < span.to) ??
+    [...statements].reverse().find((span) => span.to <= head);
   return chosen
     ? { ...chosen, sql: doc.slice(chosen.from, chosen.to) }
     : { from: head, to: head, sql: "" };

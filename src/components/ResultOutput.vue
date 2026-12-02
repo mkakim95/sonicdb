@@ -221,6 +221,7 @@ function selectedRange(bounds: GridBounds | null) {
 }
 defineExpose({
   openFind,
+  commitCellEdit: () => grid.value?.commitCellEdit(),
   exportLoaded: chooseExport,
   get canExportLoaded() {
     return hasData.value && !previewing.value && !busyAction.value;

@@ -472,6 +472,7 @@ function reveal(row: number, column: number) {
 }
 defineExpose({
   reveal,
+  commitCellEdit: commitEdit,
   openColumns: () => columnsDialog.value?.open(),
   openRowView,
   /** The cell the selection ends at, which a search starts from. */
