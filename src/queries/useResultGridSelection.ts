@@ -251,14 +251,18 @@ export function useResultGridSelection(
       }
       rows.forEach((values, rowIndex) => {
         const row = start.rowStart + rowIndex;
-        values.forEach((text, columnIndex) => {
-          const name = names[columnIndex]!;
-          if (row < rowCount.value) edits.set(row, name, { text });
-          else {
-            const insert = newRows.value[row - rowCount.value];
-            if (insert) edits.setNew(insert.id, name, { text });
-          }
-        });
+        if (row < rowCount.value) {
+          edits.setRow(
+            row,
+            Object.fromEntries(values.map((text, i) => [names[i]!, { text }])),
+          );
+        } else {
+          const insert = newRows.value[row - rowCount.value];
+          if (insert)
+            values.forEach((text, i) =>
+              edits.setNew(insert.id, names[i]!, { text }),
+            );
+        }
       });
       applied = true;
       selection.value = {

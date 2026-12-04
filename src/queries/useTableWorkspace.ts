@@ -396,6 +396,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         tab.relocating ||
         edits.count(id) > 0);
     const guardedState = versioned && !readOnly ? tab.state : "readonly";
+    const editResult = ownsResult ? sessions.get(id).outcome?.result : null;
     const guardedReason = readOnly
       ? ""
       : versioned || tab.state === "readonly"
@@ -406,6 +407,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       reason: guardedReason,
       error: tab.error,
       submitting: tab.submitting,
+      preparingText: !!tab.textQueue,
       count: edits.count(id),
       summary: edits.summary(id),
       info: ownsResult ? tab.info : null,
@@ -448,6 +450,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         if (!versioned || readOnly) return undefined;
         const result = sessions.get(id).outcome?.result;
         if (!result?.resultId) return undefined;
+        if (tab.textQueue) await tab.textQueue.done;
         const pending = await withRowRead(id, () =>
           edits.begin(
             id,
@@ -487,6 +490,18 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         return true;
       },
       set: (row, column, value) => edits.set(id, row, column, value),
+      setRow: (row, values) => edits.setRow(id, row, values),
+      replaceText: (row, column, text) => {
+        if (versioned && !readOnly && editResult)
+          edits.replaceText(
+            id,
+            editResult.resultId,
+            row,
+            editResult.sets[0]?.columns.map((c) => c.name) ?? [],
+            column,
+            text,
+          );
+      },
       revertCell: (row, column) => edits.revertCell(id, row, column),
       revertAll: () => edits.revertAll(id),
       submit: () => edits.submit(id),

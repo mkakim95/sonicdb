@@ -40,7 +40,11 @@ async function copy() {
       role="group"
       aria-label="Pending changes"
     >
-      <span>{{ edits.summary || `${edits.count} changes` }}</span>
+      <span>{{
+        edits.preparingText
+          ? "Preparing edit…"
+          : edits.summary || `${edits.count} changes`
+      }}</span>
       <button
         :disabled="!edits.count || edits.submitting"
         title="Apply changes (⌘Enter)"
@@ -54,7 +58,12 @@ async function copy() {
       >
         Revert
       </button>
-      <button :disabled="!edits.count" @click="open(edits)">Preview SQL</button>
+      <button
+        :disabled="!edits.count || edits.preparingText"
+        @click="open(edits)"
+      >
+        Preview SQL
+      </button>
       <p v-if="edits.error" role="alert">{{ edits.error }}</p>
     </div>
     <dialog

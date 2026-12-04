@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
 import type { GridBounds, GridSelection } from "./gridCopy";
 import type { ColumnDescriptor, ViewCell } from "./results";
 import type { CellValue } from "./tableEdits";
@@ -35,9 +35,17 @@ export function useResultGridEditing(
     isSorting: () => boolean;
   },
 ) {
-  const editing = ref<{ row: number; column: number; text: string } | null>(
-    null,
-  );
+  const editing = ref<{
+    row: number;
+    column: number;
+    text: string;
+    modified: boolean;
+    replacement: boolean;
+  } | null>(null);
+  let opening = 0;
+  onScopeDispose(() => {
+    opening++;
+  });
   /**
    * The one cell the inspector edits: a multi-line or long value opened for
    * editing. Selecting any other cell only inspects it, so Apply can never
@@ -98,26 +106,38 @@ export function useResultGridEditing(
     const name = columnName(column);
     if (!edits || !edits.editable(name)) return;
     select(row, column);
-    if (row >= rowCount.value) {
-      const prior = newRows.value[row - rowCount.value]?.values[name];
-      editing.value = { row, column, text: typed ?? prior?.text ?? "" };
-      await nextTick();
-      editInput.value?.focus();
-      if (typed === undefined) editInput.value?.select();
-      return;
-    }
-    const original = await edits.begin(row, name);
-    if (original === undefined) return;
-    const pending = edits.value(row, name);
-    const text =
-      typed ??
-      (pending === undefined ? (original ?? "") : (pending?.text ?? ""));
-    if (typed === undefined && (text.includes("\n") || text.length > 1000)) {
-      inspectorCell.value = { row, column };
-      return;
+    const token = ++opening;
+    let text = typed ?? "";
+    const existing = row < rowCount.value;
+    if (typed === undefined) {
+      if (existing) {
+        const selected = selection.value;
+        const original = await edits.begin(row, name);
+        if (original === undefined || opening !== token) return;
+        if (selection.value !== selected) {
+          edits.release(row);
+          return;
+        }
+        const pending = edits.value(row, name);
+        text = pending === undefined ? (original ?? "") : (pending?.text ?? "");
+        if (text.includes("\n") || text.length > 1000) {
+          inspectorCell.value = { row, column };
+          return;
+        }
+      } else {
+        text = newRows.value[row - rowCount.value]?.values[name]?.text ?? "";
+      }
     }
     inspectorCell.value = null;
-    editing.value = { row, column, text };
+    // Typing replaces the value. Open the native input immediately and read
+    // the exact original and row version when the replacement is confirmed.
+    editing.value = {
+      row,
+      column,
+      text,
+      modified: typed !== undefined,
+      replacement: existing && typed !== undefined,
+    };
     await nextTick();
     editInput.value?.focus();
     if (typed === undefined) editInput.value?.select();
@@ -131,7 +151,14 @@ export function useResultGridEditing(
   function commitEdit() {
     const current = editing.value;
     if (!current) return;
-    if (current.row >= rowCount.value) {
+    if (current.replacement) {
+      props.edits?.replaceText(
+        current.row,
+        columnName(current.column),
+        current.text,
+      );
+    } else if (!current.modified) releaseRow(current.row);
+    else if (current.row >= rowCount.value) {
       const insert = newRows.value[current.row - rowCount.value];
       if (insert)
         props.edits?.setNew(insert.id, columnName(current.column), {
@@ -149,7 +176,8 @@ export function useResultGridEditing(
     if (row < rowCount.value) props.edits?.release(row);
   }
   function cancelEdit() {
-    if (editing.value) releaseRow(editing.value.row);
+    if (editing.value && !editing.value.replacement)
+      releaseRow(editing.value.row);
     editing.value = null;
     host.value?.focus({ preventScroll: true });
   }

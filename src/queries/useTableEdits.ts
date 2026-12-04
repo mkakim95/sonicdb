@@ -63,6 +63,7 @@ export interface TabEdits {
   newRows: PendingInsert[];
   error: string;
   submitting: boolean;
+  textQueue: { done: Promise<boolean> } | null;
   relocationToken: number;
   relocating: boolean;
   /**
@@ -79,6 +80,7 @@ export interface GridEdits {
   reason: string;
   error: string;
   submitting: boolean;
+  preparingText: boolean;
   count: number;
   summary: string;
   info: RelationInfo | null;
@@ -102,6 +104,8 @@ export interface GridEdits {
   reorderBlocked: boolean;
   beforeReorder(): boolean;
   set(row: number, column: string, value: CellValue): void;
+  setRow(row: number, values: Record<string, CellValue>): void;
+  replaceText(row: number, column: string, text: string): void;
   revertCell(row: number, column: string): void;
   revertAll(): void;
   submit(): Promise<boolean>;
@@ -119,6 +123,7 @@ const empty = (): TabEdits => ({
   newRows: [],
   error: "",
   submitting: false,
+  textQueue: null,
   relocationToken: 0,
   relocating: false,
   resultId: null,
@@ -255,6 +260,12 @@ export function useTableEdits(deps: TableEditsDeps) {
       return null;
     adopt(tab, resultId);
     const table = tab.table;
+    const rows = tab.rows;
+    const current = () =>
+      tabs[id] === tab &&
+      tab.rows === rows &&
+      tab.resultId === resultId &&
+      (!deps.currentResult?.(id) || deps.currentResult(id) === resultId);
     const known = tab.rows[row]?.original ?? {};
     const names = [
       ...new Set([...(tab.rows[row] ? [] : table.key), ...wanted]),
@@ -263,16 +274,10 @@ export function useTableEdits(deps: TableEditsDeps) {
     try {
       read = await readCells(resultId, row, columns, names);
     } catch (error) {
-      if (tabs[id] === tab)
-        tab.error = `Could not read this row: ${errorText(error)}`;
+      if (current()) tab.error = `Could not read this row: ${errorText(error)}`;
       return null;
     }
-    if (
-      tabs[id] !== tab ||
-      tab.resultId !== resultId ||
-      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
-    )
-      return null;
+    if (!current()) return null;
     let pending = tab.rows[row];
     if (!pending) {
       const key = table.key.map((name) => read[name]);
@@ -287,16 +292,11 @@ export function useTableEdits(deps: TableEditsDeps) {
         try {
           version = await deps.readVersion(id, resultId, tab.nodeId, row);
         } catch (error) {
-          if (tabs[id] === tab)
+          if (current())
             tab.error = `Could not read this row's version: ${errorText(error)}`;
           return null;
         }
-        if (
-          tabs[id] !== tab ||
-          tab.resultId !== resultId ||
-          (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
-        )
-          return null;
+        if (!current()) return null;
         // Another edit start may have created and changed this draft while
         // the version IPC was pending. Keep its original version and changes.
         pending = tab.rows[row];
@@ -330,6 +330,7 @@ export function useTableEdits(deps: TableEditsDeps) {
   ): Promise<boolean> {
     const tab = tabs[id];
     if (!tab?.table || tab.state !== "editable") return false;
+    if (tab.textQueue && !(await tab.textQueue.done)) return false;
     const table = tab.table;
     const current = () =>
       tabs[id] === tab &&
@@ -446,18 +447,55 @@ export function useTableEdits(deps: TableEditsDeps) {
     const pending = tabs[id]?.rows[row];
     if (pending && !changed(pending)) delete tabs[id]!.rows[row];
   }
-  function set(id: string, row: number, column: string, value: CellValue) {
+  function setRow(id: string, row: number, values: Record<string, CellValue>) {
     const pending = tabs[id]?.rows[row];
-    if (!pending || !editable(id, column)) return;
-    const original = pending.original[column];
-    if (original === (value === null ? null : value.text))
-      delete pending.changes[column];
-    else pending.changes[column] = value;
-    if (!Object.keys(pending.changes).length) delete tabs[id]!.rows[row];
+    if (!pending) return;
+    for (const [column, value] of Object.entries(values)) {
+      if (!editable(id, column)) continue;
+      if (pending.original[column] === (value === null ? null : value.text))
+        delete pending.changes[column];
+      else pending.changes[column] = value;
+    }
+    release(id, row);
+  }
+  function set(id: string, row: number, column: string, value: CellValue) {
+    setRow(id, row, { [column]: value });
+  }
+  /** Stage confirmed replacements in order, even if the user moves on while reading. */
+  function replaceText(
+    id: string,
+    resultId: string,
+    row: number,
+    columns: string[],
+    column: string,
+    text: string,
+  ) {
+    const tab = tabs[id];
+    if (!tab || tab.submitting) return;
+    tab.textQueue ??= { done: Promise.resolve(true) };
+    const queue = tab.textQueue;
+    const current = () => tabs[id] === tab && tab.textQueue === queue;
+    const done = queue.done.then(async (previousOk) => {
+      if (!current()) return false;
+      const pending = await begin(id, resultId, row, columns, [column]);
+      if (
+        !current() ||
+        !pending ||
+        tab.resultId !== resultId ||
+        (deps.canEdit && !deps.canEdit(id))
+      )
+        return false;
+      set(id, row, column, { text });
+      return previousOk;
+    });
+    queue.done = done;
+    void done.then(() => {
+      if (current() && queue.done === done) tab.textQueue = null;
+    });
   }
   function revertCell(id: string, row: number, column: string) {
     const tab = tabs[id];
-    if (!tab || tab.submitting) return;
+    if (!tab || tab.submitting || tab.textQueue) return;
     const pending = tab.rows[row];
     if (!pending) return;
     delete pending.changes[column];
@@ -469,6 +507,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     clear(tab);
   }
   function clear(tab: TabEdits) {
+    tab.textQueue = null;
     tab.rows = {};
     tab.elsewhere = [];
     tab.deletes = {};
@@ -491,7 +530,8 @@ export function useTableEdits(deps: TableEditsDeps) {
       ) +
       (tab?.newRows.length ?? 0) +
       Object.keys(tab?.deletes ?? {}).length +
-      (tab?.deletedElsewhere.length ?? 0)
+      (tab?.deletedElsewhere.length ?? 0) +
+      Number(!!tab?.textQueue)
     );
   }
   function summary(id: string) {
@@ -539,6 +579,7 @@ export function useTableEdits(deps: TableEditsDeps) {
   ): Promise<number | null> {
     const tab = tabs[id];
     if (!tab?.table) return null;
+    if (tab.textQueue && !(await tab.textQueue.done)) return null;
     const had = !!tab.rows[row];
     const original = await begin(
       id,
@@ -618,6 +659,9 @@ export function useTableEdits(deps: TableEditsDeps) {
   }
   async function submit(id: string): Promise<boolean> {
     const tab = tabs[id];
+    while (tab?.textQueue) {
+      if (!(await tab.textQueue.done) || tabs[id] !== tab) return false;
+    }
     if (!tab || !count(id)) return true;
     if (deps.canEdit && !deps.canEdit(id)) {
       tab.error =
@@ -790,6 +834,8 @@ export function useTableEdits(deps: TableEditsDeps) {
     prepareRows,
     release,
     set,
+    setRow,
+    replaceText,
     revertCell,
     revertAll,
     count,

@@ -769,6 +769,7 @@ defineExpose({
           v-if="editing"
           ref="editInput"
           v-model="editing.text"
+          @input="editing.modified = true"
           class="cell-editor"
           :aria-label="`Edit ${columnName(editing.column)}`"
           autocapitalize="off"
@@ -919,6 +920,7 @@ defineExpose({
         "
         role="menuitem"
         class="menu-item"
+        :disabled="edits.preparingText && selection.focus.row < rowCount"
         @click="menuEdit('revert')"
       >
         Revert cell

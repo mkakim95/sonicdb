@@ -405,7 +405,11 @@ async function native(page: Page, connection = profile) {
               );
               return { rowStart: start, columnStart, rows };
             },
-            result_copy_range: (args) => {
+            result_copy_range: async (args) => {
+              if (state.cellDelayMs)
+                await new Promise((resolve) =>
+                  setTimeout(resolve, state.cellDelayMs),
+                );
               const result = state.results[String(args.resultId)];
               const start = Number(args.rowStart ?? 0);
               const end = Number(args.rowEnd);
@@ -1444,4 +1448,102 @@ test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Apply", exact: true }),
   ).toBeDisabled();
+});
+
+test("paste preserves later changes when the first cell is unchanged", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const target = cell(page, 1, "name");
+  await target.click();
+  await target.evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "a\tnew note");
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  await expect(page.getByText(/1 row pasted/)).toBeVisible();
+  await expect(cell(page, 1, "note")).toHaveText("new note");
+  await page.getByRole("button", { name: "Preview SQL" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Pending changes as SQL" }),
+  ).toContainText(`SET "note" = E'new note' WHERE`);
+});
+test("an untouched NULL stays NULL and an intentional empty string can be staged", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const note = cell(page, 1, "note");
+  await note.click();
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const input = page.getByRole("textbox", { name: "Edit note" });
+  await grid.press("F2");
+  await input.press("Enter");
+  await expect(note).toHaveText("NULL");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toHaveCount(0);
+  await grid.press("F2");
+  await input.fill("temporary");
+  await input.fill("");
+  await input.press("Enter");
+  await page.getByRole("button", { name: "Preview SQL" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Pending changes as SQL" }),
+  ).toContainText(`SET "note" = E'' WHERE`);
+});
+test("tabbing past an untouched new row key preserves DEFAULT", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.getByRole("grid", { name: "Query results" }).press("Meta+n");
+  await page.getByRole("textbox", { name: "Edit id" }).press("Tab");
+  const name = page.getByRole("textbox", { name: "Edit name" });
+  await name.fill("Ada");
+  await name.press("Enter");
+  await page.getByRole("button", { name: "Preview SQL" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Pending changes as SQL" }),
+  ).toContainText("VALUES (DEFAULT, E'Ada', DEFAULT)");
+});
+test("typing during an exact cell read retains all characters", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.evaluate(() => ((window as any).__editTest.cellDelayMs = 250));
+  await page.getByRole("grid", { name: "Query results" }).focus();
+  await page.keyboard.type("abc", { delay: 15 });
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await expect(input).toHaveValue("abc");
+  await input.press("Enter");
+  await expect(cell(page, 1, "name")).toHaveText("abc");
+});
+
+test("Enter during a delayed edit preserves the confirmed cell after moving on", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.evaluate(() => ((window as any).__editTest.cellDelayMs = 250));
+  await page.getByRole("grid", { name: "Query results" }).focus();
+  await page.keyboard.type("abc");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("memo");
+  const input = page.getByRole("textbox", { name: "Edit note" });
+  await expect(input).toHaveValue("memo");
+  await expect(cell(page, 1, "name")).toHaveText("abc");
+  await input.press("Enter");
+  await expect(cell(page, 1, "note")).toHaveText("memo");
 });

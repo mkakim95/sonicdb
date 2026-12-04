@@ -531,6 +531,33 @@ describe("useTableEdits", () => {
       note: null,
     });
   });
+  it("applies confirmed replacements in typing order before submitting", async () => {
+    const h = harness([["1", "a", null]]);
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    h.edits.replaceText("t", "r", 0, COLUMNS, "name", "first");
+    h.edits.replaceText("t", "r", 0, COLUMNS, "name", "second");
+    expect(await h.edits.submit("t")).toBe(true);
+    expect(h.ran[0]).toContain(`SET "name" = E'second'`);
+    expect(h.edits.count("t")).toBe(0);
+  });
+  it("reverting during a replacement read cannot recreate the edit", async () => {
+    const h = harness([["1", "a", null]]);
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    let finish!: (value: typeof version) => void;
+    h.deps.readVersion = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    h.edits.replaceText("t", "r", 0, COLUMNS, "name", "first");
+    const done = h.edits.tabs.t!.textQueue!.done;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    h.edits.revertAll("t");
+    finish(version);
+    expect(await done).toBe(false);
+    expect(h.edits.tabs.t!.rows).toEqual({});
+    expect(h.edits.count("t")).toBe(0);
+    expect(h.edits.script("t")).toBe("");
+  });
   it("ignores a late version after the page or table target changes", async () => {
     const h = harness([["1", "a", null]]);
     let resolve!: (value: typeof version) => void;
