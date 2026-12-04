@@ -19,7 +19,8 @@ import {
   derivedConnectionName,
   draftFromProfile,
   emptyDraft,
-  validateConnectionForm,
+  connectionFieldIssue,
+  type ConnectionFieldIssue,
   type PasswordMode,
 } from "./form";
 import type {
@@ -67,6 +68,7 @@ export function useConnectionForm(options: {
   const forgetPassword = ref(false);
   const forgetSshPassphrase = ref(false);
   const formError = ref("");
+  const fieldIssue = ref<ConnectionFieldIssue | null>(null);
   const tested = ref("");
   const connectionUrl = ref("");
   const urlExpanded = ref(false);
@@ -291,7 +293,6 @@ export function useConnectionForm(options: {
   });
   const canImportUrl = computed(
     () =>
-      !original.value &&
       !options.busy.value &&
       !testing.value &&
       !saving.value &&
@@ -308,8 +309,9 @@ export function useConnectionForm(options: {
     ],
     () => {
       formError.value = "";
+      fieldIssue.value = null;
     },
-    { deep: true },
+    { deep: true, flush: "sync" },
   );
 
   // These presentation fields are never used to establish the test connection.
@@ -555,6 +557,17 @@ export function useConnectionForm(options: {
       return false;
     }
     const parsed = result.value;
+    const editing = Boolean(original.value);
+    const current = draft.value;
+    if (
+      editing &&
+      current.ssm &&
+      (parsed.engine === "clickhouse" || parsed.tlsMode !== "verify-full")
+    ) {
+      urlError.value =
+        "This URL is incompatible with the AWS SSM route. Choose a compatible URL or change the route first.";
+      return false;
+    }
     const endpoint = awsEndpoint(parsed.host);
     const service =
       endpoint &&
@@ -566,6 +579,13 @@ export function useConnectionForm(options: {
         : parsed.engine;
     const next = {
       ...emptyDraft(service),
+      id: current.id,
+      ...(editing && {
+        ssh: current.ssh,
+        ssm: current.ssm,
+        queryTimeoutSeconds: current.queryTimeoutSeconds,
+        databases: [...current.databases],
+      }),
       name: draft.value.name,
       folder: draft.value.folder,
       historyEnabled: draft.value.historyEnabled,
@@ -585,12 +605,16 @@ export function useConnectionForm(options: {
     resetDatabases({ resetLoading: true });
     draft.value = next;
     passwordValue.value = parsed.password || "";
-    sshPassphraseValue.value = "";
-    forgetPassword.value = false;
-    forgetSshPassphrase.value = false;
-    sshAside.value = null;
-    ssmAside.value = null;
-    sshKeyPathAside.value = "";
+    if (!editing) {
+      sshPassphraseValue.value = "";
+      forgetSshPassphrase.value = false;
+      sshAside.value = null;
+      ssmAside.value = null;
+      sshKeyPathAside.value = "";
+    }
+    if (!editing || parsed.password !== null)
+      forgetPassword.value = parsed.password === "";
+    urlExpanded.value = false;
     tested.value = "";
     formError.value = "";
     urlNotices.value = [...parsed.notices];
@@ -600,7 +624,7 @@ export function useConnectionForm(options: {
   }
 
   function validate() {
-    formError.value = validateConnectionForm(
+    fieldIssue.value = connectionFieldIssue(
       draft.value,
       passwordMode.value,
       passwordValue.value,
@@ -608,7 +632,8 @@ export function useConnectionForm(options: {
       sshPassphraseMode.value,
       sshPassphraseValue.value,
     );
-    return !formError.value;
+    formError.value = fieldIssue.value?.message ?? "";
+    return !fieldIssue.value;
   }
 
   function prepareConnectionPayload() {
@@ -729,6 +754,7 @@ export function useConnectionForm(options: {
     summary,
     transportNote,
     formError,
+    fieldIssue,
     testing,
     saving,
     tested,

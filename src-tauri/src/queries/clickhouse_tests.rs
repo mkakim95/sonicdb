@@ -201,6 +201,7 @@ async fn csv_import_validates_the_table_and_requires_a_verified_empty_response()
                 },
                 "test",
                 "accounts",
+                &Arc::default(),
             )
             .await;
         if let Some(expected_error) = expected_error {
@@ -2334,4 +2335,125 @@ async fn live_tunnel_latency_against_direct() {
             },
         }),
     );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse SONICDB_TEST_CH_PORT"]
+async fn live_csv_import_options_clickhouse() {
+    use crate::queries::csv_import::{fingerprint, stage_clickhouse_csv};
+    let mut session = ClickHouseSession::connect(&live_draft(), "sonicdb-test-only")
+        .await
+        .unwrap();
+    let table = format!("csv_import_{}", uuid::Uuid::new_v4().simple());
+    let id = || uuid::Uuid::new_v4().to_string();
+    let create = session
+        .execute(
+            &format!(
+                "CREATE TABLE default.{table} (id UInt32, note Nullable(String)) ENGINE=Memory"
+            ),
+            &id(),
+            control(),
+        )
+        .await;
+    assert_eq!(create.status, QueryStatus::Completed, "{create:?}");
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), b"1;NA\n2;\"NA\"\n3;\\N\n4;\n").unwrap();
+    let options = serde_json::from_value(serde_json::json!({
+        "delimiter":"semicolon","hasHeader":false,"nullToken":"NA"
+    }))
+    .unwrap();
+    let job = Arc::default();
+    let csv = stage_clickhouse_csv(
+        source.path(),
+        &fingerprint(source.path()).unwrap(),
+        "default",
+        &table,
+        &[Some("id".into()), Some("note".into())],
+        &options,
+        &job,
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .import_csv(csv, "default", &table, &job)
+            .await
+            .unwrap(),
+        4
+    );
+    let verify = session.execute(&format!("SELECT throwIf(count() != 4 OR countIf(id=1 AND isNull(note)) != 1 OR countIf(id=2 AND note='NA') != 1 OR countIf(id=3 AND hex(note)='5C4E') != 1 OR countIf(id=4 AND note='') != 1) FROM default.{table}"), &id(), control()).await;
+    let cleanup = session
+        .execute(&format!("DROP TABLE default.{table}"), &id(), control())
+        .await;
+    assert_eq!(cleanup.status, QueryStatus::Completed, "{cleanup:?}");
+    assert_eq!(verify.status, QueryStatus::Completed, "{verify:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable ClickHouse SONICDB_TEST_CH_PORT"]
+async fn live_csv_import_cancel_clickhouse_stops_an_active_insert() {
+    use crate::queries::csv_import::{fingerprint, stage_clickhouse_csv};
+    let draft = live_draft();
+    let mut session = ClickHouseSession::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    let table = format!("csv_cancel_{}", uuid::Uuid::new_v4().simple());
+    let create = session.execute(
+        &format!("CREATE TABLE default.{table} (id UInt32, delay UInt8 MATERIALIZED sleepEachRow(0.1)) ENGINE=Memory"),
+        &uuid::Uuid::new_v4().to_string(), control(),
+    ).await;
+    assert_eq!(create.status, QueryStatus::Completed, "{create:?}");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("id\n{}", "1\n".repeat(24))).unwrap();
+    let job = Arc::default();
+    let csv = stage_clickhouse_csv(
+        file.path(),
+        &fingerprint(file.path()).unwrap(),
+        "default",
+        &table,
+        &[Some("id".into())],
+        &Default::default(),
+        &job,
+    )
+    .unwrap();
+    let writer = {
+        let job = job.clone();
+        let table = table.clone();
+        tokio::spawn(async move { session.import_csv(csv, "default", &table, &job).await })
+    };
+    // Observe the server-side INSERT before cancelling so this exercises KILL QUERY.
+    let observer = reqwest::Client::new();
+    let endpoint = format!("http://127.0.0.1:{}", draft.port);
+    let active = || async {
+        observer.post(&endpoint).basic_auth("sonicdb", Some("sonicdb-test-only"))
+            .body(format!("SELECT count() FROM system.processes WHERE startsWith(query, 'INSERT INTO') AND position(query, '{table}') > 0"))
+            .send().await.unwrap().error_for_status().unwrap().text().await.unwrap().trim() != "0"
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !active().await {
+            assert!(
+                !writer.is_finished(),
+                "The INSERT ended before the cancellation check."
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    job.cancel();
+    let error = tokio::time::timeout(Duration::from_secs(8), writer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("CSV import cancelled."), "{error}");
+    assert!(!active().await, "The cancelled INSERT is still running");
+    observer
+        .post(endpoint)
+        .basic_auth("sonicdb", Some("sonicdb-test-only"))
+        .body(format!("DROP TABLE default.{table}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
 }

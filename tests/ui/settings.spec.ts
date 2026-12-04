@@ -251,7 +251,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await dialog.getByLabel("SQL font size").selectOption("16");
   await dialog.getByLabel("Wrap long lines").check();
   await dialog.getByLabel("Default page size").selectOption("1000");
-  await dialog.getByLabel("Transaction warning seconds").fill("1.9");
+  await dialog.getByLabel("Transaction warning seconds").fill("9");
   // Closing straight after typing still takes the value.
   await page.keyboard.press("Escape");
   expect(await stored(page)).toEqual({
@@ -260,7 +260,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
     editorFontSize: 16,
     editorLineWrapping: true,
     defaultPageSize: 1000,
-    transactionWarningSeconds: 1,
+    transactionWarningSeconds: 9,
   });
 
   await page.reload();
@@ -272,7 +272,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await expect(dialog.getByLabel("Wrap long lines")).toBeChecked();
   await expect(dialog.getByLabel("Default page size")).toHaveValue("1000");
   await expect(dialog.getByLabel("Transaction warning seconds")).toHaveValue(
-    "1",
+    "9",
   );
 });
 
@@ -302,6 +302,7 @@ test("Reset returns only the settings values, and leaves the layout alone", asyn
   await page.getByRole("textbox", { name: "SQL editor" }).fill("select 42;");
   await openFromFooter(page);
   await settings(page).getByRole("button", { name: "Reset settings" }).click();
+  await settings(page).getByRole("button", { name: "Confirm reset" }).click();
   await expect(settings(page).getByLabel("Theme")).toHaveValue("dark");
   await expect(settings(page).getByLabel("Interface scale")).toHaveValue("100");
   await expect(settings(page).getByLabel("SQL font size")).toHaveValue("13");
@@ -498,6 +499,7 @@ test("every control works from the keyboard and focus stays in the dialog", asyn
   expect((await stored(page)).transactionWarningSeconds).toBe(45);
   await dialog.getByRole("button", { name: "Reset settings" }).focus();
   await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Confirm reset" }).click();
   expect(await stored(page)).toEqual(DEFAULTS);
 });
 
@@ -659,6 +661,7 @@ test("changing settings asks the backend for nothing", async ({ page }) => {
   await settings(page).getByLabel("Default page size").selectOption("1000");
   await settings(page).getByLabel("Transaction warning seconds").fill("30");
   await settings(page).getByRole("button", { name: "Reset settings" }).click();
+  await settings(page).getByRole("button", { name: "Confirm reset" }).click();
   await settings(page).getByRole("button", { name: "Done" }).click();
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as any).__calls)).toEqual(before);
@@ -707,9 +710,11 @@ test("result limits are applied to the native store and restored after reload", 
   await openFromFooter(page);
   const dialog = settings(page);
   await dialog.getByLabel("Maximum rows per query").fill("25000");
-  await dialog.getByLabel("Memory per query").fill("4096");
-  await dialog.getByLabel("Total result memory").fill("8192");
-  await dialog.getByRole("button", { name: "Apply result limits" }).click();
+  await expect(dialog.getByLabel("Memory per query")).toHaveValue("64");
+  await dialog.getByLabel("Memory per query").fill("4");
+  await dialog.getByLabel("Total result memory").fill("8");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   const limits = { maxRows: 25000, queryBytes: 4194304, globalBytes: 8388608 };
   const applied = () =>
     page.evaluate(
@@ -724,4 +729,87 @@ test("result limits are applied to the native store and restored after reload", 
     "25000",
   );
   await expect.poll(applied).toEqual({ limits });
+});
+
+test("invalid limits keep the draft visible and reset requires confirmation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openFromFooter(page);
+  const dialog = settings(page),
+    total = dialog.getByLabel("Total result memory");
+  await total.fill("63");
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(total).toHaveAttribute("aria-invalid", "true");
+  await expect(total).toHaveValue("63");
+  await expect(total).toBeFocused();
+  await total.fill("64.5");
+  await total.blur();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("sonicdb.resultLimits") ?? "null")
+            ?.globalBytes,
+      ),
+    )
+    .toBe(64.5 * 1024 * 1024);
+  await dialog.getByRole("button", { name: "Reset settings" }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await expect(total).toHaveValue("64.5");
+  const seconds = dialog.getByLabel("Transaction warning seconds");
+  await seconds.fill("1.9");
+  await page.keyboard.press("Escape");
+  await expect(seconds).toHaveAttribute("aria-invalid", "true");
+  await expect(seconds).toHaveValue("1.9");
+  await dialog
+    .getByRole("button", { name: "Discard unapplied values" })
+    .click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("a rejected native limit stays editable and preserves the last accepted sub-MiB budget", async ({
+  page,
+}) => {
+  await installNativeMock(page, () => {
+    localStorage.setItem(
+      "sonicdb.resultLimits",
+      JSON.stringify({ maxRows: 1000, queryBytes: 1024, globalBytes: 2048 }),
+    );
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        invoke: window.__createNativeInvoke({
+          list_connections: () => [],
+          set_result_limits: ({ limits }) => {
+            if (limits.maxRows === 1010)
+              throw new Error("Cannot change the limit during a query.");
+          },
+        }),
+      },
+    });
+  });
+  await page.goto("/");
+  await openFromFooter(page);
+  const dialog = settings(page);
+  await expect(dialog.getByLabel("Memory per query")).toHaveValue(
+    "0.0009765625",
+  );
+  const rows = dialog.getByLabel("Maximum rows per query");
+  await rows.fill("1010");
+  await rows.press("Tab");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Cannot change the limit",
+  );
+  await expect(rows).toHaveValue("1010");
+  await dialog
+    .getByRole("button", { name: "Discard unapplied values" })
+    .click();
+  await expect(rows).toHaveValue("1000");
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
 });

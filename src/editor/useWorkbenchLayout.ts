@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+export const MIN_SIDEBAR_WIDTH = 180;
 const LAYOUT_STORAGE_KEY = "sonicdb:workbench-layout:v1";
 
 export type VerticalMode = "split" | "results" | "editor";
@@ -45,14 +46,20 @@ export function useWorkbenchLayout(scale = () => 1) {
   const windowWidth = ref(window.innerWidth);
   const windowHeight = ref(window.innerHeight);
   const sidebarMax = computed(() =>
-    Math.max(220, Math.min(440, windowWidth.value / scale() - 580)),
+    Math.max(
+      MIN_SIDEBAR_WIDTH,
+      Math.min(440, windowWidth.value / scale() - 580),
+    ),
   );
   const resultsMax = computed(() =>
     Math.max(130, windowHeight.value / scale() - 330),
   );
   const saved = readSavedLayout();
   const sidebarWidth = ref(
-    Math.max(180, Math.min(saved.sidebarWidth ?? 280, sidebarMax.value)),
+    Math.max(
+      MIN_SIDEBAR_WIDTH,
+      Math.min(saved.sidebarWidth ?? 280, sidebarMax.value),
+    ),
   );
   const resultsHeight = ref(
     Math.max(130, Math.min(saved.resultsHeight ?? 320, resultsMax.value)),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ColumnDefaultKind from "./ColumnDefaultKind.vue";
 import { computed, onMounted, useId, useTemplateRef } from "vue";
 import type { TableDesigner } from "../designer/useTableDesigner";
 
@@ -13,10 +14,7 @@ const existing = computed(() =>
 );
 const nameInput = useTemplateRef<HTMLInputElement>("nameInput");
 const id = useId();
-const invalid = (field: string) =>
-  props.designer.problems.value.some(
-    (problem) => problem.field === `columns.${column.value?.uid}.${field}`,
-  );
+
 const position = computed({
   get: () => draft.value.columns.findIndex((item) => item === column.value),
   set: (at: number) => {
@@ -42,8 +40,8 @@ onMounted(() => nameInput.value?.focus());
       <input
         ref="nameInput"
         v-model="column.name"
+        v-bind="designer.fieldAttrs(`columns.${column.uid}.name`)"
         aria-label="Column name"
-        :aria-invalid="invalid('name')"
         spellcheck="false"
         autocapitalize="off"
         autocorrect="off"
@@ -53,9 +51,9 @@ onMounted(() => nameInput.value?.focus());
       Type
       <input
         v-model="column.dataType"
+        v-bind="designer.fieldAttrs(`columns.${column.uid}.dataType`)"
         aria-label="Column type"
         :list="`${id}-types`"
-        :aria-invalid="invalid('dataType')"
         :aria-describedby="!pg ? `${id}-type-help` : undefined"
         spellcheck="false"
         autocapitalize="off"
@@ -70,25 +68,22 @@ onMounted(() => nameInput.value?.focus());
       />
     </datalist>
     <label v-if="pg" class="add-column-null">
-      <input v-model="column.notNull" type="checkbox" /> Not null
+      <input
+        v-model="column.notNull"
+        v-bind="designer.fieldAttrs(`columns.${column.uid}.notNull`)"
+        type="checkbox"
+      />
+      Not null
     </label>
     <p v-else :id="`${id}-type-help`" class="add-column-help">
       Use Nullable(T) to allow NULL, for example Nullable(String).
     </p>
-    <label v-if="!pg">
-      Default kind
-      <select v-model="column.defaultKind">
-        <option>DEFAULT</option>
-        <option>MATERIALIZED</option>
-        <option>ALIAS</option>
-        <option>EPHEMERAL</option>
-      </select>
-    </label>
+    <ColumnDefaultKind v-if="!pg" :column="column" :designer="designer" />
     <label :class="{ 'add-column-wide': pg }">
       Default expression
       <input
         v-model="column.defaultExpression"
-        :aria-invalid="invalid('defaultExpression')"
+        v-bind="designer.fieldAttrs(`columns.${column.uid}.defaultExpression`)"
         :aria-describedby="`${id}-default-help`"
         placeholder="e.g. 0, 'pending', now()"
         spellcheck="false"
@@ -102,7 +97,11 @@ onMounted(() => nameInput.value?.focus());
     </p>
     <label class="add-column-wide">
       Comment
-      <input v-model="column.comment" aria-label="Column comment" />
+      <input
+        v-model="column.comment"
+        v-bind="designer.fieldAttrs(`columns.${column.uid}.comment`)"
+        aria-label="Column comment"
+      />
     </label>
     <label v-if="!pg" class="add-column-wide">
       Position

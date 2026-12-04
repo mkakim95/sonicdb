@@ -24,10 +24,26 @@ const current = computed(
   () =>
     draft.value.columns.find((column) => column.uid === selected.value) ?? null,
 );
-const invalid = (column: ColumnDraft, key: string) =>
-  props.designer.problems.value.some(
-    (problem) => problem.field === `columns.${column.uid}.${key}`,
+function selectColumn(uid: number) {
+  selected.value = uid;
+}
+defineExpose({ selectColumn });
+function configured(column: ColumnDraft) {
+  return !!(
+    column.identity ||
+    column.generated ||
+    column.collation ||
+    column.using ||
+    column.codec ||
+    column.materialize ||
+    (column.defaultKind && column.defaultKind !== "DEFAULT")
   );
+}
+async function showOptions(column: ColumnDraft) {
+  selectColumn(column.uid);
+  await nextTick();
+  options.value?.focusOptions();
+}
 const options =
   useTemplateRef<InstanceType<typeof ColumnEditOptions>>("options");
 const typeChanged = (column: ColumnDraft) => {
@@ -113,6 +129,10 @@ function restore(column: ColumnDraft) {
 </script>
 
 <template>
+  <p v-if="!pg" class="designer-hint">
+    Use Nullable(T) to allow NULL. Open the Engine tab to review the sorting key
+    and primary key.
+  </p>
   <table ref="columnsTable" aria-label="Columns" class="designer-grid">
     <thead>
       <tr>
@@ -139,10 +159,9 @@ function restore(column: ColumnDraft) {
           <input
             v-model="column.name"
             :aria-label="`Column ${index + 1} name`"
-            data-field="name"
+            v-bind="designer.fieldAttrs(`columns.${column.uid}.name`)"
             placeholder="column_name"
             :disabled="column.dropped || !!column.locked"
-            :aria-invalid="invalid(column, 'name')"
             spellcheck="false"
             autocapitalize="off"
             autocorrect="off"
@@ -153,10 +172,9 @@ function restore(column: ColumnDraft) {
           <input
             v-model="column.dataType"
             :aria-label="`Column ${index + 1} type`"
-            data-field="dataType"
+            v-bind="designer.fieldAttrs(`columns.${column.uid}.dataType`)"
             list="designer-types"
             :disabled="column.dropped || !!column.locked"
-            :aria-invalid="invalid(column, 'dataType')"
             spellcheck="false"
             autocapitalize="off"
             autocorrect="off"
@@ -195,7 +213,7 @@ function restore(column: ColumnDraft) {
             v-model="column.notNull"
             type="checkbox"
             :aria-label="`Column ${index + 1} not null`"
-            data-field="notNull"
+            v-bind="designer.fieldAttrs(`columns.${column.uid}.notNull`)"
             :title="notNullReason(column)"
             :disabled="
               column.dropped ||
@@ -208,13 +226,14 @@ function restore(column: ColumnDraft) {
           <input
             v-model="column.defaultExpression"
             :aria-label="`Column ${index + 1} default`"
-            data-field="defaultExpression"
+            v-bind="
+              designer.fieldAttrs(`columns.${column.uid}.defaultExpression`)
+            "
             :placeholder="defaultPlaceholder(column)"
             :title="defaultPlaceholder(column)"
             :disabled="
               column.dropped || !!column.identity || !!column.generated
             "
-            :aria-invalid="invalid(column, 'defaultExpression')"
             spellcheck="false"
             autocapitalize="off"
             autocorrect="off"
@@ -224,11 +243,30 @@ function restore(column: ColumnDraft) {
           <input
             v-model="column.comment"
             :aria-label="`Column ${index + 1} comment`"
-            data-field="comment"
+            v-bind="designer.fieldAttrs(`columns.${column.uid}.comment`)"
             :disabled="column.dropped"
           />
         </td>
         <td class="designer-col-tools designer-row-tools">
+          <button
+            v-if="!column.dropped"
+            class="designer-icon"
+            :aria-label="`More options for column ${index + 1}${configured(column) ? ', configured' : ''}`"
+            :title="
+              configured(column)
+                ? 'Column options configured'
+                : 'More column options'
+            "
+            @click="showOptions(column)"
+          >
+            <span
+              v-if="configured(column)"
+              class="designer-option-dot"
+              aria-hidden="true"
+              >●</span
+            >
+            ›
+          </button>
           <button
             class="designer-icon"
             :class="{ 'designer-idle': unmovable(column) }"
@@ -283,7 +321,11 @@ function restore(column: ColumnDraft) {
     />
   </datalist>
   <div class="designer-row-actions">
-    <button data-action="add-column" @click="add">
+    <button
+      data-action="add-column"
+      v-bind="designer.fieldAttrs('columns')"
+      @click="add"
+    >
       <span aria-hidden="true">+</span> Add column
     </button>
     <span class="designer-hint"

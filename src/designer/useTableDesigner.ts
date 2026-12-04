@@ -81,6 +81,13 @@ export function useTableDesigner(
   let initial = JSON.stringify(draft.value);
   const typeNames = ref<string[]>(fallbackTypes(profile.engine));
   const problems = computed(() => validateDraft(draft.value, original.value));
+  const invalidFields = computed(
+    () => new Set(problems.value.map((problem) => problem.field)),
+  );
+  const fieldAttrs = (field: string) => ({
+    "data-field": field,
+    "aria-invalid": invalidFields.value.has(field),
+  });
   const script = computed(() =>
     problems.value.length ? null : designScript(original.value, draft.value),
   );
@@ -262,6 +269,7 @@ export function useTableDesigner(
     draft,
     typeNames,
     problems,
+    fieldAttrs,
     script,
     changed,
     canApply,

@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import {
+  moveAdjacent,
   addKey,
   addForeignKey,
   addCheck,
@@ -11,6 +12,7 @@ import {
 } from "../designer/model";
 import type { DesignerApi, TableDesigner } from "../designer/useTableDesigner";
 import { namespaceId, relationId } from "../metadata/tree";
+import DesignerMoveButtons from "./DesignerMoveButtons.vue";
 import ColumnListPicker from "./ColumnListPicker.vue";
 const props = defineProps<{
   designer: TableDesigner;
@@ -70,7 +72,12 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
       >
         Add primary key
       </button>
-      <button @click="addKey(draft, false)">Add unique key</button>
+      <button
+        v-bind="designer.fieldAttrs('keys')"
+        @click="addKey(draft, false)"
+      >
+        Add unique key
+      </button>
     </div>
     <fieldset
       v-for="key in draft.keys"
@@ -79,11 +86,16 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
     >
       <legend>{{ key.primary ? "Primary key" : "Unique key" }}</legend>
       <label
-        >Key name <input v-model="key.name" :disabled="key.dropped"
+        >Key name
+        <input
+          v-model="key.name"
+          v-bind="designer.fieldAttrs(`keys.${key.uid}.name`)"
+          :disabled="key.dropped"
       /></label>
       <ColumnListPicker
         v-if="key.editable && !key.dropped"
         v-model="key.columns"
+        v-bind="designer.fieldAttrs(`keys.${key.uid}.columns`)"
         :draft="draft"
         label="Key columns"
       />
@@ -103,22 +115,33 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
     >
       <legend>Foreign key</legend>
       <label
-        >Foreign key name <input v-model="fk.name" :disabled="fk.dropped"
+        >Foreign key name
+        <input
+          v-model="fk.name"
+          v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.name`)"
+          :disabled="fk.dropped"
       /></label>
       <template v-if="fk.editable && !fk.dropped">
         <ColumnListPicker
           v-model="fk.columns"
+          v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.columns`)"
           :draft="draft"
           label="Foreign key columns"
         />
         <label
           >Referenced schema
-          <input v-model="fk.targetNamespace" @change="suggest(fk)"
+          <input
+            v-model="fk.targetNamespace"
+            v-bind="
+              designer.fieldAttrs(`foreignKeys.${fk.uid}.targetNamespace`)
+            "
+            @change="suggest(fk)"
         /></label>
         <label
           >Referenced table
           <input
             v-model="fk.targetTable"
+            v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.targetTable`)"
             :list="`fk-tables-${fk.uid}`"
             @focus="suggest(fk)"
             @change="suggest(fk)"
@@ -128,9 +151,20 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
         </datalist>
         <div role="group" aria-label="Referenced columns">
           <ol>
-            <li v-for="(name, index) in fk.targetColumns" :key="index">
+            <li v-for="(name, index) in fk.targetColumns" :key="name">
               {{ name }}
+              <DesignerMoveButtons
+                :index="index"
+                :length="fk.targetColumns.length"
+                :label="`referenced column ${name}`"
+                @move="moveAdjacent(fk.targetColumns, index, $event)"
+              />
               <button
+                v-bind="
+                  designer.fieldAttrs(
+                    `foreignKeys.${fk.uid}.targetColumns.${index}`,
+                  )
+                "
                 :aria-label="`Remove referenced column ${name}`"
                 @click="fk.targetColumns.splice(index, 1)"
               >
@@ -141,6 +175,9 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
           <label
             >Referenced column
             <input
+              v-bind="
+                designer.fieldAttrs(`foreignKeys.${fk.uid}.targetColumns`)
+              "
               :list="`fk-columns-${fk.uid}`"
               @change="addReference(fk, $event)"
           /></label>
@@ -150,7 +187,10 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
         </div>
         <label
           >On update
-          <select v-model="fk.onUpdate">
+          <select
+            v-model="fk.onUpdate"
+            v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.onUpdate`)"
+          >
             <option
               v-for="action in actions"
               :key="action.value"
@@ -162,7 +202,10 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
         >
         <label
           >On delete
-          <select v-model="fk.onDelete">
+          <select
+            v-model="fk.onDelete"
+            v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.onDelete`)"
+          >
             <option
               v-for="action in actions"
               :key="action.value"
@@ -175,6 +218,7 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
         <label
           ><input
             v-model="fk.deferrable"
+            v-bind="designer.fieldAttrs(`foreignKeys.${fk.uid}.deferrable`)"
             type="checkbox"
             @change="!fk.deferrable && (fk.initiallyDeferred = false)"
           />Deferrable</label
@@ -182,6 +226,9 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
         <label
           ><input
             v-model="fk.initiallyDeferred"
+            v-bind="
+              designer.fieldAttrs(`foreignKeys.${fk.uid}.initiallyDeferred`)
+            "
             type="checkbox"
             :disabled="!fk.deferrable"
           />Initially deferred</label
@@ -208,12 +255,17 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
     >
       <legend>Check</legend>
       <label
-        >Check name <input v-model="check.name" :disabled="check.dropped"
+        >Check name
+        <input
+          v-model="check.name"
+          v-bind="designer.fieldAttrs(`checks.${check.uid}.name`)"
+          :disabled="check.dropped"
       /></label>
       <label v-if="check.editable"
         >Check expression
         <input
           v-model="check.expression"
+          v-bind="designer.fieldAttrs(`checks.${check.uid}.expression`)"
           :disabled="check.dropped"
           spellcheck="false"
       /></label>
@@ -236,7 +288,10 @@ function addReference(fk: ForeignKeyDraft, event: Event) {
       <legend>Constraint</legend>
       <label
         >Constraint name
-        <input v-model="constraint.name" :disabled="constraint.dropped"
+        <input
+          v-model="constraint.name"
+          v-bind="designer.fieldAttrs(`constraints.${constraint.uid}.name`)"
+          :disabled="constraint.dropped"
       /></label>
       <pre>{{ constraint.definition }}</pre>
       <button

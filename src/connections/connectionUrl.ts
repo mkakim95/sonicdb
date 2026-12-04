@@ -31,6 +31,9 @@ const PG_KEYS = new Set([
   "password",
   "sslmode",
   "connect_timeout",
+  "application_name",
+  "pgbouncer",
+  "channel_binding",
   "ssl",
 ]);
 const CH_KEYS = new Set(["database", "user", "password"]);
@@ -223,6 +226,18 @@ function parse(raw: string): ParsedConnectionUrl {
     const ssl = params.get("ssl");
     let tlsMode: TlsMode = "verify-full";
     const notices: string[] = [];
+    for (const key of ["application_name", "pgbouncer", "channel_binding"]) {
+      if (!params.has(key)) continue;
+      if (
+        key === "channel_binding" &&
+        !["disable", "prefer"].includes(params.get(key)!)
+      )
+        fail(
+          "unsupported",
+          "This channel_binding setting cannot be enforced by SonicDB.",
+        );
+      notices.push(`SonicDB does not apply the '${key}' URL parameter.`);
+    }
     if (rawTls === "disable") tlsMode = "disable";
     else if (rawTls === "verify-full") {
       // Exact supported mode.

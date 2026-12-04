@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, useTemplateRef } from "vue";
+import DesignerMoveButtons from "./DesignerMoveButtons.vue";
 import { suggestedIndexName } from "../designer/indexes";
 import {
   addIndex,
+  moveAdjacent,
   removeItem,
   restoreItem,
   columnName,
@@ -60,15 +62,14 @@ function addPart(index: IndexDraft, event: Event) {
   if (select.value) index.parts.push({ column: Number(select.value) });
   select.value = "";
 }
-function move(index: IndexDraft, position: number) {
-  [index.parts[position - 1], index.parts[position]] = [
-    index.parts[position]!,
-    index.parts[position - 1]!,
-  ];
-}
 </script>
 <template>
-  <div ref="root" class="designer-indexes">
+  <div
+    ref="root"
+    class="designer-indexes"
+    tabindex="-1"
+    v-bind="designer.fieldAttrs('indexes')"
+  >
     <datalist id="designer-index-types">
       <option
         v-for="method in [
@@ -94,6 +95,7 @@ function move(index: IndexDraft, position: number) {
         >Index name
         <input
           v-model="index.name"
+          v-bind="designer.fieldAttrs(`indexes.${index.uid}.name`)"
           :data-index-name="index.uid"
           aria-label="Index name"
           :disabled="
@@ -106,28 +108,42 @@ function move(index: IndexDraft, position: number) {
       >
         <label v-if="index.parts[0] && 'expression' in index.parts[0]"
           >Index expression
-          <input v-model="index.parts[0].expression" spellcheck="false"
+          <input
+            v-model="index.parts[0].expression"
+            v-bind="
+              designer.fieldAttrs(`indexes.${index.uid}.parts.0.expression`)
+            "
+            spellcheck="false"
         /></label>
         <label
           >Index type
           <input
             v-model="index.method"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.method`)"
             list="designer-index-types"
             spellcheck="false"
         /></label>
         <label
           >Granularity
-          <input v-model.number="index.granularity" type="number" min="1"
+          <input
+            v-model.number="index.granularity"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.granularity`)"
+            type="number"
+            min="1"
         /></label>
         <label v-if="designer.original.value"
-          ><input v-model="index.materialize" type="checkbox" />Build for
-          existing data</label
+          ><input
+            v-model="index.materialize"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.materialize`)"
+            type="checkbox"
+          />Build for existing data</label
         >
       </template>
       <template v-else-if="index.editable && !index.dropped">
         <label
           ><input
             v-model="index.unique"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.unique`)"
             :disabled="index.method !== 'btree'"
             type="checkbox"
           />Unique</label
@@ -139,6 +155,7 @@ function move(index: IndexDraft, position: number) {
           >Method
           <select
             v-model="index.method"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.method`)"
             aria-label="Method"
             @change="changeMethod(index)"
           >
@@ -165,6 +182,11 @@ function move(index: IndexDraft, position: number) {
             <input
               v-else
               v-model="part.expression"
+              v-bind="
+                designer.fieldAttrs(
+                  `indexes.${index.uid}.parts.${position}.expression`,
+                )
+              "
               :aria-label="`Index expression ${position + 1}`"
               spellcheck="false"
             />
@@ -173,6 +195,11 @@ function move(index: IndexDraft, position: number) {
                 >Order
                 <select
                   v-model="part.order"
+                  v-bind="
+                    designer.fieldAttrs(
+                      `indexes.${index.uid}.parts.${position}.order`,
+                    )
+                  "
                   :aria-label="`Key order ${position + 1}`"
                 >
                   <option :value="undefined">Default (ASC)</option>
@@ -184,6 +211,11 @@ function move(index: IndexDraft, position: number) {
                 >Nulls
                 <select
                   v-model="part.nulls"
+                  v-bind="
+                    designer.fieldAttrs(
+                      `indexes.${index.uid}.parts.${position}.nulls`,
+                    )
+                  "
                   :aria-label="`Key nulls ${position + 1}`"
                 >
                   <option :value="undefined">Default</option>
@@ -196,18 +228,27 @@ function move(index: IndexDraft, position: number) {
               >Operator class
               <input
                 v-model="part.operatorClass"
+                v-bind="
+                  designer.fieldAttrs(
+                    `indexes.${index.uid}.parts.${position}.operatorClass`,
+                  )
+                "
                 :aria-label="`Operator class ${position + 1}`"
                 placeholder="Default"
                 spellcheck="false"
             /></label>
+            <DesignerMoveButtons
+              :index="position"
+              :length="index.parts.length"
+              label="index part"
+              @move="moveAdjacent(index.parts, position, $event)"
+            />
             <button
-              :disabled="position === 0"
-              aria-label="Move index part up"
-              @click="move(index, position)"
-            >
-              ↑
-            </button>
-            <button
+              v-bind="
+                designer.fieldAttrs(
+                  `indexes.${index.uid}.parts.${position}.column`,
+                )
+              "
               aria-label="Remove index part"
               @click="index.parts.splice(position, 1)"
             >
@@ -217,6 +258,7 @@ function move(index: IndexDraft, position: number) {
         </ol>
         <select
           :disabled="singleKey(index) && index.parts.length > 0"
+          v-bind="designer.fieldAttrs(`indexes.${index.uid}.parts`)"
           aria-label="Add column to index"
           @change="addPart(index, $event)"
         >
@@ -241,6 +283,7 @@ function move(index: IndexDraft, position: number) {
         <label
           >Include columns
           <select
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.include`)"
             aria-label="Add INCLUDE column"
             :disabled="!['btree', 'gist', 'spgist'].includes(index.method)"
             @change="addInclude(index, $event)"
@@ -264,6 +307,7 @@ function move(index: IndexDraft, position: number) {
           <li v-for="(id, at) in index.include" :key="id">
             {{ columnName(draft, id) }}
             <button
+              v-bind="designer.fieldAttrs(`indexes.${index.uid}.include.${at}`)"
               :aria-label="`Remove included column ${columnName(draft, id)}`"
               @click="index.include.splice(at, 1)"
             >
@@ -274,6 +318,7 @@ function move(index: IndexDraft, position: number) {
         <label v-if="designer.original.value && index.original === null"
           ><input
             v-model="index.concurrently"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.concurrently`)"
             type="checkbox"
             :disabled="!!designer.original.value.partitionKey"
           />Concurrently</label
@@ -282,7 +327,11 @@ function move(index: IndexDraft, position: number) {
           Concurrent builds are unavailable for partitioned parent tables.
         </p>
         <label
-          >Predicate <input v-model="index.predicate" spellcheck="false"
+          >Predicate
+          <input
+            v-model="index.predicate"
+            v-bind="designer.fieldAttrs(`indexes.${index.uid}.predicate`)"
+            spellcheck="false"
         /></label>
       </template>
       <pre v-if="!index.editable">{{ index.definition }}</pre>

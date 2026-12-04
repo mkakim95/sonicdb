@@ -4,6 +4,7 @@ mod clickhouse;
 mod commands;
 mod completion;
 pub(crate) mod csv_import;
+pub(crate) mod csv_import_job;
 pub use commands::*;
 #[cfg(test)]
 use completion::{cache_verdict, CacheVerdict};

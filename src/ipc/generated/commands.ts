@@ -7,8 +7,11 @@ import type { ConnectionDraft } from "./ConnectionDraft";
 import type { ConnectionProfile } from "./ConnectionProfile";
 import type { ConnectionTestResult } from "./ConnectionTestResult";
 import type { CopyCell } from "./CopyCell";
+import type { CsvImportProgress } from "./CsvImportProgress";
 import type { CsvImportResult } from "./CsvImportResult";
+import type { CsvOptions } from "./CsvOptions";
 import type { CsvPreview } from "./CsvPreview";
+import type { CsvSource } from "./CsvSource";
 import type { DatabaseDiagnostics } from "./DatabaseDiagnostics";
 import type { DeleteConnectionResult } from "./DeleteConnectionResult";
 import type { DiagnosticSection } from "./DiagnosticSection";
@@ -53,6 +56,7 @@ export interface CommandContract {
   "app_updates_enabled": { args: Record<string, never>; result: boolean };
   "cancel_active_query": { args: { profileId: string; targetKey: string; id: string; startedAt: string; user: string; client: string; clientPort: number }; result: boolean };
   "cancel_connection_test": { args: { probeId: string }; result: void };
+  "cancel_csv_import": { args: { sourceId: string; attempt: number }; result: boolean };
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };
   "cancel_query_export": { args: { exportId: string }; result: void };
   "choose_client_tls_file": { args: Record<string, never>; result: string | null };
@@ -62,6 +66,7 @@ export interface CommandContract {
   "close_session_keep_results": { args: { tabId: string }; result: void };
   "confirm_app_close": { args: Record<string, never>; result: void };
   "confirm_app_restart": { args: Record<string, never>; result: void };
+  "csv_import_progress": { args: { sourceId: string; attempt: number }; result: CsvImportProgress | null };
   "database_diagnostics": { args: { profileId: string; targetKey: string; section: DiagnosticSection }; result: DatabaseDiagnostics };
   "delete_connection": { args: { id: string }; result: DeleteConnectionResult };
   "diagnostics_snapshot": { args: { tabCount: number }; result: DiagnosticSnapshot };
@@ -73,7 +78,7 @@ export interface CommandContract {
   "export_result_csv": { args: { resultId: string; set: number }; result: ExportOutcome };
   "export_result_json": { args: { resultId: string; set: number }; result: ExportOutcome };
   "import_connection_profiles": { args: Record<string, never>; result: Array<ProfileColor> | null };
-  "import_csv": { args: { profileId: string; expectedTargetKey: string; nodeId: string; path: string; expectedFingerprint: string; mapping: Array<string | null> }; result: CsvImportResult };
+  "import_csv": { args: { profileId: string; expectedTargetKey: string; nodeId: string; sourceId: string; attempt: number; options: CsvOptions; expectedFingerprint: string; mapping: Array<string | null> }; result: CsvImportResult };
   "list_active_queries": { args: { profileId: string; targetKey: string }; result: Array<ActiveQuery> };
   "list_aws_profiles": { args: Record<string, never>; result: Array<AwsProfileSummary> };
   "list_connections": { args: Record<string, never>; result: Array<ConnectionProfile> };
@@ -90,7 +95,8 @@ export interface CommandContract {
   "metadata_search_path": { args: { profileId: string; database: string }; result: Array<string> };
   "metadata_table_structure": { args: { profileId: string; nodeId: string }; result: TableStructure };
   "open_sql_file": { args: { occupiedPaths: Array<string> }; result: OpenOutcome };
-  "prepare_csv_import": { args: Record<string, never>; result: CsvPreview | null };
+  "prepare_csv_import": { args: Record<string, never>; result: CsvSource | null };
+  "preview_csv_import": { args: { sourceId: string; options: CsvOptions }; result: CsvPreview };
   "query_export_progress": { args: { exportId: string }; result: ProgressSnapshot | null };
   "query_history_clear": { args: { profileId?: string | null }; result: number };
   "query_history_page": { args: { profileId?: string | null; filter?: string | null; before?: number | null; status?: string | null }; result: HistoryPage };
@@ -98,6 +104,7 @@ export interface CommandContract {
   "query_safety": { args: { profileId: string; sql: string }; result: Array<Warning> };
   "read_ca_certificate_file": { args: Record<string, never>; result: string | null };
   "reconnect_session": { args: { tabId: string; profileId: string; database: string }; result: SessionSnapshot };
+  "release_csv_import": { args: { sourceId: string }; result: void };
   "release_result": { args: { resultId: string }; result: void };
   "result_cell": { args: { resultId: string; setIndex: number; rowIndex: number; columnIndex: number; offset: number; maxBytes: number }; result: ExactCell };
   "result_copy_cell": { args: { resultId: string; set: number; row: number; column: number }; result: ExactCell };

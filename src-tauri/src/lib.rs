@@ -181,6 +181,7 @@ pub fn run_with_native_main_start(
         .manage(lifecycle::CloseGuard::default())
         .manage(connections::ConnectionsState::default())
         .manage(queries::SessionManager::default())
+        .manage(queries::csv_import_job::CsvImportState::default())
         .manage(metadata::MetadataManager::default())
         .manage(history::HistoryState::default())
         .manage(saved_queries::SavedQueriesState::default())
@@ -234,6 +235,10 @@ pub fn run_with_native_main_start(
             queries::export_result_json,
             queries::export_query,
             queries::csv_import::prepare_csv_import,
+            queries::csv_import::preview_csv_import,
+            queries::csv_import::release_csv_import,
+            queries::csv_import::csv_import_progress,
+            queries::csv_import::cancel_csv_import,
             queries::csv_import::import_csv,
             queries::query_export_progress,
             queries::reveal_query_export,

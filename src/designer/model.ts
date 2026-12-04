@@ -554,3 +554,11 @@ export function setPrimaryColumn(
     if (!key.columns.length) removeItem(draft, "keys", key.uid);
   }
 }
+
+/** Move one member of an ordered key without changing its other members. */
+export function moveAdjacent<T>(items: T[], position: number, step: -1 | 1) {
+  const to = position + step;
+  if (position < 0 || position >= items.length || to < 0 || to >= items.length)
+    return;
+  [items[position], items[to]] = [items[to]!, items[position]!];
+}

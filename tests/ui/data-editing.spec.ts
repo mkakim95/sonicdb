@@ -59,6 +59,8 @@ async function native(page: Page, connection = profile) {
         cellReadsCompleted: 0,
         imports: [] as CommandArgs<"import_csv">[],
         importFailure: "",
+        pauseImport: false,
+        stopUpload: null as (() => void) | null,
         failVersionRow: -1,
         editReads: [] as { rows: number[]; columns: number[] }[],
         transaction: "none" as "none" | "active" | "failed",
@@ -261,19 +263,37 @@ async function native(page: Page, connection = profile) {
               state.relationCalls.push(String(args.nodeId));
               return info(String(args.nodeId).split(unit).at(-1)!);
             },
-            prepare_csv_import: () => ({
+            prepare_csv_import: () => ({ id: "source-1", name: "data.csv" }),
+            release_csv_import: () => {},
+            preview_csv_import: ({ options }) => ({
               status: "selected",
-              path: "/tmp/data.csv",
-              name: "data.csv",
+
               fingerprint: "previewed",
-              headers: ["ID", "name", "extra"],
+              headers: options.hasHeader
+                ? ["ID", "name", "extra"]
+                : ["Column 1", "Column 2", "Column 3"],
               sample: [
                 ["3", "Cara", "unused"],
                 ["4", "Dan", "unused"],
               ],
+              rows: options.hasHeader ? 2 : 3,
+            }),
+            csv_import_progress: () => ({
+              stage: "uploading",
+              bytes: 4096,
               rows: 2,
             }),
-            import_csv: (args) => {
+            cancel_csv_import: () => {
+              state.stopUpload?.();
+              return true;
+            },
+            import_csv: async (args) => {
+              if (state.pauseImport) {
+                await new Promise<void>((resolve) => {
+                  state.stopUpload = resolve;
+                });
+                throw "CSV import cancelled. No rows from this import were saved.";
+              }
               state.imports.push(args);
               if (state.importFailure) throw state.importFailure;
               state.tables.accounts.rows.push(
@@ -1280,7 +1300,7 @@ test("CSV import reports the failing row and keeps the preview open", async ({
   await native(page);
   await page.evaluate(() => {
     (window as any).__editTest.importFailure =
-      "CSV data row 2 (column id): invalid input syntax (SQLSTATE 22P02).";
+      "CSV data row 2 (column id): invalid input syntax (SQLSTATE 22P02). No rows from this import were saved.";
   });
   await openTable(page, "accounts");
   await page.getByRole("button", { name: "Import CSV" }).click();
@@ -1319,7 +1339,9 @@ test("ClickHouse CSV import maps writable columns and refreshes the table", asyn
       profileId: profile.id,
       expectedTargetKey: profile.targetKey,
       nodeId: ["t", "analytics", "accounts"].join("\u001f"),
-      path: "/tmp/data.csv",
+      sourceId: "source-1",
+      attempt: 1,
+      options: { delimiter: "comma", hasHeader: true, nullToken: "\\N" },
       expectedFingerprint: "previewed",
       mapping: ["id", "name", null],
     },
@@ -1758,4 +1780,80 @@ test("filters table rows by exact values and NULL from the cell menu", async ({
       ),
     );
   expect(options).toContain('"note" DESC, "name"');
+});
+
+test("CSV dialect changes reparse the selected file and map headerless data", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into PostgreSQL",
+  });
+  await dialog.getByLabel("Delimiter").selectOption("semicolon");
+  await dialog.getByLabel("First row contains headers").uncheck();
+  await dialog.getByLabel("NULL token").fill("NA");
+  await expect(
+    dialog.getByRole("table", { name: "CSV preview" }),
+  ).toContainText("Column 1");
+  await dialog
+    .getByLabel("Map CSV column Column 1", { exact: true })
+    .selectOption("id");
+  await dialog.getByRole("button", { name: "Import 3 rows" }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    (await page.evaluate(() => (window as any).__editTest.imports))[0],
+  ).toMatchObject({
+    options: { delimiter: "semicolon", hasHeader: false, nullToken: "NA" },
+    mapping: ["id", null, null],
+  });
+});
+
+test("CSV upload shows real progress and stays open until cancellation is confirmed", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.evaluate(() => {
+    (window as any).__editTest.pauseImport = true;
+  });
+  await page.getByRole("button", { name: "Import CSV" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into PostgreSQL",
+  });
+  await page.setViewportSize({ width: 1280, height: 530 });
+  await expect(
+    dialog.getByRole("button", { name: "Import 2 rows" }),
+  ).toBeVisible();
+  const geometry = await dialog.evaluate((d) => {
+    const body = d.querySelector(".csv-import-body")!;
+    const footer = d.querySelector("footer")!;
+    const header = d.querySelector("header")!;
+    const top = header.getBoundingClientRect().top,
+      bottom = footer.getBoundingClientRect().bottom;
+    body.scrollTop = body.scrollHeight;
+    return {
+      scrollable: body.scrollTop > 0,
+      pinned:
+        top === header.getBoundingClientRect().top &&
+        bottom === footer.getBoundingClientRect().bottom &&
+        bottom <= window.innerHeight,
+    };
+  });
+  expect(geometry).toEqual({ scrollable: true, pinned: true });
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await expect(dialog.getByRole("status")).toContainText("4.0 KiB sent");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel import" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "No rows from this import were saved",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Import 2 rows" }),
+  ).toBeEnabled();
+  expect(await page.evaluate(() => (window as any).__editTest.imports)).toEqual(
+    [],
+  );
 });

@@ -860,7 +860,8 @@ const outputStatus = computed(() => {
   </section>
   <CsvImportDialog
     v-if="csvImport"
-    :preview="csvImport.preview"
+    :key="csvImport.source.id"
+    :source="csvImport.source"
     :target="csvImport.target"
     :info="csvImport.info"
     @close="csvImport = null"

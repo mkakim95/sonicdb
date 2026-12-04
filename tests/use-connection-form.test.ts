@@ -842,3 +842,39 @@ it("returning from agent to the saved key identity does not require its secret a
   expect(view.sshTargetChanged.value).toBe(false);
   expect(view.validate()).toBe(true);
 });
+
+it("imports an edited endpoint without losing its identity, tunnel or password guard", async () => {
+  const view = form();
+  await view.open({ ...tunnelled, hasPassword: true });
+  view.urlExpanded.value = true;
+  view.connectionUrl.value = "postgres://me@other.host/app";
+  expect(view.applyConnectionUrl()).toBe(true);
+  expect(view.urlExpanded.value).toBe(false);
+  expect(view.draft.value).toMatchObject({
+    id: tunnelled.id,
+    ssh: tunnelled.ssh,
+    host: "other.host",
+  });
+  expect(view.sshPassphraseMode.value).toBe("keep");
+  expect(view.validate()).toBe(false);
+  expect(view.fieldIssue.value?.field).toBe("password");
+});
+
+it("keeps an edited SSM route intact when an imported URL cannot meet its TLS requirements", async () => {
+  const view = form();
+  await view.open({
+    ...tunnelled,
+    ssh: null,
+    ssm: { target: "i-example", region: "", awsProfile: "", pluginPath: "" },
+  });
+  for (const url of [
+    "postgres://me@new.host/app?sslmode=disable",
+    "https://new.host/",
+  ]) {
+    view.connectionUrl.value = url;
+    expect(view.applyConnectionUrl()).toBe(false);
+    expect(view.urlError.value).toMatch(/SSM route/);
+    expect(view.draft.value.host).toBe(tunnelled.host);
+    expect(view.draft.value.ssm?.target).toBe("i-example");
+  }
+});

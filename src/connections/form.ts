@@ -224,7 +224,34 @@ export function connectionSshTargetChanged(
   );
 }
 
-export function validateConnectionForm(
+export type ConnectionField =
+  | "clientKey"
+  | "host"
+  | "port"
+  | "database"
+  | "username"
+  | "tlsMode"
+  | "awsRegion"
+  | "awsCluster"
+  | "route"
+  | "ssmTarget"
+  | "ssmRegion"
+  | "pluginPath"
+  | "name"
+  | "connectTimeout"
+  | "queryTimeout"
+  | "clientCertificate"
+  | "tlsEnabled"
+  | "sshHost"
+  | "sshPort"
+  | "sshUsername"
+  | "sshKey"
+  | "sshSecret"
+  | "sshSocket"
+  | "password";
+export type ConnectionFieldIssue = { field: ConnectionField; message: string };
+
+export function connectionFieldIssue(
   draft: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
@@ -233,20 +260,21 @@ export function validateConnectionForm(
   // about a stored secret must not change it.
   sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
-): string {
-  if (!draft.host.trim()) return "Host is required";
+): ConnectionFieldIssue | null {
+  if (!draft.host.trim()) return { field: "host", message: "Host is required" };
   if (
     !Number.isInteger(Number(draft.port)) ||
     Number(draft.port) < 1 ||
     Number(draft.port) > 65535
   )
-    return "Port must be between 1 and 65535";
-  if (!draft.database.trim()) return "Database is required";
+    return { field: "port", message: "Port must be between 1 and 65535" };
+  if (!draft.database.trim())
+    return { field: "database", message: "Database is required" };
   if (
     !draft.username.trim() &&
     !(draft.engine === "redshift" && usesIam(draft))
   )
-    return "Username is required";
+    return { field: "username", message: "Username is required" };
   const inferred = awsEndpoint(draft.host);
   if (usesIam(draft) && draft.aws) {
     const hasExplicitCa =
@@ -256,41 +284,71 @@ export function validateConnectionForm(
       draft.tlsMode !== "verify-full" &&
       !(draft.tlsMode === "verify-ca" && hasExplicitCa)
     )
-      return "AWS IAM authentication requires full TLS verification or Verify CA with an explicit CA bundle";
+      return {
+        field: draft.ssm ? "route" : "tlsMode",
+        message:
+          "AWS IAM authentication requires full TLS verification or Verify CA with an explicit CA bundle",
+      };
     if (!(draft.aws.region ? awsRegions.test(draft.aws.region) : inferred))
-      return "Enter a valid AWS region for IAM authentication";
+      return {
+        field: "awsRegion",
+        message: "Enter a valid AWS region for IAM authentication",
+      };
     if (
       draft.aws.service === "redshiftProvisioned" &&
       !draft.aws.clusterIdentifier.trim() &&
       inferred?.service !== "redshiftProvisioned"
     )
-      return "Enter the Redshift cluster identifier";
+      return {
+        field: "awsCluster",
+        message: "Enter the Redshift cluster identifier",
+      };
   }
   if (draft.ssm) {
     if (draft.ssh || draft.engine === "clickhouse")
-      return "Choose a single compatible connection route";
+      return {
+        field: "route",
+        message: "Choose a single compatible connection route",
+      };
     if (draft.tlsMode !== "verify-full")
-      return "AWS SSM port forwarding requires TLS with certificate and hostname verification";
+      return {
+        field: "route",
+        message:
+          "AWS SSM port forwarding requires TLS with certificate and hostname verification",
+      };
     if (!/^(?:i|mi)-[A-Za-z0-9_-]{1,125}$/.test(draft.ssm.target.trim()))
-      return "Enter an EC2 instance ID or SSM managed node ID";
+      return {
+        field: "ssmTarget",
+        message: "Enter an EC2 instance ID or SSM managed node ID",
+      };
     if (draft.ssm.region && !awsRegions.test(draft.ssm.region))
-      return "Enter a valid SSM AWS region";
+      return { field: "ssmRegion", message: "Enter a valid SSM AWS region" };
     if (draft.ssm.pluginPath && !draft.ssm.pluginPath.startsWith("/"))
-      return "Enter the full path to session-manager-plugin";
+      return {
+        field: "pluginPath",
+        message: "Enter the full path to session-manager-plugin",
+      };
   }
-  if (!connectionName(draft)) return "Name is required";
+  if (!connectionName(draft))
+    return { field: "name", message: "Name is required" };
   if (
     !Number.isInteger(Number(draft.connectTimeoutSeconds)) ||
     Number(draft.connectTimeoutSeconds) < 1 ||
     Number(draft.connectTimeoutSeconds) > 120
   )
-    return "Connect timeout must be between 1 and 120 seconds";
+    return {
+      field: "connectTimeout",
+      message: "Connect timeout must be between 1 and 120 seconds",
+    };
   if (
     !Number.isInteger(Number(draft.queryTimeoutSeconds)) ||
     Number(draft.queryTimeoutSeconds) < 1 ||
     Number(draft.queryTimeoutSeconds) > 3600
   )
-    return "Query timeout must be between 1 and 3600 seconds";
+    return {
+      field: "queryTimeout",
+      message: "Query timeout must be between 1 and 3600 seconds",
+    };
 
   const certificate = (draft.clientCertificatePath ?? "").trim();
   const key = (draft.clientKeyPath ?? "").trim();
@@ -298,30 +356,51 @@ export function validateConnectionForm(
     draft.clientCertificateAuth &&
     (draft.engine !== "clickhouse" || !certificate || !key)
   )
-    return "Certificate login requires a ClickHouse client identity";
+    return {
+      field: !certificate ? "clientCertificate" : "clientKey",
+      message: "Certificate login requires a ClickHouse client identity",
+    };
   if (certificate || key) {
     if (!certificate || !key)
-      return "Choose both the client certificate and its private key";
+      return {
+        field: !certificate ? "clientCertificate" : "clientKey",
+        message: "Choose both the client certificate and its private key",
+      };
     if (!certificate.startsWith("/") || !key.startsWith("/"))
-      return "Choose the client certificate and key by their full paths";
-    if (draft.tlsMode === "disable") return "A client certificate requires TLS";
+      return {
+        field: !certificate.startsWith("/") ? "clientCertificate" : "clientKey",
+        message: "Choose the client certificate and key by their full paths",
+      };
+    if (draft.tlsMode === "disable")
+      return {
+        field: "tlsEnabled",
+        message: "A client certificate requires TLS",
+      };
   }
   if (draft.ssh) {
-    if (!draft.ssh.host.trim()) return "SSH host is required";
+    if (!draft.ssh.host.trim())
+      return { field: "sshHost", message: "SSH host is required" };
     if (
       !Number.isInteger(Number(draft.ssh.port)) ||
       Number(draft.ssh.port) < 1 ||
       Number(draft.ssh.port) > 65535
     )
-      return "SSH port must be between 1 and 65535";
-    if (!draft.ssh.username.trim()) return "SSH username is required";
+      return {
+        field: "sshPort",
+        message: "SSH port must be between 1 and 65535",
+      };
+    if (!draft.ssh.username.trim())
+      return { field: "sshUsername", message: "SSH username is required" };
     if (draft.ssh.auth === "privateKey") {
       if (!draft.ssh.privateKeyPath.trim())
-        return "SSH private key path is required";
+        return { field: "sshKey", message: "SSH private key path is required" };
       // Rust reads the key by its path alone and refuses anything relative,
       // `~` included, so the form refuses it in the same words.
       if (!draft.ssh.privateKeyPath.trim().startsWith("/"))
-        return "Choose the SSH private key by its full path";
+        return {
+          field: "sshKey",
+          message: "Choose the SSH private key by its full path",
+        };
     } else if (
       // A password login has one secret and no key, so a profile that has
       // neither stored nor typed one cannot connect and must not be saved as
@@ -330,7 +409,7 @@ export function validateConnectionForm(
       !original?.hasSshPassphrase &&
       sshPassphraseMode !== "replace"
     ) {
-      return "Enter the SSH password";
+      return { field: "sshSecret", message: "Enter the SSH password" };
     }
 
     if (
@@ -338,18 +417,31 @@ export function validateConnectionForm(
       draft.ssh.agentSocketPath?.trim() &&
       !draft.ssh.agentSocketPath.trim().startsWith("/")
     )
-      return "Enter the SSH agent socket by its full path";
+      return {
+        field: "sshSocket",
+        message: "Enter the SSH agent socket by its full path",
+      };
     if (
       original?.hasSshPassphrase &&
       connectionSshTargetChanged(draft, original) &&
       sshPassphraseMode === "keep"
     ) {
-      return "Enter the SSH passphrase again — the tunnel settings changed";
+      return {
+        field: "sshSecret",
+        message: "Enter the SSH passphrase again — the tunnel settings changed",
+      };
     }
     if (sshPassphraseMode === "replace" && !sshPassphraseValue)
-      return "Enter a replacement SSH passphrase";
+      return {
+        field: "sshSecret",
+        message: "Enter a replacement SSH passphrase",
+      };
   } else if (original?.hasSshPassphrase && sshPassphraseMode !== "forget") {
-    return "Forget or replace the saved SSH key passphrase before disabling SSH";
+    return {
+      field: "route",
+      message:
+        "Forget or replace the saved SSH key passphrase before disabling SSH",
+    };
   }
 
   // Only a password that actually exists has to be decided about: the store
@@ -359,10 +451,19 @@ export function validateConnectionForm(
     original?.hasPassword &&
     connectionTargetChanged(draft, original)
   )
-    return "Enter the password again — the connection target changed";
+    return {
+      field: "password",
+      message: "Enter the password again — the connection target changed",
+    };
   if (passwordMode === "replace" && !passwordValue)
-    return "Enter a replacement password";
-  return "";
+    return { field: "password", message: "Enter a replacement password" };
+  return null;
+}
+
+export function validateConnectionForm(
+  ...args: Parameters<typeof connectionFieldIssue>
+): string {
+  return connectionFieldIssue(...args)?.message ?? "";
 }
 
 export function connectionPayload(

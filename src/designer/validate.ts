@@ -309,10 +309,10 @@ export function validateDraft(
     if (pg) {
       const method = index.method.toLowerCase();
       if (index.unique && method !== "btree")
-        add(`${field}.unique`, "Unique indexes require the btree method.");
+        add(`${field}.method`, "Unique indexes require the btree method.");
       if (["hash", "spgist"].includes(method) && index.parts.length > 1)
         add(
-          `${field}.parts`,
+          `${field}.method`,
           `${method} supports only one key column or expression.`,
         );
       if (index.concurrently && (!original || original.partitionKey))
@@ -333,30 +333,30 @@ export function validateDraft(
           "Name a concurrent index so an interrupted build can be found and cleaned up.",
         );
       if (index.include.length && !["btree", "gist", "spgist"].includes(method))
-        add(`${field}.include`, `${method} does not support INCLUDE columns.`);
+        add(`${field}.method`, `${method} does not support INCLUDE columns.`);
       const included = new Set<number>();
-      for (const id of index.include) {
+      for (const [position, id] of index.include.entries()) {
         if (
           !live(id) ||
           included.has(id) ||
           index.parts.some((p) => "column" in p && p.column === id)
         )
           add(
-            `${field}.include`,
+            `${field}.include.${position}`,
             "INCLUDE must contain distinct live columns that are not index keys.",
           );
         included.add(id);
       }
-      for (const part of index.parts) {
+      for (const [pos, part] of index.parts.entries()) {
         if ((part.order || part.nulls) && method !== "btree")
           add(
-            `${field}.parts`,
+            `${field}.method`,
             "Ordering and NULLS options require the btree method.",
           );
         if (part.order && !["ASC", "DESC"].includes(part.order))
-          add(`${field}.parts`, "Choose ASC or DESC.");
+          add(`${field}.parts.${pos}.order`, "Choose ASC or DESC.");
         if (part.nulls && !["FIRST", "LAST"].includes(part.nulls))
-          add(`${field}.parts`, "Choose FIRST or LAST for NULLS.");
+          add(`${field}.parts.${pos}.nulls`, "Choose FIRST or LAST for NULLS.");
         if (
           part.operatorClass &&
           !/^(?:[a-zA-Z_][a-zA-Z_0-9$]*|"(?:[^"\0]|"")+")(?:\.(?:[a-zA-Z_][a-zA-Z_0-9$]*|"(?:[^"\0]|"")+"))?$/.test(
@@ -364,21 +364,22 @@ export function validateDraft(
           )
         )
           add(
-            `${field}.parts`,
+            `${field}.parts.${pos}.operatorClass`,
             "Use an operator class name, optionally schema-qualified.",
           );
       }
     }
     if (!index.parts.length)
       add(`${field}.parts`, "Choose at least one column or expression.");
-    for (const part of index.parts)
+    for (const [pos, part] of index.parts.entries())
       if ("column" in part) {
         if (!live(part.column))
           add(
-            `${field}.parts`,
+            `${field}.parts.${pos}.column`,
             "The index uses a column that is being dropped.",
           );
-      } else expression(`${field}.parts`, part.expression, true);
+      } else
+        expression(`${field}.parts.${pos}.expression`, part.expression, true);
     expression(`${field}.predicate`, index.predicate);
     if (pg ? !METHOD.test(index.method) : !index.method.trim())
       add(`${field}.method`, "Choose the index method.");

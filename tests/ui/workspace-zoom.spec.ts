@@ -51,3 +51,30 @@ for (const scale of [125, 150]) {
     ).toHaveAttribute("aria-selected", "true");
   });
 }
+
+for (const scale of [125, 150]) {
+  test(`sidebar reserves editor space after resizing at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.addInitScript((scale) => {
+      localStorage.setItem(
+        "sonicdb.preferences",
+        JSON.stringify({ interfaceScale: scale }),
+      );
+      localStorage.setItem(
+        "sonicdb:workbench-layout:v1",
+        JSON.stringify({ sidebarWidth: 440 }),
+      );
+    }, scale);
+    await page.goto("/");
+    const handle = page.getByRole("separator", { name: "Resize sidebar" });
+    await page.setViewportSize({ width: 1000, height: 800 });
+    const max = Math.max(180, 1000 / (scale / 100) - 580);
+    await expect(handle).toHaveAttribute("aria-valuemax", String(max));
+    await expect(handle).toHaveAttribute(
+      "aria-valuenow",
+      String(Math.round(max)),
+    );
+  });
+}

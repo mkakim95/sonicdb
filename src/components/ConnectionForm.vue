@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionField from "./connection-form/ConnectionField.vue";
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { nextTick, computed, ref, toRef } from "vue";
 import {
@@ -15,6 +16,8 @@ import type {
   PasswordChange,
   SaveConnectionResult,
 } from "../connections/types";
+import DatabaseFields from "./connection-form/DatabaseFields.vue";
+import ConnectionSection from "./connection-form/ConnectionSection.vue";
 import AwsFields from "./connection-form/AwsFields.vue";
 import ConnectionFields from "./connection-form/ConnectionFields.vue";
 import TransportFields from "./connection-form/TransportFields.vue";
@@ -85,12 +88,18 @@ const formBusy = computed(() => props.busy || saving.value || testing.value);
 const engineLabel = computed(() => connectionLabel(draft.value));
 const awsFields = useConnectionAwsFields(draft, desktop);
 
-// Reveal errors in fields inside the advanced disclosure.
-const advancedOpen = ref(false);
+const session = ref(0);
+const advancedInitiallyOpen = ref(false);
 async function submit(action: () => Promise<void>) {
   await action();
-  if (/timeout|session-manager-plugin/i.test(formError.value))
-    advancedOpen.value = true;
+  if (!form.fieldIssue.value) return;
+  await nextTick();
+  const input = formDialog.value?.querySelector<HTMLElement>(
+    '[aria-invalid="true"]',
+  );
+  const section = input?.closest("details");
+  if (section) section.open = true;
+  input?.focus();
 }
 
 const ticked = (event: Event) =>
@@ -102,7 +111,8 @@ async function openDialog(
   folder?: Parameters<typeof open>[2],
 ) {
   selectedColor.value = (profile && colors.value[profile.id]) || "";
-  advancedOpen.value = Boolean(profile?.folder || folder);
+  session.value++;
+  advancedInitiallyOpen.value = Boolean(profile?.folder || folder);
   awsFields.resetCa(Boolean(profile?.caCertificatePem));
   await open(profile, engine, folder);
 }
@@ -135,27 +145,34 @@ defineExpose({
         <p v-if="!desktop" class="connection-desktop-note">
           Connections are available in the desktop app.
         </p>
-        <fieldset class="connection-fields" :disabled="formBusy">
-          <ConnectionFields
-            :form="form"
-            :aws-fields="awsFields"
-            :desktop="desktop"
-            :busy="formBusy"
-          />
-          <label class="connection-wide">
-            Connection color
-            <select v-model="selectedColor">
-              <option value="">None</option>
-              <option
-                v-for="color in CONNECTION_COLORS"
+        <fieldset :key="session" class="connection-fields" :disabled="formBusy">
+          <ConnectionSection title="General" :detail="engineLabel" expanded>
+            <ConnectionFields :form="form" :aws-fields="awsFields" />
+            <fieldset class="connection-wide connection-color-picker">
+              <legend>Connection color</legend>
+              <label
+                v-for="color in [
+                  { name: '' as const, label: 'None', value: 'transparent' },
+                  ...CONNECTION_COLORS,
+                ]"
                 :key="color.name"
-                :value="color.name"
               >
+                <input
+                  type="radio"
+                  name="connection-color"
+                  :value="color.name"
+                  v-model="selectedColor"
+                />
+                <span
+                  class="connection-swatch"
+                  :style="{ backgroundColor: color.value }"
+                  aria-hidden="true"
+                ></span>
                 {{ color.label }}
-              </option>
-            </select>
-          </label>
-          <AwsFields :form="form" :aws-fields="awsFields" />
+              </label>
+            </fieldset>
+            <AwsFields :form="form" :aws-fields="awsFields" />
+          </ConnectionSection>
           <TransportFields
             :form="form"
             :aws-fields="awsFields"
@@ -163,79 +180,102 @@ defineExpose({
             :busy="formBusy"
           />
 
-          <details
-            class="connection-wide connection-section connection-advanced"
-            :open="advancedOpen"
-            @toggle="
-              advancedOpen =
-                ($event.target as HTMLDetailsElement)?.open ?? false
+          <ConnectionSection
+            title="Databases"
+            :detail="
+              form.allDatabases.value
+                ? 'Show all'
+                : draft.databases.length + ' selected'
             "
           >
-            <summary>Additional settings</summary>
-            <div class="connection-advanced-fields">
-              <label class="connection-wide"
-                >Folder<input
-                  v-model="draft.folder"
-                  name="folder"
-                  list="connection-folders"
-                  placeholder="Optional — groups connections in the sidebar"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  autocorrect="off"
-                  spellcheck="false" /><datalist id="connection-folders">
-                  <option
-                    v-for="name in folders"
-                    :key="name"
-                    :value="name"
-                  /></datalist
-              ></label>
-              <label v-if="draft.ssm" class="connection-wide"
-                >Session Manager plugin path
-                <input
-                  v-model.trim="draft.ssm.pluginPath"
-                  placeholder="Detect automatically"
-                  spellcheck="false"
-                />
-              </label>
-              <label
-                >Connect timeout (seconds)<input
-                  v-model.number="draft.connectTimeoutSeconds"
-                  type="number"
-                  min="1"
-                  max="120"
-              /></label>
-              <label
-                >Query timeout (seconds)<input
-                  v-model.number="draft.queryTimeoutSeconds"
-                  type="number"
-                  min="1"
-                  max="3600"
-              /></label>
-              <label
-                v-if="QUERY_HISTORY_VISIBLE"
-                class="connection-wide connection-checkbox"
-              >
-                <input
-                  type="checkbox"
-                  :checked="draft.historyEnabled"
-                  @change="enableHistory(ticked($event))"
-                />
-                Record query history for this connection
-              </label>
-              <label
-                v-if="QUERY_HISTORY_VISIBLE && clearHistoryOffered"
-                class="connection-wide connection-checkbox"
-              >
-                <input type="checkbox" v-model="clearHistoryOnSave" />
-                Also delete the statements already recorded for it
-              </label>
-            </div>
-          </details>
+            <DatabaseFields :form="form" :desktop="desktop" :busy="formBusy" />
+          </ConnectionSection>
+          <ConnectionSection
+            title="Advanced"
+            :detail="draft.folder || 'Timeouts and history'"
+            :expanded="advancedInitiallyOpen"
+            class="connection-advanced"
+          >
+            <label class="connection-wide"
+              >Folder<input
+                v-model="draft.folder"
+                name="folder"
+                list="connection-folders"
+                placeholder="Optional — groups connections in the sidebar"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false" /><datalist id="connection-folders">
+                <option
+                  v-for="name in folders"
+                  :key="name"
+                  :value="name"
+                /></datalist
+            ></label>
+            <ConnectionField
+              v-if="draft.ssm"
+              class="connection-wide"
+              field="pluginPath"
+              :issue="form.fieldIssue.value"
+              v-slot="{ inputAttrs }"
+              >Session Manager plugin path
+              <input
+                v-bind="inputAttrs"
+                v-model.trim="draft.ssm.pluginPath"
+                placeholder="Detect automatically"
+                spellcheck="false"
+              />
+            </ConnectionField>
+            <ConnectionField
+              field="connectTimeout"
+              :issue="form.fieldIssue.value"
+              v-slot="{ inputAttrs }"
+              >Connect timeout (seconds)<input
+                v-bind="inputAttrs"
+                v-model.number="draft.connectTimeoutSeconds"
+                type="number"
+                min="1"
+                max="120"
+            /></ConnectionField>
+            <ConnectionField
+              field="queryTimeout"
+              :issue="form.fieldIssue.value"
+              v-slot="{ inputAttrs }"
+              >Query timeout (seconds)<input
+                v-bind="inputAttrs"
+                v-model.number="draft.queryTimeoutSeconds"
+                type="number"
+                min="1"
+                max="3600"
+            /></ConnectionField>
+            <label
+              v-if="QUERY_HISTORY_VISIBLE"
+              class="connection-wide connection-checkbox"
+            >
+              <input
+                type="checkbox"
+                :checked="draft.historyEnabled"
+                @change="enableHistory(ticked($event))"
+              />
+              Record query history for this connection
+            </label>
+            <label
+              v-if="QUERY_HISTORY_VISIBLE && clearHistoryOffered"
+              class="connection-wide connection-checkbox"
+            >
+              <input type="checkbox" v-model="clearHistoryOnSave" />
+              Also delete the statements already recorded for it
+            </label>
+          </ConnectionSection>
         </fieldset>
         <p v-if="summary" class="connection-summary">{{ summary }}</p>
       </div>
       <div class="connection-form-footer">
-        <p v-if="formError" class="connection-form-error" role="alert">
+        <p
+          v-if="formError && !form.fieldIssue.value"
+          class="connection-form-error"
+          role="alert"
+        >
           {{ formError }}
         </p>
         <p v-if="testNotice" role="status">{{ testNotice }}</p>

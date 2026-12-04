@@ -259,3 +259,34 @@ it("refuses renaming an existing ClickHouse skipping index without rebuilding it
     ),
   ).toBe(true);
 });
+
+it("identifies the exact invalid expression and operator class in an index", () => {
+  const draft = fresh();
+  const index = addIndex(draft);
+  index.parts = [
+    { column: draft.columns[0]!.uid },
+    { expression: "(", operatorClass: "bad class" },
+  ];
+  expect(validateDraft(draft, null).map((p) => p.field)).toEqual([
+    `indexes.${index.uid}.parts.1.operatorClass`,
+    `indexes.${index.uid}.parts.1.expression`,
+  ]);
+});
+
+it("links method conflicts to a control that stays editable", () => {
+  const draft = fresh();
+  const index = addIndex(draft);
+  index.parts = [{ column: draft.columns[0]!.uid }, { expression: "id + 1" }];
+  index.method = "hash";
+  index.include = [draft.columns[0]!.uid];
+  const errors = validateDraft(draft, null);
+  expect(
+    errors.find((p) => p.message.includes("supports only one"))?.field,
+  ).toBe(`indexes.${index.uid}.method`);
+  expect(
+    errors.find((p) => p.message.includes("does not support INCLUDE"))?.field,
+  ).toBe(`indexes.${index.uid}.method`);
+  expect(
+    errors.find((p) => p.message.includes("distinct live columns"))?.field,
+  ).toBe(`indexes.${index.uid}.include.0`);
+});

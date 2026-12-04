@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { quoteIdentifier } from "../metadata/tableData";
+import { computed, useId } from "vue";
 import type { TableDesigner } from "../designer/useTableDesigner";
 
 const props = defineProps<{ designer: TableDesigner }>();
 const creating = computed(() => props.designer.original.value === null);
 const options = computed(() => props.designer.draft.value.clickhouse);
+const id = useId();
+const columns = computed(() =>
+  props.designer.draft.value.columns.filter((c) => !c.dropped && c.name.trim()),
+);
 const fields = [
-  ["orderBy", "ORDER BY"],
-  ["partitionBy", "PARTITION BY"],
-  ["primaryKey", "PRIMARY KEY"],
-  ["sampleBy", "SAMPLE BY"],
-  ["ttl", "TTL"],
-  ["settings", "SETTINGS"],
+  ["orderBy", "ORDER BY", "(account_id, event_time) or tuple()"],
+  ["partitionBy", "PARTITION BY", "toYYYYMM(event_time)"],
+  ["primaryKey", "PRIMARY KEY", "account_id"],
+  ["sampleBy", "SAMPLE BY", "intHash32(account_id)"],
+  ["ttl", "TTL", "event_time + INTERVAL 30 DAY"],
+  ["settings", "SETTINGS", "index_granularity = 8192"],
 ] as const;
 </script>
 
@@ -21,12 +26,14 @@ const fields = [
       >Engine
       <input
         v-model="options.engine"
-        list="designer-engines"
+        v-bind="designer.fieldAttrs('clickhouse.engine')"
+        placeholder="MergeTree"
+        :list="`${id}-engines`"
         spellcheck="false"
         autocapitalize="off"
         autocorrect="off"
     /></label>
-    <datalist id="designer-engines">
+    <datalist :id="`${id}-engines`">
       <option value="MergeTree" />
       <option value="ReplacingMergeTree" />
       <option value="SummingMergeTree" />
@@ -34,10 +41,21 @@ const fields = [
       <option value="CollapsingMergeTree(sign)" />
       <option value="VersionedCollapsingMergeTree(sign, version)" />
     </datalist>
-    <label v-for="[key, label] in fields" :key="key">
+    <datalist :id="`${id}-columns`">
+      <option
+        v-for="column in columns"
+        :key="column.uid"
+        :value="quoteIdentifier('clickhouse', column.name)"
+        :label="column.name"
+      />
+    </datalist>
+    <label v-for="[key, label, placeholder] in fields" :key="key">
       {{ label }}
       <input
         v-model="options[key]"
+        v-bind="designer.fieldAttrs(`clickhouse.${key}`)"
+        :list="key === 'settings' ? undefined : `${id}-columns`"
+        :placeholder="placeholder"
         :aria-label="label"
         spellcheck="false"
         autocapitalize="off"
@@ -50,8 +68,9 @@ const fields = [
       designer.original.value?.clickhouse?.engineClause
     }}</pre>
     <p>
-      The engine, keys and settings are shown, not changed. Use Open in Console
-      for ALTER TABLE … MODIFY.
+      The engine, keys and settings are read-only here. To change a supported
+      setting manually, close the designer, right-click its database and choose
+      New Query Console.
     </p>
   </div>
 </template>

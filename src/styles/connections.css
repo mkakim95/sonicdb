@@ -276,23 +276,6 @@
   color: var(--secondary);
   font-size: 12px;
 }
-.connection-advanced > summary {
-  cursor: pointer;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 2px 0;
-  list-style-position: inside;
-}
-.connection-advanced > summary:focus-visible {
-  outline: 2px solid var(--accent);
-}
-.connection-advanced-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  padding: 12px 0 2px;
-}
 .connection-summary {
   margin: 14px 0 0 !important;
   color: var(--secondary);
@@ -331,8 +314,89 @@
 }
 @media (max-width: 540px) {
   .connection-fields,
-  .connection-advanced-fields,
   .connection-section-fields {
     grid-template-columns: 1fr;
   }
+}
+
+.connection-disclosure > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.connection-disclosure > summary small {
+  display: inline-block;
+  margin-left: 8px;
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: var(--surface);
+  color: var(--secondary);
+  font-weight: 400;
+}
+.connection-disclosure > summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.connection-disclosure[open] > summary {
+  margin-bottom: 12px;
+}
+.connection-fields .connection-color-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.connection-color-picker legend {
+  margin-bottom: 5px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.connection-color-picker label {
+  position: relative;
+  flex-direction: row;
+  align-items: center;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.connection-color-picker label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.connection-color-picker label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.connection-color-picker input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.connection-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--control-border);
+}
+.connection-inline-error {
+  color: var(--error-text);
+}
+.connection-fields [aria-invalid="true"] {
+  border-color: var(--error-text);
+}
+.connection-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.connection-fields .connection-inline-error {
+  font-size: 12px;
 }

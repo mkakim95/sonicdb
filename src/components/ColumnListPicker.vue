@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { columnName, type TableDraft } from "../designer/model";
+import DesignerMoveButtons from "./DesignerMoveButtons.vue";
+import { moveAdjacent, columnName, type TableDraft } from "../designer/model";
 
+defineOptions({ inheritAttrs: false });
 const props = defineProps<{
   draft: TableDraft;
   modelValue: number[];
@@ -13,9 +15,9 @@ const available = computed(() =>
     (column) => !column.dropped && !props.modelValue.includes(column.uid),
   ),
 );
-function moveUp(index: number) {
+function move(index: number, delta: -1 | 1) {
   const next = [...props.modelValue];
-  [next[index - 1], next[index]] = [next[index]!, next[index - 1]!];
+  moveAdjacent(next, index, delta);
   emit("update:modelValue", next);
 }
 function add(event: Event) {
@@ -31,13 +33,12 @@ function add(event: Event) {
     <ol>
       <li v-for="(uid, index) in modelValue" :key="uid">
         {{ columnName(draft, uid) }}
-        <button
-          :disabled="index === 0"
-          :aria-label="`Move ${columnName(draft, uid)} up`"
-          @click="moveUp(index)"
-        >
-          ↑
-        </button>
+        <DesignerMoveButtons
+          :index="index"
+          :length="modelValue.length"
+          :label="columnName(draft, uid)"
+          @move="move(index, $event)"
+        />
         <button
           :aria-label="`Remove ${columnName(draft, uid)} from ${label}`"
           @click="
@@ -51,7 +52,11 @@ function add(event: Event) {
         </button>
       </li>
     </ol>
-    <select :aria-label="`Add column to ${label}`" @change="add">
+    <select
+      v-bind="$attrs"
+      :aria-label="`Add column to ${label}`"
+      @change="add"
+    >
       <option value="">Add column…</option>
       <option v-for="column in available" :key="column.uid" :value="column.uid">
         {{ column.name }}

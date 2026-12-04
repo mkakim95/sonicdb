@@ -112,9 +112,7 @@ describe("IPC contract", () => {
     expectTypeOf<
       CommandResult<"query_export_progress">
     >().toExtend<FullExportProgress | null>();
-    expectTypeOf<
-      CommandResult<"prepare_csv_import">
-    >().toExtend<CsvPreview | null>();
+    expectTypeOf<CommandResult<"preview_csv_import">>().toExtend<CsvPreview>();
     expectTypeOf<CommandResult<"import_csv">>().toExtend<{
       rowsImported: number;
     }>();

@@ -45,3 +45,13 @@ describe("CSV column mapping", () => {
     expect(mappingProblem(["id", "name"])).toBeNull();
   });
 });
+
+it("formats staged rows separately from uploaded bytes", async () => {
+  const { csvProgressLabel } = await import("../src/queries/csvImport");
+  expect(
+    csvProgressLabel({ stage: "preparing", rows: 25, bytes: 0 }, 100),
+  ).toContain("25 of 100 rows");
+  expect(
+    csvProgressLabel({ stage: "uploading", rows: 100, bytes: 2048 }, 100),
+  ).toContain("2.0 KiB");
+});

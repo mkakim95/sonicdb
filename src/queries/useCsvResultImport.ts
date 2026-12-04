@@ -1,4 +1,4 @@
-import { computed, ref, watch, type Ref } from "vue";
+import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
 import { errorText } from "../connections/errors";
 import { formatCount } from "../formatCount";
 import { metadataApi } from "../metadata/api";
@@ -6,7 +6,7 @@ import type { RelationInfo } from "../metadata/types";
 import {
   csvImportApi,
   type CsvImportTarget,
-  type CsvPreview,
+  type CsvSource,
 } from "./csvImport";
 import type { PageState } from "./paging";
 import type { QueryOutcome } from "./sessions";
@@ -30,7 +30,7 @@ export function useCsvResultImport(
   const csvImport = ref<{
     tabId: string;
     target: CsvImportTarget;
-    preview: CsvPreview;
+    source: CsvSource;
     info: RelationInfo;
   } | null>(null);
   const importBusy = ref(false);
@@ -57,11 +57,34 @@ export function useCsvResultImport(
       current.engine === target.engine
     );
   }
+  let disposed = false;
   watch(
-    () => [props.tabId, props.importTarget],
+    () => csvImport.value?.source.id,
+    (_, old) => {
+      if (old) void csvImportApi.release(old).catch(() => {});
+    },
+    { flush: "sync" },
+  );
+  onScopeDispose(() => {
+    disposed = true;
+    if (csvImport.value)
+      void csvImportApi.release(csvImport.value.source.id).catch(() => {});
+  });
+  watch(
+    () => [
+      props.tabId,
+      props.importTarget,
+      importable.value,
+      props.importDisabledReason,
+    ],
     () => {
       const selected = csvImport.value;
-      if (selected && !ownsCsvTarget(selected.tabId, selected.target))
+      if (
+        selected &&
+        (!ownsCsvTarget(selected.tabId, selected.target) ||
+          !importable.value ||
+          props.importDisabledReason)
+      )
         csvImport.value = null;
     },
   );
@@ -83,15 +106,17 @@ export function useCsvResultImport(
           ? await metadataApi.relation(target.profileId, target.nodeId)
           : props.edits?.info;
       const stillCurrent = () =>
+        !disposed &&
         ownsCsvTarget(tabId, target) &&
         importable.value &&
         !props.importDisabledReason;
       if (!stillCurrent()) return;
       if (!info || info.view)
         throw new Error("CSV import requires a writable table.");
-      const preview = await csvImportApi.prepare();
-      if (preview && stillCurrent())
-        csvImport.value = { tabId, target, preview, info };
+      const source = await csvImportApi.prepare();
+      if (!source) return;
+      if (stillCurrent()) csvImport.value = { tabId, target, source, info };
+      else await csvImportApi.release(source.id);
     } catch (cause) {
       if (ownsCsvTarget(tabId, target)) importMessage.value = errorText(cause);
     } finally {

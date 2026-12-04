@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import ColumnDefaultKind from "./ColumnDefaultKind.vue";
 import { computed, useTemplateRef } from "vue";
 import type { ColumnDraft } from "../designer/model";
 import { isPrimaryColumn } from "../designer/model";
 import type { TableDesigner } from "../designer/useTableDesigner";
 import { quoteIdentifier } from "../metadata/tableData";
-const props = defineProps<{ designer: TableDesigner; column: ColumnDraft }>();
+const props = defineProps<{
+  designer: TableDesigner;
+  column: ColumnDraft;
+  hideDefaultKind?: boolean;
+}>();
 const draft = computed(() => props.designer.draft.value);
 const pg = computed(() => draft.value.engine === "postgresql");
 const before = computed(() =>
@@ -35,7 +40,13 @@ function focusConversion() {
   section?.scrollIntoView({ block: "nearest" });
   (section?.querySelector("input") ?? section)?.focus();
 }
-defineExpose({ focusConversion });
+const optionsRoot = useTemplateRef<HTMLElement>("optionsRoot");
+function focusOptions() {
+  optionsRoot.value
+    ?.querySelector<HTMLElement>(":is(select,input):enabled")
+    ?.focus();
+}
+defineExpose({ focusConversion, focusOptions });
 function setIdentity(value: string) {
   props.column.identity =
     value === "always" || value === "byDefault" ? value : null;
@@ -44,13 +55,13 @@ function setIdentity(value: string) {
 </script>
 
 <template>
-  <div class="designer-detail column-edit-options">
+  <div ref="optionsRoot" class="designer-detail column-edit-options">
     <p v-if="pg && isPrimaryColumn(draft, column)" class="add-column-help">
       A primary key requires NOT NULL. Remove the key in Modify Table before
       allowing NULL values.
     </p>
     <section
-      v-if="typeChanged"
+      v-if="typeChanged || column.using"
       class="column-type-change add-column-wide"
       aria-label="Type conversion"
       ref="conversion"
@@ -65,6 +76,7 @@ function setIdentity(value: string) {
           >USING expression
           <input
             v-model="column.using"
+            v-bind="designer.fieldAttrs(`columns.${column.uid}.using`)"
             :placeholder="usingExample"
             spellcheck="false"
             :disabled="!!column.locked"
@@ -86,6 +98,7 @@ function setIdentity(value: string) {
       <label
         >Identity
         <select
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.identity`)"
           :value="column.identity ?? ''"
           @change="setIdentity(($event.target as HTMLSelectElement).value)"
         >
@@ -98,13 +111,9 @@ function setIdentity(value: string) {
         >Identity start
         <input
           v-model="column.identityStart"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.identityStart`)"
           inputmode="numeric"
           placeholder="Greater than every existing ID"
-          :aria-invalid="
-            designer.problems.value.some(
-              (p) => p.field === `columns.${column.uid}.identityStart`,
-            )
-          "
         />
       </label>
       <p
@@ -119,6 +128,7 @@ function setIdentity(value: string) {
         >Generated expression
         <input
           v-model="column.generated"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.generated`)"
           :readonly="column.original !== null"
           spellcheck="false"
       /></label>
@@ -126,21 +136,24 @@ function setIdentity(value: string) {
         >Collation
         <input
           v-model="column.collation"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.collation`)"
           :disabled="!!column.locked"
           spellcheck="false"
       /></label>
     </template>
     <template v-else>
+      <ColumnDefaultKind
+        v-if="!hideDefaultKind"
+        :column="column"
+        :designer="designer"
+      />
       <label
-        >Default kind
-        <select v-model="column.defaultKind">
-          <option>DEFAULT</option>
-          <option>MATERIALIZED</option>
-          <option>ALIAS</option>
-          <option>EPHEMERAL</option>
-        </select>
-      </label>
-      <label>Codec <input v-model="column.codec" spellcheck="false" /></label>
+        >Codec
+        <input
+          v-model="column.codec"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.codec`)"
+          spellcheck="false"
+      /></label>
       <p class="add-column-help">
         Changing the codec applies to newly written parts; it does not
         immediately recompress existing parts.
@@ -157,6 +170,7 @@ function setIdentity(value: string) {
       <label class="add-column-wide"
         ><input
           v-model="column.materialize"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.materialize`)"
           type="checkbox"
           :disabled="!canMaterialize && !column.materialize"
         />

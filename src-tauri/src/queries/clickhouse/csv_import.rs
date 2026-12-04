@@ -1,7 +1,9 @@
 use super::{ClickHouseSession, Reply, RequestAuth};
 use crate::metadata::clickhouse::ClickHouseCatalog;
 use crate::queries::csv_import::ClickHouseCsv;
+use crate::queries::csv_import_job::{CsvImportStage, ImportJob};
 use futures_util::stream;
+use std::sync::Arc;
 use std::{io, time::Duration};
 use tokio::io::AsyncReadExt;
 
@@ -14,6 +16,7 @@ impl ClickHouseSession {
         csv: ClickHouseCsv,
         database: &str,
         relation: &str,
+        job: &Arc<ImportJob>,
     ) -> Result<u64, String> {
         let catalog = ClickHouseCatalog::from_transport(
             &self.draft,
@@ -21,7 +24,9 @@ impl ClickHouseSession {
             self.client.clone(),
             self.forwarder.clone(),
         );
-        let info = catalog.relation_info(database, relation).await?;
+        let info = job
+            .until_cancelled(catalog.relation_info(database, relation))
+            .await?;
         if info.view {
             return Err("CSV import requires a ClickHouse table.".into());
         }
@@ -76,15 +81,20 @@ impl ClickHouseSession {
                 );
             }
         }
-        let chunks = stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
-            let mut chunk = vec![0; 64 * 1024];
-            let length = file.read(&mut chunk).await?;
-            if length == 0 {
-                return Ok::<_, io::Error>(None);
-            }
-            chunk.truncate(length);
-            Ok(Some((chunk, file)))
-        });
+        job.stage(CsvImportStage::Uploading)?;
+        let chunks = stream::try_unfold(
+            (tokio::fs::File::from_std(file), job.clone()),
+            |(mut file, job)| async move {
+                let mut chunk = vec![0; 64 * 1024];
+                let length = file.read(&mut chunk).await?;
+                if length == 0 {
+                    return Ok::<_, io::Error>(None);
+                }
+                chunk.truncate(length);
+                job.uploaded(length);
+                Ok(Some((chunk, (file, job))))
+            },
+        );
         let request = self
             .client
             .post(url)
@@ -124,14 +134,23 @@ impl ClickHouseSession {
             }
             Ok(rows)
         };
-        tokio::time::timeout(
+        let timed = tokio::time::timeout(
             Duration::from_secs(
                 self.draft.connect_timeout_seconds + self.draft.query_timeout_seconds,
             ),
             upload,
-        )
-        .await
-        .unwrap_or_else(|_| Err("The ClickHouse import timed out.".into()))
+        );
+        tokio::select! {
+            biased;
+            _ = job.cancelled() => {
+                Err(if self.kill(&query_id).await.is_ok() {
+                    "CSV import cancelled.".to_string()
+                } else {
+                    "The upload stopped, but ClickHouse did not confirm cancellation.".to_string()
+                })
+            }
+            result = timed => result.unwrap_or_else(|_| Err("The ClickHouse import timed out.".into())),
+        }
         .map_err(|error| format!("{error} {IMPORT_UNCERTAIN}"))
     }
 }

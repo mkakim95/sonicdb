@@ -517,8 +517,10 @@ impl PostgresSession {
         relation: &str,
         mapping: &[Option<String>],
     ) -> Result<u64, String> {
-        let staged = super::csv_import::stage_postgres_csv(path, None, mapping)?;
-        self.import_staged_csv(staged, namespace, relation, mapping)
+        let job = super::csv_import_job::ImportJob::default();
+        let staged =
+            super::csv_import::stage_postgres_csv(path, None, mapping, &Default::default(), &job)?;
+        self.import_staged_csv(staged, namespace, relation, mapping, &job)
             .await
     }
 
@@ -528,21 +530,26 @@ impl PostgresSession {
         namespace: &str,
         relation: &str,
         mapping: &[Option<String>],
+        job: &super::csv_import_job::ImportJob,
     ) -> Result<u64, String> {
+        use super::csv_import_job::CsvImportStage;
         use tokio::io::AsyncReadExt;
-        let columns = self
-            .client
-            .query(
-                "SELECT a.attname, a.attgenerated <> '', a.attidentity = 'a' \
+        let columns = job
+            .until_cancelled(async {
+                self.client
+                    .query(
+                        "SELECT a.attname, a.attgenerated <> '', a.attidentity = 'a' \
                  FROM pg_catalog.pg_attribute a \
                  JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = $1 AND c.relname = $2 \
                    AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
-                &[&namespace, &relation],
-            )
-            .await
-            .map_err(copy_error)?;
+                        &[&namespace, &relation],
+                    )
+                    .await
+                    .map_err(copy_error)
+            })
+            .await?;
         if columns.is_empty() {
             return Err("The PostgreSQL table is no longer available for CSV import.".into());
         }
@@ -564,13 +571,12 @@ impl PostgresSession {
             .collect::<Vec<_>>()
             .join(", ");
         let command = format!("COPY {table} ({names}) FROM STDIN WITH (FORMAT CSV, NULL '\\N')");
-        self.client
-            .batch_execute("BEGIN")
-            .await
-            .map_err(copy_error)?;
+        job.stage(CsvImportStage::Uploading)?;
+        job.until_cancelled(async { self.client.batch_execute("BEGIN").await.map_err(copy_error) })
+            .await?;
         let count = staged.rows;
         let mut input = tokio::fs::File::from_std(staged.file);
-        let result = async {
+        let copy = async {
             let sink = self.client.copy_in(&command).await.map_err(copy_error)?;
             futures_util::pin_mut!(sink);
             let mut buffer = vec![0u8; 65536];
@@ -586,6 +592,7 @@ impl PostgresSession {
                     .send(Bytes::copy_from_slice(&buffer[..read]))
                     .await
                     .map_err(copy_error)?;
+                job.uploaded(read);
             }
             let copied = sink.as_mut().finish().await.map_err(copy_error)?;
             if copied != count {
@@ -594,19 +601,30 @@ impl PostgresSession {
                 );
             }
             Ok::<u64, String>(copied)
-        }
-        .await;
+        };
+        let result = tokio::select! {
+            biased;
+            _ = job.cancelled() => {
+                // This import owns its connection. Dropping it aborts the open
+                // transaction even when COPY is blocked waiting for a table lock.
+                return Err("CSV import cancelled. No rows from this import were saved.".into());
+            }
+            result = copy => result,
+        };
         match result {
             Ok(rows) => {
+                job.stage(CsvImportStage::Finishing)?;
                 self.client
                     .batch_execute("COMMIT")
                     .await
-                    .map_err(copy_error)?;
+                    .map_err(|error| if error.as_db_error().is_some() { copy_error(error) } else {
+                        "The connection closed before PostgreSQL confirmed the commit. Check the table before importing again.".into()
+                    })?;
                 Ok(rows)
             }
             Err(error) => {
                 let _ = self.client.batch_execute("ROLLBACK").await;
-                Err(error)
+                Err(format!("{error} No rows from this import were saved."))
             }
         }
     }

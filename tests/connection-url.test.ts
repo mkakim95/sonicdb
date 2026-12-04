@@ -253,3 +253,24 @@ it("imports a Redshift URL with verified TLS and the Redshift port", () => {
     },
   });
 });
+
+it("warns about optional PostgreSQL client parameters without echoing their values", () => {
+  const result = parseConnectionUrl(
+    "postgres://user@host/db?application_name=private&pgbouncer=true&channel_binding=prefer",
+  );
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.value.notices.join(" ")).toMatch(/application_name/);
+  expect(result.value.notices.join(" ")).toMatch(/pgbouncer/);
+  expect(result.value.notices.join(" ")).toMatch(/channel_binding/);
+  expect(result.value.notices.join(" ")).not.toContain("private");
+});
+
+it.each(["require", "unknown"])(
+  "refuses an unsupported channel binding requirement (%s)",
+  (value) => {
+    expect(
+      parseConnectionUrl("postgres://user@host/db?channel_binding=" + value),
+    ).toMatchObject({ ok: false });
+  },
+);

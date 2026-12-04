@@ -1,14 +1,30 @@
 import { invokeCommand as invoke } from "../ipc/commands";
 import type { RelationColumn } from "../metadata/types";
 
-export interface CsvPreview {
-  status: "selected";
-  path: string;
-  name: string;
-  fingerprint: string;
-  headers: string[];
-  sample: (string | null)[][];
-  rows: number;
+import type { CsvSource } from "../ipc/generated/CsvSource";
+import type { CsvOptions } from "../ipc/generated/CsvOptions";
+import type { CsvImportProgress } from "../ipc/generated/CsvImportProgress";
+import type { CsvPreview } from "../ipc/generated/CsvPreview";
+import { formatCount } from "../formatCount";
+import { formatByteCount } from "./analysis";
+
+export type { CsvSource, CsvOptions, CsvImportProgress, CsvPreview };
+export const defaultCsvOptions: CsvOptions = {
+  delimiter: "comma",
+  hasHeader: true,
+  nullToken: "\\N",
+};
+export function csvProgressLabel(progress: CsvImportProgress, total: number) {
+  switch (progress.stage) {
+    case "preparing":
+      return `Preparing ${formatCount(progress.rows)} of ${formatCount(total)} rows…`;
+    case "connecting":
+      return "Connecting to the destination…";
+    case "uploading":
+      return `Uploading CSV · ${formatByteCount(String(progress.bytes))} sent…`;
+    case "finishing":
+      return "Waiting for PostgreSQL to confirm the commit…";
+  }
 }
 export interface CsvImportTarget {
   engine: "postgresql" | "clickhouse";
@@ -20,16 +36,28 @@ export interface CsvImportTarget {
 
 export const csvImportApi = {
   prepare: () => invoke("prepare_csv_import"),
+  preview: (sourceId: string, options: CsvOptions) =>
+    invoke("preview_csv_import", { sourceId, options }),
+  release: (sourceId: string) => invoke("release_csv_import", { sourceId }),
+  progress: (sourceId: string, attempt: number) =>
+    invoke("csv_import_progress", { sourceId, attempt }),
+  cancel: (sourceId: string, attempt: number) =>
+    invoke("cancel_csv_import", { sourceId, attempt }),
   import: (
     target: CsvImportTarget,
+    sourceId: string,
+    attempt: number,
     preview: CsvPreview,
+    options: CsvOptions,
     mapping: (string | null)[],
   ) =>
     invoke("import_csv", {
       profileId: target.profileId,
       expectedTargetKey: target.expectedTargetKey,
       nodeId: target.nodeId,
-      path: preview.path,
+      sourceId,
+      attempt,
+      options,
       expectedFingerprint: preview.fingerprint,
       mapping,
     }),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionField from "./ConnectionField.vue";
 import type { useConnectionForm } from "../../connections/useConnectionForm";
 import type { useConnectionAwsFields } from "../../connections/useConnectionAwsFields";
 
@@ -57,14 +58,18 @@ const ticked = (event: Event) =>
             IAM requires verified TLS. Temporary database credentials refresh
             automatically.
           </p>
-          <label
+          <ConnectionField
+            field="awsRegion"
+            :issue="form.fieldIssue.value"
+            v-slot="{ inputAttrs }"
             >AWS region
             <input
+              v-bind="inputAttrs"
               v-model.trim="draft.aws.region"
               :placeholder="endpoint?.region ?? 'us-east-1'"
               spellcheck="false"
             />
-          </label>
+          </ConnectionField>
           <label
             >AWS profile
             <input
@@ -74,11 +79,15 @@ const ticked = (event: Event) =>
               spellcheck="false"
             />
           </label>
-          <label
+          <ConnectionField
             v-if="draft.aws.service === 'redshiftProvisioned'"
             class="connection-wide"
+            field="awsCluster"
+            :issue="form.fieldIssue.value"
+            v-slot="{ inputAttrs }"
             >Cluster identifier
             <input
+              v-bind="inputAttrs"
               v-model.trim="draft.aws.clusterIdentifier"
               :placeholder="
                 endpoint?.service === 'redshiftProvisioned'
@@ -87,7 +96,7 @@ const ticked = (event: Event) =>
               "
               spellcheck="false"
             />
-          </label>
+          </ConnectionField>
           <label
             v-if="draft.aws.service === 'redshiftServerless'"
             class="connection-wide"

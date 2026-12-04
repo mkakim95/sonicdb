@@ -24,7 +24,59 @@
 .csv-import-dialog {
   width: min(760px, calc(var(--ui-viewport-width) - 40px));
   max-height: calc(var(--ui-viewport-height) - 40px);
+  padding: 0;
+  overflow: hidden;
+}
+.csv-import-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.csv-import-header,
+.csv-import-footer {
+  flex: none;
+  padding: 16px 22px;
+}
+.csv-import-header {
+  border-bottom: 1px solid var(--border);
+}
+.csv-import-header .csv-import-destination {
+  margin: 6px 0 0;
+}
+.csv-import-footer {
+  border-top: 1px solid var(--border);
+}
+.csv-import-footer p {
+  margin: 0 0 8px;
+}
+.csv-import-footer .dialog-actions {
+  margin: 0;
+}
+.csv-import-body {
+  min-height: 0;
   overflow: auto;
+  padding: 12px 22px;
+}
+.csv-import-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-width: 0;
+}
+.csv-import-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.csv-import-options small {
+  flex-basis: 100%;
+  color: var(--secondary);
+}
+.csv-import-options input[type="text"] {
+  max-width: 110px;
 }
 .csv-import-destination {
   overflow-wrap: anywhere;
@@ -44,17 +96,13 @@
   font-size: 12px;
 }
 .csv-import-table-wrap {
-  max-height: 45vh;
-  overflow: auto;
+  overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
 }
 .csv-import-preview-heading {
   margin: 14px 0 8px;
   font-size: 13px;
-}
-.csv-import-preview-wrap {
-  max-height: 27vh;
 }
 .csv-import-table {
   width: 100%;
@@ -239,13 +287,4 @@
 .palette-dialog kbd {
   color: var(--muted);
   white-space: nowrap;
-}
-
-.settings-dialog
-  input:is(
-    #settings-result-rows,
-    #settings-query-budget,
-    #settings-global-budget
-  ) {
-  width: 92px;
 }

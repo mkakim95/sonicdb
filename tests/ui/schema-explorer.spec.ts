@@ -455,6 +455,10 @@ test("routing the active profile through a bastion drops the previous server's t
 
   await connectionAction(page, "Warehouse", "Edit…");
   const form = page.getByRole("dialog");
+  await form
+    .locator("summary")
+    .getByText("Route & SSH", { exact: true })
+    .click();
   await form.getByLabel("Connection route").selectOption("ssh");
   await form.getByLabel("Authentication").selectOption("privateKey");
   await form
@@ -916,6 +920,7 @@ test("narrowing a profile's databases reloads the tree without asking for the pa
   const form = page.getByRole("dialog");
   // Unticking keeps the database queries run in, which is the whole choice
   // this test needs — the server is never asked for a list.
+  await form.locator("summary").getByText("Databases", { exact: true }).click();
   await form.getByLabel("Show all databases in the explorer").uncheck();
   // The credential belongs to the route, and the route did not move.
   await expect(

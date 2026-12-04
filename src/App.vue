@@ -50,7 +50,10 @@ import { createSqlState, type EditorAppearance } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
 import { useSqlFormatting } from "./editor/useSqlFormatting";
 import { useSqlFiles } from "./editor/useSqlFiles";
-import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
+import {
+  MIN_SIDEBAR_WIDTH,
+  useWorkbenchLayout,
+} from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
 import { formatCount, formatRows } from "./formatCount";
 import type { SelectionSummary } from "./queries/selectionSummary";
@@ -643,7 +646,7 @@ async function doRun(mode: RunMode = "default") {
     const request =
       activePage.value && range.sql === state.doc.toString()
         ? undefined
-        : queryParametersDialog.value?.open(range, activeEngine.value);
+        : queryParametersDialog.value?.open(range, activeEngine.value, id);
     const parameters = request ? await request : undefined;
     if (
       parameters === null ||
@@ -786,6 +789,7 @@ async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
   closeTable(id);
+  queryParametersDialog.value?.forget(id);
   close(id, discard);
 }
 function restoreTab() {
@@ -976,7 +980,7 @@ const paletteCommands = computed(() =>
         :default-value="280"
         axis="x"
         :value="sidebarWidth"
-        :min="180"
+        :min="MIN_SIDEBAR_WIDTH"
         :max="sidebarMax"
         @change="sidebarWidth = $event"
       />

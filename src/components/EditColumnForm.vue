@@ -1,10 +1,7 @@
 <script setup lang="ts">
+import ColumnDefaultKind from "./ColumnDefaultKind.vue";
 import { computed, onMounted, useId, useTemplateRef } from "vue";
-import {
-  draftFromStructure,
-  isPrimaryColumn,
-  type ColumnDraft,
-} from "../designer/model";
+import { draftFromStructure, isPrimaryColumn } from "../designer/model";
 import type { TableDesigner } from "../designer/useTableDesigner";
 import ColumnEditOptions from "./ColumnEditOptions.vue";
 const props = defineProps<{ designer: TableDesigner; name: string }>();
@@ -55,10 +52,7 @@ function reset<K extends Field>(key: K) {
   if (!column.value || !original.value) return;
   column.value[key] = original.value[key];
 }
-const invalid = (field: keyof ColumnDraft) =>
-  props.designer.problems.value.some(
-    (p) => p.field === `columns.${column.value?.uid}.${field}`,
-  );
+
 onMounted(() => nameInput.value?.focus());
 </script>
 
@@ -76,19 +70,19 @@ onMounted(() => nameInput.value?.focus());
         <input
           ref="nameInput"
           v-model="column.name"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.name`)"
           aria-label="Column name"
           :disabled="!!column.locked"
-          :aria-invalid="invalid('name')"
           spellcheck="false"
       /></label>
       <label
         >Type
         <input
           v-model="column.dataType"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.dataType`)"
           aria-label="Column type"
           :list="`${id}-types`"
           :disabled="!!column.locked"
-          :aria-invalid="invalid('dataType')"
           spellcheck="false"
       /></label>
       <datalist :id="`${id}-types`">
@@ -101,6 +95,7 @@ onMounted(() => nameInput.value?.focus());
       <label v-if="pg" class="add-column-null"
         ><input
           v-model="column.notNull"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.notNull`)"
           type="checkbox"
           :disabled="!!column.identity || isPrimaryColumn(draft, column)"
         />
@@ -109,12 +104,15 @@ onMounted(() => nameInput.value?.focus());
       <p v-else class="add-column-help">
         Use Nullable(T) to allow NULL, for example Nullable(String).
       </p>
-      <label class="add-column-wide"
+      <ColumnDefaultKind v-if="!pg" :column="column" :designer="designer" />
+      <label :class="{ 'add-column-wide': pg }"
         >Default expression
         <input
           v-model="column.defaultExpression"
+          v-bind="
+            designer.fieldAttrs(`columns.${column.uid}.defaultExpression`)
+          "
           :disabled="!!column.identity || !!column.generated"
-          :aria-invalid="invalid('defaultExpression')"
           placeholder="e.g. 0, 'pending', now()"
           spellcheck="false"
       /></label>
@@ -123,10 +121,18 @@ onMounted(() => nameInput.value?.focus());
         remove the expression.
       </p>
       <label class="add-column-wide"
-        >Comment <input v-model="column.comment" aria-label="Column comment"
+        >Comment
+        <input
+          v-model="column.comment"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}.comment`)"
+          aria-label="Column comment"
       /></label>
     </div>
-    <ColumnEditOptions :designer="designer" :column="column" />
+    <ColumnEditOptions
+      hide-default-kind
+      :designer="designer"
+      :column="column"
+    />
     <table
       v-if="changes.length"
       class="column-changes"

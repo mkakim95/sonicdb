@@ -1965,3 +1965,137 @@ async fn live_postgres_search_path_follows_set_reset_and_local_rollback() {
         .await;
     assert_eq!(dropped.status, QueryStatus::Completed);
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_csv_import_options_postgres() {
+    use crate::queries::csv_import::{fingerprint, stage_postgres_csv};
+    let schema = conflict_schema();
+    let mut session = session().await;
+    succeeds(&mut session, &format!("CREATE SCHEMA {schema}; CREATE TABLE {schema}.items (id integer PRIMARY KEY, note text)")).await;
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), b"1;NA\n2;\"NA\"\n3;\\N\n4;\n").unwrap();
+    let options = serde_json::from_value(serde_json::json!({
+        "delimiter":"semicolon","hasHeader":false,"nullToken":"NA"
+    }))
+    .unwrap();
+    let job = Default::default();
+    let mapping = [Some("id".into()), Some("note".into())];
+    let staged = stage_postgres_csv(
+        source.path(),
+        Some(&fingerprint(source.path()).unwrap()),
+        &mapping,
+        &options,
+        &job,
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .import_staged_csv(staged, &schema, "items", &mapping, &job)
+            .await
+            .unwrap(),
+        4
+    );
+    let rows = session
+        .client
+        .query(&format!("SELECT note FROM {schema}.items ORDER BY id"), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.get::<_, Option<String>>(0))
+            .collect::<Vec<_>>(),
+        [
+            None,
+            Some("NA".into()),
+            Some("\\N".into()),
+            Some(String::new())
+        ]
+    );
+    succeeds(&mut session, &format!("DROP SCHEMA {schema} CASCADE")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_csv_import_cancel_postgres_rolls_back_a_partially_processed_copy() {
+    use crate::queries::csv_import::stage_postgres_csv;
+    use crate::queries::csv_import_job::ImportJob;
+    let schema = conflict_schema();
+    let observer = session().await;
+    let writer = session().await;
+    let pid: i32 = writer
+        .client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    // Hold the second row in a trigger after COPY has accepted the first row.
+    observer.client.batch_execute(&format!("CREATE SCHEMA {schema};
+        CREATE TABLE {schema}.items(id integer);
+        CREATE FUNCTION {schema}.pause_second() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.id = 2 THEN PERFORM pg_advisory_xact_lock({pid}); END IF; RETURN NEW; END $$;
+        CREATE TRIGGER pause BEFORE INSERT ON {schema}.items FOR EACH ROW EXECUTE FUNCTION {schema}.pause_second();
+        SELECT pg_advisory_lock({pid});")).await.unwrap();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), b"id\n1\n2\n").unwrap();
+    let mapping = [Some("id".into())];
+    let job = Arc::new(ImportJob::default());
+    let staged =
+        stage_postgres_csv(source.path(), None, &mapping, &Default::default(), &job).unwrap();
+    let import_job = job.clone();
+    let dest = schema.clone();
+    let importing = tokio::spawn(async move {
+        writer
+            .import_staged_csv(staged, &dest, "items", &mapping, &import_job)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if observer
+                .client
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM pg_locks WHERE pid = $1 AND NOT granted)",
+                    &[&pid],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the second row must reach its trigger");
+    assert!(job.cancel());
+    let outcome = tokio::time::timeout(Duration::from_secs(2), importing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(outcome.contains("cancelled"), "{outcome}");
+    observer
+        .client
+        .batch_execute(&format!("SELECT pg_advisory_unlock({pid})"))
+        .await
+        .unwrap();
+    // Wait for the writer's transaction to disappear before checking persisted rows.
+    observer
+        .client
+        .batch_execute(&format!("BEGIN; LOCK TABLE {schema}.items;"))
+        .await
+        .unwrap();
+    let count: i64 = observer
+        .client
+        .query_one(&format!("SELECT count(*) FROM {schema}.items"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    observer
+        .client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE; COMMIT"))
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}

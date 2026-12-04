@@ -820,9 +820,8 @@ test("the threshold survives a reload and refuses anything but whole seconds", a
   for (const refused of ["0", "-5"]) {
     await page.getByLabel("Transaction warning seconds").fill(refused);
     await page.getByLabel("Transaction warning seconds").blur();
-    await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
-      "60",
-    );
+    await expect(field).toHaveValue(refused);
+    await expect(field).toHaveAttribute("aria-invalid", "true");
   }
 
   // Text that never was a number is refused on the way back in, too.
@@ -856,6 +855,7 @@ test("the old warning key is ignored, and Reset leaves the session, its block an
   await page.getByLabel("Transaction warning seconds").fill("30");
   await page.getByLabel("Theme").selectOption("light");
   await page.getByRole("button", { name: "Reset settings" }).click();
+  await page.getByRole("button", { name: "Confirm reset" }).click();
   await expect(page.getByLabel("Transaction warning seconds")).toHaveValue(
     "60",
   );

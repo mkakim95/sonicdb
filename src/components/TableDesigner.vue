@@ -42,6 +42,8 @@ const designer = useTableDesigner(
   props.guard,
 );
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const designerColumns =
+  useTemplateRef<InstanceType<typeof DesignerColumns>>("designerColumns");
 const tableName = useTemplateRef<HTMLInputElement>("tableName");
 type Section =
   "columns" | "keys" | "foreignKeys" | "checks" | "indexes" | "engine";
@@ -63,6 +65,7 @@ const sections = computed<[Section, string][]>(() =>
 const section = ref<Section>("columns");
 const sectionOf = (field: string): Section | null => {
   const head = field.split(".")[0];
+  if (head === "constraints") return "checks";
   if (head === "clickhouse") return "engine";
   return sections.value.some(([id]) => id === head) ? (head as Section) : null;
 };
@@ -170,21 +173,15 @@ async function showProblem(field: string) {
   if (target) section.value = target;
   await nextTick();
   const root = dialog.value;
-  const [head, uid, key] = field.split(".");
-  const row =
-    head === "columns" && uid
-      ? root?.querySelector(`[data-column-uid="${uid}"]`)
-      : null;
-  const element =
-    field === "name"
-      ? tableName.value
-      : field === "columns"
-        ? root?.querySelector<HTMLElement>('[data-action="add-column"]')
-        : (row?.querySelector<HTMLElement>(`[data-field="${key}"]:enabled`) ??
-          row?.querySelector<HTMLElement>("input:enabled"));
-  (
-    element ?? root?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')
-  )?.focus();
+  const [head, uid] = field.split(".");
+  if (head === "columns" && uid && designerColumns.value) {
+    designerColumns.value.selectColumn(Number(uid));
+    await nextTick();
+  }
+  const element = root?.querySelector<HTMLElement>(
+    `[data-field="${CSS.escape(field)}"]:not(:disabled)`,
+  );
+  element?.focus();
 }
 function requestClose() {
   if (designer.changed.value && !designer.stale.value) {
@@ -240,221 +237,226 @@ function closed() {
         {{ profile.name }} · {{ mode.database }} · {{ mode.namespace }}
       </p>
     </header>
-    <p v-if="designer.status.value === 'loading'" role="status">
-      Reading the table…
-    </p>
-    <p v-else-if="designer.status.value === 'failed'" role="alert">
-      {{ designer.loadError.value }}
-      <button @click="designer.load()">Try again</button>
-    </p>
-    <template v-else>
-      <DesignerIndexes
-        v-if="mode.kind === 'addIndex'"
-        :designer="designer"
-        :only-uid="designer.indexTarget.value"
-      />
-      <AddColumnForm
-        v-else-if="mode.kind === 'addColumn'"
-        :designer="designer"
-      />
-      <DropColumnForm
-        v-else-if="mode.kind === 'dropColumn'"
-        :designer="designer"
-        :name="mode.column"
-      />
-      <EditColumnForm
-        v-else-if="mode.kind === 'editColumn'"
-        :designer="designer"
-        :name="mode.column"
-      />
+    <div class="designer-body">
+      <p v-if="designer.status.value === 'loading'" role="status">
+        Reading the table…
+      </p>
+      <p v-else-if="designer.status.value === 'failed'" role="alert">
+        {{ designer.loadError.value }}
+        <button @click="designer.load()">Try again</button>
+      </p>
       <template v-else>
-        <fieldset class="designer-table" :disabled="designer.busy.value">
-          <label
-            >Name
-            <input
-              ref="tableName"
-              v-model="designer.draft.value.name"
-              aria-label="Table name"
-              placeholder="e.g. invoices"
-              :aria-invalid="
-                problems.some((problem) => problem.field === 'name')
-              "
-              spellcheck="false"
-              autocapitalize="off"
-              autocorrect="off"
-              @input="nameTouched = true"
-          /></label>
-          <label
-            >Comment
-            <input
-              v-model="designer.draft.value.comment"
-              aria-label="Table comment"
-              placeholder="Optional"
-          /></label>
-          <p
-            v-if="designer.draft.value.fixed"
-            class="designer-fixed"
-            aria-label="Fixed clause"
+        <DesignerIndexes
+          v-if="mode.kind === 'addIndex'"
+          :designer="designer"
+          :only-uid="designer.indexTarget.value"
+        />
+        <AddColumnForm
+          v-else-if="mode.kind === 'addColumn'"
+          :designer="designer"
+        />
+        <DropColumnForm
+          v-else-if="mode.kind === 'dropColumn'"
+          :designer="designer"
+          :name="mode.column"
+        />
+        <EditColumnForm
+          v-else-if="mode.kind === 'editColumn'"
+          :designer="designer"
+          :name="mode.column"
+        />
+        <template v-else>
+          <fieldset class="designer-table" :disabled="designer.busy.value">
+            <label
+              >Name
+              <input
+                ref="tableName"
+                v-model="designer.draft.value.name"
+                aria-label="Table name"
+                data-field="name"
+                placeholder="e.g. invoices"
+                :aria-invalid="
+                  problems.some((problem) => problem.field === 'name')
+                "
+                spellcheck="false"
+                autocapitalize="off"
+                autocorrect="off"
+                @input="nameTouched = true"
+            /></label>
+            <label
+              >Comment
+              <input
+                v-model="designer.draft.value.comment"
+                aria-label="Table comment"
+                placeholder="Optional"
+            /></label>
+            <p
+              v-if="designer.draft.value.fixed"
+              class="designer-fixed"
+              aria-label="Fixed clause"
+            >
+              {{ designer.draft.value.fixed }}
+            </p>
+          </fieldset>
+          <div
+            role="tablist"
+            aria-label="Table parts"
+            class="designer-tabs"
+            @keydown="tabKey"
           >
-            {{ designer.draft.value.fixed }}
-          </p>
-        </fieldset>
-        <div
-          role="tablist"
-          aria-label="Table parts"
-          class="designer-tabs"
-          @keydown="tabKey"
-        >
-          <button
-            v-for="[id, label] in sections"
-            :key="id"
-            role="tab"
-            :aria-selected="section === id"
-            :tabindex="section === id ? 0 : -1"
-            @click="section = id"
+            <button
+              v-for="[id, label] in sections"
+              :key="id"
+              role="tab"
+              :aria-selected="section === id"
+              :tabindex="section === id ? 0 : -1"
+              @click="section = id"
+            >
+              {{ label }}
+              <span v-if="counts[id]" class="designer-tab-count">{{
+                counts[id]
+              }}</span>
+              <span
+                v-if="flagged.has(id)"
+                class="designer-tab-alert"
+                title="Has problems"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+          <fieldset
+            role="tabpanel"
+            class="designer-section"
+            :disabled="designer.busy.value"
           >
-            {{ label }}
-            <span v-if="counts[id]" class="designer-tab-count">{{
-              counts[id]
-            }}</span>
-            <span
-              v-if="flagged.has(id)"
-              class="designer-tab-alert"
-              title="Has problems"
-              aria-hidden="true"
+            <DesignerColumns
+              ref="designerColumns"
+              v-if="section === 'columns'"
+              :designer="designer"
             />
+            <DesignerConstraints
+              v-else-if="
+                section === 'keys' ||
+                section === 'foreignKeys' ||
+                section === 'checks'
+              "
+              :designer="designer"
+              :api="api"
+              :profile="profile"
+              :part="section as 'keys' | 'foreignKeys' | 'checks'"
+            />
+            <DesignerIndexes
+              v-else-if="section === 'indexes'"
+              :designer="designer"
+            />
+            <DesignerClickHouse
+              v-else-if="section === 'engine'"
+              :designer="designer"
+            />
+          </fieldset>
+        </template>
+        <ColumnDropImpact :designer="designer" />
+        <section class="designer-output">
+          <ul
+            v-if="problems.length"
+            aria-label="Problems"
+            class="designer-problems"
+          >
+            <li
+              v-for="problem in problems"
+              :key="problem.field + problem.message"
+            >
+              <button class="designer-link" @click="showProblem(problem.field)">
+                {{ problem.message }}
+              </button>
+            </li>
+          </ul>
+          <ul
+            v-if="designer.script.value?.warnings.length"
+            aria-label="Warnings"
+            class="designer-warnings"
+          >
+            <li
+              v-for="warning in designer.script.value.warnings"
+              :key="warning.message"
+            >
+              {{ warning.message }}
+            </li>
+          </ul>
+          <div class="preview-controls">
+            <h3 class="add-column-preview-title">SQL preview</h3>
+            <button
+              class="secondary-button"
+              :aria-expanded="previewOpen"
+              @click="previewOpen = !previewOpen"
+            >
+              {{ previewOpen ? "Collapse" : "Expand" }}</button
+            ><button
+              class="secondary-button"
+              :disabled="
+                !!designer.problems.value.length || !designer.script.value?.sql
+              "
+              @click="copyPreview"
+            >
+              Copy SQL</button
+            ><span role="status">{{ copyNotice }}</span>
+          </div>
+          <p v-if="previewOpen && stalePreview">
+            Showing the last valid SQL. Resolve the problems above to update it.
+          </p>
+          <SqlPreview
+            v-if="previewOpen"
+            :engine="profile.engine"
+            aria-label="SQL preview"
+            class="designer-preview"
+            :class="{ stale: stalePreview }"
+            :sql="stalePreview ? lastValid : preview"
+          />
+        </section>
+        <p v-if="designer.applyError.value" role="alert">
+          {{ designer.applyError.value }}
+          <button v-if="designer.stale.value" @click="designer.load()">
+            Reload
+          </button>
+        </p>
+        <ul
+          v-if="designer.recovery.value.length"
+          aria-label="Execution recovery"
+          role="status"
+        >
+          <li v-for="message in designer.recovery.value" :key="message">
+            {{ message }}
+          </li>
+        </ul>
+        <div v-if="designer.recoveryConflicts.value.length" role="alert">
+          <p v-for="message in designer.recoveryConflicts.value" :key="message">
+            {{ message }}
+          </p>
+          <button @click="designer.recoverExecution(designer.applyError.value)">
+            Refresh remaining changes
           </button>
         </div>
-        <fieldset
-          role="tabpanel"
-          class="designer-section"
-          :disabled="designer.busy.value"
-        >
-          <DesignerColumns v-if="section === 'columns'" :designer="designer" />
-          <DesignerConstraints
-            v-else-if="
-              section === 'keys' ||
-              section === 'foreignKeys' ||
-              section === 'checks'
-            "
-            :designer="designer"
-            :api="api"
-            :profile="profile"
-            :part="section as 'keys' | 'foreignKeys' | 'checks'"
-          />
-          <DesignerIndexes
-            v-else-if="section === 'indexes'"
-            :designer="designer"
-          />
-          <DesignerClickHouse
-            v-else-if="section === 'engine'"
-            :designer="designer"
-          />
-        </fieldset>
       </template>
-      <ColumnDropImpact :designer="designer" />
-      <section class="designer-output">
-        <ul
-          v-if="problems.length"
-          aria-label="Problems"
-          class="designer-problems"
-        >
-          <li
-            v-for="problem in problems"
-            :key="problem.field + problem.message"
-          >
-            <button class="designer-link" @click="showProblem(problem.field)">
-              {{ problem.message }}
-            </button>
-          </li>
-        </ul>
-        <ul
-          v-if="designer.script.value?.warnings.length"
-          aria-label="Warnings"
-          class="designer-warnings"
-        >
-          <li
-            v-for="warning in designer.script.value.warnings"
-            :key="warning.message"
-          >
-            {{ warning.message }}
-          </li>
-        </ul>
-        <div class="preview-controls">
-          <h3 class="add-column-preview-title">SQL preview</h3>
-          <button
-            class="secondary-button"
-            :aria-expanded="previewOpen"
-            @click="previewOpen = !previewOpen"
-          >
-            {{ previewOpen ? "Collapse" : "Expand" }}</button
-          ><button
-            class="secondary-button"
-            :disabled="
-              !!designer.problems.value.length || !designer.script.value?.sql
-            "
-            @click="copyPreview"
-          >
-            Copy SQL</button
-          ><span role="status">{{ copyNotice }}</span>
-        </div>
-        <p v-if="previewOpen && stalePreview">
-          Showing the last valid SQL. Resolve the problems above to update it.
-        </p>
-        <SqlPreview
-          v-if="previewOpen"
-          :engine="profile.engine"
-          aria-label="SQL preview"
-          class="designer-preview"
-          :class="{ stale: stalePreview }"
-          :sql="stalePreview ? lastValid : preview"
-        />
-      </section>
-      <p v-if="designer.applyError.value" role="alert">
-        {{ designer.applyError.value }}
-        <button v-if="designer.stale.value" @click="designer.load()">
-          Reload
-        </button>
-      </p>
-      <ul
-        v-if="designer.recovery.value.length"
-        aria-label="Execution recovery"
-        role="status"
+    </div>
+    <div v-if="designer.status.value === 'ready'" class="dialog-actions">
+      <button @click="requestClose">Cancel</button>
+      <button :disabled="!designer.canApply.value" @click="apply(false)">
+        Open in Console
+      </button>
+      <button
+        :class="mode.kind === 'dropColumn' ? 'danger-button' : 'primary-button'"
+        :disabled="!designer.canApply.value"
+        @click="apply(true)"
       >
-        <li v-for="message in designer.recovery.value" :key="message">
-          {{ message }}
-        </li>
-      </ul>
-      <div v-if="designer.recoveryConflicts.value.length" role="alert">
-        <p v-for="message in designer.recoveryConflicts.value" :key="message">
-          {{ message }}
-        </p>
-        <button @click="designer.recoverExecution(designer.applyError.value)">
-          Refresh remaining changes
-        </button>
-      </div>
-      <div class="dialog-actions">
-        <button @click="requestClose">Cancel</button>
-        <button :disabled="!designer.canApply.value" @click="apply(false)">
-          Open in Console
-        </button>
-        <button
-          :class="
-            mode.kind === 'dropColumn' ? 'danger-button' : 'primary-button'
-          "
-          :disabled="!designer.canApply.value"
-          @click="apply(true)"
-        >
-          {{
-            mode.kind === "dropColumn"
-              ? "Drop column"
-              : mode.kind === "create"
-                ? "Create table"
-                : "Execute"
-          }}
-        </button>
-      </div>
-    </template>
+        {{
+          mode.kind === "dropColumn"
+            ? "Drop column"
+            : mode.kind === "create"
+              ? "Create table"
+              : "Execute"
+        }}
+      </button>
+    </div>
     <div v-if="designer.status.value !== 'ready'" class="dialog-actions">
       <button @click="requestClose">Cancel</button>
     </div>

@@ -201,6 +201,13 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
   await page.goto("/");
 }
 
+async function openSection(page: Page, title: string) {
+  await page
+    .locator(".connection-dialog summary")
+    .getByText(title, { exact: true })
+    .click();
+}
+
 /**
  * The New menu's own path to the dialog: `+` ▸ Data Source ▸ an engine. The
  * engine is picked before the dialog opens, the way DataGrip picks a driver.
@@ -236,6 +243,8 @@ test("connection actions stay visible while only the fields scroll at 1280×720"
   await page.setViewportSize({ width: 1280, height: 720 });
   await native(page);
   await addDataSource(page);
+  await openSection(page, "Route & SSH");
+  await openSection(page, "TLS / SSL");
   const dialog = page.locator(".connection-dialog");
   const title = dialog.getByRole("heading", {
     name: "Add PostgreSQL connection",
@@ -246,7 +255,7 @@ test("connection actions stay visible while only the fields scroll at 1280×720"
 
   await dialog.getByLabel("Connection route").selectOption("ssh");
   await dialog.getByLabel("Use SSL").check();
-  await dialog.getByText("Additional settings", { exact: true }).click();
+  await dialog.getByText("Advanced", { exact: true }).click();
   const before = {
     title: (await title.boundingBox())!.y,
     actions: (await actions.boundingBox())!.y,
@@ -268,29 +277,32 @@ test("connection actions stay visible while only the fields scroll at 1280×720"
   for (const name of ["Test connection", "Save connection"])
     await expect(actions.getByRole("button", { name })).toBeInViewport();
   await actions.getByRole("button", { name: "Save connection" }).click();
-  await expect(
-    dialog.locator(".connection-form-footer [role='alert']"),
-  ).toBeInViewport();
+  await expect(dialog.locator("#connection-field-error")).toBeInViewport();
 });
 
-test("connection, SSH and TLS, and additional settings are distinct groups", async ({
+test("only General opens initially and each connection section has a summary", async ({
   page,
 }) => {
   await native(page);
   await addDataSource(page);
   const dialog = page.locator(".connection-dialog");
-  await expect(
-    dialog.getByRole("heading", { name: "Connection", level: 3 }),
-  ).toBeVisible();
-  await expect(
-    dialog.getByRole("heading", { name: "SSH and TLS", level: 3 }),
-  ).toBeVisible();
+  for (const title of [
+    "General",
+    "Route & SSH",
+    "TLS / SSL",
+    "Databases",
+    "Advanced",
+  ])
+    await expect(
+      dialog.locator("summary").getByText(title, { exact: true }),
+    ).toBeVisible();
+  await expect(dialog.locator("details[open]")).toHaveCount(1);
   const additional = dialog.locator(".connection-advanced");
-  await expect(additional).toContainText("Additional settings");
+  await expect(additional).toContainText("Advanced");
   await expect(
     dialog.getByRole("combobox", { name: "Folder", exact: true }),
   ).toBeHidden();
-  await additional.getByText("Additional settings", { exact: true }).click();
+  await additional.getByText("Advanced", { exact: true }).click();
   await expect(
     dialog.getByRole("combobox", { name: "Folder", exact: true }),
   ).toBeVisible();
@@ -411,6 +423,7 @@ test("PostgreSQL URL import requires username and database and drops a replaced 
   await expect(
     page.getByText("Username is required", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Import URL" }).click();
   await input.fill("postgresql://alice@db.example.test/");
   await page.getByRole("button", { name: "Apply URL" }).click();
   await page.getByRole("button", { name: "Save connection" }).click();
@@ -420,8 +433,10 @@ test("PostgreSQL URL import requires username and database and drops a replaced 
   expect(
     await page.evaluate(() => (window as any).__connectionTest.profiles),
   ).toEqual([]);
+  await page.getByRole("button", { name: "Import URL" }).click();
   await input.fill("postgresql://alice:p%40ss@db.example.test/app");
   await page.getByRole("button", { name: "Apply URL" }).click();
+  await page.getByRole("button", { name: "Import URL" }).click();
   await input.fill("postgresql://alice@db.example.test/app");
   await page.getByRole("button", { name: "Apply URL" }).click();
   expect(
@@ -503,7 +518,7 @@ test("a connection can be saved and reopened in read-only mode", async ({
   await native(page, [profile]);
   await connectionAction(page, "Warehouse", "Edit…");
   await page.getByLabel("Read-only connection").check();
-  await page.getByLabel("Connection color").selectOption("red");
+  await page.getByRole("radio", { name: "Red", exact: true }).check();
   await page.getByRole("button", { name: "Save connection" }).click();
   const saved = await page.evaluate(
     () => (window as any).__connectionTest.calls.at(-1)?.draft.readOnly,
@@ -514,7 +529,9 @@ test("a connection can be saved and reopened in read-only mode", async ({
   );
   await connectionAction(page, "Warehouse", "Edit…");
   await expect(page.getByLabel("Read-only connection")).toBeChecked();
-  await expect(page.getByLabel("Connection color")).toHaveValue("red");
+  await expect(
+    page.getByRole("radio", { name: "Red", exact: true }),
+  ).toBeChecked();
 });
 
 test("enabling SSH shows tunnel fields and requires them before save", async ({
@@ -522,6 +539,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "Route & SSH");
   await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
@@ -555,6 +573,7 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
   const passphrase = page.getByLabel("SSH key passphrase", { exact: true });
   await expect(passphrase).toHaveAttribute("placeholder", "Saved passphrase");
   await page
@@ -588,6 +607,7 @@ test("a tunnel can log in with a password and never asks for a key", async ({
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "Route & SSH");
   await page.getByLabel("Connection route").selectOption("ssh");
   // Password is what a fresh tunnel offers, because it needs no file first.
   await expect(page.getByLabel("Authentication")).toHaveValue("password");
@@ -636,6 +656,7 @@ test("a tunnel can log in with a password and never asks for a key", async ({
 
   // Reopening shows the saved secret as kept, under the word for the method.
   await connectionAction(page, null, "Edit…");
+  await openSection(page, "Route & SSH");
   await expect(page.getByLabel("Authentication")).toHaveValue("password");
   await expect(
     page.getByLabel("SSH password", { exact: true }),
@@ -649,6 +670,7 @@ test("switching the SSH method puts the key aside and re-asks for the secret", a
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
   await expect(page.getByLabel("Authentication")).toHaveValue("privateKey");
   await expect(
     page.getByLabel("SSH key passphrase", { exact: true }),
@@ -679,9 +701,11 @@ test("no typed field in the connection form is subject to WebKit correction", as
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
+  await openSection(page, "TLS / SSL");
   await page.getByRole("combobox", { name: "CA trust" }).selectOption("custom");
   const fields = page.locator(
-    ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
+    ".connection-fields input:not([type='number']):not([type='radio']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
   // The client certificate and key add two fields to the existing ten.
   // Include the New folder dialog's name, even while that dialog is closed.
@@ -709,6 +733,7 @@ test("the connection route stays selectable across direct, SSH, and SSM", async 
 }) => {
   await native(page, [profile]);
   await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Route & SSH");
   const route = page.getByLabel("Connection route");
   await expect(route).toHaveValue("direct");
   await route.selectOption("ssh");
@@ -716,13 +741,15 @@ test("the connection route stays selectable across direct, SSH, and SSM", async 
   await route.selectOption("ssm");
   await expect(page.getByLabel("SSH host")).toBeHidden();
   await page.getByLabel("SSM managed node").fill("i-0123456789abcdef");
-  const details = page.getByText("Additional settings", { exact: true });
+  const details = page.getByText("Advanced", { exact: true });
   await details.click();
   const plugin = page.getByLabel("Session Manager plugin path");
   await plugin.fill("relative/path");
   await details.click();
   await page.getByRole("button", { name: "Test connection" }).click();
-  await expect(plugin).toBeVisible();
+  await expect(plugin).toBeFocused();
+  await expect(plugin).toHaveAttribute("aria-invalid", "true");
+  await expect(plugin).toHaveAccessibleDescription(/full path/);
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
     "full path",
   );
@@ -738,6 +765,7 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
   await page.getByLabel("Connection route").selectOption("direct");
   await expect(
     page.getByRole("textbox", { name: "SSH host", exact: true }),
@@ -770,6 +798,7 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
     page.locator(".explorer-tree").getByText("SSH Profile", { exact: true }),
   ).toBeVisible();
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
   await expect(
     page.getByRole("textbox", { name: "SSH host", exact: true }),
   ).toHaveValue("bastion.example.test");
@@ -783,6 +812,7 @@ test("the native key chooser fills the path, and cancelling leaves it alone", as
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "Route & SSH");
   await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   const keyPath = page.getByRole("textbox", { name: /SSH private key/i });
@@ -820,6 +850,7 @@ test("a saved database password cannot be kept across a bastion change", async (
 }) => {
   await native(page, [{ ...tunnelProfile, hasSshPassphrase: false }]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
   await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
     "placeholder",
     "Saved password",
@@ -833,7 +864,7 @@ test("a saved database password cannot be kept across a bastion change", async (
     ),
   ).toBeVisible();
   await page.getByRole("button", { name: "Save connection" }).click();
-  await expect(page.locator(".connection-form-error")).toContainText(
+  await expect(page.locator("#connection-field-error")).toContainText(
     "Enter the password again",
   );
   await page.getByRole("button", { name: "Forget it" }).click();
@@ -844,6 +875,7 @@ test("a saved database password cannot be kept across a bastion change", async (
 test("test failure message identifies the failing hop", async ({ page }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "Route & SSH");
   await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
@@ -908,7 +940,7 @@ test("the tested badge survives presentation edits and expires when the route ch
   await page
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("Warehouse 2");
-  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByText("Advanced", { exact: true }).click();
   await page.getByLabel("Folder", { exact: true }).fill("A folder");
   await page.getByLabel(/read.only/i).check();
   await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
@@ -973,6 +1005,7 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "TLS / SSL");
   // No TLS is the default, and the certificate field only exists once TLS does.
   await expect(page.getByLabel("Use SSL")).not.toBeChecked();
   await expect(
@@ -1008,7 +1041,7 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("textbox", { name: "Username", exact: true })
     .fill("default");
-  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByText("Advanced", { exact: true }).click();
   await page
     .getByRole("spinbutton", { name: "Connect timeout (seconds)" })
     .fill("121");
@@ -1022,9 +1055,9 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await page
     .getByRole("spinbutton", { name: "Query timeout (seconds)" })
     .fill("3601");
-  // A complaint about a field in Additional settings has to open the place
+  // A complaint about a field in Advanced has to open the place
   // the field is set, or it points at a section the user cannot see.
-  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByText("Advanced", { exact: true }).click();
   await expect(
     page.getByRole("spinbutton", { name: "Query timeout (seconds)" }),
   ).toBeHidden();
@@ -1048,6 +1081,7 @@ for (const ssh of [false, true]) {
       ssh ? tunnelProfile.name : profile.name,
       "Edit…",
     );
+    if (ssh) await openSection(page, "Route & SSH");
     const secret = page.getByLabel(ssh ? "SSH key passphrase" : "Password", {
       exact: true,
     });
@@ -1065,6 +1099,7 @@ for (const ssh of [false, true]) {
       ssh ? tunnelProfile.name : profile.name,
       "Edit…",
     );
+    if (ssh) await openSection(page, "Route & SSH");
     await expect(secret).toHaveAttribute(
       "placeholder",
       ssh ? "Only if the key has one" : "",
@@ -1080,6 +1115,7 @@ test("chooses which databases the explorer shows, and saves the choice", async (
 }) => {
   await native(page, [profile]);
   await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Databases");
   const form = page.getByRole("dialog");
   const all = form.getByLabel("Show all databases in the explorer");
   // A profile that has never been narrowed shows the whole server, and the
@@ -1125,6 +1161,7 @@ test("chooses which databases the explorer shows, and saves the choice", async (
 
   // Reopening shows the choice without reaching the server again.
   await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Databases");
   await expect(all).not.toBeChecked();
   await expect(form.getByRole("checkbox", { name: /kcell-zoo/ })).toBeChecked();
   expect(
@@ -1143,6 +1180,7 @@ test("a database listing that fails is reported beside the list, not instead of 
       "The SSH connection to db.example.test timed out.";
   });
   await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Databases");
   const form = page.getByRole("dialog");
   await form.getByLabel("Show all databases in the explorer").uncheck();
   await form.getByRole("button", { name: "Load from server" }).click();
@@ -1221,7 +1259,7 @@ test("folders group connections in the tree, and the form files one into them", 
   // Filing a connection is one field in the form, offering the folders that
   // already exist rather than asking the user to remember them.
   await connectionAction(page, "@172.17.10.31", "Edit…");
-  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByText("Advanced", { exact: true }).click();
   const field = page.getByRole("combobox", { name: "Folder", exact: true });
   await expect(
     page.locator("#connection-folders option[value='mock-server']"),
@@ -1373,7 +1411,7 @@ test("a folder can be made empty, filed into, and deleted while empty", async ({
   await expect(
     page.locator("#connection-folders option[value='staging']"),
   ).toHaveCount(1);
-  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByText("Advanced", { exact: true }).click();
   await page
     .getByRole("combobox", { name: "Folder", exact: true })
     .fill("staging");
@@ -1489,6 +1527,7 @@ test("TLS verification modes explain their guarantees and hide unused CA setting
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "TLS / SSL");
   await page.getByLabel("Use SSL").check();
   await page.getByLabel("Certificate check").selectOption("require");
   await expect(
@@ -1519,6 +1558,7 @@ test("client certificate and key can be chosen and are cleared when TLS is disab
 }) => {
   await native(page);
   await addDataSource(page);
+  await openSection(page, "TLS / SSL");
   await page.getByLabel("Use SSL").check();
   await page
     .locator("label")
@@ -1552,6 +1592,8 @@ test("a saved SSH password profile switches to agent without a hidden credential
     },
   ]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await openSection(page, "Route & SSH");
+  await openSection(page, "Databases");
   await page
     .getByRole("combobox", { name: "Authentication" })
     .selectOption("agent");
@@ -1607,6 +1649,8 @@ for (const [preset, service, engine, host] of [
   }) => {
     await native(page);
     await addDataSource(page, preset);
+    await openSection(page, "Route & SSH");
+    await openSection(page, "TLS / SSL");
     const dialog = page.getByRole("dialog");
     await dialog
       .getByRole("textbox", { name: "Name", exact: true })
@@ -1662,6 +1706,7 @@ for (const [preset, service, engine, host] of [
     await dialog.getByRole("button", { name: "Save connection" }).click();
     await expect(dialog).toBeHidden();
     await connectionAction(page, "AWS Warehouse", "Edit…");
+    await openSection(page, "Route & SSH");
     await expect(
       dialog.getByRole("combobox", { name: "Authentication", exact: true }),
     ).toHaveValue("iam");
@@ -1825,4 +1870,36 @@ test("cancels only the active connection probe and discards its late success", a
   await testButton.click();
   await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
   await expect(page.getByText("Connection test cancelled.")).toHaveCount(0);
+});
+
+test("pasting a URL into Host updates the edited profile and keeps typed secrets masked until revealed", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await connectionAction(page, "Warehouse", "Edit…");
+  const dialog = page.getByRole("dialog");
+  const host = dialog.getByLabel("Host", { exact: true });
+  await host.evaluate((input) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        getData: () =>
+          "postgres://alice:typed@new.example.test/app?application_name=demo",
+      },
+    });
+    input.dispatchEvent(event);
+  });
+  await expect(host).toHaveValue("new.example.test");
+  await expect(dialog.getByLabel("Connection URL")).toBeHidden();
+  const password = dialog.getByLabel("Password", { exact: true });
+  await expect(password).toHaveAttribute("type", "password");
+  await dialog.getByRole("button", { name: "Show password" }).click();
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(password).toHaveValue("typed");
+  await dialog.getByRole("button", { name: "Hide password" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+  await dialog.getByRole("button", { name: "Save connection" }).click();
+  const state = await page.evaluate(() => (window as any).__connectionTest);
+  expect(state.calls.at(-1).draft.id).toBe(profile.id);
+  expect(state.profiles).toHaveLength(1);
 });

@@ -36,7 +36,7 @@ export function createResultLimits(desktop: boolean) {
     error.value = "";
     if (!validResultLimits(limits)) {
       error.value =
-        "Use 1–1,000,000 rows, 1–65,536 KiB per query, and up to 262,144 KiB total. The total must cover at least one query.";
+        "Use 1–1,000,000 rows, 1 KiB–64 MiB per query, and at most 256 MiB total. The total must cover at least one query.";
       return false;
     }
     const current = values.value;

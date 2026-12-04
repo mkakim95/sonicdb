@@ -1595,3 +1595,32 @@ test("JSON node actions copy exact values and paths and highlight repeated text"
   await inspector.getByRole("searchbox").fill("hit");
   await expect(inspector.locator("mark")).toHaveText(["hit", "hit"]);
 });
+
+test("parameter prompts highlight only placeholders and remember submitted types and values per tab", async ({
+  page,
+}) => {
+  await fixture(page);
+  const sql = "SELECT :id, ':literal', :id, $1";
+  await run(page, sql);
+  const dialog = page.getByRole("dialog", { name: "Query parameters" });
+  const preview = dialog.getByLabel("SQL template preview");
+  await expect(preview.locator("mark")).toHaveText([":id", ":id", "$1"]);
+  await dialog.getByLabel("Type for :id").selectOption("number");
+  await dialog.getByLabel(":id", { exact: true }).fill("17");
+  await dialog.getByLabel("Type for $1").selectOption("null");
+  await dialog.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(dialog.getByLabel(":id", { exact: true })).toHaveValue("17");
+  await expect(dialog.getByLabel("Type for :id")).toHaveValue("number");
+  await expect(dialog.getByLabel("Type for $1")).toHaveValue("null");
+  await dialog.getByLabel(":id", { exact: true }).fill("33");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(dialog.getByLabel(":id", { exact: true })).toHaveValue("17");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await chooseConnection(page, "p");
+  await run(page, sql);
+  await expect(dialog.getByLabel(":id", { exact: true })).toHaveValue("");
+  await expect(dialog.getByLabel("Type for :id")).toHaveValue("text");
+});

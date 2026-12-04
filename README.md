@@ -204,14 +204,14 @@ Use **Connections → New → Export Connection Profiles** to save a JSON file, 
 
 ## Connections
 
-Use **+** in the connection sidebar to add a PostgreSQL or ClickHouse profile, a folder, or a profile inside a folder. An empty sidebar offers **Add connection** directly. Choose the host, port, database, username and TLS mode, and optionally paste a PEM CA certificate. In a new profile, **Import URL** fills the same editable form without testing, connecting or saving. It replaces the connection settings but keeps the name, folder and history choice. Examples with disposable credentials:
+Use **+** in the connection sidebar to add a PostgreSQL or ClickHouse profile, a folder, or a profile inside a folder. An empty sidebar offers **Add connection** directly. Choose the host, port, database, username and TLS mode, and optionally paste a PEM CA certificate. Expand the route, TLS, database or advanced section as needed. General includes a profile color and a password visibility control. When creating or editing a profile, use **Import URL** or paste a connection URL into **Host**. Review the imported settings before testing or saving. Editing keeps the profile identity, color, folder and history choice. These examples use disposable credentials.
 
 ```text
 postgresql://demo:example@localhost:5432/app?sslmode=verify-full
 https://demo:example@localhost:8443/?database=default
 ```
 
-PostgreSQL import accepts `postgresql://` and `postgres://` URLs with one TCP host, percent encoding and IPv6 in brackets. It accepts the query keys `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `ssl=true` and `connect_timeout`. ClickHouse import accepts HTTP(S) endpoint URLs whose path is empty or `/`, with only the query keys `database`, `user` and `password`. An HTTP(S) URL without a port uses 80 or 443; explicit ports stay unchanged. Other query keys, native ClickHouse URLs, JDBC URLs and multi-host URLs are refused rather than silently ignored.
+PostgreSQL import accepts `postgresql://` and `postgres://` URLs with one TCP host, percent encoding and IPv6 in brackets. It accepts the query keys `host`, `port`, `dbname`, `user`, `password`, `sslmode`, `ssl=true` and `connect_timeout`. Optional PostgreSQL parameters `application_name`, `pgbouncer` and `channel_binding=prefer` or `disable` produce a warning and are ignored. Import refuses `channel_binding=require` because the driver cannot enforce it. ClickHouse import accepts HTTP(S) endpoint URLs whose path is empty or `/`, with only the query keys `database`, `user` and `password`. An HTTP(S) URL without a port uses 80 or 443; explicit ports stay unchanged. Other query keys, native ClickHouse URLs, JDBC URLs and multi-host URLs are refused rather than silently ignored.
 
 Imported PostgreSQL URLs use verified TLS by default. `sslmode=disable` uses plaintext, and `verify-full` is used as supplied. `require`, `verify-ca` and `ssl=true` are strengthened to certificate and hostname verification, with a visible notice. `allow`, `prefer` and `ssl=false` are not imported. ClickHouse HTTP uses plaintext, and HTTPS verifies the certificate and hostname. Manual profiles keep their own TLS controls. Selecting **Use SSL** verifies the certificate and hostname. **Certificate check** can relax this to **Verify certificate only**, which skips the hostname, or **Encrypt only, no verification**, which trusts any certificate. The form says what each weaker choice skips. A profile can also present a client certificate: choose its PEM certificate and unencrypted PKCS#8 key under **Use SSL**. Both files are read when connecting, the key must be readable only by its owner, and neither file is copied into the profile. **Use certificate to log in to ClickHouse** enables certificate authentication instead of a password; leave it off when the identity is required only for TLS. ClickHouse connects over its HTTP(S) port, normally 8123 or 8443, not native TCP port 9000. Import is a limited convenience, not a full libpq, JDBC or ClickHouse native URL parser.
 
@@ -338,12 +338,12 @@ An arbitrary ORDER BY can still leave ties between rows. The pager offers **Add 
 - **Conflicts are detected.** Updates and deletes check the row's original key plus `tableoid`, `xmin` and `ctid`, which were read with the page. A row that changed since then is reported by key and is not overwritten.
 - **Transactions.** Inside an open transaction, Apply uses a savepoint. A failed transaction refuses submission.
 - **Spreadsheet paste.** A range copied from Excel or Numbers pastes into the grid as pending changes. Paste new records into rows you have already added. For large ranges, use CSV import.
-- **CSV import.** **Import CSV** maps a UTF-8 file's columns to table columns and previews the first rows. It then streams the file with `COPY` in one transaction, so an error leaves the table unchanged. A record may be up to 1 MiB, and a file up to 1,024 columns.
+- **CSV import.** **Import CSV** maps a UTF-8 file's columns to table columns and previews the first rows. Choose comma, semicolon, tab or pipe as the delimiter. For a file without a header, turn off the header option and map the numbered columns. The default unquoted NULL marker is `\N`. Change or disable it for other files. A quoted marker stays literal text. Check the updated preview and mapped samples before importing. PostgreSQL streams the mapped rows with `COPY` in one transaction. You can cancel until the commit begins. A record may be up to 1 MiB, and a file up to 1,024 columns.
 - **Foreign keys.** **Go to Referenced Row** (⌘B) opens the referenced row in a filtered tab. The tree lists each PostgreSQL table's keys, foreign keys and indexes.
 
 The design and its limits are recorded in [ADR-008](docs/architecture/ADR/ADR-008-data-editing.md).
 
-**ClickHouse CSV import** is available in Open Data for writable tables. It uses the same mapping and preview flow, validates the entire file before uploading, and streams the selected columns over HTTP. ClickHouse can retain rows if the request fails after the insert starts. Check the table before retrying an unsuccessful or unconfirmed import.
+**ClickHouse CSV import** is available in Open Data for writable tables. It uses the same mapping and preview flow, validates the entire file before uploading, and streams the selected columns over HTTP. ClickHouse can retain rows if the request fails after the insert starts. The dialog reports upload progress. Check the table before retrying if an upload failed or was cancelled.
 
 ## Schema explorer
 
@@ -369,7 +369,7 @@ Measurements: [expansion on schemas well past the cap](docs/benchmarks/2026-09-1
 
 ### Table designer
 
-Right-click a schema or ClickHouse database for **New Table…**, or a supported table for **Modify Table…**. Read-only profiles hide these actions. Structure is read fresh; applying checks again for table changes and connection changes before opening a console. Closing with edits asks before discarding them. ClickHouse key columns stay locked.
+Right-click a schema or ClickHouse database for **New Table…**, or a supported table for **Modify Table…**. Read-only profiles hide these actions. Structure is read fresh; applying checks again for table changes and connection changes before opening a console. Closing with edits asks before discarding them. ClickHouse key columns stay locked. Validation messages take you to the affected field across designer tabs. Use the up and down controls to order keys, foreign-key references and index columns. The header and action buttons stay visible while you scroll the form and SQL preview.
 
 Right-click a supported table and choose **Add index…** for a compact form with a suggested name, autofocus and SQL preview. PostgreSQL supports ordered keys, NULLS placement, operator classes, INCLUDE columns and predicates. Method validation prevents unsupported unique and multicolumn combinations. Index names are checked against all relations in the schema, including a fresh check before execution; equivalent index definitions produce an overhead warning.
 
@@ -436,7 +436,7 @@ Search covers these objects too, reports a group or database it could not search
 
 **Saved** keeps a query under a name, for one connection or for any connection. A selection is saved when present, otherwise the whole tab. Search covers names and SQL. **Save current query…** opens the naming form. **Update SQL** replaces an existing entry after confirmation and keeps its original destination. **Open in new tab** and **Insert in current tab** both leave execution to you. The original server route must still match before a connection is selected automatically; an unknown ClickHouse database also requires an explicit connection choice. An any-connection query inherits the active tab's confirmed connection and database. **Save…** in History preserves the entry's original route. Rename, copy and delete are available in the list.
 
-Use `:name` or `$1` in value positions in SQL. When you run the query, **Query parameters** prompts once per placeholder and lets you choose Text, Number, Boolean or NULL. Repeated placeholders share a value. Use a SQL cast for database-specific types. In a PostgreSQL or Redshift array subscript, write a named parameter as `array[(:index)]` so its colon is distinct from a slice operator. The editor and query history keep the template, and the database receives the expanded statement.
+Use `:name` or `$1` in value positions in SQL. When you run the query, **Query parameters** prompts once per placeholder and lets you choose Text, Number, Boolean or NULL. The SQL excerpt highlights each occurrence of the selected placeholder. Repeated placeholders share a value. Subsequent runs in the same tab remember the last submitted type and value for each name. Cancelling leaves those values unchanged. Closing the tab or restarting the app clears them. Use a SQL cast for database-specific types. In a PostgreSQL or Redshift array subscript, write a named parameter as `array[(:index)]` so its colon is distinct from a slice operator. The editor and query history keep the template, and the database receives the expanded statement.
 
 Saved queries live in the private `saved-queries` application data directory beside history. They are kept when a connection is deleted and are never automatically evicted. The store accepts at most 1,000 entries and 1 MiB of SQL per entry.
 
@@ -450,14 +450,14 @@ Each connection in the sidebar shows whether it holds a live session and what th
 
 ## Settings
 
-**Settings** in the status bar holds:
+Open **Settings** from the status bar to change these preferences.
 
-- **Appearance:** theme (Dark, Light or System) and interface scale (90–150%).
-- **Editor:** SQL font size (11–20 px) and wrapping of long lines.
-- **Data:** the default Open Data page size, which applies to newly opened table tabs.
-- **Transactions:** the threshold for the open-transaction warning.
+- **Appearance** includes Dark, Light, Umber and System themes and interface scale (90–150%).
+- **Editor** controls SQL font size (11–20 px) and line wrapping.
+- **Data** sets the default page size for newly opened table tabs and the limits for retained query results. The defaults are 100,000 rows, 64 MiB per query and 256 MiB total.
+- **Transactions** sets the threshold in seconds for the open-transaction warning. You can also reach it from the **Tx** menu.
 
-The transaction warning can also be reached from the **Tx** menu. Preferences are stored locally. An unreadable value falls back to its own default without affecting the others.
+Valid edits apply when you finish editing a field. **Done** and Escape also apply valid pending edits. An invalid number stays visible with an explanation so you can correct it or discard the unapplied value. **Reset settings** asks for confirmation. Preferences are stored locally. An unreadable value falls back to its own default.
 
 ## Language
 

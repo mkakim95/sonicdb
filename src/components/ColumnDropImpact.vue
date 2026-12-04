@@ -50,6 +50,7 @@ const blockers = computed(() =>
         Column {{ column.original }} ({{ column.dataType }})
         <button
           :disabled="designer.busy.value"
+          v-bind="designer.fieldAttrs(`columns.${column.uid}`)"
           @click="restoreColumn(draft, column.uid)"
         >
           Restore column {{ column.original }}

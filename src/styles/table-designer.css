@@ -1,7 +1,20 @@
 .table-designer {
   width: min(1100px, 96vw);
   max-height: 92vh;
+  overflow: hidden;
+}
+.table-designer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.table-designer > :is(.designer-header, .dialog-actions) {
+  flex: none;
+}
+.designer-body {
+  min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
 }
 .designer-header h2 {
   margin: 0;
@@ -38,8 +51,6 @@
 .designer-section {
   min-width: 0;
   flex-basis: auto;
-  overflow: auto;
-  max-height: 42vh;
 }
 .designer-grid {
   width: 100%;
@@ -72,11 +83,10 @@
   min-width: 0;
 }
 .designer-preview {
-  max-height: 30vh;
-  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 12px;
   background: var(--surface);
-  white-space: pre;
+  white-space: pre-wrap;
 }
 .designer-problems {
   color: var(--danger);
@@ -479,8 +489,12 @@ ul.designer-warnings {
   color: var(--accent);
   font-size: 12px;
 }
-.table-designer input[aria-invalid="true"] {
+.table-designer :is(input, select, button)[aria-invalid="true"] {
   border-color: var(--danger);
+}
+.designer-option-dot {
+  color: var(--accent);
+  font-size: 9px;
 }
 .designer-problems {
   margin: 12px 0 0;
@@ -503,4 +517,8 @@ ul.designer-warnings {
 .designer-preview.stale,
 .csv-import-sample.skipped {
   color: var(--muted);
+}
+
+.designer-preview.stale {
+  opacity: 0.72;
 }

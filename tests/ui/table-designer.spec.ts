@@ -440,6 +440,11 @@ test("Add column validates duplicate names and restores its draft after executio
   await expect(
     dialog.getByRole("button", { name: "Execute", exact: true }),
   ).toBeDisabled();
+  await dialog.getByLabel("Default expression").fill("(");
+  await dialog
+    .getByRole("button", { name: "Brackets are not balanced." })
+    .click();
+  await expect(dialog.getByLabel("Default expression")).toBeFocused();
   await name.fill("new_status");
   await dialog.getByLabel("Default expression").fill("'pending'");
   await dialog.getByLabel("Column comment").fill("Kept after failure");
@@ -833,6 +838,13 @@ test("ClickHouse locks key columns, places a new column and warns it is not atom
   await expect(dialog.getByLabel("Fixed clause")).toContainText(
     "ORDER BY (id, at)",
   );
+  await expect(dialog.getByText(/Use Nullable\(T\).*Engine tab/)).toBeVisible();
+  await dialog.getByRole("tab", { name: "Engine" }).click();
+  await expect(dialog.getByText(/choose New Query Console/)).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Open in Console" }),
+  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: /Columns/ }).click();
   await dialog.getByLabel("Column 4 name").click();
   await dialog.getByRole("button", { name: "Add column" }).click();
   await dialog.getByLabel("Column 5 name").fill("user_agent");
@@ -868,10 +880,23 @@ test("New Table on a ClickHouse database previews CREATE TABLE with its engine",
     "CREATE TABLE `designer_fixture`.`sessions`\n(\n    `id` UInt64\n)\nENGINE = MergeTree\nORDER BY id;\n",
   );
   await dialog.getByRole("tab", { name: "Engine" }).click();
-  await dialog.getByLabel("ORDER BY").fill("");
+  const orderBy = dialog.getByLabel("ORDER BY");
+  await expect(orderBy).toHaveAttribute("placeholder", /tuple/);
+  expect(
+    await orderBy.evaluate((input: HTMLInputElement) =>
+      Array.from(input.list?.options ?? [], (o) => o.value),
+    ),
+  ).toContain("`id`");
+  await orderBy.fill("");
   await expect(dialog.getByLabel("Problems")).toContainText(
     "A MergeTree table needs ORDER BY",
   );
+  await dialog.getByRole("tab", { name: /Columns/ }).click();
+  await dialog
+    .getByRole("button", { name: /A MergeTree table needs ORDER BY/ })
+    .click();
+  await expect(orderBy).toBeFocused();
+  await expect(orderBy).toHaveAttribute("aria-invalid", "true");
 });
 
 test("ClickHouse requires an expression before executing an ALIAS or MATERIALIZED column", async ({
@@ -999,6 +1024,12 @@ test("Edit column requires identity start and keeps primary key non-null", async
   await expect(
     dialog.getByRole("button", { name: "Execute", exact: true }),
   ).toBeDisabled();
+  await dialog
+    .getByRole("button", { name: /Choose a positive identity start/ })
+    .click();
+  await expect(
+    dialog.getByRole("textbox", { name: "Identity start", exact: true }),
+  ).toBeFocused();
   await dialog
     .getByRole("textbox", { name: "Identity start", exact: true })
     .fill("1000");
@@ -1302,4 +1333,131 @@ test("Add index prevents unsupported method combinations and retains a failed bu
   await expect(dialog.getByLabel("SQL preview", { exact: true })).toContainText(
     'USING hash ("id")',
   );
+});
+
+test("Designer problem links focus the exact index and column option across tabs", async ({
+  page,
+}) => {
+  const dialog = await newTable(page);
+  await dialog.getByLabel("Table name").fill("audit_items");
+  await dialog.getByRole("tab", { name: "Indexes" }).click();
+  await dialog.getByRole("button", { name: "Add index" }).click();
+  await dialog.getByRole("button", { name: "Add expression part" }).click();
+  await dialog.getByRole("button", { name: "Add expression part" }).click();
+  await dialog.getByLabel("Index expression 1").fill("id");
+  await dialog.getByRole("tab", { name: /Columns/ }).click();
+  await dialog
+    .getByLabel("Problems")
+    .getByRole("button", { name: "This cannot be empty." })
+    .click();
+  await expect(dialog.getByLabel("Index expression 2")).toBeFocused();
+  await expect(dialog.getByLabel("Index expression 2")).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await dialog.getByLabel("Index expression 2").fill("id + 1");
+  await dialog
+    .getByRole("button", { name: "Move index part down" })
+    .first()
+    .click();
+  await expect(dialog.getByLabel("Index expression 1")).toHaveValue("id + 1");
+  await expect(
+    dialog.getByRole("button", { name: "Move index part down" }).last(),
+  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: /Columns/ }).click();
+  await dialog
+    .getByRole("button", { name: "More options for column 1, configured" })
+    .click();
+  await expect(
+    dialog.getByRole("combobox", { name: "Identity", exact: true }),
+  ).toBeFocused();
+  await dialog.getByLabel("Collation", { exact: true }).fill("(");
+  await dialog.getByRole("tab", { name: /Keys/ }).first().click();
+  await dialog
+    .getByLabel("Problems")
+    .getByRole("button", { name: "Brackets are not balanced." })
+    .click();
+  await expect(dialog.getByLabel("Collation", { exact: true })).toBeFocused();
+  await expect(dialog.getByLabel("Collation", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+});
+
+test("Reordering both sides of a composite foreign key changes the SQL pairing", async ({
+  page,
+}) => {
+  const dialog = await newTable(page);
+  await dialog.getByLabel("Table name").fill("items");
+  await dialog.getByRole("button", { name: "Add column", exact: true }).click();
+  await dialog.getByLabel("Column 2 name").fill("account_id");
+  await dialog.getByRole("tab", { name: "Foreign Keys" }).click();
+  await dialog.getByRole("button", { name: "Add foreign key" }).click();
+  await dialog.getByRole("tab", { name: "Checks" }).click();
+  await dialog
+    .getByRole("button", { name: "Name the referenced table." })
+    .click();
+  await expect(
+    dialog.getByLabel("Referenced table", { exact: true }),
+  ).toBeFocused();
+  await expect(
+    dialog.getByLabel("Referenced table", { exact: true }),
+  ).toHaveAttribute("aria-invalid", "true");
+  const local = dialog.getByLabel("Add column to Foreign key columns");
+  await local.selectOption({ label: "id" });
+  await local.selectOption({ label: "account_id" });
+  await dialog.getByLabel("Referenced table", { exact: true }).fill("accounts");
+  const target = dialog.getByLabel("Referenced column", { exact: true });
+  for (const value of ["key_id", "key_account"]) {
+    await target.fill(value);
+    await target.press("Tab");
+  }
+  await dialog
+    .getByRole("button", { name: "Move id down", exact: true })
+    .click();
+  await dialog
+    .getByRole("button", { name: "Move referenced column key_id down" })
+    .click();
+  await expect(dialog.getByLabel("SQL preview")).toContainText(
+    'FOREIGN KEY ("account_id", "id") REFERENCES "designer_fixture"."accounts" ("key_account", "key_id")',
+  );
+});
+
+test("Long designer forms keep the title and actions visible around one scrolling body", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const dialog = await newTable(page);
+  for (let i = 0; i < 18; i++)
+    await dialog
+      .getByRole("button", { name: "Add column", exact: true })
+      .click();
+  const geometry = await dialog.evaluate((node) => {
+    const body = node.querySelector(".designer-body");
+    if (!body) return null;
+    const title = node.querySelector("header")!,
+      actions = node.querySelector(".dialog-actions")!;
+    const before = [
+      title.getBoundingClientRect().top,
+      actions.getBoundingClientRect().bottom,
+    ];
+    body.scrollTop = body.scrollHeight;
+    return {
+      before,
+      after: [
+        title.getBoundingClientRect().top,
+        actions.getBoundingClientRect().bottom,
+      ],
+      scrolled: body.scrollTop > 0,
+      inner: [...body.querySelectorAll("*")].filter(
+        (el) =>
+          el.scrollHeight > el.clientHeight + 1 &&
+          /auto|scroll/.test(getComputedStyle(el).overflowY),
+      ).length,
+    };
+  });
+  expect(geometry).not.toBeNull();
+  expect(geometry!.after).toEqual(geometry!.before);
+  expect(geometry!.scrolled).toBe(true);
+  expect(geometry!.inner).toBe(0);
 });
