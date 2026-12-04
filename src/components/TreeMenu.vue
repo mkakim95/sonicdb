@@ -55,11 +55,13 @@ async function openAt(
   name: string,
   entries: TreeMenuItem[],
   focusTarget?: HTMLElement,
+  anchor?: { x: number; y: number },
 ) {
   opener.value = focusTarget ?? menuOpener(event);
   label.value = name;
   items.value = entries;
-  if (event instanceof MouseEvent && (event.clientX || event.clientY))
+  if (anchor) at.value = anchor;
+  else if (event instanceof MouseEvent && (event.clientX || event.clientY))
     at.value = { x: event.clientX, y: event.clientY };
   else {
     const box = opener.value?.getBoundingClientRect();

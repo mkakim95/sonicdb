@@ -822,34 +822,74 @@ test("ClickHouse SQL documentation reads columns and opens the qualified table",
     .toMatchObject({ sql: expect.stringContaining("`analytics`.`orders`") });
 });
 
-test("right-clicking a SQL table exposes navigation actions", async ({
-  page,
-}) => {
-  await native(page);
-  await chooseConnection(page, "profile-1");
-  await editor(page).fill("SELECT * FROM orders");
-  const point = await editor(page)
-    .locator(".cm-line")
-    .evaluate((line) => {
-      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const index = node.textContent!.indexOf("orders");
-        if (index < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, index + 1);
-        range.setEnd(node, index + 3);
-        const rect = range.getBoundingClientRect();
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-      }
-      throw new Error("Table name not rendered");
+for (const scale of [100, 150]) {
+  test(`SQL table actions open at the pointer or caret at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.addInitScript(
+      (scale) =>
+        localStorage.setItem(
+          "sonicdb.preferences",
+          JSON.stringify({ interfaceScale: scale }),
+        ),
+      scale,
+    );
+    await native(page);
+    await chooseConnection(page, "profile-1");
+    await editor(page).fill("SELECT * FROM orders");
+    // Match the fixed-position containing block created by container-type in macOS 15 WebKit.
+    await page.addStyleTag({
+      content: ".query-workspace { contain: layout; }",
     });
-  await page.mouse.click(point.x, point.y, { button: "right" });
-  await page.getByRole("menuitem", { name: "Quick Documentation" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Quick Documentation" }),
-  ).toContainText("bigint");
-});
+    const word = await editor(page)
+      .locator(".cm-line")
+      .evaluate((line) => {
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const i = node.textContent!.indexOf("orders");
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, i);
+          range.setEnd(node, i + 6);
+          const { left, right, top, bottom } = range.getBoundingClientRect();
+          return { left, right, top, bottom };
+        }
+        throw new Error("Table name not rendered");
+      });
+    const point = {
+      x: Math.round((word.left + word.right) / 2),
+      y: Math.round((word.top + word.bottom) / 2),
+    };
+    const menu = page.getByRole("menu", { name: "SQL table" });
+    await page.mouse.click(point.x, point.y, { button: "right" });
+    await expect(menu).toBeVisible();
+    const mouseBox = (await menu.boundingBox())!;
+    expect(Math.abs(mouseBox.x - point.x)).toBeLessThan(3);
+    expect(Math.abs(mouseBox.y - point.y)).toBeLessThan(3);
+    await page.keyboard.press("Escape");
+    await editor(page).press("End");
+    await editor(page).press("Shift+F10");
+    await expect(menu).toBeVisible();
+    const keyboardBox = (await menu.boundingBox())!;
+    expect(Math.abs(keyboardBox.x - word.right)).toBeLessThan(3);
+    expect(Math.abs(keyboardBox.y - word.bottom)).toBeLessThan(5);
+    await menu.getByRole("menuitem", { name: "Quick Documentation" }).click();
+    const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+    await expect(docs).toContainText("bigint");
+    const docBox = (await docs.boundingBox())!;
+    expect(Math.abs(docBox.x - word.left)).toBeLessThan(3);
+    expect(docBox.y - word.bottom).toBeGreaterThanOrEqual(0);
+    expect(docBox.y - word.bottom).toBeLessThan(15);
+    await page.keyboard.press("Escape");
+    await page.addStyleTag({ content: ".cm-line { text-align: right; }" });
+    await editor(page).press("End");
+    await editor(page).press("Shift+F10");
+    await expect(menu).toBeVisible();
+    const edgeBox = (await menu.boundingBox())!;
+    expect(Math.abs(edgeBox.x + edgeBox.width - (1600 - 4))).toBeLessThan(3);
+  });
+}
 
 test("right-click preserves selected SQL for the native copy menu", async ({
   page,

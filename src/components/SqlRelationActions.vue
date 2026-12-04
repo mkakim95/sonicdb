@@ -26,6 +26,7 @@ import {
   type RelationReference,
 } from "../editor/completionContext";
 import TreeMenu from "./TreeMenu.vue";
+import { contextPosition } from "./useMenu";
 
 const props = defineProps<{
   getView: () => EditorView | undefined;
@@ -86,19 +87,14 @@ function reference(at?: number): RelationReference | null {
     : null;
 }
 async function place(from: number) {
-  const view = props.getView();
-  const box = view?.coordsAtPos(from);
-  position.value = {
-    left: `${Math.max(8, Math.min(box?.left ?? 16, window.innerWidth - 500))}px`,
-    top: `${(box?.bottom ?? 80) + 6}px`,
-  };
   await nextTick();
-  const rect = popup.value?.getBoundingClientRect();
-  if (rect)
-    position.value = {
-      left: `${Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8))}px`,
-      top: `${Math.max(8, Math.min(rect.top, window.innerHeight - rect.height - 8))}px`,
-    };
+  const box = props.getView()?.coordsAtPos(from);
+  if (!popup.value || !box) return;
+  const { x, y } = contextPosition(popup.value, {
+    x: box.left,
+    y: box.bottom + 6,
+  });
+  position.value = { left: `${x}px`, top: `${y}px` };
 }
 
 async function act(action: "open" | "docs" | "reveal") {
@@ -289,7 +285,9 @@ function keydown(event: KeyboardEvent) {
 function contextmenu(event: MouseEvent | KeyboardEvent) {
   const view = props.getView();
   if (!view || !view.state.selection.main.empty) return;
-  if (event instanceof MouseEvent) {
+  const pointer =
+    event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0);
+  if (pointer) {
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
     if (pos === null || !reference(pos)) return;
     view.dispatch({ selection: { anchor: pos } });
@@ -298,6 +296,9 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
   event.preventDefault();
   closeCompletion(view);
   close();
+  const caret = pointer
+    ? null
+    : view.coordsAtPos(view.state.selection.main.head);
   void menu.value?.openAt(
     event,
     "SQL table",
@@ -311,6 +312,7 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
       { id: "reveal", label: "Show in tree" },
     ],
     view.contentDOM,
+    caret ? { x: caret.left, y: caret.bottom } : undefined,
   );
 }
 function choose(action: string) {
@@ -343,8 +345,8 @@ defineExpose({ keydown, contextmenu, close });
 </script>
 
 <template>
-  <TreeMenu ref="menu" @choose="choose" />
   <Teleport to="body">
+    <TreeMenu ref="menu" @choose="choose" />
     <div
       v-if="visible"
       ref="popup"
