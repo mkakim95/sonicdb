@@ -5,6 +5,7 @@ import {
   connectionPresets,
   usesIam,
 } from "./aws";
+import { kubeFieldIssue } from "./kube";
 import type {
   ConnectionDraft,
   ConnectionProfile,
@@ -107,6 +108,7 @@ export function draftFromProfile(
         ...(profile.aws && { aws: { ...profile.aws } }),
         ...(profile.awsCaBundle && { awsCaBundle: profile.awsCaBundle }),
         ...(profile.ssm && { ssm: { ...profile.ssm } }),
+        ...(profile.kube && { kube: { ...profile.kube } }),
         clientCertificatePath: profile.clientCertificatePath ?? "",
         clientKeyPath: profile.clientKeyPath ?? "",
         clientCertificateAuth: profile.clientCertificateAuth ?? false,
@@ -158,7 +160,8 @@ export function connectionTargetChanged(
     connectionSshTargetChanged(draft, previous) ||
     (draft.awsCaBundle ?? "none") !== (previous.awsCaBundle ?? "none") ||
     differentSettings(draft.aws, previous.aws) ||
-    differentSettings(draft.ssm, previous.ssm)
+    differentSettings(draft.ssm, previous.ssm) ||
+    differentSettings(draft.kube, previous.kube)
   );
 }
 
@@ -237,6 +240,11 @@ export type ConnectionField =
   | "ssmTarget"
   | "ssmRegion"
   | "pluginPath"
+  | "kubeContext"
+  | "kubeNamespace"
+  | "kubeTarget"
+  | "kubeconfig"
+  | "kubectlPath"
   | "name"
   | "connectTimeout"
   | "queryTimeout"
@@ -328,6 +336,10 @@ export function connectionFieldIssue(
         field: "pluginPath",
         message: "Enter the full path to session-manager-plugin",
       };
+  }
+  if (draft.kube) {
+    const issue = kubeFieldIssue(draft);
+    if (issue) return issue;
   }
   if (!connectionName(draft))
     return { field: "name", message: "Name is required" };
@@ -517,6 +529,15 @@ export function connectionPayload(
           profile: draft.aws.profile.trim(),
           clusterIdentifier: draft.aws.clusterIdentifier.trim(),
           workgroupName: draft.aws.workgroupName.trim(),
+        },
+      }),
+      ...(draft.kube && {
+        kube: {
+          context: draft.kube.context.trim(),
+          namespace: draft.kube.namespace.trim(),
+          target: draft.kube.target.trim(),
+          kubeconfig: draft.kube.kubeconfig.trim(),
+          kubectlPath: draft.kube.kubectlPath.trim(),
         },
       }),
       ...(draft.ssm && {

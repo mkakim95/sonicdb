@@ -245,6 +245,14 @@ export function objectProfileTarget(profile: ConnectionProfile): string {
         ]
       : null,
     profile.ssm ?? null,
+    profile.kube
+      ? [
+          profile.kube.context,
+          profile.kube.namespace,
+          profile.kube.target,
+          profile.kube.kubeconfig,
+        ]
+      : null,
     profile.aws ?? null,
     profile.targetKey ?? null,
     profile.readOnly,

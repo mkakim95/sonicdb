@@ -168,33 +168,76 @@ pub struct Forwarder {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// Where an authenticated SOCKS client is connected: a channel through the
+/// bastion, or the loopback listener of a `kubectl port-forward`.
+#[derive(Clone)]
+pub enum Upstream {
+    Ssh(super::SshLease),
+    Kube(crate::kube::KubeLease),
+}
+
+trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
+
+impl Upstream {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Ssh(lease) => lease.is_closed(),
+            Self::Kube(lease) => lease.is_closed(),
+        }
+    }
+
+    fn closed_message(&self) -> &'static str {
+        match self {
+            Self::Ssh(_) => "The SSH session has closed.",
+            Self::Kube(_) => "The Kubernetes port-forward has ended.",
+        }
+    }
+
+    /// The Kubernetes forward already names one remote port, so the host and
+    /// port the client asked for are checked by the handshake and not reused.
+    async fn open(&self, host: &str, port: u16) -> Result<Box<dyn Duplex>, String> {
+        match self {
+            Self::Ssh(lease) => Ok(Box::new(lease.open(host, port).await?)),
+            Self::Kube(lease) => Ok(Box::new(lease.open().await?)),
+        }
+    }
+}
+
+impl From<super::SshLease> for Upstream {
+    fn from(lease: super::SshLease) -> Self {
+        Self::Ssh(lease)
+    }
+}
+
 impl Forwarder {
     pub async fn open(
-        lease: super::SshLease,
+        lease: impl Into<Upstream>,
         host: &str,
         port: u16,
         timeout: std::time::Duration,
     ) -> Result<Self, String> {
+        let lease: Upstream = lease.into();
         crate::connections::model::validate_host(host)?;
         if port == 0 || timeout.is_zero() {
             return Err("The SSH forwarding target or timeout is invalid.".into());
         }
         if lease.is_closed() {
-            return Err("The SSH session has closed.".into());
+            return Err(lease.closed_message().into());
         }
         // The first target connection belongs to the caller's original SSH
         // connect budget, not to the later HTTP query timeout. Keep it for the
         // first authenticated client instead of probing and discarding it.
         let first = tokio::time::timeout(timeout, lease.open(host, port))
             .await
-            .map_err(|_| "Opening the SSH forwarded connection timed out.".to_string())??;
+            .map_err(|_| "Opening the forwarded connection timed out.".to_string())??;
         let first = std::sync::Arc::new(std::sync::Mutex::new(Some(first)));
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
-            .map_err(|_| "The local SSH forwarding listener could not be opened.".to_string())?;
+            .map_err(|_| "The local forwarding listener could not be opened.".to_string())?;
         let address = listener
             .local_addr()
-            .map_err(|_| "The local SSH forwarding address could not be read.".to_string())?;
+            .map_err(|_| "The local forwarding address could not be read.".to_string())?;
         let username = uuid::Uuid::new_v4().to_string();
         let password = uuid::Uuid::new_v4().to_string();
         let credentials = std::sync::Arc::new((username.clone(), password.clone()));
@@ -211,7 +254,7 @@ impl Forwarder {
                 tokio::select! {
                     _ = liveness.tick() => {
                         if lease.is_closed() {
-                            *failures.lock().unwrap() = Some("The SSH session has closed.".into());
+                            *failures.lock().unwrap() = Some(lease.closed_message().into());
                             break;
                         }
                     }
@@ -219,7 +262,7 @@ impl Forwarder {
                         let (mut socket, peer) = match accepted {
                             Ok(accepted) => accepted,
                             Err(_) => {
-                                *failures.lock().unwrap() = Some("The local SSH forwarding listener has closed.".into());
+                                *failures.lock().unwrap() = Some("The local forwarding listener has closed.".into());
                                 break;
                             }
                         };
@@ -258,7 +301,7 @@ impl Forwarder {
                                         return;
                                     },
                                     Err(_) => {
-                                        *failures.lock().unwrap() = Some("Opening the SSH forwarded connection timed out.".into());
+                                        *failures.lock().unwrap() = Some("Opening the forwarded connection timed out.".into());
                                         return;
                                     }
                                 }
@@ -291,7 +334,7 @@ impl Forwarder {
         // `socks5h` delegates target-name resolution to the bastion; `socks5`
         // would incorrectly require the user's machine to resolve private DNS.
         let proxy = reqwest::Proxy::all(format!("socks5h://{}", self.address))
-            .map_err(|_| "The local SSH forwarding route could not be configured.".to_string())?
+            .map_err(|_| "The local forwarding route could not be configured.".to_string())?
             .basic_auth(&self.username, &self.password);
         Ok(builder
             .no_proxy()

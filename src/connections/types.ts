@@ -24,6 +24,28 @@ export interface SsmSettings {
   awsProfile: string;
   pluginPath: string;
 }
+/**
+ * A `kubectl port-forward` route. The draft's port is the remote port; its
+ * host names the server for TLS and display.
+ */
+export interface KubeSettings {
+  /** Empty uses the kubeconfig's current context. */
+  context: string;
+  /** Empty uses the context's namespace, or `default`. */
+  namespace: string;
+  /** `svc/name`, `pod/name`, `deployment/name`, or a label selector. */
+  target: string;
+  /** Empty uses `KUBECONFIG` or `~/.kube/config`. */
+  kubeconfig: string;
+  /** Empty searches the usual install locations. */
+  kubectlPath: string;
+}
+export interface KubeContextSummary {
+  name: string;
+  namespace: string | null;
+  cluster: string | null;
+  current: boolean;
+}
 export interface AwsProfileSummary {
   name: string;
   region: string | null;
@@ -60,6 +82,7 @@ export interface ConnectionDraft {
   awsCaBundle?: AwsCaBundle | null;
   aws?: AwsSettings | null;
   ssm?: SsmSettings | null;
+  kube?: KubeSettings | null;
   /** Identity files are read on connect and are never copied into a profile. */
   clientCertificatePath: string;
   clientKeyPath: string;

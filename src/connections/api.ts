@@ -100,6 +100,11 @@ export function listAwsProfiles() {
   return invoke("list_aws_profiles");
 }
 
+export function listKubeContexts(kubeconfig: string, kubectlPath: string) {
+  if (!isTauri()) return desktopOnly();
+  return invoke("list_kube_contexts", { kubeconfig, kubectlPath });
+}
+
 export function readCaCertificateFile() {
   if (!isTauri()) return desktopOnly();
   return invoke("read_ca_certificate_file");

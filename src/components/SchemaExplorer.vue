@@ -29,6 +29,7 @@ import { useVirtualRows } from "../metadata/useVirtualRows";
 import type { SidebarRow } from "../metadata/sidebar";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
 import { connectionLabel as engineLabel } from "../connections/aws";
+import { connectionAddress } from "../connections/kube";
 import type { ConnectionProfile, ConnectionPreset } from "../connections/types";
 import { connectionLabel, type ConnectionState } from "../queries/status";
 import { formatCount } from "../formatCount";
@@ -816,7 +817,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                 colored: !!colorOf(row.profileId),
               }"
               :style="indent(row.depth)"
-              :title="`${row.profile.name} · ${row.profile.host} · ${engineLabel(row.profile)} · ${connectionLabel(stateOf(row.profileId))}`"
+              :title="`${row.profile.name} · ${connectionAddress(row.profile)} · ${engineLabel(row.profile)} · ${connectionLabel(stateOf(row.profileId))}`"
               :aria-level="row.depth + 1"
               :aria-expanded="desktop ? opened(row.profileId) : undefined"
               :aria-selected="selected(row)"
@@ -840,7 +841,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                   ><span
                     class="status-dot"
                     :data-state="stateOf(row.profileId)"
-                  />{{ row.profile.host }} · {{ engineLabel(row.profile) }} ·
+                  />{{ connectionAddress(row.profile) }} ·
+                  {{ engineLabel(row.profile) }} ·
                   {{ connectionLabel(stateOf(row.profileId)) }}</small
                 ></span
               ><abbr

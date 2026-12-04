@@ -9,6 +9,7 @@ import {
 import { awsEndpoint, awsSettings, usesIam } from "./aws";
 import { useDatabasePicker } from "./useDatabasePicker";
 import { parseConnectionUrl } from "./connectionUrl";
+import { emptyKubeSettings, kubeRouteLabel } from "./kube";
 import { historyApi, profileHasHistory } from "../queries/history";
 import { errorText } from "../connections/errors";
 import {
@@ -29,6 +30,7 @@ import type {
   Engine,
   ConnectionPreset,
   SsmSettings,
+  KubeSettings,
   ConnectionTestResult,
   PasswordChange,
   SaveConnectionResult,
@@ -174,6 +176,8 @@ export function useConnectionForm(options: {
       host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     const target = `${scheme}://${username ? `${username}@` : ""}${displayHost}:${current.port}${database ? `/${database}` : ""}`;
     if (current.ssm) return `${target} through AWS SSM`;
+    if (current.kube)
+      return `${target} through kubectl port-forward (${kubeRouteLabel(current.kube)})`;
     const ssh = current.ssh;
     if (!ssh) return target;
     const bastion = ssh.host.trim();
@@ -186,6 +190,8 @@ export function useConnectionForm(options: {
   const transportNote = computed(() => {
     if (draft.value.ssm)
       return "AWS SSM requires certificate and hostname verification.";
+    if (draft.value.kube && !useSsl.value)
+      return "kubectl encrypts this connection to the Kubernetes API server; it is not encrypted inside the cluster.";
     if (draft.value.tlsMode === "require")
       return "This connection is encrypted, but the server's identity is not verified.";
     if (draft.value.tlsMode === "verify-ca")
@@ -208,11 +214,26 @@ export function useConnectionForm(options: {
   // off. They belong to one form session and are dropped with it.
   const sshAside = ref<SshSettings | null>(null);
   const ssmAside = ref<SsmSettings | null>(null);
+  const kubeAside = ref<KubeSettings | null>(null);
   const route = computed(() =>
-    draft.value.ssm ? "ssm" : sshEnabled.value ? "ssh" : "direct",
+    draft.value.ssm
+      ? "ssm"
+      : draft.value.kube
+        ? "kube"
+        : sshEnabled.value
+          ? "ssh"
+          : "direct",
   );
   function setRoute(value: string) {
     enableSsh(value === "ssh");
+    if (value === "kube") {
+      draft.value.kube = kubeAside.value ?? emptyKubeSettings();
+      // The forward ends on the user's machine; a fresh profile names it so.
+      if (!draft.value.host.trim()) draft.value.host = "localhost";
+    } else if (draft.value.kube) {
+      kubeAside.value = { ...draft.value.kube };
+      draft.value.kube = null;
+    }
     if (value === "ssm") {
       draft.value.ssm = ssmAside.value ?? {
         target: "",
@@ -507,6 +528,7 @@ export function useConnectionForm(options: {
     if (draft.value.ssm) enableSsl(true);
     sshAside.value = null;
     ssmAside.value = null;
+    kubeAside.value = null;
     sshKeyPathAside.value = "";
     passwordValue.value = "";
     sshPassphraseValue.value = "";
@@ -539,6 +561,7 @@ export function useConnectionForm(options: {
     forgetSshPassphrase.value = false;
     sshAside.value = null;
     ssmAside.value = null;
+    kubeAside.value = null;
     sshKeyPathAside.value = "";
     original.value = null;
     tested.value = "";
@@ -583,6 +606,7 @@ export function useConnectionForm(options: {
       ...(editing && {
         ssh: current.ssh,
         ssm: current.ssm,
+        kube: current.kube,
         queryTimeoutSeconds: current.queryTimeoutSeconds,
         databases: [...current.databases],
       }),
@@ -610,6 +634,7 @@ export function useConnectionForm(options: {
       forgetSshPassphrase.value = false;
       sshAside.value = null;
       ssmAside.value = null;
+      kubeAside.value = null;
       sshKeyPathAside.value = "";
     }
     if (!editing || parsed.password !== null)

@@ -57,6 +57,7 @@ pub(crate) enum Route {
     Direct(SocketAddr),
     Ssh(crate::ssh::SshLease, String, u16),
     Ssm(crate::ssm::SsmLease),
+    Kube(crate::kube::KubeLease),
 }
 
 impl Route {
@@ -68,6 +69,7 @@ impl Route {
                 .map_err(|_| "Could not reach the database.".into()),
             Self::Ssh(lease, host, port) => lease.open(host, *port).await.map(Stream::Tunnel),
             Self::Ssm(lease) => lease.open().await.map(Stream::Tcp),
+            Self::Kube(lease) => lease.open().await.map(Stream::Tcp),
         }
     }
 }
@@ -85,6 +87,10 @@ pub(crate) async fn open(
     }
     if draft.ssm.is_some() {
         let route = Route::Ssm(crate::ssm::lease(draft).await?);
+        return Ok((route.open().await?, route));
+    }
+    if draft.kube.is_some() {
+        let route = Route::Kube(crate::kube::lease(draft).await?);
         return Ok((route.open().await?, route));
     }
     let stream = tokio::net::TcpStream::connect((draft.host.as_str(), draft.port))

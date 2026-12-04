@@ -227,6 +227,20 @@ defineExpose({
               />
             </ConnectionField>
             <ConnectionField
+              v-if="draft.kube"
+              class="connection-wide"
+              field="kubectlPath"
+              :issue="form.fieldIssue.value"
+              v-slot="{ inputAttrs }"
+              >kubectl path
+              <input
+                v-bind="inputAttrs"
+                v-model.trim="draft.kube.kubectlPath"
+                placeholder="Detect automatically"
+                spellcheck="false"
+              />
+            </ConnectionField>
+            <ConnectionField
               field="connectTimeout"
               :issue="form.fieldIssue.value"
               v-slot="{ inputAttrs }"

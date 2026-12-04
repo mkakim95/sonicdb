@@ -2,11 +2,17 @@
 import type { AwsCaBundle } from "./AwsCaBundle";
 import type { AwsSettings } from "./AwsSettings";
 import type { Engine } from "./Engine";
+import type { KubeSettings } from "./KubeSettings";
 import type { SshSettings } from "./SshSettings";
 import type { SsmSettings } from "./SsmSettings";
 import type { TlsMode } from "./TlsMode";
 
 export type ConnectionProfile = { targetKey: string, hasPassword: boolean, hasSshPassphrase: boolean, id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, awsCaBundle?: AwsCaBundle | null, aws?: AwsSettings | null, ssm?: SsmSettings | null,
+/**
+ * A `kubectl port-forward` route. Absent in profiles stored before it
+ * existed, which keep exactly the fingerprint they had.
+ */
+kube?: KubeSettings | null,
 /**
  * Empty in old profiles; identity files are read only when connecting.
  */

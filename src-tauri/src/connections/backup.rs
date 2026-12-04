@@ -70,6 +70,9 @@ fn portable(mut draft: ConnectionDraft) -> Result<ConnectionDraft, String> {
     if let Some(ssm) = &mut draft.ssm {
         ssm.plugin_path.clear();
     }
+    if let Some(kube) = &mut draft.kube {
+        kube.kubectl_path.clear();
+    }
     if let Some(pem) = &draft.ca_certificate_pem {
         draft.ca_certificate_pem = Some(public_ca(pem)?);
     }

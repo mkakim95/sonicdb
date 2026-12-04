@@ -65,6 +65,11 @@ pub struct ConnectionDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub ssm: Option<SsmSettings>,
+    /// A `kubectl port-forward` route. Absent in profiles stored before it
+    /// existed, which keep exactly the fingerprint they had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub kube: Option<crate::kube::model::KubeSettings>,
     /// Empty in old profiles; identity files are read only when connecting.
     #[serde(default)]
     pub client_certificate_path: String,
@@ -224,6 +229,13 @@ impl ConnectionDraft {
             .expect("AWS settings contain only serializable values");
             key.push_str(&format!("|aws|{}", part(&settings)));
         }
+        // `localhost:5432` forwarded from two clusters is two servers, so the
+        // context, namespace and target are part of the identity.
+        if let Some(kube) = &self.kube {
+            let route = serde_json::to_string(&kube.route_identity())
+                .expect("Kubernetes settings contain only serializable values");
+            key.push_str(&format!("|kube|{}", part(&route)));
+        }
         key
     }
 
@@ -257,6 +269,15 @@ impl ConnectionDraft {
         }
         if let Some(ssh) = &self.ssh {
             ssh.validate()?;
+        }
+        if let Some(kube) = &self.kube {
+            if self.ssh.is_some() || self.ssm.is_some() {
+                return Err(
+                    "Choose one connection route: SSH, AWS SSM or Kubernetes port forwarding."
+                        .into(),
+                );
+            }
+            kube.validate()?;
         }
         // Empty is the top level. Anything else is a name a user reads in
         // the tree, held to the same rule as every other identity.
@@ -428,6 +449,7 @@ impl ConnectionDraft {
             && self.ca_certificate_pem == other.ca_certificate_pem
             && self.ssh == other.ssh
             && self.ssm == other.ssm
+            && self.kube == other.kube
             && self.aws == other.aws
             && self.aws_ca_bundle.unwrap_or_default() == other.aws_ca_bundle.unwrap_or_default()
     }
@@ -489,6 +511,7 @@ pub(crate) fn example() -> ConnectionDraft {
         aws_ca_bundle: None,
         aws: None,
         ssm: None,
+        kube: None,
         client_certificate_path: String::new(),
         client_key_path: String::new(),
         client_certificate_auth: false,
@@ -554,6 +577,50 @@ mod tests {
         assert!(round_trip.validate().unwrap_err().contains("verified TLS"));
         round_trip.aws_ca_bundle = Some(AwsCaBundle::AwsRedshift);
         assert!(round_trip.validate().is_ok());
+    }
+
+    #[test]
+    fn kubernetes_route_is_part_of_the_target_and_excludes_other_routes() {
+        let direct = example();
+        let legacy = serde_json::to_value(&direct).unwrap();
+        assert!(legacy.get("kube").is_none());
+        let mut dev = example();
+        dev.kube = Some(crate::kube::model::KubeSettings {
+            context: "dev".into(),
+            namespace: "data".into(),
+            target: "svc/postgres".into(),
+            ..Default::default()
+        });
+        dev.validate().unwrap();
+        let mut prod = dev.clone();
+        prod.kube.as_mut().unwrap().context = "prod".into();
+        let keys = [direct.target_key(), dev.target_key(), prod.target_key()];
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert!(!dev.same_target(&prod));
+        assert!(!dev.same_target(&direct));
+        // The executable that opens the route does not change the server.
+        let mut moved = dev.clone();
+        moved.kube.as_mut().unwrap().kubectl_path = "/opt/homebrew/bin/kubectl".into();
+        assert_eq!(moved.target_key(), dev.target_key());
+        let round_trip: ConnectionDraft =
+            serde_json::from_value(serde_json::to_value(&dev).unwrap()).unwrap();
+        assert_eq!(round_trip.kube, dev.kube);
+        let mut both = dev.clone();
+        both.ssh = Some(crate::ssh::model::example());
+        assert!(both
+            .validate()
+            .unwrap_err()
+            .contains("one connection route"));
+        let mut both = dev;
+        both.ssm = Some(SsmSettings {
+            target: "i-0123456789abcdef".into(),
+            ..Default::default()
+        });
+        assert!(both
+            .validate()
+            .unwrap_err()
+            .contains("one connection route"));
     }
 
     #[test]

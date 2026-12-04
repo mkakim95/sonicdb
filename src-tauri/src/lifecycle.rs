@@ -246,6 +246,7 @@ pub async fn confirm_app_close(app: tauri::AppHandle) {
     )
     .await;
     crate::ssm::kill_all_children();
+    crate::kube::kill_all_children();
     app.state::<CloseGuard>().confirm();
     app.exit(0);
 }
@@ -258,6 +259,7 @@ pub async fn confirm_app_restart(app: tauri::AppHandle) {
     )
     .await;
     crate::ssm::kill_all_children();
+    crate::kube::kill_all_children();
     app.state::<CloseGuard>().confirm();
     app.restart();
 }

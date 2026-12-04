@@ -25,6 +25,7 @@ import { useQueryExecution } from "./queries/useQueryExecution";
 import { useTableWorkspace } from "./queries/useTableWorkspace";
 import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
+import { kubeRouteLabel } from "./connections/kube";
 import { tableRouteMatches } from "./queries/tableRoute";
 import QueryExportDialog from "./components/QueryExportDialog.vue";
 import { useQueryExport } from "./queries/useQueryExport";
@@ -569,7 +570,14 @@ const tabDetail = (id: string) => {
   const state = sessions.states[id];
   const profile = profiles.value.find(({ id }) => id === state?.profileId);
   if (!profile) return getFile(id)?.path ?? "No connection";
-  return [getFile(id)?.path, profile.name, state?.database || profile.database]
+  // A forwarded profile's host is only `localhost`; the cluster route is what
+  // tells dev, staging and prod apart.
+  return [
+    getFile(id)?.path,
+    profile.name,
+    profile.kube && `k8s ${kubeRouteLabel(profile.kube)}`,
+    state?.database || profile.database,
+  ]
     .filter(Boolean)
     .join(" · ");
 };

@@ -1,5 +1,6 @@
 import { shortcutRegistry } from "../platform/shortcutLabels";
 import type { PaletteCommand } from "../components/CommandPalette.vue";
+import { connectionAddress } from "../connections/kube";
 import type { ConnectionProfile } from "../connections/types";
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import type { QueryTab } from "../queries/sessions";
@@ -202,14 +203,14 @@ export function workbenchCommands({
           ? [
               {
                 label: `Switch Connection · ${profile.name}`,
-                detail: profile.host,
+                detail: connectionAddress(profile),
                 run: () => actions.chooseConnection(profile.id),
               },
             ]
           : []),
         {
           label: `Session Monitor · ${profile.name}`,
-          detail: profile.host,
+          detail: connectionAddress(profile),
           run: () => actions.openMonitor(profile),
         },
       ]),

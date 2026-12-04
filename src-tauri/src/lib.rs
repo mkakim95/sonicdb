@@ -2,6 +2,7 @@ mod aws;
 mod connections;
 mod diagnostics;
 mod history;
+mod kube;
 mod lifecycle;
 mod metadata;
 mod queries;
@@ -206,6 +207,7 @@ pub fn run_with_native_main_start(
             connections::import_connection_profiles,
             connections::export_connection_profiles,
             aws::config::list_aws_profiles,
+            kube::list_kube_contexts,
             connections::read_ca_certificate_file,
             connections::save_connection,
             connections::delete_connection,

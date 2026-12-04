@@ -123,16 +123,12 @@ impl ClickHouseSession {
         if draft.ssh.is_some() && tunnel.is_none() {
             return Err("The SSH tunnel was not opened.".into());
         }
-        let forwarder = if let Some(tunnel) = tunnel {
-            open_clickhouse_forwarder(
-                draft,
-                Some(&tunnel),
-                Duration::from_secs(draft.connect_timeout_seconds),
-            )
-            .await?
-        } else {
-            None
-        };
+        let forwarder = open_clickhouse_forwarder(
+            draft,
+            tunnel.as_ref(),
+            Duration::from_secs(draft.connect_timeout_seconds),
+        )
+        .await?;
         let forwarder = forwarder.map(Arc::new);
         let client = build_clickhouse_client(draft, forwarder.clone(), None).await?;
         Ok(Self {

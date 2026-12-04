@@ -1049,6 +1049,7 @@ pub fn metadata_disconnect(
     // still holding one keeps it until it closes.
     ssh.forget(&profile_id);
     crate::ssm::forget(&profile_id);
+    crate::kube::forget(&profile_id);
     crate::aws::forget(&profile_id);
 }
 

@@ -169,6 +169,7 @@ impl SshManager {
             ticker.tick().await;
             self.sweep(Instant::now());
             crate::ssm::sweep();
+            crate::kube::sweep();
         }
     }
 

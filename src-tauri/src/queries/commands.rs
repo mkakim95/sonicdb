@@ -272,6 +272,7 @@ async fn close_session_inner<R: tauri::Runtime>(
             .forget(&profile);
         app.state::<crate::ssh::SshManager>().forget(&profile);
         crate::ssm::forget(&profile);
+        crate::kube::forget(&profile);
         crate::aws::forget(&profile);
         // Stop the browser's TTL timer from reopening the connection the user
         // just closed. Other tabs on the profile keep their shared resources.
@@ -291,6 +292,7 @@ pub async fn close_all_sessions(
     ssh.close_all();
     let result = state.close_all().await;
     crate::ssm::clear().await;
+    crate::kube::clear();
     crate::aws::clear();
     result
 }

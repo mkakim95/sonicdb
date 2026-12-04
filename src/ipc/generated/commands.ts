@@ -23,6 +23,7 @@ import type { ExportOutcome } from "./ExportOutcome";
 import type { FoundCell } from "./FoundCell";
 import type { FullExportOutcome } from "./FullExportOutcome";
 import type { HistoryPage } from "./HistoryPage";
+import type { KubeContextSummary } from "./KubeContextSummary";
 import type { MetadataChildren } from "./MetadataChildren";
 import type { MetadataKind } from "./MetadataKind";
 import type { MetadataSearchResult } from "./MetadataSearchResult";
@@ -83,6 +84,7 @@ export interface CommandContract {
   "list_aws_profiles": { args: Record<string, never>; result: Array<AwsProfileSummary> };
   "list_connections": { args: Record<string, never>; result: Array<ConnectionProfile> };
   "list_databases": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: Array<string> };
+  "list_kube_contexts": { args: { kubeconfig: string; kubectlPath: string }; result: Array<KubeContextSummary> };
   "metadata_children": { args: { profileId: string; parentId?: string | null; refresh: boolean }; result: MetadataChildren };
   "metadata_column_types": { args: { profileId: string; database: string }; result: Array<string> };
   "metadata_ddl": { args: { profileId: string; nodeId: string }; result: string };

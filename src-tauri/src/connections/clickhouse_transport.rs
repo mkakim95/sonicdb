@@ -124,23 +124,27 @@ pub(crate) async fn open_clickhouse_forwarder(
     tunnel: Option<&crate::ssh::SshLease>,
     budget: Duration,
 ) -> Result<Option<crate::ssh::forward::Forwarder>, String> {
-    let forwarder = match tunnel {
-        Some(tunnel) => Some(
-            tokio::time::timeout(
-                budget,
-                crate::ssh::forward::Forwarder::open(
-                    tunnel.clone(),
-                    &draft.host,
-                    draft.port,
-                    budget,
-                ),
-            )
-            .await
-            .map_err(|_| "The SSH connection timed out.")??,
+    use crate::ssh::forward::{Forwarder, Upstream};
+    let (upstream, timed_out) = match tunnel {
+        Some(tunnel) => (
+            Upstream::Ssh(tunnel.clone()),
+            "The SSH connection timed out.",
         ),
-        None => None,
+        // HTTP keeps the original URL and TLS name; the local SOCKS hop hands
+        // every request to the profile's shared kubectl port-forward.
+        None if draft.kube.is_some() => (
+            Upstream::Kube(crate::kube::lease(draft).await?),
+            "The Kubernetes port-forward timed out.",
+        ),
+        None => return Ok(None),
     };
-    Ok(forwarder)
+    let forwarder = tokio::time::timeout(
+        budget,
+        Forwarder::open(upstream, &draft.host, draft.port, budget),
+    )
+    .await
+    .map_err(|_| timed_out)??;
+    Ok(Some(forwarder))
 }
 
 /// Certificate login replaces the password header; a transport identity alone does not.

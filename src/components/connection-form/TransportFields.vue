@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import ConnectionField from "./ConnectionField.vue";
-import { ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import ConnectionSection from "./ConnectionSection.vue";
-import type { AwsCaBundle } from "../../connections/types";
+import { listKubeContexts } from "../../connections/api";
+import type { AwsCaBundle, KubeContextSummary } from "../../connections/types";
 import type { useConnectionForm } from "../../connections/useConnectionForm";
 import type { useConnectionAwsFields } from "../../connections/useConnectionAwsFields";
 
@@ -54,6 +55,60 @@ watch(sshPassphraseValue, (value) => {
 watch([sshAuth, route], () => {
   showSecret.value = false;
 });
+
+// Contexts come from the user's kubeconfig through kubectl, which redacts
+// credentials; only names are shown.
+const kubeContexts = ref<KubeContextSummary[]>([]);
+const kubeContextsError = ref("");
+let kubeRequest = 0;
+async function loadKubeContexts() {
+  const kube = draft.value.kube;
+  if (!props.desktop || !kube) return;
+  const request = ++kubeRequest;
+  kubeContextsError.value = "";
+  try {
+    const contexts = await listKubeContexts(
+      kube.kubeconfig.trim(),
+      kube.kubectlPath.trim(),
+    );
+    if (request === kubeRequest) kubeContexts.value = contexts ?? [];
+  } catch (error) {
+    if (request === kubeRequest) {
+      kubeContexts.value = [];
+      kubeContextsError.value =
+        typeof error === "string"
+          ? error
+          : "Could not read Kubernetes contexts.";
+    }
+  }
+}
+watch(
+  () => route.value === "kube",
+  (kube) => {
+    if (kube) void loadKubeContexts();
+    else kubeRequest++;
+  },
+  { immediate: true },
+);
+// A different kubeconfig or kubectl lists different contexts. Wait for the
+// typing to settle rather than starting kubectl on every keystroke.
+let kubeReload: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => [draft.value.kube?.kubeconfig, draft.value.kube?.kubectlPath],
+  (next, previous) => {
+    clearTimeout(kubeReload);
+    if (route.value !== "kube" || next.join() === previous?.join()) return;
+    kubeReload = setTimeout(() => void loadKubeContexts(), 600);
+  },
+);
+onBeforeUnmount(() => clearTimeout(kubeReload));
+const chosenKubeContext = computed(() => {
+  const name = draft.value.kube?.context.trim();
+  return kubeContexts.value.find((context) =>
+    name ? context.name === name : context.current,
+  );
+});
+
 const ticked = (event: Event) =>
   (event.target as HTMLInputElement | null)?.checked ?? false;
 </script>
@@ -62,7 +117,13 @@ const ticked = (event: Event) =>
   <ConnectionSection
     title="Route &amp; SSH"
     :detail="
-      route === 'ssh' ? 'SSH tunnel' : route === 'ssm' ? 'AWS SSM' : 'Direct'
+      route === 'ssh'
+        ? 'SSH tunnel'
+        : route === 'ssm'
+          ? 'AWS SSM'
+          : route === 'kube'
+            ? 'Kubernetes'
+            : 'Direct'
     "
   >
     <ConnectionField
@@ -81,8 +142,101 @@ const ticked = (event: Event) =>
         <option v-if="draft.engine !== 'clickhouse'" value="ssm">
           AWS SSM port forwarding
         </option>
+        <option value="kube">Kubernetes port forwarding (kubectl)</option>
       </select>
     </ConnectionField>
+    <template v-if="draft.kube">
+      <ConnectionField
+        field="kubeContext"
+        :issue="form.fieldIssue.value"
+        v-slot="{ inputAttrs }"
+        >Kubernetes context
+        <input
+          v-bind="inputAttrs"
+          v-model.trim="draft.kube.context"
+          list="sonicdb-kube-contexts"
+          :placeholder="
+            kubeContexts.find((context) => context.current)?.name ??
+            'Current context'
+          "
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </ConnectionField>
+      <ConnectionField
+        field="kubeNamespace"
+        :issue="form.fieldIssue.value"
+        v-slot="{ inputAttrs }"
+        >Namespace
+        <input
+          v-bind="inputAttrs"
+          v-model.trim="draft.kube.namespace"
+          :placeholder="chosenKubeContext?.namespace ?? 'default'"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </ConnectionField>
+      <datalist id="sonicdb-kube-contexts">
+        <option
+          v-for="context in kubeContexts"
+          :key="context.name"
+          :value="context.name"
+          :label="
+            [context.current ? 'current' : '', context.namespace]
+              .filter(Boolean)
+              .join(' · ')
+          "
+        />
+      </datalist>
+      <ConnectionField
+        class="connection-wide"
+        field="kubeTarget"
+        :issue="form.fieldIssue.value"
+        v-slot="{ inputAttrs }"
+        >Pod, service or label selector
+        <input
+          v-bind="inputAttrs"
+          v-model.trim="draft.kube.target"
+          placeholder="svc/postgres, pod/postgres-0 or app=postgres"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </ConnectionField>
+      <ConnectionField
+        class="connection-wide"
+        field="kubeconfig"
+        :issue="form.fieldIssue.value"
+        v-slot="{ inputAttrs }"
+        >Kubeconfig file
+        <input
+          v-bind="inputAttrs"
+          v-model.trim="draft.kube.kubeconfig"
+          placeholder="Default (KUBECONFIG or ~/.kube/config)"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+      </ConnectionField>
+      <p class="connection-wide connection-help">
+        Port is the remote port on the pod or service, and Host is used only for
+        TLS verification. SonicDB runs kubectl port-forward on a free local
+        port, shares it across this connection's tabs and stops it when idle.
+      </p>
+      <p
+        v-if="kubeContextsError"
+        class="connection-wide connection-help"
+        role="status"
+      >
+        {{ kubeContextsError }}
+      </p>
+    </template>
     <template v-if="draft.ssm">
       <ConnectionField
         class="connection-wide"

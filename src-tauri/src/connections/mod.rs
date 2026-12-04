@@ -166,6 +166,7 @@ pub async fn save_connection<R: tauri::Runtime>(
         app.state::<crate::metadata::MetadataManager>().forget(&id);
         app.state::<crate::ssh::SshManager>().forget(&id);
         crate::ssm::forget(&id);
+        crate::kube::forget(&id);
         crate::aws::forget(&id);
         let session_stale = credentials_changed
             || previous_draft.as_ref().is_some_and(|previous| {
@@ -205,6 +206,7 @@ pub async fn delete_connection<R: tauri::Runtime>(
         .await;
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
     crate::ssm::forget(&forgotten);
+    crate::kube::forget(&forgotten);
     crate::aws::forget(&forgotten);
     // Deleting a connection is how a user asks to be rid of it; its SQL must
     // not stay behind in a file they cannot see. A failure here is reported
@@ -315,7 +317,7 @@ pub async fn test_connection<R: tauri::Runtime>(
             };
             let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
             let mut draft = draft;
-            if draft.ssm.is_some() || draft.uses_iam_auth() {
+            if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_iam_auth() {
                 draft.id = None;
             }
             let _cleanup = fresh.then(|| TemporaryTestTunnel(manager, test_id));
@@ -372,7 +374,7 @@ pub async fn list_databases<R: tauri::Runtime>(
     };
     let request = tunnel_request(manager.clone(), &draft, passphrase, listing_id.clone());
     let mut draft = draft;
-    if draft.ssm.is_some() || draft.uses_iam_auth() {
+    if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_iam_auth() {
         draft.id = None;
     }
     let listed = crate::metadata::list_databases(&draft, &secret, request).await;

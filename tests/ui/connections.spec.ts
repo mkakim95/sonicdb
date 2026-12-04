@@ -147,6 +147,15 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             ssoSession: "dev",
           },
         ],
+        list_kube_contexts: () => [
+          {
+            name: "staging",
+            namespace: "data",
+            cluster: "staging-cluster",
+            current: true,
+          },
+          { name: "prod", namespace: null, cluster: "prod", current: false },
+        ],
         read_ca_certificate_file: () =>
           "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----",
         choose_client_tls_file: () => "/tmp/client.pem",
@@ -755,6 +764,64 @@ test("the connection route stays selectable across direct, SSH, and SSM", async 
   );
   await route.selectOption("direct");
   await expect(page.getByLabel("SSM managed node")).toBeHidden();
+});
+
+test("a Kubernetes route sends its settings and names the cluster in the sidebar", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Route & SSH");
+  const dialog = page.getByRole("dialog");
+  const route = dialog.getByRole("combobox", { name: "Connection route" });
+  await route.selectOption("kube");
+  await expect(dialog.locator('datalist option[value="staging"]')).toHaveCount(
+    1,
+  );
+  const context = dialog.getByLabel("Kubernetes context");
+  await expect(context).toHaveAttribute("placeholder", "staging");
+  await context.fill("prod");
+  await dialog.getByLabel("Namespace").fill("data");
+  const target = dialog.getByLabel("Pod, service or label selector");
+  await target.fill("postgres");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect(target).toBeFocused();
+  await expect(target).toHaveAttribute("aria-invalid", "true");
+  await target.fill("svc/postgres");
+  // Another cluster is another server: the saved password is not reused.
+  await expect(
+    dialog.getByText(
+      "Enter the password again — the connection target changed.",
+    ),
+  ).toBeVisible();
+  await dialog.getByLabel("Password", { exact: true }).fill("secret");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
+    )
+    .toMatchObject({
+      command: "test_connection",
+      draft: {
+        ssh: null,
+        kube: {
+          context: "prod",
+          namespace: "data",
+          target: "svc/postgres",
+          kubeconfig: "",
+          kubectlPath: "",
+        },
+      },
+    });
+  await dialog.getByRole("button", { name: "Save connection" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".connection-manager")).toContainText(
+    "k8s prod/data · svc/postgres",
+  );
+  await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Route & SSH");
+  await expect(route).toHaveValue("kube");
+  await expect(target).toHaveValue("svc/postgres");
 });
 
 // Unticking the box to look at the form without the tunnel must not cost the
