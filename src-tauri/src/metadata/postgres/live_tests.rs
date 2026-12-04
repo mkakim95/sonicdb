@@ -1,6 +1,7 @@
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use tokio_postgres::{config::SslMode, Client, Config};
 
+mod redshift_catalog;
 mod relations;
 mod scale;
 mod search;

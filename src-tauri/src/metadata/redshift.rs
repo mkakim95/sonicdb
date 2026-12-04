@@ -12,9 +12,10 @@ use super::{
 use crate::connections::model::Engine;
 use tokio_postgres::{types::ToSql, Client, Row, SimpleQueryMessage, SimpleQueryRow};
 
-const TABLES: &str = "SELECT table_name::varchar, table_type::varchar FROM svv_all_tables
+const TABLES: &str = "SELECT table_name::varchar, COALESCE(table_type::varchar, 'TABLE')
+    FROM svv_all_tables
     WHERE database_name = current_database() AND schema_name = $1 ORDER BY table_name LIMIT 1001";
-const TABLE_KIND: &str = "SELECT table_type::varchar FROM svv_all_tables
+const TABLE_KIND: &str = "SELECT COALESCE(table_type::varchar, 'TABLE') FROM svv_all_tables
     WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2 LIMIT 1";
 
 fn error(error: tokio_postgres::Error) -> String {
@@ -654,7 +655,8 @@ async fn read_relation(
             if let Some(part) = part.filter(|p| *p > 0) {
                 partitions.push((part, name.to_owned()));
             }
-            columns.push(column(name, row.get(1), None, None, None));
+            let data_type = row.get::<_, Option<&str>>(1).unwrap_or("unknown");
+            columns.push(column(name, data_type, None, None, None));
         }
         partitions.sort_unstable();
         info.partition_columns = partitions.into_iter().map(|(_, name)| name).collect();
@@ -998,6 +1000,12 @@ fn fallback_ddl(qualified: &str, info: &RelationInfo) -> Result<String, String> 
     let mut columns = Vec::new();
     let mut partition_columns = Vec::new();
     for column in &info.columns {
+        if storage.external && column.data_type == "unknown" {
+            return Err(format!(
+                "Redshift did not return the type of column {}. Cannot reconstruct the external table definition.",
+                ident(&column.name)
+            ));
+        }
         let mut entry = format!("{} {}", ident(&column.name), column.data_type);
         if storage.external {
             if storage.partition_columns.contains(&column.name) {
