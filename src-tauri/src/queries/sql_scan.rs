@@ -16,6 +16,14 @@ impl Token<'_> {
     }
 }
 
+/// An EXPLAIN option name can be quoted. Treat an escaped option name as
+/// potentially ANALYZE without trying to implement PostgreSQL's UESCAPE rules.
+pub(super) fn analyze_option(option: &[Token<'_>]) -> bool {
+    matches!(option.first(), Some(Token::Word(name) | Token::Identifier(name))
+        if name.eq_ignore_ascii_case("ANALYZE") || name.eq_ignore_ascii_case("ANALYSE"))
+        || matches!(option, [u, Token::Symbol(b'&'), Token::Identifier(_), ..] if u.is_word("U"))
+}
+
 pub(super) fn scan<'a>(sql: &'a str, engine: &Engine) -> Result<Vec<Token<'a>>, ()> {
     scan_with_string_mode(sql, engine, false)
 }

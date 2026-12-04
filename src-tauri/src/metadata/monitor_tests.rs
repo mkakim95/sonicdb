@@ -35,6 +35,19 @@ async fn answer(listener: &TcpListener, body: &str) -> String {
 }
 
 #[tokio::test]
+async fn security_readonly_monitor_refuses_cancellation_before_target_validation() {
+    for engine in [Engine::PostgreSql, Engine::Redshift, Engine::ClickHouse] {
+        let mut draft = model::example();
+        draft.engine = engine;
+        draft.read_only = true;
+        let error = monitor::cancel(&draft, "", None, "", "", "", "", 0)
+            .await
+            .unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn diagnostics_preserve_exact_clickhouse_counts_and_bound_rows() {
     use super::diagnostics::{read, DiagnosticData, DiagnosticSection};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

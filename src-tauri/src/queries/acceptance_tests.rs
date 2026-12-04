@@ -100,7 +100,13 @@ async fn full_csv(engine: Engine, sql: &str) -> (u64, tempfile::NamedTempFile) {
                     postgres::PostgresSession::connect(&source, "sonicdb-test-only", None)
                         .await
                         .unwrap();
-                session.export_csv(sql, &mut sink).await.unwrap()
+                session
+                    .export_csv(
+                        postgres::ExportQuery::prepare(sql, &engine).unwrap(),
+                        &mut sink,
+                    )
+                    .await
+                    .unwrap()
             }
             Engine::ClickHouse => {
                 let session = clickhouse::ClickHouseSession::connect(&source, "sonicdb-test-only")
@@ -514,7 +520,13 @@ async fn acceptance_full_export_formats_roundtrip_exact_values() {
                     super::postgres::PostgresSession::connect(&source, "sonicdb-test-only", None)
                         .await
                         .unwrap();
-                session.export_csv(sql, &mut sink).await.unwrap()
+                session
+                    .export_csv(
+                        postgres::ExportQuery::prepare(sql, &engine).unwrap(),
+                        &mut sink,
+                    )
+                    .await
+                    .unwrap()
             } else {
                 let session =
                     super::clickhouse::ClickHouseSession::connect(&source, "sonicdb-test-only")

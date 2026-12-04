@@ -170,7 +170,11 @@ async fn export_with_redshift_wire_fixture(sink: &mut dyn ExportSink) {
         .unwrap();
     assert_eq!(
         session
-            .export_csv("SELECT payload FROM sample", sink)
+            .export_csv(
+                super::ExportQuery::prepare("SELECT payload FROM sample", &Engine::Redshift)
+                    .unwrap(),
+                sink
+            )
             .await
             .unwrap(),
         2

@@ -126,6 +126,24 @@ describe("SQL file operations", () => {
     expect(ws.getFile(tab.id)?.path).toBe("/tmp/report.sql");
     expect(ws.fileDirty(tab.id)).toBe(true);
   });
+  it("keeps a restored draft and explains how to authorize its file again", async () => {
+    const ws = workspace();
+    const tab = ws.addFile("old", binding("/tmp/report.sql", "old"));
+    ws.setText(tab.id, "new");
+    const files = useSqlFiles(ws, {
+      open: vi.fn(),
+      save: vi
+        .fn()
+        .mockRejectedValue(
+          "Choose this SQL file again with Open or Save As before saving.",
+        ),
+      saveAs: vi.fn(),
+    });
+    expect(await files.save(tab.id)).toBe(false);
+    expect(files.error.value).toContain("Open or Save As");
+    expect(ws.getState(tab.id)?.doc.toString()).toBe("new");
+    expect(ws.fileDirty(tab.id)).toBe(true);
+  });
   it("explains when Save As targets a file already open in another tab", async () => {
     const ws = workspace();
     const first = ws.addFile("A", binding("/tmp/one.sql", "A"));

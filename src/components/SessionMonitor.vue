@@ -125,6 +125,7 @@ async function refresh() {
 }
 
 function requestCancellation(query: ActiveQuery) {
+  if (!profile.value || profile.value.readOnly) return;
   // Discard any poll already in flight so the confirmed row stays in place.
   generation++;
   loading.value = false;
@@ -152,7 +153,7 @@ watch(view, () => {
 async function confirmCancellation() {
   const target = profile.value;
   const query = pending.value;
-  if (!target || !query || cancelling.value) return;
+  if (!target || target.readOnly || !query || cancelling.value) return;
   const version = generation;
   cancelling.value = true;
   error.value = "";
@@ -291,7 +292,7 @@ defineExpose({ open });
               Copy displayed SQL
             </button>
             <div
-              v-if="pending && sameQuery(query, pending)"
+              v-if="!profile?.readOnly && pending && sameQuery(query, pending)"
               class="session-monitor-confirm"
             >
               <span>{{
@@ -315,7 +316,7 @@ defineExpose({ open });
               </button>
             </div>
             <button
-              v-else
+              v-else-if="profile && !profile.readOnly"
               class="secondary-button"
               aria-label="Cancel query"
               :disabled="!query.id || cancelling"

@@ -116,6 +116,9 @@ fn read_sql_document(path: &Path) -> Result<OpenedSqlFile, String> {
         return Err("Choose a .sql file.".into());
     }
     let canonical = fs::canonicalize(path).map_err(|_| "The SQL file could not be opened.")?;
+    if !valid_sql_extension(&canonical) || canonical.to_str().is_none() {
+        return Err("Choose a .sql file.".into());
+    }
     let bytes = read_limited(&canonical).map_err(|error| error.message())?;
     let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
     let body = if bom { &bytes[3..] } else { &bytes[..] };
@@ -162,6 +165,9 @@ fn validate_save_as_target(path: &Path, occupied: &[String]) -> Result<PathBuf, 
             .map_err(|_| SaveError::Io)?
             .join(path.file_name().ok_or(SaveError::Invalid)?)
     };
+    if !valid_sql_extension(&canonical) || canonical.to_str().is_none() {
+        return Err(SaveError::Invalid);
+    }
     if occupied
         .iter()
         .any(|open| open == &canonical.to_string_lossy())
@@ -195,6 +201,7 @@ fn current_revision(path: &Path) -> Result<Option<(String, fs::Metadata)>, SaveE
             if !metadata.is_file() {
                 return Err(SaveError::Conflict(ConflictReason::NotRegular));
             }
+            ensure_existing_file_writable(path, &metadata)?;
             let bytes = read_limited(path)?;
             Ok(Some((hash_bytes(&bytes), metadata)))
         }
@@ -231,6 +238,9 @@ fn write_sql_document(
     previous: Option<&SqlFileBinding>,
     fault: Option<WriteFault>,
 ) -> Result<SqlFileBinding, SaveError> {
+    if !valid_sql_extension(path) {
+        return Err(SaveError::Invalid);
+    }
     let initial = current_revision(path)?;
     if let Some(previous) = previous {
         match &initial {
@@ -240,9 +250,6 @@ fn write_sql_document(
             }
             _ => {}
         }
-    }
-    if let Some((_, metadata)) = &initial {
-        ensure_existing_file_writable(path, metadata)?;
     }
     let ending = previous.map_or(LineEnding::Lf, |file| file.line_ending);
     let bom = previous.is_some_and(|file| file.bom);
@@ -268,9 +275,6 @@ fn write_sql_document(
             ConflictReason::Changed
         }));
     }
-    if let Some((_, metadata)) = &latest {
-        ensure_existing_file_writable(path, metadata)?;
-    }
     temporary.persist(path).map_err(|_| SaveError::Io)?;
     Ok(SqlFileBinding {
         path: path.to_string_lossy().into_owned(),
@@ -281,8 +285,11 @@ fn write_sql_document(
     })
 }
 
-#[derive(Default)]
-pub struct SqlFileState(Arc<Mutex<HashSet<PathBuf>>>);
+#[derive(Clone, Default)]
+pub struct SqlFileState {
+    authorized: Arc<Mutex<HashSet<String>>>,
+    busy: Arc<Mutex<HashSet<PathBuf>>>,
+}
 struct BusyPath {
     state: Arc<Mutex<HashSet<PathBuf>>>,
     path: PathBuf,
@@ -293,13 +300,29 @@ impl Drop for BusyPath {
     }
 }
 impl SqlFileState {
+    fn authorize(&self, selected: &str) {
+        self.authorized.lock().unwrap().insert(selected.to_owned());
+    }
     fn acquire(&self, path: &Path) -> Result<BusyPath, String> {
-        let mut busy = self.0.lock().unwrap();
+        let denied = "Choose this SQL file again with Open or Save As before saving.";
+        let name = path.to_str().ok_or(denied)?;
+        if !valid_sql_extension(path) || !self.authorized.lock().unwrap().contains(name) {
+            return Err(denied.into());
+        }
+        // A directory in a previously selected path may have become a symlink.
+        let parent = path.parent().ok_or(denied)?;
+        if fs::canonicalize(parent).ok().as_deref() != Some(parent) {
+            return Err(denied.into());
+        }
+        self.reserve(path)
+    }
+    fn reserve(&self, path: &Path) -> Result<BusyPath, String> {
+        let mut busy = self.busy.lock().unwrap();
         if !busy.insert(path.to_path_buf()) {
             return Err("That SQL file is already being saved.".into());
         }
         Ok(BusyPath {
-            state: self.0.clone(),
+            state: self.busy.clone(),
             path: path.to_path_buf(),
         })
     }
@@ -402,36 +425,79 @@ async fn choose_sql_destination(
     Err("Native SQL file dialogs are available on macOS.".into())
 }
 
-fn open_selected_sql_file(path: &Path, occupied_paths: &[String]) -> Result<OpenOutcome, String> {
-    if !valid_sql_extension(path) {
-        return Err("Choose a .sql file.".into());
+impl SqlFileState {
+    fn open_selected(&self, path: &Path, occupied_paths: &[String]) -> Result<OpenOutcome, String> {
+        if !valid_sql_extension(path) {
+            return Err("Choose a .sql file.".into());
+        }
+        let canonical = fs::canonicalize(path).map_err(|_| "The SQL file could not be opened.")?;
+        if !valid_sql_extension(&canonical) {
+            return Err("Choose a .sql file.".into());
+        }
+        let canonical_path = canonical
+            .to_str()
+            .ok_or("Choose a UTF-8 SQL file path.")?
+            .to_owned();
+        if occupied_paths.iter().any(|open| open == &canonical_path) {
+            self.authorize(&canonical_path);
+            return Ok(OpenOutcome::AlreadyOpen {
+                path: canonical_path,
+            });
+        }
+        let opened = read_sql_document(&canonical)?;
+        self.authorize(&opened.file.path);
+        Ok(OpenOutcome::Opened {
+            text: opened.text,
+            file: opened.file,
+            normalization_notice: opened.normalization_notice,
+        })
     }
-    let canonical = fs::canonicalize(path).map_err(|_| "The SQL file could not be opened.")?;
-    let canonical_path = canonical.to_string_lossy().into_owned();
-    if occupied_paths.iter().any(|open| open == &canonical_path) {
-        return Ok(OpenOutcome::AlreadyOpen {
-            path: canonical_path,
-        });
+
+    fn save_bound(&self, file: &SqlFileBinding, text: &str) -> Result<SaveOutcome, String> {
+        let path = Path::new(&file.path);
+        let _guard = self.acquire(path)?;
+        save_outcome(write_sql_document(path, text, Some(file), None))
     }
-    let opened = read_sql_document(path)?;
-    Ok(OpenOutcome::Opened {
-        text: opened.text,
-        file: opened.file,
-        normalization_notice: opened.normalization_notice,
-    })
+
+    fn save_selected(
+        &self,
+        selected: &Path,
+        occupied: &[String],
+        file: Option<&SqlFileBinding>,
+        text: &str,
+    ) -> Result<SaveOutcome, String> {
+        let path = validate_save_as_target(selected, occupied).map_err(|e| e.message())?;
+        let _guard = self.reserve(&path)?;
+        let previous = file.filter(|source| Some(source.path.as_str()) == path.to_str());
+        let outcome = save_outcome(write_sql_document(&path, text, previous, None))?;
+        if let SaveOutcome::Saved { file } = &outcome {
+            self.authorize(&file.path);
+        }
+        Ok(outcome)
+    }
+}
+
+fn save_outcome(result: Result<SqlFileBinding, SaveError>) -> Result<SaveOutcome, String> {
+    match result {
+        Ok(file) => Ok(SaveOutcome::Saved { file }),
+        Err(SaveError::Conflict(reason)) => Ok(SaveOutcome::Conflict { reason }),
+        Err(error) => Err(error.message().into()),
+    }
 }
 
 #[tauri::command]
 pub async fn open_sql_file(
     app: tauri::AppHandle,
+    state: tauri::State<'_, SqlFileState>,
     occupied_paths: Vec<String>,
 ) -> Result<OpenOutcome, String> {
     let Some(path) = choose_open_path(&app).await? else {
         return Ok(OpenOutcome::Cancelled);
     };
-    tauri::async_runtime::spawn_blocking(move || open_selected_sql_file(&path, &occupied_paths))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.open_selected(&path, &occupied_paths))
         .await
-        .map_err(|_| "The SQL file could not be opened.".to_string())?
+        .map_err(|_| "The SQL file could not be opened.")?
 }
 
 #[tauri::command]
@@ -440,19 +506,10 @@ pub async fn save_sql_file(
     file: SqlFileBinding,
     text: String,
 ) -> Result<SaveOutcome, String> {
-    let path = PathBuf::from(&file.path);
-    let guard = state.acquire(&path)?;
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        write_sql_document(&path, &text, Some(&file), None)
-    })
-    .await
-    .map_err(|_| "The SQL file could not be saved.")?;
-    match result {
-        Ok(file) => Ok(SaveOutcome::Saved { file }),
-        Err(SaveError::Conflict(reason)) => Ok(SaveOutcome::Conflict { reason }),
-        Err(error) => Err(error.message().into()),
-    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.save_bound(&file, &text))
+        .await
+        .map_err(|_| "The SQL file could not be saved.")?
 }
 
 #[tauri::command]
@@ -472,23 +529,12 @@ pub async fn save_sql_file_as(
     let Some(selected) = choose_sql_destination(&app, &suggested).await? else {
         return Ok(SaveOutcome::Cancelled);
     };
-    let path =
-        validate_save_as_target(&selected, &occupied_paths).map_err(|error| error.message())?;
-    let guard = state.acquire(&path)?;
-    let same = file
-        .as_ref()
-        .is_some_and(|source| source.path == path.to_string_lossy());
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
-        write_sql_document(&path, &text, if same { file.as_ref() } else { None }, None)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.save_selected(&selected, &occupied_paths, file.as_ref(), &text)
     })
     .await
-    .map_err(|_| "The SQL file could not be saved.")?;
-    match result {
-        Ok(file) => Ok(SaveOutcome::Saved { file }),
-        Err(SaveError::Conflict(reason)) => Ok(SaveOutcome::Conflict { reason }),
-        Err(error) => Err(error.message().into()),
-    }
+    .map_err(|_| "The SQL file could not be saved.")?
 }
 
 #[cfg(test)]
@@ -501,7 +547,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mixed.sql");
         fs::write(&path, b"a\r\nb\n").unwrap();
-        let result = open_selected_sql_file(&path, &[]).unwrap();
+        let result = SqlFileState::default().open_selected(&path, &[]).unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["status"], "opened");
         assert_eq!(value["normalizationNotice"], true);
@@ -627,9 +673,58 @@ mod tests {
     }
 
     #[test]
+    fn security_unselected_sql_file_has_no_save_permission() {
+        let state = SqlFileState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unselected.sql");
+        assert!(state.acquire(&path).is_err());
+        fs::write(&path, b"").unwrap();
+        assert!(state.acquire(&path).is_err());
+    }
+
+    #[test]
+    fn security_picker_grants_bound_saves_and_restored_tabs_require_reselection() {
+        let state = SqlFileState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.sql");
+        let SaveOutcome::Saved { file } = state.save_selected(&path, &[], None, "one").unwrap()
+        else {
+            panic!("expected saved binding")
+        };
+        let SaveOutcome::Saved { file } = state.save_bound(&file, "two").unwrap() else {
+            panic!("expected bound save")
+        };
+        let restarted = SqlFileState::default();
+        assert!(restarted.save_bound(&file, "three").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        assert!(matches!(
+            restarted
+                .open_selected(&path, std::slice::from_ref(&file.path))
+                .unwrap(),
+            OpenOutcome::AlreadyOpen { .. }
+        ));
+        assert!(matches!(
+            restarted.save_bound(&file, "three").unwrap(),
+            SaveOutcome::Saved { .. }
+        ));
+        let reopened = SqlFileState::default();
+        let OpenOutcome::Opened { file, .. } = reopened.open_selected(&path, &[]).unwrap() else {
+            panic!("expected opened binding")
+        };
+        assert!(matches!(
+            reopened.save_bound(&file, "four").unwrap(),
+            SaveOutcome::Saved { .. }
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "four");
+    }
+
+    #[test]
     fn sql_files_busy_path_is_released_after_each_operation() {
         let state = SqlFileState::default();
-        let path = Path::new("/tmp/sonicdb-busy-test.sql");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("selected.sql");
+        let path = path.as_path();
+        state.authorize(path.to_str().unwrap());
         let first = state.acquire(path).unwrap();
         assert!(state.acquire(path).is_err());
         drop(first);
@@ -643,8 +738,9 @@ mod tests {
         fs::write(&path, b"SELECT 1").unwrap();
         let original = read_sql_document(&path).unwrap();
         fs::write(&path, b"\xff").unwrap();
-        let result =
-            open_selected_sql_file(&path, std::slice::from_ref(&original.file.path)).unwrap();
+        let result = SqlFileState::default()
+            .open_selected(&path, std::slice::from_ref(&original.file.path))
+            .unwrap();
         assert!(
             matches!(result, OpenOutcome::AlreadyOpen { path: reopened } if reopened == original.file.path)
         );
@@ -672,23 +768,13 @@ mod tests {
         let sql_link = dir.path().join("alias.sql");
         fs::write(&text_target, b"SELECT 1").unwrap();
         symlink(&text_target, &sql_link).unwrap();
-        let linked = read_sql_document(&sql_link).unwrap();
-        write_sql_document(
-            Path::new(&linked.file.path),
-            "SELECT 2",
-            Some(&linked.file),
-            None,
-        )
-        .unwrap();
-        assert!(sql_link
-            .symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(fs::read(&text_target).unwrap(), b"SELECT 2");
+        assert!(read_sql_document(&sql_link).is_err());
+        assert!(validate_save_as_target(&sql_link, &[]).is_err());
+        assert_eq!(fs::read(&text_target).unwrap(), b"SELECT 1");
 
         fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
-        let readonly = read_sql_document(&target).unwrap();
+        let mut readonly = read_sql_document(&target).unwrap();
+        readonly.file.disk_revision.clear();
         assert_eq!(
             write_sql_document(&target, "no", Some(&readonly.file), None).unwrap_err(),
             SaveError::NotWritable

@@ -581,6 +581,12 @@ pub async fn export_query(
         if draft.target_key() != target_key {
             return Err("The connection route changed. Choose the intended connection and run the query again before exporting.".into());
         }
+        let wire_query = match draft.engine {
+            Engine::PostgreSql | Engine::Redshift => {
+                Some(super::postgres::ExportQuery::prepare(&sql, &draft.engine)?)
+            }
+            Engine::ClickHouse => None,
+        };
         if !database.is_empty() {
             draft.database = database;
         }
@@ -611,8 +617,8 @@ pub async fn export_query(
                 progress.clone(),
             )?)
         };
-        match draft.engine {
-            Engine::PostgreSql | Engine::Redshift => {
+        match wire_query {
+            Some(query) => {
                 let session = tokio::select! {
                     _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = super::postgres::PostgresSession::connect(&draft, &password, tunnel) => result?,
@@ -620,7 +626,7 @@ pub async fn export_query(
                 progress.stage(2);
                 let result = tokio::select! {
                     _ = progress.cancelled() => None,
-                    result = session.export_csv(&sql, sink.as_mut()) => Some(result),
+                    result = session.export_csv(query, sink.as_mut()) => Some(result),
                 };
                 match result {
                     Some(result) if !progress.is_cancelled() => result?,
@@ -633,7 +639,7 @@ pub async fn export_query(
                     }
                 }
             }
-            Engine::ClickHouse => {
+            None => {
                 let session = tokio::select! {
                     _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
                     result = super::clickhouse::ClickHouseSession::connect_with_tunnel(&draft, &password, tunnel) => result?,

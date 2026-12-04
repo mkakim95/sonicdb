@@ -6,10 +6,11 @@ import { connectionAction } from "./rowMenu";
 async function setup(
   page: Page,
   engine: "postgresql" | "clickhouse" | "redshift",
+  readOnly = true,
 ) {
   await installNativeMock(
     page,
-    (engine) => {
+    ([engine, readOnly]) => {
       const state = {
         calls: [] as string[],
         fail: false,
@@ -72,7 +73,7 @@ async function setup(
                     queryTimeoutSeconds: 30,
                     ssh: null,
                     historyEnabled: false,
-                    readOnly: true,
+                    readOnly,
                     databases: [],
                     folder: "",
                     hasPassword: true,
@@ -224,7 +225,7 @@ async function setup(
         },
       });
     },
-    engine,
+    [engine, readOnly] as const,
   );
   await page.goto("/");
   await connectionAction(page, "Warehouse", "Database monitor…");
@@ -242,6 +243,9 @@ test("PostgreSQL diagnostics show blockers and idle long transactions, loading o
   await expect(
     dialog.getByText("Lock · transactionid", { exact: true }),
   ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel query", exact: true }),
+  ).toHaveCount(0);
   await expect(
     dialog.getByText("Blocked by PID 741 · writer · idle in transaction", {
       exact: true,
@@ -518,7 +522,7 @@ test("Redshift diagnostics show pending locks and visible holders on the same re
 test("diagnostic cancellation retains the snapshot identity and an idle blocker has no cancel action", async ({
   page,
 }) => {
-  const dialog = await setup(page, "postgresql");
+  const dialog = await setup(page, "postgresql", false);
   await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "Cancel blocking query" }),

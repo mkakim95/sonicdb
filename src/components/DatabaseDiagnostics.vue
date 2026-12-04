@@ -44,6 +44,7 @@ const pending = ref<SessionTarget | null>(null),
   notice = ref("");
 function eligible(s: SessionTarget) {
   return (
+    !props.profile.readOnly &&
     s.state === "active" &&
     !!s.user &&
     !!s.startedAt &&
@@ -65,7 +66,7 @@ function escape() {
 defineExpose({ escape });
 async function confirm() {
   const s = pending.value;
-  if (!s?.startedAt || cancelling.value) return;
+  if (!s?.startedAt || !eligible(s) || cancelling.value) return;
   const token = generation;
   cancelling.value = true;
   try {
@@ -203,7 +204,7 @@ onBeforeUnmount(() => {
         {{ loading ? "Refreshing…" : "Refresh" }}
       </button>
     </div>
-    <p v-if="pending" class="history-confirm" role="alert">
+    <p v-if="pending && !profile.readOnly" class="history-confirm" role="alert">
       <span
         >Cancel the query from {{ pending.user }} (PID {{ pending.pid }})?</span
       ><button class="secondary-button" :disabled="cancelling" @click="escape">

@@ -189,12 +189,17 @@ fn wire_statement_is_read_only(
 ) -> bool {
     if !query_only && tokens[top[0]].is_word("EXPLAIN") {
         top = &top[1..];
-        if allow_pg_explain && top.first().is_some_and(|&i| matches!(tokens[i], Token::Symbol(b'('))) {
+        if allow_pg_explain
+            && top
+                .first()
+                .is_some_and(|&i| matches!(tokens[i], Token::Symbol(b'(')))
+        {
             let open = top[0];
             let close = closes[open];
-            if (open + 1..close).any(|index| {
-                tokens[index].is_word("ANALYZE") || tokens[index].is_word("ANALYSE")
-            }) {
+            if tokens[open + 1..close]
+                .split(|t| matches!(t, Token::Symbol(b',')))
+                .any(super::sql_scan::analyze_option)
+            {
                 return false;
             }
             top = &top[1..];

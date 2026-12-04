@@ -46,16 +46,23 @@ pub async fn list(
 pub async fn cancel(
     draft: &ConnectionDraft,
     password: &str,
-    tunnel: Option<crate::ssh::SshLease>,
+    request: Option<crate::ssh::TunnelRequest>,
     id: &str,
     started_at: &str,
     user: &str,
     client: &str,
     client_port: u16,
 ) -> Result<bool, String> {
+    if draft.read_only {
+        return Err("This connection is read-only. Query cancellation is disabled.".into());
+    }
     validate_identity("Query ID", id, 512)?;
     validate_identity("Query user", user, 512)?;
     validate_identity("Query start", started_at, 128)?;
+    let tunnel = match request {
+        Some(request) => Some(request.open().await?),
+        None => None,
+    };
     match draft.engine {
         Engine::PostgreSql | Engine::Redshift => {
             PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
@@ -112,14 +119,10 @@ pub async fn cancel_active_query<R: tauri::Runtime>(
     if draft.target_key() != target_key {
         return Err("The connection changed. Reopen Active queries for the new target.".into());
     }
-    let tunnel = match request {
-        Some(request) => Some(request.open().await?),
-        None => None,
-    };
     cancel(
         &draft,
         &password,
-        tunnel,
+        request,
         &id,
         &started_at,
         &user,

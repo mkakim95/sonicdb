@@ -209,12 +209,15 @@ test("monitor expansion and copying identify the displayed SQL as a possible pre
         },
       });
     },
-    [profile, prefix] as const,
+    [{ ...profile, readOnly: true }, prefix] as const,
   );
   await page.goto("/");
   await connectionAction(page, "Warehouse", "Database monitor…");
   const dialog = page.getByRole("dialog", { name: "Database monitor" });
   await expect(dialog.getByText(/SQL may be truncated/)).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel query" }),
+  ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Expand displayed SQL" }).click();
   await dialog.getByRole("button", { name: "Copy displayed SQL" }).click();
   await expect(dialog.getByText("Displayed SQL copied.")).toBeVisible();

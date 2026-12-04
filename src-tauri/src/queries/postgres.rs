@@ -157,6 +157,58 @@ fn setup_changes_search_path(sql: &str) -> bool {
         })
 }
 
+/// Only a single checked read query can reach COPY or a Redshift export cursor.
+pub(super) struct ExportQuery<'a>(&'a str);
+
+impl<'a> ExportQuery<'a> {
+    pub(super) fn prepare(sql: &'a str, engine: &Engine) -> Result<Self, String> {
+        use super::sql_scan::{scan, split_statements, Token};
+        let statements =
+            split_statements(sql, engine).map_err(|_| "Could not read the query to export.")?;
+        let [selected] = statements.as_slice() else {
+            return Err("Select one query to export.".into());
+        };
+        let selected = selected.trim().trim_end_matches(';').trim_end();
+        let tokens = scan(selected, engine).map_err(|_| "Could not read the query to export.")?;
+        let first = tokens
+            .iter()
+            .find(|token| !matches!(token, Token::Symbol(b'(')));
+        let query = first.is_some_and(|t| {
+            t.is_word("SELECT")
+                || t.is_word("WITH")
+                || (*engine == Engine::PostgreSql && (t.is_word("TABLE") || t.is_word("VALUES")))
+        });
+        if !query || !super::read_only::allows_sql_for_engine(selected, engine) {
+            return Err("Select a read-only query to export.".into());
+        }
+        Ok(Self(selected))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn security_postgres_export_accepts_only_one_read_only_query() {
+    for sql in [
+        "SELECT 1;",
+        "WITH n AS (SELECT 1) SELECT * FROM n",
+        "VALUES (1)",
+        "TABLE fixture",
+    ] {
+        assert!(ExportQuery::prepare(sql, &Engine::PostgreSql).is_ok());
+    }
+    for sql in [
+        "SELECT set_config('application_name', 'fixture', false)",
+        "SELECT dblink_exec()",
+        r#"SELECT U&"fixture"()"#,
+        "SELECT 1; SELECT 2",
+    ] {
+        assert!(
+            ExportQuery::prepare(sql, &Engine::PostgreSql).is_err(),
+            "{sql}"
+        );
+    }
+}
+
 pub(super) fn prepare_explain_sql(sql: &str) -> Result<String, String> {
     let statement = sql.trim().trim_end_matches(';').trim_end();
     if !super::read_only::allows_sql(statement) || !single_explainable_statement(statement) {
@@ -682,22 +734,19 @@ impl PostgresSession {
         result
     }
 
-    pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
+    pub(super) async fn export_csv<S: ExportSink + ?Sized>(
         &self,
-        sql: &str,
+        query: ExportQuery<'_>,
         sink: &mut S,
     ) -> Result<u64, String> {
+        let selected = query.0;
         if self.engine == Engine::Redshift {
-            return self.export_redshift(sql, sink).await;
+            return self.export_redshift(selected, sink).await;
         }
         self.client
             .batch_execute("BEGIN READ ONLY")
             .await
             .map_err(|e| safe_error(&self.engine, e))?;
-        let selected = sql.trim().trim_end_matches(';').trim_end();
-        if selected.is_empty() {
-            return Err("Select a query to export.".into());
-        }
         if sink.needs_types() {
             let statement = self
                 .client
@@ -726,24 +775,10 @@ impl PostgresSession {
 
     async fn export_redshift<S: ExportSink + ?Sized>(
         &self,
-        sql: &str,
+        selected: &str,
         sink: &mut S,
     ) -> Result<u64, String> {
         use super::full_export::formats::{CellKind, Column};
-        let statements = super::sql_scan::split_statements(sql, &Engine::Redshift)
-            .map_err(|_| "Could not read the query to export.")?;
-        let [selected] = statements.as_slice() else {
-            return Err("Select one query to export.".into());
-        };
-        let selected = selected.trim().trim_end_matches(';').trim_end();
-        let first = super::sql_scan::scan(selected, &Engine::Redshift)
-            .ok()
-            .and_then(|tokens| tokens.first().copied());
-        if !first.is_some_and(|token| ["SELECT", "WITH"].iter().any(|word| token.is_word(word)))
-            || !super::read_only::allows_sql_for_engine(selected, &Engine::Redshift)
-        {
-            return Err("Select a read-only query to export.".into());
-        }
         // The connection belongs to this export. Dropping it also closes the
         // transaction when the caller cancels during DECLARE or FETCH.
         match self.client.simple_query("BEGIN READ ONLY").await {

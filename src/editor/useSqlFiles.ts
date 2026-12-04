@@ -8,6 +8,7 @@ import {
 
 type WorkspaceView = ReturnType<typeof useWorkspace>;
 const safeNativeErrors = new Set([
+  "Choose this SQL file again with Open or Save As before saving.",
   "That file is already open in another SQL tab.",
   "The SQL file is not writable. Save As to a different file.",
   "Choose a local .sql file and keep its content below 1 MiB.",

@@ -83,10 +83,20 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 else {
                     continue;
                 };
-                let executes = (command + 1..inner).any(|index| {
-                    (tokens[index].is_word("ANALYZE") || tokens[index].is_word("ANALYSE"))
-                        && !tokens.get(index + 1).is_some_and(disabled_option)
-                });
+                let options = &tokens[command + 1..inner];
+                let executes =
+                    if let [Token::Symbol(b'('), options @ .., Token::Symbol(b')')] = options {
+                        options
+                            .split(|t| matches!(t, Token::Symbol(b',')))
+                            .any(|option| {
+                                super::sql_scan::analyze_option(option)
+                                    && !disabled_option(&option[1..])
+                            })
+                    } else {
+                        options
+                            .iter()
+                            .any(|t| t.is_word("ANALYZE") || t.is_word("ANALYSE"))
+                    };
                 if !executes {
                     continue;
                 }
@@ -201,18 +211,50 @@ fn is_command(token: &Token<'_>) -> bool {
     .any(|word| token.is_word(word))
 }
 
-fn disabled_option(token: &Token<'_>) -> bool {
-    match token {
-        Token::Word(value) | Token::Value(value) => ["false", "off", "no", "0"]
-            .iter()
-            .any(|v| value.eq_ignore_ascii_case(v)),
-        Token::Symbol(b'0') => true,
+// Only an entire, unambiguous false value can suppress the warning.
+fn disabled_option(value: &[Token<'_>]) -> bool {
+    match value {
+        [Token::Word(value) | Token::Value(value) | Token::Identifier(value)] => {
+            ["false", "off", "no", "0"]
+                .iter()
+                .any(|v| value.eq_ignore_ascii_case(v))
+        }
+        [Token::Symbol(b'0')] => true,
         _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn security_explain_checks_complete_options_before_classifying_a_write() {
+        let engine = Engine::PostgreSql;
+        for option in [
+            r#""analyze""#,
+            r#"U&"analy\007ae""#,
+            "ANALYZE 01",
+            "ANALYZE 0x1",
+        ] {
+            let sql = format!("EXPLAIN ({option}) UPDATE fixture SET n = 1");
+            assert_eq!(
+                warnings(&sql, &engine).unwrap(),
+                vec![Warning::UpdateWithoutWhere],
+                "{option}"
+            );
+        }
+        for option in ["ANALYZE 0", r#""analyze" false"#, "FORMAT JSON"] {
+            assert!(warnings(
+                &format!("EXPLAIN ({option}) UPDATE fixture SET n = 1"),
+                &engine
+            )
+            .unwrap()
+            .is_empty());
+        }
+        assert!(!super::super::read_only::allows_sql(
+            r#"EXPLAIN ("analyze") SELECT 1"#
+        ));
+    }
+
     #[test]
     fn alter_table_dropping_a_column_or_partition_needs_confirmation() {
         let pg = |sql| warnings(sql, &Engine::PostgreSql).unwrap();
