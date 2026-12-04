@@ -1,4 +1,4 @@
-import type { EditorState } from "@codemirror/state";
+import { Text, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import {
   restoreTablePage,
@@ -25,7 +25,7 @@ export interface SqlTab {
   table?: TableTabSnapshot;
   file?: SqlFileBinding;
   /** null means a restored file whose saved text has not been verified. */
-  fileBaseline?: string | null;
+  fileBaseline?: Text | null;
   fileTitleAuto?: boolean;
 }
 
@@ -76,80 +76,87 @@ export function parseWorkspaceDetailed(raw: string): {
   discardedFile: boolean;
 } | null {
   try {
-    const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== "object") return null;
-    const saved = value as
-      WorkspaceSnapshot | WorkspaceSnapshotV2 | WorkspaceSnapshotV1;
-    if (
-      (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
-      !Number.isSafeInteger(saved.nextId) ||
-      saved.nextId < 1 ||
-      !Array.isArray(saved.tabs) ||
-      !saved.tabs.length
-    )
-      return null;
-    const ids = new Set<string>();
-    for (const tab of saved.tabs) {
-      if (
-        !tab ||
-        typeof tab.id !== "string" ||
-        !/^sql-[1-9]\d*$/.test(tab.id) ||
-        ids.has(tab.id) ||
-        Number(tab.id.slice(4)) >= saved.nextId ||
-        typeof tab.title !== "string" ||
-        typeof tab.doc !== "string" ||
-        (tab.auto !== undefined && typeof tab.auto !== "boolean") ||
-        (tab.binding !== undefined &&
-          (!tab.binding ||
-            typeof tab.binding.profileId !== "string" ||
-            typeof tab.binding.database !== "string" ||
-            typeof tab.binding.targetKey !== "string" ||
-            !tab.binding.profileId ||
-            !tab.binding.targetKey))
-      )
-        return null;
-      ids.add(tab.id);
-    }
-    if (!ids.has(saved.activeId)) return null;
-    let discardedTable = false;
-    let discardedFile = false;
-    const tabs = saved.tabs.map((tab) => {
-      const result: WorkspaceSnapshotBase["tabs"][number] = { ...tab };
-      if (
-        saved.version >= 2 &&
-        "table" in result &&
-        !restoreTablePage(result.table, result.doc, result.binding)
-      ) {
-        discardedTable = true;
-        delete result.table;
-      }
-      if (
-        "file" in result &&
-        (saved.version !== 3 ||
-          !validSqlFileBinding(result.file) ||
-          !!result.table ||
-          (result.fileTitleAuto !== undefined &&
-            typeof result.fileTitleAuto !== "boolean"))
-      ) {
-        discardedFile = true;
-        delete result.file;
-        delete result.fileTitleAuto;
-      }
-      return result;
-    });
-    return {
-      snapshot: {
-        version: 3,
-        nextId: saved.nextId,
-        activeId: saved.activeId,
-        tabs,
-      },
-      discardedTable,
-      discardedFile,
-    };
+    return validateWorkspaceSnapshot(JSON.parse(raw));
   } catch {
     return null;
   }
+}
+
+export function validateWorkspaceSnapshot(value: unknown): {
+  snapshot: WorkspaceSnapshot;
+  discardedTable: boolean;
+  discardedFile: boolean;
+} | null {
+  if (!value || typeof value !== "object") return null;
+  const saved = value as
+    WorkspaceSnapshot | WorkspaceSnapshotV2 | WorkspaceSnapshotV1;
+  if (
+    (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) ||
+    !Number.isSafeInteger(saved.nextId) ||
+    saved.nextId < 1 ||
+    !Array.isArray(saved.tabs) ||
+    !saved.tabs.length
+  )
+    return null;
+  const ids = new Set<string>();
+  for (const tab of saved.tabs) {
+    if (
+      !tab ||
+      typeof tab.id !== "string" ||
+      !/^sql-[1-9]\d*$/.test(tab.id) ||
+      ids.has(tab.id) ||
+      Number(tab.id.slice(4)) >= saved.nextId ||
+      typeof tab.title !== "string" ||
+      typeof tab.doc !== "string" ||
+      (tab.auto !== undefined && typeof tab.auto !== "boolean") ||
+      (tab.binding !== undefined &&
+        (!tab.binding ||
+          typeof tab.binding.profileId !== "string" ||
+          typeof tab.binding.database !== "string" ||
+          typeof tab.binding.targetKey !== "string" ||
+          !tab.binding.profileId ||
+          !tab.binding.targetKey))
+    )
+      return null;
+    ids.add(tab.id);
+  }
+  if (!ids.has(saved.activeId)) return null;
+  let discardedTable = false;
+  let discardedFile = false;
+  const tabs = saved.tabs.map((tab) => {
+    const result: WorkspaceSnapshotBase["tabs"][number] = { ...tab };
+    if (
+      saved.version >= 2 &&
+      "table" in result &&
+      !restoreTablePage(result.table, result.doc, result.binding)
+    ) {
+      discardedTable = true;
+      delete result.table;
+    }
+    if (
+      "file" in result &&
+      (saved.version !== 3 ||
+        !validSqlFileBinding(result.file) ||
+        !!result.table ||
+        (result.fileTitleAuto !== undefined &&
+          typeof result.fileTitleAuto !== "boolean"))
+    ) {
+      discardedFile = true;
+      delete result.file;
+      delete result.fileTitleAuto;
+    }
+    return result;
+  });
+  return {
+    snapshot: {
+      version: 3,
+      nextId: saved.nextId,
+      activeId: saved.activeId,
+      tabs,
+    },
+    discardedTable,
+    discardedFile,
+  };
 }
 export function parseWorkspace(raw: string): WorkspaceSnapshot | null {
   return parseWorkspaceDetailed(raw)?.snapshot ?? null;
@@ -171,10 +178,12 @@ export class Workspace {
     if (saved) {
       this.nextId = saved.nextId;
       for (const tab of saved.tabs) {
+        const state = this.createState(tab.doc);
+        if (!tab.doc.includes("\r")) this.documentText.set(state.doc, tab.doc);
         this.tabs.push({
           id: tab.id,
           title: tab.title,
-          state: this.createState(tab.doc),
+          state,
           binding: tab.binding,
           table: tab.table,
           file: tab.file,
@@ -228,10 +237,11 @@ export class Workspace {
   }
   fileDirty(id: string): boolean {
     const tab = this.tabs.find((item) => item.id === id);
-    return (
-      !!tab?.file &&
-      (tab.fileBaseline === null || tab.fileBaseline !== this.textOf(tab))
-    );
+    return !!tab && this.isFileDirty(tab);
+  }
+
+  isFileDirty(tab: SqlTab): boolean {
+    return !!tab.file && !tab.fileBaseline?.eq(tab.state.doc);
   }
 
   /** `doc` opens the tab on text the user did not type, such as a recalled
@@ -254,7 +264,7 @@ export class Workspace {
   addFile(doc: string, file: SqlFileBinding): SqlTab {
     const tab = this.add(doc, sqlFileName(file.path), false);
     tab.file = file;
-    tab.fileBaseline = doc;
+    tab.fileBaseline = tab.state.doc;
     tab.fileTitleAuto = true;
     return tab;
   }
@@ -263,7 +273,10 @@ export class Workspace {
     if (!tab || tab.table) return false;
     const followName = tab.fileTitleAuto ?? !!tab.auto;
     tab.file = file;
-    tab.fileBaseline = savedText;
+    tab.fileBaseline =
+      this.textOf(tab) === savedText
+        ? tab.state.doc
+        : Text.of(savedText.split("\n"));
     tab.fileTitleAuto = followName;
     tab.auto = false;
     if (followName) tab.title = sqlFileName(file.path);
@@ -277,7 +290,7 @@ export class Workspace {
       this.textOf(tab) !== text
     )
       return false;
-    tab.fileBaseline = text;
+    tab.fileBaseline = tab.state.doc;
     return true;
   }
   activate(id: string): boolean {
@@ -286,9 +299,11 @@ export class Workspace {
     return true;
   }
   update(state: EditorState): void {
-    this.active.state = state;
-    if (this.active.table && this.active.table.sql !== this.textOf(this.active))
-      this.active.table = undefined;
+    const tab = this.active;
+    const changed = tab.state.doc !== state.doc;
+    tab.state = state;
+    if (changed && tab.table && tab.table.sql !== this.textOf(tab))
+      tab.table = undefined;
   }
   setText(id: string, text: string, table?: TableTabSnapshot | null): void {
     const tab = this.tabs.find((item) => item.id === id);
@@ -351,9 +366,7 @@ export class Workspace {
       saved.tab.file &&
       this.tabs.some((tab) => tab.file?.path === saved.tab.file?.path)
     ) {
-      const dirty =
-        saved.tab.fileBaseline === null ||
-        saved.tab.fileBaseline !== this.textOf(saved.tab);
+      const dirty = this.isFileDirty(saved.tab);
       saved.tab.title += dirty ? " (restored draft)" : " (restored copy)";
       saved.tab.auto = false;
       saved.tab.file = undefined;

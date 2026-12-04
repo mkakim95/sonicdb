@@ -1,3 +1,4 @@
+import type { Text } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 
 /**
@@ -92,20 +93,67 @@ interface Token {
 
 const wordStart = /[A-Za-z_\u0080-￿]/;
 const wordPart = /[A-Za-z0-9_$\u0080-￿]/;
-const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 /** Text after the cursor that reads as SQL clauses, not as part of a name. */
 const pairedTooFar =
   /\s(?:from|where|join|as|on|group|order|select|union|limit|prewhere)\s/i;
+
+type Character = (at: number) => string | undefined;
+
+function characters(doc: string | Text): Character {
+  if (typeof doc === "string") return (at) => doc[at];
+  let from = 0;
+  let page = "";
+  return (at) => {
+    if (at < 0 || at >= doc.length) return undefined;
+    if (at < from || at >= from + page.length) {
+      from = at;
+      page = doc.sliceString(from, Math.min(from + 256, doc.length));
+    }
+    return page[at - from];
+  };
+}
+
+function dollarTagEnd(charAt: Character, from: number) {
+  let at = from + 1;
+  if (/[A-Za-z_]/.test(charAt(at) ?? "")) {
+    at++;
+    while (/[A-Za-z0-9_]/.test(charAt(at) ?? "")) at++;
+  }
+  return charAt(at) === "$" ? at + 1 : from;
+}
+
+function closingDollarTag(
+  doc: string | Text,
+  charAt: Character,
+  tag: string,
+  from: number,
+  to: number,
+) {
+  if (typeof doc === "string") {
+    const end = doc.indexOf(tag, from);
+    return end < 0 || end + tag.length > to ? undefined : end + tag.length;
+  }
+  // Delimiters contain dollars only at their ends, so failed comparisons
+  // cannot overlap except at a dollar position.
+  for (let at = from; at + tag.length <= to; at++) {
+    if (charAt(at) !== "$") continue;
+    let same = 1;
+    while (same < tag.length && charAt(at + same) === tag[same]) same++;
+    if (same === tag.length) return at + same;
+    at += same - 1;
+  }
+}
 
 /**
  * The lexical rules completion shares with `statementAt`: comments, string
  * literals and quoted names are single tokens, so a `;`, a dot or a keyword
  * inside one means nothing. `emit` also reports comments for callers that
- * need cursor context; tokenization ignores them. `cursor` ends an unclosed
- * quoted name there, so the rest of its line is still read as SQL.
+ * need cursor context; tokenization ignores them. Returning false stops at
+ * the emitted token. `cursor` recovers an unfinished quoted name there so
+ * the rest of its line is still read as SQL.
  */
 export function scanCompletionTokens(
-  doc: string,
+  doc: string | Text,
   from: number,
   to: number,
   engine: Engine,
@@ -115,54 +163,63 @@ export function scanCompletionTokens(
     start: number,
     end: number,
     closed: boolean,
-  ) => void,
+    first: string,
+  ) => boolean | void,
 ) {
   const clickhouse = engine === "clickhouse";
+  const charAt = characters(doc);
+  const slice =
+    typeof doc === "string"
+      ? (start: number, end: number) => doc.slice(start, end)
+      : (start: number, end: number) => doc.sliceString(start, end);
   let i = from;
   while (i < to) {
     const start = i;
-    const char = doc[i];
-    const next = doc[i + 1];
+    const char = charAt(i)!;
+    const next = charAt(i + 1);
+    let kind: Token["kind"] | "comment";
+    let closed = true;
+    let tagEnd: number;
     if (char === " " || char === "\n" || char === "\t" || char === "\r") {
       i++;
+      continue;
     } else if (
       (char === "-" && next === "-") ||
-      (clickhouse && char === "/" && next === "/")
+      (clickhouse && ((char === "/" && next === "/") || char === "#"))
     ) {
-      i = doc.indexOf("\n", i);
-      if (i < 0 || i > to) i = to;
-      emit("comment", start, i, false);
-    } else if (clickhouse && char === "#") {
-      i = doc.indexOf("\n", i);
-      if (i < 0 || i > to) i = to;
-      emit("comment", start, i, false);
+      while (i < to && charAt(i) !== "\n") i++;
+      kind = "comment";
+      closed = false;
     } else if (char === "/" && next === "*") {
       let depth = 1;
       i += 2;
       while (i < to && depth) {
-        if (doc[i] === "/" && doc[i + 1] === "*") {
+        const current = charAt(i);
+        if (current === "/" && charAt(i + 1) === "*") {
           depth++;
           i += 2;
-        } else if (doc[i] === "*" && doc[i + 1] === "/") {
+        } else if (current === "*" && charAt(i + 1) === "/") {
           depth--;
           i += 2;
         } else i++;
       }
-      emit("comment", start, i, depth === 0);
+      kind = "comment";
+      closed = depth === 0;
     } else if (
       char === "'" ||
       (/[eEbBxXnN]/.test(char) &&
         next === "'" &&
-        !wordPart.test(doc[i - 1] ?? " "))
+        !wordPart.test(charAt(i - 1) ?? " "))
     ) {
       const escapes =
         clickhouse || engine === "redshift" || char === "e" || char === "E";
       i = char === "'" ? i + 1 : i + 2;
-      let closed = false;
+      closed = false;
       while (i < to) {
-        if (escapes && doc[i] === "\\") i += 2;
-        else if (doc[i] === "'") {
-          if (doc[i + 1] === "'") i += 2;
+        const current = charAt(i);
+        if (escapes && current === "\\") i += 2;
+        else if (current === "'") {
+          if (charAt(i + 1) === "'") i += 2;
           else {
             i++;
             closed = true;
@@ -170,14 +227,16 @@ export function scanCompletionTokens(
           }
         } else i++;
       }
-      emit("string", start, Math.min(i, to), closed);
+      kind = "string";
+      i = Math.min(i, to);
     } else if (char === '"' || (clickhouse && char === "`")) {
       i++;
-      let closed = false;
-      while (i < to && doc[i] !== "\n") {
-        if (clickhouse && doc[i] === "\\") i += 2;
-        else if (doc[i] === char) {
-          if (doc[i + 1] === char) i += 2;
+      closed = false;
+      while (i < to && charAt(i) !== "\n") {
+        const current = charAt(i);
+        if (clickhouse && current === "\\") i += 2;
+        else if (current === char) {
+          if (charAt(i + 1) === char) i += 2;
           else {
             i++;
             closed = true;
@@ -191,8 +250,8 @@ export function scanCompletionTokens(
         closed &&
         start < cursor &&
         cursor < i - 1 &&
-        pairedTooFar.test(doc.slice(cursor, i - 1)) &&
-        wordStart.test(doc[i] ?? "")
+        wordStart.test(charAt(i) ?? "") &&
+        pairedTooFar.test(slice(cursor, i - 1))
       ) {
         // The quote at the cursor is still open and this "closing" quote
         // opens a later name: `o."Tot| FROM orders AS "o"`. A name does not
@@ -200,31 +259,31 @@ export function scanCompletionTokens(
         i = cursor;
         closed = false;
       }
-      emit("quoted", start, i, closed);
-    } else if (
-      char === "$" &&
-      ((dollarTag.lastIndex = i), dollarTag.test(doc))
-    ) {
-      const tag = doc.slice(i, dollarTag.lastIndex);
-      const end = doc.indexOf(tag, dollarTag.lastIndex);
-      i = end < 0 || end + tag.length > to ? to : end + tag.length;
-      emit("string", start, i, end >= 0 && end + tag.length <= to);
+      kind = "quoted";
+    } else if (char === "$" && (tagEnd = dollarTagEnd(charAt, i)) > i) {
+      const tag = slice(i, tagEnd);
+      const end = closingDollarTag(doc, charAt, tag, tagEnd, to);
+      closed = end !== undefined;
+      i = end ?? to;
+      kind = "string";
     } else if (wordStart.test(char)) {
       i++;
-      while (i < to && wordPart.test(doc[i])) i++;
-      emit("word", start, i, true);
+      while (i < to && wordPart.test(charAt(i)!)) i++;
+      kind = "word";
     } else if (
       /[0-9]/.test(char) ||
       (char === "." && /[0-9]/.test(next ?? ""))
     ) {
       i++;
-      while (i < to && /[0-9A-Za-z_.]/.test(doc[i])) i++;
-      emit("number", start, i, true);
+      while (i < to && /[0-9A-Za-z_.]/.test(charAt(i)!)) i++;
+      kind = "number";
     } else {
       i += char === ":" && next === ":" ? 2 : 1;
-      emit("punct", start, i, true);
+      kind = "punct";
     }
+    if (emit(kind, start, i, closed, char) === false) return i;
   }
+  return i;
 }
 
 /** Cursor context when CodeMirror has not yet parsed this part of a script. */

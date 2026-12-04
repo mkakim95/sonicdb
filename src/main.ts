@@ -4,6 +4,10 @@ import { createApp, watch } from "vue";
 import App from "./App.vue";
 import { createPreferences, preferencesKey } from "./settings/usePreferences";
 import { bindTheme, resolvedThemeKey } from "./settings/theme";
+import {
+  openWorkspaceStorage,
+  workspaceStorageKey,
+} from "./editor/workspaceStorage";
 
 // Read once, before anything renders, so no component starts on a default the
 // user has already changed — and the root carries the theme before the first
@@ -36,6 +40,6 @@ const app = createApp(App)
   .provide(resultLimitsKey, resultLimits)
   .provide(preferencesKey, preferences)
   .provide(resolvedThemeKey, resolvedTheme);
-const restored = resultLimits.restore();
-if (restored) void restored.then(() => app.mount("#app"));
-else app.mount("#app");
+void Promise.all([resultLimits.restore(), openWorkspaceStorage()]).then(
+  ([, workspace]) => app.provide(workspaceStorageKey, workspace).mount("#app"),
+);

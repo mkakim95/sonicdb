@@ -36,6 +36,7 @@ const dialog = useTemplateRef<HTMLDialogElement>("dialog");
 const options = ref<CsvOptions>({ ...defaultCsvOptions });
 const preview = ref<CsvPreview | null>(null);
 const mapping = ref<(string | null)[]>([]);
+const activeMapping = ref<number | null>(null);
 const inspecting = ref(false);
 const submitting = ref(false);
 const cancelling = ref(false);
@@ -54,6 +55,7 @@ watch(
   () => ({ ...options.value }),
   (dialect, _, onCleanup) => {
     const revision = ++latest;
+    activeMapping.value = null;
     preview.value = null;
     inspecting.value = true;
     error.value = "";
@@ -96,6 +98,16 @@ const writable = computed(() =>
     (column) => !column.generated && !column.identityAlways,
   ),
 );
+const columnLabels = computed(
+  () =>
+    new Map(
+      writable.value.map((column) => [
+        column.name,
+        `${column.name} · ${column.dataType}${column.notNull ? " · NOT NULL" : ""}`,
+      ]),
+    ),
+);
+const selectedTargets = computed(() => new Set(mapping.value));
 const postgres = computed(() => props.target.engine === "postgresql");
 const problem = computed(() =>
   preview.value ? mappingProblem(mapping.value) : null,
@@ -106,7 +118,7 @@ const missingRequired = computed(() =>
       (column) =>
         column.notNull &&
         !column.hasDefault &&
-        !mapping.value.includes(column.name),
+        !selectedTargets.value.has(column.name),
     )
     .map((column) => column.name),
 );
@@ -138,6 +150,7 @@ async function submit() {
   )
     return;
   const id = ++attempt;
+  activeMapping.value = null;
   submitting.value = true;
   cancelling.value = false;
   progress.value = { stage: "preparing", rows: 0, bytes: 0 };
@@ -254,27 +267,34 @@ async function submit() {
                   }}
                 </td>
                 <td>
+                  <!-- Populate the native picker before the mouse-down default action. -->
                   <select
                     :aria-label="`Map CSV column ${header || index + 1}`"
                     :value="mapping[index] ?? ''"
                     :disabled="submitting"
+                    @focus="activeMapping = index"
+                    @pointerdown="activeMapping = index"
+                    @blur="activeMapping === index && (activeMapping = null)"
                     @change="
                       mapping[index] =
                         ($event.target as HTMLSelectElement).value || null
                     "
                   >
-                    <option value="">Skip</option>
-                    <option
-                      v-for="column in writable"
-                      :key="column.name"
-                      :value="column.name"
-                      :disabled="
-                        mapping.includes(column.name) &&
-                        mapping[index] !== column.name
-                      "
-                    >
-                      {{ column.name }} · {{ column.dataType
-                      }}{{ column.notNull ? " · NOT NULL" : "" }}
+                    <template v-if="activeMapping === index">
+                      <option value="">Skip</option>
+                      <option
+                        v-for="[name, label] in columnLabels"
+                        :key="name"
+                        :value="name"
+                        :disabled="
+                          selectedTargets.has(name) && mapping[index] !== name
+                        "
+                      >
+                        {{ label }}
+                      </option>
+                    </template>
+                    <option v-else :value="mapping[index] ?? ''">
+                      {{ columnLabels.get(mapping[index] ?? "") ?? "Skip" }}
                     </option>
                   </select>
                 </td>

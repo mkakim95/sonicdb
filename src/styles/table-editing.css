@@ -1,4 +1,4 @@
-.grid-cell.cell-changed:not(.cell-selected) {
+.grid-cell.cell-changed:not([aria-selected="true"]) {
   background: var(--cell-changed);
 }
 .row-new {
@@ -8,14 +8,29 @@
   color: var(--error-text);
   text-decoration: line-through;
 }
+.grid-editor-row {
+  position: absolute;
+  width: 100%;
+  height: var(--grid-row-height);
+  pointer-events: none;
+}
 .cell-editor {
   position: absolute;
-  z-index: 2;
+  top: 0;
+  z-index: 1;
+  height: 100%;
+  pointer-events: auto;
   box-sizing: border-box;
   padding: 0 8px;
   background: var(--editor);
   color: var(--text);
   border: 1px solid var(--accent);
+}
+.cell-editor.grid-pinned {
+  display: block;
+  position: sticky;
+  top: auto;
+  z-index: 3;
 }
 .edit-readonly {
   margin: 4px 12px;

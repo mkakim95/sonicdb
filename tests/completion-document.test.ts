@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { CompletionContext } from "@codemirror/autocomplete";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import type { Engine } from "../src/connections/types";
 import {
@@ -12,6 +14,11 @@ import {
   completionDocumentField,
   lexicalContextAtState,
 } from "../src/editor/completionDocument";
+import {
+  dialectFor,
+  inCommentOrLiteral,
+  localCompletionSource,
+} from "../src/editor/sqlDialects";
 
 function state(doc: string) {
   return EditorState.create({ doc, extensions: completionDocumentField });
@@ -21,7 +28,7 @@ describe("versioned completion document", () => {
   it("uses known bounds to reject an oversized statement without copying it again", () => {
     const doc = `SELECT o. FROM orders o WHERE x IN (${"1,".repeat(MAX_STATEMENT_LENGTH)}1)`;
     const current = state(doc);
-    lexicalContextAtState(current, 9, "postgresql");
+    analyzeCompletionAt(current, 9, "postgresql");
     const reads = vi.spyOn(current.doc, "sliceString");
     try {
       expect(
@@ -33,6 +40,112 @@ describe("versioned completion document", () => {
         statementTo: doc.length,
       });
       expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it("leaves lexical work out of the transaction and reads only up to local completion", () => {
+    const prefix = "SELECT co;\n";
+    const current = state(prefix + "SELECT /* note */ 1;\n".repeat(20_000));
+    analyzeCompletionAt(current, current.doc.length, "postgresql");
+    const change = current.update({ changes: { from: 0, insert: "/*" } });
+    const doc = change.newDoc;
+    const reads = vi.spyOn(doc, "sliceString");
+    const copies = vi.spyOn(doc, "toString");
+    try {
+      const changed = change.state;
+      expect(reads).not.toHaveBeenCalled();
+      expect(copies).not.toHaveBeenCalled();
+
+      const pos = prefix.indexOf(";") + 2;
+      const complete = localCompletionSource("postgresql");
+      expect(complete(new CompletionContext(changed, pos, true))).toBeNull();
+      const calls = reads.mock.calls.length;
+      expect(complete(new CompletionContext(changed, pos, true))).toBeNull();
+      expect(reads).toHaveBeenCalledTimes(calls);
+      expect(copies).not.toHaveBeenCalled();
+      expect(
+        reads.mock.calls.reduce(
+          (sum, [from, to]) => sum + ((to ?? doc.length) - (from ?? 0)),
+          0,
+        ),
+      ).toBeLessThan(1_000);
+    } finally {
+      reads.mockRestore();
+      copies.mockRestore();
+    }
+  });
+
+  it("continues beyond a reused prefix to suppress completion in an unread literal", () => {
+    const initial = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 'inside';";
+    const current = state(initial);
+    expect(
+      lexicalContextAtState(current, initial.indexOf("3"), "postgresql"),
+    ).toBeNull();
+    const changed = current
+      .update({ changes: { from: 7, to: 8, insert: "004" } })
+      .state.update({ changes: { from: 0, insert: "-- notes\n" } }).state;
+    const shift = changed.doc.length - current.doc.length;
+    expect(
+      lexicalContextAtState(
+        changed,
+        initial.indexOf("inside") + shift + 3,
+        "postgresql",
+      ),
+    ).toBe("string");
+  });
+
+  it.each([
+    ["postgresql", "'", "'", "String", false],
+    ["postgresql", "E'", "\\'", "String", true],
+    ["redshift", "'", "\\\\'", "String", false],
+    ["clickhouse", "'", "\\''", "String", false],
+    ["postgresql", "$tag$", "$tag$", "String", false],
+    ["postgresql", "/*", "*/", "BlockComment", false],
+  ] as const)(
+    "%s reads the end of a large parsed %s token without copying its body",
+    (engine, open, close, name, suppressed) => {
+      const current = EditorState.create({
+        doc: open + "literal content\n".repeat(12_000) + close,
+        extensions: dialectFor(engine).language,
+      });
+      const pos = current.doc.length;
+      expect(
+        ensureSyntaxTree(current, pos, 1000)?.resolveInner(pos, -1).name,
+      ).toBe(name);
+      const reads = vi.spyOn(current.doc, "sliceString");
+      try {
+        expect(inCommentOrLiteral(current, pos, engine)).toBe(suppressed);
+        expect(reads).not.toHaveBeenCalled();
+      } finally {
+        reads.mockRestore();
+      }
+    },
+  );
+
+  it("reads a newly unterminated statement in one pass to find its exact bounds", () => {
+    const current = state("SELECT /* note */ 1;\n".repeat(20_000));
+    analyzeCompletionAt(current, current.doc.length, "postgresql");
+    const changed = current.update({
+      changes: { from: 0, insert: "/*" },
+    }).state;
+    const reads = vi.spyOn(changed.doc, "sliceString");
+    try {
+      const pos = 12;
+      expect(
+        analyzeCompletionAt(changed, pos, "postgresql").context,
+      ).toMatchObject({
+        partial: true,
+        statementFrom: 0,
+        statementTo: changed.doc.length,
+      });
+      expect(
+        reads.mock.calls.reduce(
+          (sum, [from, to]) => sum + ((to ?? changed.doc.length) - (from ?? 0)),
+          0,
+        ),
+      ).toBeLessThan(changed.doc.length + 1_000);
     } finally {
       reads.mockRestore();
     }

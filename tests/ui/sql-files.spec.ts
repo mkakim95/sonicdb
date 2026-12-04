@@ -1,3 +1,4 @@
+import { refuseWorkspaceWrites, storedWorkspace } from "./workspaceStorage";
 import type { OpenOutcome } from "../../src/ipc/generated/OpenOutcome";
 import type { SqlFileBinding } from "../../src/ipc/generated/SqlFileBinding";
 import { installNativeMock } from "./nativeMock";
@@ -466,11 +467,7 @@ test("Quit does not offer Keep Drafts after workspace persistence fails", async 
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
-  await page.evaluate(() => {
-    Storage.prototype.setItem = () => {
-      throw Error("quota");
-    };
-  });
+  await refuseWorkspaceWrites(page);
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT unsaved;");
@@ -494,24 +491,19 @@ test("Quit flushes a pending SQL draft before confirming close", async ({
   await expect
     .poll(() => page.evaluate(() => (window as any).__fileMock.confirmed))
     .toBe(1);
-  const saved = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
-  );
+  const saved = (await storedWorkspace(page))!;
   expect(saved.tabs[0].doc).toBe("SELECT newest draft;");
 });
 
-test("beforeunload flushes a draft and warns if storage refuses it", async ({
-  page,
-}) => {
+test("beforeunload warns after storage refuses a draft", async ({ page }) => {
   await native(page);
-  await page.evaluate(() => {
-    Storage.prototype.setItem = () => {
-      throw Error("quota");
-    };
-  });
+  await refuseWorkspaceWrites(page);
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT unsaved draft;");
+  await expect(page.locator(".workbench-notice.error")).toContainText(
+    "SQL text could not be saved",
+  );
   const blocked = await page.evaluate(() => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);

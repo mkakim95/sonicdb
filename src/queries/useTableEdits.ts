@@ -62,6 +62,7 @@ export interface TabEdits {
   deletes: Record<number, PendingRow>;
   deletedElsewhere: PendingRow[];
   newRows: PendingInsert[];
+  insertsById: Map<number, PendingInsert>;
   error: string;
   submitting: boolean;
   textQueue: { done: Promise<boolean> } | null;
@@ -94,7 +95,7 @@ export interface GridEdits {
   deleteRows(rows: number[]): Promise<void>;
   restoreRow(row: number): void;
   setNew(insertId: number, column: string, value: CellValue | undefined): void;
-  removeInsert(insertId: number): void;
+  removeInserts(insertIds: readonly number[]): void;
   editable(column: string): boolean;
   value(row: number, column: string): CellValue | undefined;
   begin(row: number, column: string): Promise<string | null | undefined>;
@@ -122,6 +123,7 @@ const empty = (): TabEdits => ({
   deletes: {},
   deletedElsewhere: [],
   newRows: [],
+  insertsById: new Map(),
   error: "",
   submitting: false,
   textQueue: null,
@@ -515,6 +517,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     tab.elsewhere = [];
     tab.deletes = {};
     tab.deletedElsewhere = [];
+    tab.insertsById.clear();
     tab.newRows = [];
     tab.error = "";
   }
@@ -552,15 +555,25 @@ export function useTableEdits(deps: TableEditsDeps) {
   }
   function addRow(id: string) {
     const insertId = nextInsertId++;
-    if (tabs[id]?.table) tabs[id]!.newRows.push({ id: insertId, values: {} });
+    const tab = tabs[id];
+    if (tab?.table) {
+      const insert: PendingInsert = { id: insertId, values: {} };
+      tab.insertsById.set(insertId, insert);
+      tab.newRows.push(insert);
+    }
     return insertId;
   }
   function inserts(id: string): PendingInsert[] {
     return tabs[id]?.newRows ?? [];
   }
-  function removeInsert(id: string, insertId: number) {
+  function removeInserts(id: string, insertIds: readonly number[]) {
     const tab = tabs[id];
-    if (tab) tab.newRows = tab.newRows.filter((item) => item.id !== insertId);
+    if (!tab || !insertIds.length) return;
+    const removed = new Set(
+      insertIds.filter((insertId) => tab.insertsById.delete(insertId)),
+    );
+    if (removed.size)
+      tab.newRows = tab.newRows.filter((insert) => !removed.has(insert.id));
   }
   function setNew(
     id: string,
@@ -569,7 +582,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     value: CellValue | undefined,
   ) {
     const tab = tabs[id];
-    const insert = tab?.newRows.find((item) => item.id === insertId);
+    const insert = tab?.insertsById.get(insertId);
     if (!insert || !editable(id, column)) return;
     if (value === undefined) delete insert.values[column];
     else insert.values[column] = value;
@@ -852,7 +865,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     forget,
     addRow,
     inserts,
-    removeInsert,
+    removeInserts,
     setNew,
     duplicateRow,
     deleteRows,

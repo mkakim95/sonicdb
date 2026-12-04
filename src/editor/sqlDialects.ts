@@ -110,26 +110,45 @@ function localWords(engine: Engine): Completion[] {
   return [...byName.values()];
 }
 
-/** Whether a literal or comment token's text is closed, not running on. */
-function closed(name: string, text: string, engine: Engine): boolean {
-  if (name === "BlockComment") return text.length >= 4 && text.endsWith("*/");
-  const dollar = /^\$[A-Za-z_\d]*\$/.exec(text);
-  if (dollar)
-    return text.length >= dollar[0].length * 2 && text.endsWith(dollar[0]);
-  const open = text.indexOf("'");
-  if (open < 0) return true;
+const dollarDelimiter = /\$[A-Za-z_\d]*\$/y;
+
+/** Check the edges of a parsed token without copying its body. */
+function closed(
+  state: EditorState,
+  name: string,
+  from: number,
+  to: number,
+  engine: Engine,
+): boolean {
+  const last = state.doc.lineAt(to - 1);
+  const end = to - last.from;
+  if (name === "BlockComment")
+    return to - from >= 4 && last.text.endsWith("*/", end);
+  const first = state.doc.lineAt(from);
+  const start = from - first.from;
+  dollarDelimiter.lastIndex = start;
+  const tag = dollarDelimiter.exec(first.text)?.[0];
+  if (tag && tag.length <= to - from)
+    return to - from >= tag.length * 2 && last.text.endsWith(tag, end);
+  const open = first.text.indexOf("'", start);
+  if (open < 0 || first.from + open >= to) return true;
+  const body = Math.max(0, first.from + open + 1 - last.from);
+  if (body >= end || last.text[end - 1] !== "'") return false;
+  // Quotes at the end may be doubled. An odd run of backslashes can also
+  // escape the first quote, depending on the dialect and literal prefix.
+  let quote = end - 1;
+  while (quote > body && last.text[quote - 1] === "'") quote--;
+  let quotes = end - quote;
   const escapes =
     engine === "clickhouse" ||
     engine === "redshift" ||
-    /^[eE]$/.test(text.slice(0, open));
-  for (let i = open + 1; i < text.length; i++) {
-    if (escapes && text[i] === "\\") i++;
-    else if (text[i] === "'") {
-      if (text[i + 1] === "'") i++;
-      else return i === text.length - 1;
-    }
+    (open === start + 1 && /^[eE]$/.test(first.text[start]));
+  if (escapes) {
+    let slash = quote;
+    while (slash > body && last.text[slash - 1] === "\\") slash--;
+    quotes -= (quote - slash) % 2;
   }
-  return false;
+  return quotes % 2 === 1;
 }
 
 /**
@@ -156,7 +175,7 @@ export function inCommentOrLiteral(
     return false;
   if (node.from >= pos) return false;
   if (pos < node.to || node.name === "LineComment") return true;
-  return !closed(node.name, state.sliceDoc(node.from, node.to), engine);
+  return !closed(state, node.name, node.from, node.to, engine);
 }
 
 const word = /[\w$]*$/;

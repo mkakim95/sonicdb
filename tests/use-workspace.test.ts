@@ -11,6 +11,76 @@ const make = () =>
   );
 
 describe("workspace presentation state", () => {
+  it("keeps tab summaries stable across cursor moves and edits within a nonempty draft", () => {
+    const workspace = make();
+    workspace.setText("sql-1", "SELECT 1");
+    const tabs = workspace.tabs.value;
+    const state = workspace.activeTab.value.state;
+    const moved = state.update({ selection: { anchor: 1 } }).state;
+    workspace.update(moved);
+    expect(workspace.activeTab.value.state).toBe(moved);
+    expect(workspace.cursor.value).toBe("Ln 1, Col 2");
+    expect(workspace.tabs.value).toBe(tabs);
+
+    workspace.update(
+      moved.update({ changes: { from: moved.doc.length, insert: ";" } }).state,
+    );
+    expect(workspace.tabs.value).toBe(tabs);
+  });
+
+  it("waits for a pending save and writes changes made during it before an explicit flush returns", async () => {
+    let completeFirst!: () => void;
+    const write = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            completeFirst = resolve;
+          }),
+      )
+      .mockResolvedValue(undefined);
+    const workspace = useWorkspace((doc) => EditorState.create({ doc }), {
+      snapshot: null,
+      write,
+    });
+    workspace.setText("sql-1", "SELECT 1");
+    const first = workspace.persist();
+    workspace.setText("sql-1", "SELECT 2");
+    const flush = workspace.persist();
+    expect(write).toHaveBeenCalledTimes(1);
+    completeFirst();
+    expect(await first).toBe(true);
+    expect(await flush).toBe(true);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.lastCall?.[0].tabs[0].doc).toBe("SELECT 2");
+  });
+
+  it("leaves a refused async save paused through edits and blur until an explicit retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const write = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("quota"))
+        .mockResolvedValue(undefined);
+      const workspace = useWorkspace((doc) => EditorState.create({ doc }), {
+        snapshot: null,
+        write,
+      });
+      workspace.setText("sql-1", "SELECT 1");
+      await vi.runAllTimersAsync();
+      expect(workspace.saveError.value).toMatch(/could not be saved/i);
+      workspace.setText("sql-1", "SELECT 2");
+      workspace.flushPending();
+      await vi.runAllTimersAsync();
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(await workspace.persist()).toBe(true);
+      expect(workspace.saveError.value).toBe("");
+      expect(write.mock.lastCall?.[0].tabs[0].doc).toBe("SELECT 2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("restores a saved file binding as dirty until its document hash is checked", async () => {
     const text = "SELECT 1;";
     const hash = createHash("sha256").update(text).digest("hex");

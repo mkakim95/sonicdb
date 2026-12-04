@@ -4,7 +4,7 @@ import { resultApi } from "../queries/results";
 import { numericType, sqlValue } from "../queries/gridCopy";
 import { quoteIdentifier } from "../metadata/tableData";
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
-import type { ResultDescriptor } from "../queries/results";
+import type { ResultDescriptor, ViewCell } from "../queries/results";
 import { formatCount } from "../formatCount";
 import type {
   CopyFormat,
@@ -145,7 +145,7 @@ function toggleInspector() {
   if (inspectorOpen.value && deferDiscard(toggleInspector)) return;
   if (inspectorOpen.value) cancelInspector();
   else if (!selection.value && displayCount.value)
-    select(visible.value.rowStart, columnOrder.value[0] ?? 0);
+    select(rowStart.value, columnOrder.value[0] ?? 0);
   inspectorOpen.value = !inspectorOpen.value;
 }
 
@@ -230,17 +230,17 @@ const offsets = computed(() => {
 const {
   data,
   error,
-  visible,
+  rowStart,
   rows,
   visibleColumns: scrolledColumns,
   scroll,
   cell,
-  left,
   invalidate,
 } = useResultViewport(props, {
   host,
   columns,
   rowCount,
+  displayCount,
   offsets,
   pinned,
   pinnedWidth,
@@ -252,7 +252,6 @@ const {
   inspectorEditing,
   columnName,
   changed,
-  shown,
   startEdit,
   applyInspector,
   cancelInspector,
@@ -266,9 +265,9 @@ const {
 } = useResultGridEditing(props, {
   host,
   columns,
+  columnOrder,
   rowCount,
   newRows,
-  cell,
   selection,
   bounds,
   select,
@@ -322,13 +321,17 @@ async function filterCell(nullFilter: boolean) {
     return;
   }
   try {
-    const staged = shown(row, column);
+    const staged =
+      row >= rowCount.value
+        ? newRows.value[row - rowCount.value]?.values[columnName(column)]
+        : props.edits?.value(row, columnName(column));
+    if (row >= rowCount.value && staged === undefined) return;
     const value =
-      changed(row, column) && staged
+      staged !== undefined
         ? {
-            data: staged.text,
-            isNull: staged.isNull,
-            encoding: staged.encoding,
+            data: staged?.text ?? "",
+            isNull: staged === null,
+            encoding: "utf8" as const,
           }
         : await resultApi.copyCell(id, props.setIndex, row, column);
     if (props.result.resultId === id)
@@ -344,7 +347,7 @@ async function filterCell(nullFilter: boolean) {
     copyError.value = "Could not read the exact value for this filter.";
   }
 }
-function valueLabel(v: ReturnType<typeof shown>) {
+function valueLabel(v: ViewCell | undefined) {
   return !v
     ? "…"
     : v.isNull
@@ -368,19 +371,19 @@ const sortBlocked = computed(
 );
 const visibleColumns = computed(() => [
   ...pinned.value,
-  ...scrolledColumns.value.filter(
-    (column) => !pinnedGeometry.value.offsets.has(column),
-  ),
+  ...scrolledColumns.value,
 ]);
-function columnLeft(column: number) {
-  const pinnedLeft = pinnedGeometry.value.offsets.get(column);
-  return (
-    ROW_LABEL_WIDTH +
-    (pinnedLeft === undefined
-      ? pinnedWidth.value + offsets.value[column]!
-      : left.value + pinnedLeft)
-  );
-}
+const columnGeometry = computed(() =>
+  widths.value.map((width, column) => {
+    const pin = pinnedGeometry.value.offsets.get(column);
+    const left =
+      ROW_LABEL_WIDTH + (pin ?? pinnedWidth.value + offsets.value[column]!);
+    return {
+      pinned: pin !== undefined,
+      style: { left: `${left}px`, width: `${width}px` },
+    };
+  }),
+);
 function pinColumn(column: number) {
   const pins = resultPins(props.pinKey, props.setIndex);
   if (pins.value.includes(column))
@@ -395,7 +398,7 @@ function canPin(column: number) {
 }
 function jumpToColumn(column: number) {
   if (hidden.value.includes(column)) toggleVisibility(column);
-  const row = selection.value?.focus.row ?? visible.value.rowStart;
+  const row = selection.value?.focus.row ?? rowStart.value;
   reveal(Math.min(Math.max(0, rowCount.value - 1), row), column);
   host.value?.focus({ preventScroll: true });
 }
@@ -403,8 +406,8 @@ function openRowView() {
   if (localSort.value.busy || !displayCount.value) return;
   const index =
     selection.value?.mode === "columns"
-      ? visible.value.rowStart
-      : (selection.value?.focus.row ?? visible.value.rowStart);
+      ? rowStart.value
+      : (selection.value?.focus.row ?? rowStart.value);
   if (open.value) {
     closeMenu(false);
     host.value?.focus({ preventScroll: true });
@@ -426,23 +429,89 @@ function fit(column: number) {
   fitColumn(column, data.value);
 }
 watch(bounds, (value) => emit("selection", value), { immediate: true });
-function matchParts(text: string): { text: string; match: boolean }[] {
+function flattenLines(text: string) {
+  return text.replace(/\r\n|\r|\n/g, " ↵ ");
+}
+const findNeedle = computed(() => {
   const term = props.findTerm?.trim();
-  if (!term) return [{ text, match: false }];
+  return term && { lower: term.toLocaleLowerCase(), length: term.length };
+});
+function formatCellText(text: string, needle: typeof findNeedle.value) {
+  if (!needle) return flattenLines(text);
   const lower = text.toLocaleLowerCase();
-  const needle = term.toLocaleLowerCase();
+  let at = lower.indexOf(needle.lower);
+  if (at < 0 || at >= text.length) return flattenLines(text);
   const parts: { text: string; match: boolean }[] = [];
   let from = 0;
-  while (from < text.length) {
-    const at = lower.indexOf(needle, from);
-    if (at < 0) break;
-    if (at > from) parts.push({ text: text.slice(from, at), match: false });
-    parts.push({ text: text.slice(at, at + term.length), match: true });
-    from = at + term.length;
+  while (at >= 0 && from < text.length) {
+    if (at > from)
+      parts.push({ text: flattenLines(text.slice(from, at)), match: false });
+    from = at + needle.length;
+    parts.push({ text: text.slice(at, from), match: true });
+    at = lower.indexOf(needle.lower, from);
   }
-  if (from < text.length) parts.push({ text: text.slice(from), match: false });
+  if (from < text.length)
+    parts.push({ text: flattenLines(text.slice(from)), match: false });
   return parts;
 }
+const numericColumns = computed(() =>
+  columns.value.map(({ nativeType }) => numericType(nativeType)),
+);
+const visibleRows = computed(() => {
+  const needle = findNeedle.value;
+  const stored = rowCount.value;
+  const edits = props.edits;
+  return rows.value.map((index) => {
+    const insert = index >= stored ? newRows.value[index - stored] : undefined;
+    const label = insert
+      ? `New row ${index - stored + 1}`
+      : `Row ${formatCount(props.rowOffset + index + 1)}`;
+    return {
+      index,
+      key: insert ? `new-${insert.id}` : index,
+      label,
+      number: insert ? "+" : label.slice(4),
+      inserted: !!insert,
+      deleted: !insert && !!edits?.deleted(index),
+      even: !insert && (props.rowOffset + index) % 2 === 1,
+      top: `${HEADER_HEIGHT + index * ROW_HEIGHT}px`,
+      cells: visibleColumns.value.map((column) => {
+        const name = columns.value[column]!.name;
+        const original = insert ? undefined : cell(index, column);
+        const pending = insert
+          ? insert.values[name]
+          : edits?.value(index, name);
+        const isDefault = !!insert && pending === undefined;
+        const value =
+          pending === undefined
+            ? original
+            : {
+                text: pending?.text ?? "",
+                isNull: pending === null,
+                truncated: false,
+                encoding: "utf8" as const,
+              };
+        return {
+          column,
+          label: `${label}, ${name}`,
+          isDefault,
+          value,
+          text:
+            value?.text && !value.isNull
+              ? formatCellText(value.text, insert ? undefined : needle)
+              : "",
+          loading: !insert && !original,
+          changed: !!insert || pending !== undefined,
+          numeric: numericColumns.value[column],
+          title:
+            !insert && pending !== undefined
+              ? `${valueLabel(original)} → ${valueLabel(value)}`
+              : undefined,
+        };
+      }),
+    };
+  });
+});
 async function contextMenu(
   event: MouseEvent,
   position?: GridPosition,
@@ -576,8 +645,8 @@ function move(event: KeyboardEvent) {
   }
   if (!displayCount.value || !columns.value.length) return;
   const current = selection.value?.focus ?? {
-    row: visible.value.rowStart,
-    column: visible.value.columnStart,
+    row: rowStart.value,
+    column: scrolledColumns.value[0] ?? columnOrder.value[0] ?? 0,
   };
   let { row, column } = current;
   if (props.edits?.state === "editable") {
@@ -714,6 +783,8 @@ defineExpose({
         :style="{
           height: `${HEADER_HEIGHT + displayCount * ROW_HEIGHT}px`,
           width: `${ROW_LABEL_WIDTH + pinnedWidth + offsets[offsets.length - 1]!}px`,
+          '--grid-row-height': `${ROW_HEIGHT}px`,
+          '--grid-row-label-width': `${ROW_LABEL_WIDTH}px`,
         }"
       >
         <div
@@ -725,7 +796,6 @@ defineExpose({
             class="grid-corner"
             aria-label="Select all cells"
             title="Select all cells"
-            :style="{ width: `${ROW_LABEL_WIDTH}px` }"
             :disabled="!displayCount || !columns.length || localSort.busy"
             @click="selectAll"
           >
@@ -747,12 +817,9 @@ defineExpose({
                     : 'none'
             "
             class="grid-column"
-            :class="{ 'grid-pinned': pinned.includes(column) }"
+            :class="{ 'grid-pinned': columnGeometry[column]!.pinned }"
             :title="`${columns[column]!.name} · ${columns[column]!.nativeType}`"
-            :style="{
-              left: `${columnLeft(column)}px`,
-              width: `${widths[column]}px`,
-            }"
+            :style="columnGeometry[column]!.style"
           >
             <button
               v-if="canSort"
@@ -802,218 +869,135 @@ defineExpose({
                 >{{ sortOf(column) === "asc" ? "▲" : "▼" }}</span
               >
             </button>
+            <ResizeHandle
+              axis="x"
+              class="column-grip"
+              @keydown.stop
+              :label="`Resize column ${columns[column]!.name}`"
+              :title="`Drag to resize ${columns[column]!.name} · double-click to fit its widest value`"
+              :value="widths[column]!"
+              :min="MIN_COLUMN_WIDTH"
+              :max="MAX_COLUMN_WIDTH"
+              @change="resize(column, $event)"
+              @dblclick="fit(column)"
+            />
           </div>
-          <!-- The grip sits on the column's own border rather than inside the
-               header cell, so the line a user aims at is the line they drag,
-               and its hit area is not clipped by the cell it belongs to.
-               Its keys stop here: an arrow on a grip resizes the column, and
-               must not also walk the grid's selection sideways. -->
-          <ResizeHandle
-            v-for="column in visibleColumns"
-            :key="`grip-${column}`"
-            axis="x"
-            class="column-grip"
-            :class="{ 'grid-pinned-grip': pinned.includes(column) }"
-            @keydown.stop
-            :label="`Resize column ${columns[column]!.name}`"
-            :title="`Drag to resize ${columns[column]!.name} · double-click to fit its widest value`"
-            :value="widths[column]!"
-            :min="MIN_COLUMN_WIDTH"
-            :max="MAX_COLUMN_WIDTH"
-            :style="{ left: `${columnLeft(column) + widths[column]! - 1}px` }"
-            @change="resize(column, $event)"
-            @dblclick="fit(column)"
-          />
         </div>
         <div
-          v-for="row in rows"
-          :key="row"
+          v-for="row in visibleRows"
+          :key="row.key"
           role="row"
-          :aria-rowindex="row + 2"
+          :aria-rowindex="row.index + 2"
           class="grid-row"
           :class="{
-            'row-deleted': edits?.deleted(row),
-            'grid-even': (rowOffset + row) % 2 === 1,
+            'row-deleted': row.deleted,
+            'row-new': row.inserted,
+            'grid-even': row.even,
           }"
-          :style="{
-            top: `${HEADER_HEIGHT + row * ROW_HEIGHT}px`,
-            height: `${ROW_HEIGHT}px`,
-          }"
+          :style="{ top: row.top }"
         >
           <button
             class="grid-row-number"
             role="rowheader"
-            :aria-label="`Row ${formatCount(rowOffset + row + 1)}`"
-            :style="{ width: `${ROW_LABEL_WIDTH}px` }"
-            @click="select(row, 0, $event.shiftKey, 'rows')"
-            @contextmenu.stop="contextMenu($event, { row, column: 0 }, 'rows')"
+            :aria-label="row.label"
+            @click="select(row.index, 0, $event.shiftKey, 'rows')"
+            @contextmenu.stop="
+              contextMenu($event, { row: row.index, column: 0 }, 'rows')
+            "
           >
-            {{ formatCount(rowOffset + row + 1) }}
+            {{ row.number }}
           </button>
           <button
-            v-for="column in visibleColumns"
-            :key="column"
+            v-for="preview in row.cells"
+            :key="preview.column"
             role="gridcell"
-            :aria-colindex="column + 1"
-            :aria-selected="selected(row, column)"
-            :aria-label="`Row ${formatCount(rowOffset + row + 1)}, ${columns[column]!.name}`"
+            :aria-colindex="preview.column + 1"
+            :aria-selected="selected(row.index, preview.column)"
+            :aria-label="preview.label"
             :tabindex="
-              selection?.focus.row === row && selection?.focus.column === column
+              selection?.focus.row === row.index &&
+              selection.focus.column === preview.column
                 ? 0
                 : -1
             "
             class="grid-cell"
             :class="{
-              'null-value': shown(row, column)?.isNull,
-              'cell-loading': !cell(row, column),
-              'cell-number': numericType(columns[column]!.nativeType),
-              'cell-hex': shown(row, column)?.encoding === 'hex',
-              'cell-selected': selected(row, column),
-              'cell-changed': changed(row, column),
-              'grid-pinned': pinned.includes(column),
+              'null-value': preview.value?.isNull,
+              'cell-loading': preview.loading,
+              'cell-number': preview.numeric,
+              'cell-hex': preview.value?.encoding === 'hex',
+              'cell-changed': preview.changed,
+              'grid-pinned': columnGeometry[preview.column]!.pinned,
             }"
-            :style="{
-              left: `${columnLeft(column)}px`,
-              width: `${widths[column]}px`,
-            }"
-            :title="
-              changed(row, column)
-                ? valueLabel(cell(row, column)) +
-                  ' → ' +
-                  valueLabel(shown(row, column))
-                : undefined
+            :style="columnGeometry[preview.column]!.style"
+            :title="preview.title"
+            @pointerdown="startDrag(row.index, preview.column, $event)"
+            @pointerenter="continueDrag(row.index, preview.column, $event)"
+            @click="selectCell(row.index, preview.column, $event)"
+            @dblclick.stop="startEdit(row.index, preview.column)"
+            @contextmenu.stop="
+              contextMenu($event, { row: row.index, column: preview.column })
             "
-            @pointerdown="startDrag(row, column, $event)"
-            @pointerenter="continueDrag(row, column, $event)"
-            @click="selectCell(row, column, $event)"
-            @dblclick.stop="startEdit(row, column)"
-            @contextmenu.stop="contextMenu($event, { row, column })"
           >
-            <template v-if="shown(row, column)"
-              ><span v-if="shown(row, column)!.isNull">NULL</span
-              ><span v-else-if="!shown(row, column)!.text" class="null-value"
+            <span v-if="preview.isDefault" class="null-value"
+              >&lt;default&gt;</span
+            >
+            <template v-else-if="preview.value">
+              <span v-if="preview.value.isNull">NULL</span>
+              <span
+                v-else-if="!preview.value.text"
+                :class="{ 'null-value': !row.inserted }"
                 >(empty)</span
-              ><span v-else
-                ><template
-                  v-for="(part, index) in matchParts(shown(row, column)!.text)"
-                  :key="index"
+              >
+              <span v-else-if="typeof preview.text === 'string'">{{
+                preview.text
+              }}</span>
+              <span v-else>
+                <template v-for="(part, index) in preview.text" :key="index"
                   ><mark v-if="part.match" class="result-match">{{
                     part.text
                   }}</mark
-                  ><template v-else>{{
-                    part.text.replace(/\r\n|\r|\n/g, " ↵ ")
-                  }}</template></template
-                ></span
-              ><span
-                v-if="shown(row, column)!.truncated"
+                  ><template v-else>{{ part.text }}</template></template
+                >
+              </span>
+              <span
+                v-if="preview.value.truncated"
                 class="cell-ellipsis"
                 aria-label="Value truncated for display"
                 >…</span
-              ><span
-                v-if="shown(row, column)!.encoding === 'hex'"
-                class="cell-binary"
+              >
+              <span v-if="preview.value.encoding === 'hex'" class="cell-binary"
                 >hex</span
-              ></template
-            >
-            <span v-else aria-label="Loading cell">·</span>
+              >
+            </template>
+            <span v-else>…</span>
           </button>
         </div>
         <div
-          v-for="(insert, index) in newRows"
-          :key="`new-${insert.id}`"
-          role="row"
-          class="grid-row row-new"
-          :aria-rowindex="rowCount + index + 2"
-          :style="{
-            top: `${HEADER_HEIGHT + (rowCount + index) * ROW_HEIGHT}px`,
-            height: `${ROW_HEIGHT}px`,
-          }"
-        >
-          <button
-            class="grid-row-number"
-            role="rowheader"
-            :aria-label="`New row ${index + 1}`"
-            :style="{ width: `${ROW_LABEL_WIDTH}px` }"
-            @click="select(rowCount + index, 0, $event.shiftKey, 'rows')"
-            @contextmenu.stop="
-              contextMenu($event, { row: rowCount + index, column: 0 }, 'rows')
-            "
-          >
-            +
-          </button>
-          <button
-            v-for="column in visibleColumns"
-            :key="column"
-            role="gridcell"
-            class="grid-cell cell-changed"
-            :class="{
-              'grid-pinned': pinned.includes(column),
-              'cell-number': numericType(columns[column]!.nativeType),
-              'cell-selected': selected(rowCount + index, column),
-            }"
-            :aria-selected="selected(rowCount + index, column)"
-            :tabindex="
-              selection?.focus.row === rowCount + index &&
-              selection.focus.column === column
-                ? 0
-                : -1
-            "
-            :aria-colindex="column + 1"
-            :aria-label="`New row ${index + 1}, ${columns[column]!.name}`"
-            :style="{
-              left: `${columnLeft(column)}px`,
-              width: `${widths[column]}px`,
-            }"
-            @pointerdown="startDrag(rowCount + index, column, $event)"
-            @pointerenter="continueDrag(rowCount + index, column, $event)"
-            @click="selectCell(rowCount + index, column, $event)"
-            @dblclick.stop="startEdit(rowCount + index, column)"
-            @contextmenu.stop="
-              contextMenu($event, { row: rowCount + index, column })
-            "
-          >
-            <span
-              v-if="insert.values[columns[column]!.name] === undefined"
-              class="null-value"
-              >&lt;default&gt;</span
-            >
-            <span
-              v-else-if="insert.values[columns[column]!.name] === null"
-              class="null-value"
-              >NULL</span
-            >
-            <span v-else>{{
-              insert.values[columns[column]!.name]?.text.replace(
-                /\r\n|\r|\n/g,
-                " ↵ ",
-              ) || "(empty)"
-            }}</span>
-          </button>
-        </div>
-        <input
           v-if="editing"
-          ref="editInput"
-          v-model="editing.text"
-          @input="editing.modified = true"
-          class="cell-editor"
-          :aria-label="`Edit ${columnName(editing.column)}`"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-          :style="{
-            left: `${columnLeft(editing.column)}px`,
-            top: `${HEADER_HEIGHT + editing.row * ROW_HEIGHT}px`,
-            width: `${widths[editing.column]}px`,
-            height: `${ROW_HEIGHT}px`,
-          }"
-          @keydown.enter.prevent.stop="
-            commitEdit();
-            if ($event.metaKey || $event.ctrlKey) edits?.submit();
-          "
-          @keydown.tab.prevent.stop="nextEdit($event.shiftKey)"
-          @keydown.esc.prevent.stop="cancelEdit"
-          @blur="commitEdit"
-        />
+          class="grid-editor-row"
+          :style="{ top: `${HEADER_HEIGHT + editing.row * ROW_HEIGHT}px` }"
+        >
+          <input
+            ref="editInput"
+            v-model="editing.text"
+            @input="editing.modified = true"
+            class="cell-editor"
+            :class="{ 'grid-pinned': columnGeometry[editing.column]!.pinned }"
+            :aria-label="`Edit ${columnName(editing.column)}`"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            :style="columnGeometry[editing.column]!.style"
+            @keydown.enter.prevent.stop="
+              commitEdit();
+              if ($event.metaKey || $event.ctrlKey) edits?.submit();
+            "
+            @keydown.tab.prevent.stop="nextEdit($event.shiftKey)"
+            @keydown.esc.prevent.stop="cancelEdit"
+            @blur="commitEdit"
+          />
+        </div>
       </div>
     </div>
     <ResultColumns

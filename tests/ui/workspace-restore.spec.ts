@@ -1,3 +1,4 @@
+import { refuseWorkspaceWrites, storedWorkspace } from "./workspaceStorage";
 import { chooseConnection } from "./chooseConnection";
 import type { TableTabSnapshot } from "../../src/queries/tableTabSnapshot";
 import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
@@ -330,16 +331,14 @@ test("persists a renamed, reordered PostgreSQL table and restores its page after
     .dragTo(page.locator(".tab-item").nth(2), {
       targetPosition: { x: 110, y: 20 },
     });
-  const before = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
-  );
-  expect(before.tabs.map((tab: any) => tab.title)).toEqual([
-    "saved orders",
-    "Query 3",
-    "Warehouse — console",
-  ]);
+  await expect
+    .poll(async () =>
+      (await storedWorkspace(page))?.tabs.map((tab) => tab.title),
+    )
+    .toEqual(["saved orders", "Query 3", "Warehouse — console"]);
+  const before = (await storedWorkspace(page))!;
   expect(
-    before.tabs.find((tab: any) => tab.title === "saved orders").table,
+    before.tabs.find((tab) => tab.title === "saved orders")?.table,
   ).toMatchObject({
     filter: "id > 10",
     order: "id DESC",
@@ -507,17 +506,9 @@ test("editing generated SQL removes pager ownership before and after reload", as
   await editor(page).fill("SELECT 1");
   await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
   await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!)
-            ?.tabs?.[0]?.doc,
-      ),
-    )
+    .poll(async () => (await storedWorkspace(page))?.tabs[0]?.doc)
     .toBe("SELECT 1");
-  const saved = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("sonicdb.sql-workspace.v3")!),
-  );
+  const saved = (await storedWorkspace(page))!;
   expect(saved.tabs[0].doc).toBe("SELECT 1");
   expect(saved.tabs[0].table).toBeUndefined();
   await page.reload();
@@ -526,21 +517,17 @@ test("editing generated SQL removes pager ownership before and after reload", as
   expect(await calls(page, "execute_query")).toEqual([]);
 });
 
-test("a localStorage save error leaves SQL and other tabs usable", async ({
+test("a workspace save error leaves SQL and other tabs usable", async ({
   page,
 }) => {
   await native(page, { seed: seed(pgTable) });
   const original = await page.evaluate(() =>
     localStorage.getItem("sonicdb.sql-workspace.v2"),
   );
-  await page.evaluate(() => {
-    Storage.prototype.setItem = () => {
-      throw new Error("quota");
-    };
-  });
+  await refuseWorkspaceWrites(page);
   await editor(page).fill("SELECT 99");
   await expect(
-    page.getByText(/SQL text could not be saved to local storage/),
+    page.getByText(/SQL text could not be saved to workspace storage/),
   ).toBeVisible();
   expect(
     await page.evaluate(() => localStorage.getItem("sonicdb.sql-workspace.v2")),
@@ -549,4 +536,107 @@ test("a localStorage save error leaves SQL and other tabs usable", async ({
   await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
   await page.getByRole("tab", { name: "Query 2" }).click();
   await expect(editor(page)).toContainText("SELECT 99");
+});
+
+test("autosaves large drafts by tab and restores them after reload", async ({
+  page,
+}) => {
+  await native(page);
+  const draftLength = 1025 * 2700;
+  async function pasteDraft(character: string) {
+    await editor(page).evaluate((element, character) => {
+      const data = new DataTransfer();
+      data.setData(
+        "text/plain",
+        "-- ".padEnd(1024, character).concat("\n").repeat(2700),
+      );
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, character);
+  }
+  await pasteDraft("x");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await pasteDraft("y");
+  await expect
+    .poll(async () => {
+      const snapshot = await storedWorkspace(page);
+      return snapshot?.tabs.map((tab) => tab.doc.length);
+    })
+    .toEqual([draftLength, draftLength]);
+
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    const writes: string[] = [];
+    (window as Window & { workspaceWrites?: string[] }).workspaceWrites =
+      writes;
+    IDBObjectStore.prototype.put = function (record, key) {
+      if (this.name === "tabs") writes.push(record.id);
+      return put.call(this, record, key);
+    };
+  });
+  await page.getByRole("tab", { name: "Query 1" }).click();
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.activeId)
+    .toBe("sql-1");
+  expect(
+    await page.evaluate(
+      () => (window as Window & { workspaceWrites?: string[] }).workspaceWrites,
+    ),
+  ).toEqual([]);
+
+  await editor(page).press("End");
+  await editor(page).press("X");
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs[0].doc.length)
+    .toBe(draftLength + 1);
+  expect(
+    await page.evaluate(
+      () => (window as Window & { workspaceWrites?: string[] }).workspaceWrites,
+    ),
+  ).toEqual(["sql-1"]);
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Query 1" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const restored = (await storedWorkspace(page))!;
+  expect(restored.tabs.map((tab) => tab.doc.length)).toEqual([
+    draftLength + 1,
+    draftLength,
+  ]);
+});
+
+test("an older window cannot replace a workspace saved by another window", async ({
+  page,
+  context,
+}) => {
+  await native(page);
+  const other = await context.newPage();
+  await native(other);
+  await expect(editor(other)).toBeVisible();
+
+  await editor(page).fill("SELECT 'first window';");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await editor(page).fill("SELECT 'kept tab';");
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs[1]?.doc)
+    .toBe("SELECT 'kept tab';");
+
+  await editor(other).fill("SELECT 'older window';");
+  await expect(
+    other.getByText(/workspace was saved in another window/i),
+  ).toBeVisible();
+  await expect(editor(other)).toContainText("SELECT 'older window';");
+  const saved = await storedWorkspace(page);
+  expect(saved?.tabs.map((tab) => tab.doc)).toEqual([
+    "SELECT 'first window';",
+    "SELECT 'kept tab';",
+  ]);
+  await page.reload();
+  await expect(editor(page)).toContainText("SELECT 'kept tab';");
 });

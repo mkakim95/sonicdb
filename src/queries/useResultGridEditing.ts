@@ -1,6 +1,6 @@
 import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
 import type { GridBounds, GridSelection } from "./gridCopy";
-import type { ColumnDescriptor, ViewCell } from "./results";
+import type { ColumnDescriptor } from "./results";
 import type { CellValue } from "./tableEdits";
 import type { GridEdits } from "./useTableEdits";
 
@@ -9,10 +9,10 @@ export function useResultGridEditing(
   {
     host,
     columns,
+    columnOrder,
     rowCount,
     newRows,
     scrollToCell,
-    cell,
     selection,
     bounds,
     select,
@@ -22,10 +22,10 @@ export function useResultGridEditing(
   }: {
     host: Readonly<Ref<HTMLElement | null>>;
     columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
+    columnOrder: Readonly<Ref<readonly number[]>>;
     rowCount: Readonly<Ref<number>>;
     newRows: Readonly<Ref<readonly GridEdits["inserts"][number][]>>;
     scrollToCell: (row: number, column: number) => void;
-    cell: (row: number, column: number) => ViewCell | undefined;
     selection: Readonly<Ref<GridSelection | null>>;
     bounds: Readonly<Ref<GridBounds | null>>;
     select: (row: number, column: number) => void;
@@ -71,34 +71,6 @@ export function useResultGridEditing(
     if (row >= rowCount.value) return true;
     return props.edits?.value(row, columnName(column)) !== undefined;
   }
-  function shown(row: number, column: number) {
-    if (row >= rowCount.value) {
-      const value =
-        newRows.value[row - rowCount.value]?.values[columnName(column)];
-      return value === undefined
-        ? {
-            text: "<default>",
-            isNull: false,
-            truncated: false,
-            encoding: "utf8" as const,
-          }
-        : {
-            text: value?.text ?? "",
-            isNull: value === null,
-            truncated: false,
-            encoding: "utf8" as const,
-          };
-    }
-    const pending = props.edits?.value(row, columnName(column));
-    if (pending !== undefined)
-      return {
-        text: pending?.text ?? "",
-        isNull: pending === null,
-        truncated: false,
-        encoding: "utf8" as const,
-      };
-    return cell(row, column);
-  }
   async function startEdit(
     row: number,
     column: number,
@@ -108,13 +80,19 @@ export function useResultGridEditing(
     if (isSorting()) return;
     const edits = props.edits;
     const name = columnName(column);
-    if (!edits || !edits.editable(name)) return;
+    if (
+      !edits ||
+      !edits.editable(name) ||
+      row >= rowCount.value + newRows.value.length
+    )
+      return;
     select(row, column);
     if (
       selection.value?.focus.row !== row ||
       selection.value?.focus.column !== column
     )
       return;
+    scrollToCell(row, column);
     const token = ++opening;
     let text = typed ?? "";
     const existing = row < rowCount.value;
@@ -152,7 +130,7 @@ export function useResultGridEditing(
       replacement: existing && typed !== undefined,
     };
     await nextTick();
-    editInput.value?.focus();
+    editInput.value?.focus({ preventScroll: true });
     if (typed === undefined) editInput.value?.select();
   }
   function applyInspector(value: CellValue) {
@@ -201,12 +179,14 @@ export function useResultGridEditing(
     const current = editing.value;
     if (!current) return;
     commitEdit();
+    const order = columnOrder.value;
     const step = backward ? -1 : 1;
     for (
-      let c = current.column + step;
-      c >= 0 && c < columns.value.length;
-      c += step
+      let index = order.indexOf(current.column) + step;
+      index >= 0 && index < order.length;
+      index += step
     ) {
+      const c = order[index]!;
       if (props.edits?.editable(columnName(c))) {
         void startEdit(current.row, c);
         break;
@@ -239,20 +219,25 @@ export function useResultGridEditing(
       isSorting()
     )
       return;
+    const appended = newRows.value.length;
     const insertId = props.edits.addRow();
     await nextTick();
-    const index = newRows.value.findIndex((insert) => insert.id === insertId);
+    const index =
+      newRows.value[appended]?.id === insertId
+        ? appended
+        : newRows.value.findIndex((insert) => insert.id === insertId);
     if (index < 0) return;
     const row = rowCount.value + index;
-    const column = columns.value.findIndex((item) =>
-      props.edits?.editable(item.name),
+    const column = columnOrder.value.find((c) =>
+      props.edits?.editable(columnName(c)),
     );
-    const focusColumn = Math.max(0, column);
-    select(row, focusColumn);
-    await nextTick();
-    scrollToCell(row, focusColumn);
-    if (column >= 0) await startEdit(row, column);
-    else host.value?.focus({ preventScroll: true });
+    if (column !== undefined) await startEdit(row, column);
+    else {
+      const fallback = columnOrder.value[0] ?? 0;
+      select(row, fallback);
+      scrollToCell(row, fallback);
+      host.value?.focus({ preventScroll: true });
+    }
   }
   async function duplicateSelected() {
     closeMenu(false);
@@ -263,7 +248,8 @@ export function useResultGridEditing(
   async function deleteSelected() {
     closeMenu(false);
     const selectionNow = selection.value;
-    if (!selectionNow || !props.edits) return;
+    const edits = props.edits;
+    if (!selectionNow || !edits) return;
     const boundsNow = bounds.value;
     const targets =
       selectionNow.mode === "rows" && boundsNow
@@ -277,12 +263,12 @@ export function useResultGridEditing(
       .map((row) => newRows.value[row - rowCount.value]?.id)
       .filter((id): id is number => id !== undefined);
     const existing = targets.filter((row) => row < rowCount.value);
-    const toDelete = existing.filter((row) => !props.edits!.deleted(row));
+    const toDelete = existing.filter((row) => !edits.deleted(row));
     for (const row of existing) {
-      if (props.edits.deleted(row)) props.edits.restoreRow(row);
+      if (edits.deleted(row)) edits.restoreRow(row);
     }
-    if (toDelete.length) await props.edits.deleteRows(toDelete);
-    for (const id of insertIds) props.edits.removeInsert(id);
+    if (toDelete.length) await edits.deleteRows(toDelete);
+    edits.removeInserts(insertIds);
   }
 
   return {
@@ -290,7 +276,6 @@ export function useResultGridEditing(
     inspectorEditing,
     columnName,
     changed,
-    shown,
     startEdit,
     cancelInspector: () => {
       if (inspectorCell.value) releaseRow(inspectorCell.value.row);

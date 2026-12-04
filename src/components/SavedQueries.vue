@@ -18,7 +18,7 @@ const props = defineProps<{
   profileId: string;
   database: string;
   targetKey: string | null;
-  currentSql: string;
+  readCurrentSql: () => string;
 }>();
 const emit = defineEmits<{
   insert: [sql: string];
@@ -84,7 +84,7 @@ async function openToSave(
 }
 function open() {
   return openToSave(
-    props.currentSql,
+    props.readCurrentSql(),
     props.profileId,
     props.database,
     props.targetKey,

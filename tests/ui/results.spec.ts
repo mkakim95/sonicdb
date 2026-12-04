@@ -1386,6 +1386,16 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   });
   await expect(pinned).toHaveText("r0c900");
   const left = (await pinned.boundingBox())!.x;
+  const style = await pinned.getAttribute("style");
+  await grid.evaluate(async (element) => {
+    element.scrollLeft = 1;
+    element.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  });
+  await expect.poll(() => pinned.getAttribute("style")).toBe(style);
+  await expect.poll(async () => (await pinned.boundingBox())?.x).toBe(left);
   await grid.evaluate((element) => {
     element.scrollLeft = 6000;
   });

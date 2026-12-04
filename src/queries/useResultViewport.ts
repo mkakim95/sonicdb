@@ -29,6 +29,7 @@ export function useResultViewport(
     host,
     columns,
     rowCount,
+    displayCount,
     offsets,
     pinned,
     scrolledOrder,
@@ -38,6 +39,7 @@ export function useResultViewport(
     host: Readonly<Ref<HTMLElement | null>>;
     columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
     rowCount: Readonly<Ref<number>>;
+    displayCount: Readonly<Ref<number>>;
     offsets: Readonly<Ref<readonly number[]>>;
     pinned: Readonly<Ref<readonly number[]>>;
     scrolledOrder: Readonly<Ref<readonly number[]>>;
@@ -51,13 +53,19 @@ export function useResultViewport(
     height = ref(250);
   const data = shallowRef<ResultViewport | null>(null),
     error = ref("");
-  const visibleColumns = computed(() => {
-    const from = columnAt(offsets.value, left.value);
-    const through = columnAt(
+  // Only complete row and column boundaries invalidate the render window.
+  // Native scrolling takes care of every pixel between those boundaries.
+  const firstColumn = computed(() => columnAt(offsets.value, left.value));
+  const lastColumn = computed(() =>
+    columnAt(
       offsets.value,
       left.value +
         Math.max(0, width.value - ROW_LABEL_WIDTH - pinnedWidth.value),
-    );
+    ),
+  );
+  const visibleColumns = computed<readonly number[]>((previous) => {
+    const from = firstColumn.value;
+    const through = lastColumn.value;
     const order = scrolledOrder.value;
     let lo = 0,
       hi = order.length;
@@ -66,38 +74,53 @@ export function useResultViewport(
       if (order[mid]! < from) lo = mid + 1;
       else hi = mid;
     }
-    return order.slice(lo, lo + 32).filter((c) => c <= through);
+    const next = order.slice(lo, lo + 32).filter((c) => c <= through);
+    return previous?.length === next.length &&
+      next.every((column, index) => column === previous[index])
+      ? previous
+      : next;
   });
-  const visible = computed(() => {
-    const rowStart = Math.max(
+  const rowStart = computed(() =>
+    Math.max(
       0,
-      Math.min(rowCount.value, Math.floor(top.value / ROW_HEIGHT)),
-    );
-    const columnStart = visibleColumns.value[0] ?? 0;
+      Math.min(displayCount.value, Math.floor(top.value / ROW_HEIGHT)),
+    ),
+  );
+  const rowEnd = computed(() =>
+    Math.min(
+      displayCount.value,
+      rowStart.value +
+        Math.min(
+          64,
+          Math.ceil(Math.max(0, height.value - HEADER_HEIGHT) / ROW_HEIGHT) + 1,
+        ),
+    ),
+  );
+  const columnRange = computed(() => {
+    const drawn = visibleColumns.value;
+    const columnStart = drawn[0] ?? 0;
     return {
-      rowStart,
-      rowEnd: Math.min(
-        rowCount.value,
-        rowStart +
-          Math.min(
-            64,
-            Math.ceil(Math.max(0, height.value - HEADER_HEIGHT) / ROW_HEIGHT) +
-              1,
-          ),
-      ),
       columnStart,
       columnEnd: Math.min(
         columns.value.length,
         columnStart + 32,
-        (visibleColumns.value[visibleColumns.value.length - 1] ?? columnStart) +
-          1,
+        (drawn[drawn.length - 1] ?? columnStart) + 1,
       ),
     };
   });
+  // Staged inserts are part of the scrollable canvas. Only stored rows
+  // belong to an IPC request, even when the window spans both kinds.
+  const storedEnd = computed(() => Math.min(rowCount.value, rowEnd.value));
+  const storedVisible = computed(() => {
+    const start = rowStart.value;
+    const end = storedEnd.value;
+    if (start >= end) return null;
+    return { rowStart: start, rowEnd: end, ...columnRange.value };
+  });
   const rows = computed(() =>
     Array.from(
-      { length: Math.max(0, visible.value.rowEnd - visible.value.rowStart) },
-      (_, i) => visible.value.rowStart + i,
+      { length: rowEnd.value - rowStart.value },
+      (_, i) => rowStart.value + i,
     ),
   );
   const fetchWindow: ConstructorParameters<typeof WindowCache>[0] = (r) =>
@@ -116,17 +139,16 @@ export function useResultViewport(
   const pinnedCaches = new Map<number, WindowCache>();
   const pinnedRevision = ref(0);
 
-  function refreshPinned() {
+  function refreshPinned(v: NonNullable<typeof storedVisible.value>) {
     const extraColumns = [
       ...pinned.value,
-      ...visibleColumns.value.filter((c) => c >= visible.value.columnEnd),
+      ...visibleColumns.value.filter((c) => c >= v.columnEnd),
     ];
     for (const [column, window] of pinnedCaches) {
       if (extraColumns.includes(column)) continue;
       window.reset();
       pinnedCaches.delete(column);
     }
-    const v = visible.value;
     for (const column of extraColumns) {
       if (column >= v.columnStart && column < v.columnEnd) continue;
       let window = pinnedCaches.get(column);
@@ -167,13 +189,9 @@ export function useResultViewport(
   }
 
   function refresh() {
-    if (
-      !rowCount.value ||
-      !columns.value.length ||
-      props.result.status === "evicted"
-    )
+    const v = storedVisible.value;
+    if (!v || !columns.value.length || props.result.status === "evicted")
       return;
-    const v = visible.value;
     const start = Math.max(0, v.rowStart - 4),
       col = Math.max(0, v.columnStart - 1);
     const guard = {
@@ -184,7 +202,7 @@ export function useResultViewport(
     };
     if (!cache.useCached(guard))
       void cache.load(planWindow(v, rowCount.value, columns.value.length));
-    refreshPinned();
+    refreshPinned(v);
   }
   function scroll() {
     if (host.value) {
@@ -192,7 +210,7 @@ export function useResultViewport(
       top.value = host.value.scrollTop;
     }
   }
-  watch([visible, pinned, visibleColumns], refresh);
+  watch([storedVisible, rowCount, pinned, visibleColumns], refresh);
   watch(
     [() => props.result.resultId, () => props.setIndex],
     () => {
@@ -240,12 +258,11 @@ export function useResultViewport(
   return {
     data,
     error,
-    visible,
+    rowStart,
     rows,
     visibleColumns,
     scroll,
     cell,
-    left,
     invalidate,
   };
 }

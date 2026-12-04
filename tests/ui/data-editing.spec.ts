@@ -58,12 +58,14 @@ async function native(page: Page, connection = profile) {
         rowKey: true,
         cellDelayMs: 0,
         cellReadsCompleted: 0,
+        csvHeaders: null as string[] | null,
         imports: [] as CommandArgs<"import_csv">[],
         importFailure: "",
         pauseImport: false,
         stopUpload: null as (() => void) | null,
         failVersionRow: -1,
         editReads: [] as { rows: number[]; columns: number[] }[],
+        viewportReads: 0,
         transaction: "none" as "none" | "active" | "failed",
         results: {} as Record<
           string,
@@ -266,19 +268,23 @@ async function native(page: Page, connection = profile) {
             },
             prepare_csv_import: () => ({ id: "source-1", name: "data.csv" }),
             release_csv_import: () => {},
-            preview_csv_import: ({ options }) => ({
-              status: "selected",
-
-              fingerprint: "previewed",
-              headers: options.hasHeader
-                ? ["ID", "name", "extra"]
-                : ["Column 1", "Column 2", "Column 3"],
-              sample: [
-                ["3", "Cara", "unused"],
-                ["4", "Dan", "unused"],
-              ],
-              rows: options.hasHeader ? 2 : 3,
-            }),
+            preview_csv_import: ({ options }) => {
+              const headers = state.csvHeaders ?? ["ID", "name", "extra"];
+              return {
+                status: "selected",
+                fingerprint: "previewed",
+                headers: options.hasHeader
+                  ? headers
+                  : headers.map((_, index) => `Column ${index + 1}`),
+                sample: state.csvHeaders
+                  ? [headers.map(() => "3"), headers.map(() => "4")]
+                  : [
+                      ["3", "Cara", "unused"],
+                      ["4", "Dan", "unused"],
+                    ],
+                rows: options.hasHeader ? 2 : 3,
+              };
+            },
             csv_import_progress: () => ({
               stage: "uploading",
               bytes: 4096,
@@ -410,6 +416,7 @@ async function native(page: Page, connection = profile) {
               };
             },
             result_viewport: (args) => {
+              state.viewportReads++;
               const result = state.results[String(args.resultId)];
               const start = Number(args.rowStart ?? 0);
               const end = start + Number(args.rowCount);
@@ -1104,6 +1111,92 @@ test("deleting a selection of new rows removes every selected insert", async ({
   ).toHaveText("5");
 });
 
+test("a large paste renders only visible staged rows and navigates to the last insert", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await expect(cell(page, 1, "name")).toHaveText("a");
+  await grid.press("Meta+n");
+  await page.getByRole("textbox", { name: "Edit id" }).press("Escape");
+  await grid.getByRole("gridcell", { name: "New row 1, name" }).click();
+  const readsBefore = await page.evaluate(
+    () => (window as any).__editTest.viewportReads,
+  );
+  await grid.evaluate((element) => {
+    const data = new DataTransfer();
+    data.setData(
+      "text/plain",
+      Array.from({ length: 1_500 }, (_, i) => `Insert ${i + 1}`).join("\n"),
+    );
+    element.dispatchEvent(
+      new ClipboardEvent("paste", { bubbles: true, clipboardData: data }),
+    );
+  });
+  await expect(grid).toHaveAttribute("aria-rowcount", "1503");
+  await expect(
+    grid.getByRole("gridcell", { name: "New row 1500, name" }),
+  ).toHaveCount(0);
+  await grid.press("Meta+End");
+  const last = grid.getByRole("gridcell", { name: "New row 1500, note" });
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last.locator("..")).toHaveAttribute("aria-rowindex", "1503");
+  await grid.press("ArrowLeft");
+  const name = grid.getByRole("gridcell", { name: "New row 1500, name" });
+  await expect(name).toHaveText("Insert 1500");
+  await grid.press("F2");
+  const editor = page.getByRole("textbox", { name: "Edit name" });
+  await expect(editor).toHaveValue("Insert 1500");
+  await editor.fill("Last insert");
+  await editor.press("Enter");
+  await expect(name).toHaveText("Last insert");
+  await expect(
+    grid.getByRole("gridcell", { name: "New row 1, name" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as any).__editTest.viewportReads),
+  ).toBe(readsBefore);
+});
+
+test("an inline editor follows its pinned column while the grid scrolls", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(() => {
+    const accounts = (window as any).__editTest.tables.accounts;
+    const extra = ["a", "b", "c", "d", "e", "f"];
+    accounts.columns.push(...extra);
+    for (const row of accounts.rows) row.push(...extra);
+  });
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Result columns" });
+  await dialog.getByRole("button", { name: "Pin note", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const pinnedCell = cell(page, 2, "note");
+  await pinnedCell.dblclick();
+  const editor = page.getByRole("textbox", { name: "Edit note" });
+  await expect(editor).toHaveValue("x");
+  const before = (await editor.boundingBox())!;
+  const style = await editor.getAttribute("style");
+  await grid.evaluate(async (element) => {
+    element.scrollLeft = 550;
+    element.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveAttribute("style", style!);
+  expect((await editor.boundingBox())!.x).toBe(before.x);
+  expect((await pinnedCell.boundingBox())!.x).toBe(before.x);
+  await editor.fill("Pinned edit");
+  await editor.press("Enter");
+  await expect(pinnedCell).toHaveText("Pinned edit");
+});
+
 test("a relation shows key groups before columns and marks its primary key", async ({
   page,
 }) => {
@@ -1267,6 +1360,65 @@ test("a huge value blocks only its own cell, and says so", async ({ page }) => {
   );
 });
 
+test("a wide CSV renders destination options only for the active mapping", async ({
+  page,
+}) => {
+  await native(page);
+  const width = 180;
+  await page.evaluate((width) => {
+    const state = (window as any).__editTest;
+    const columns = Array.from({ length: width }, (_, i) => `field_${i}`);
+    state.tables.accounts = { columns, rows: [columns.map(() => "1")] };
+    state.csvHeaders = columns;
+  }, width);
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Import CSV" }).click();
+
+  const dialog = page.getByRole("dialog", {
+    name: "Import CSV into PostgreSQL",
+  });
+  const mappings = dialog.getByRole("combobox", { name: /^Map CSV column / });
+  const options = mappings.locator("option");
+  const first = dialog.getByLabel("Map CSV column field_0", { exact: true });
+  const second = dialog.getByLabel("Map CSV column field_1", { exact: true });
+  await expect(mappings).toHaveCount(width);
+  expect(await options.count()).toBeLessThanOrEqual(width);
+  await expect(first).toHaveValue("field_0");
+
+  await first.focus();
+  await expect(first.locator("option")).toHaveCount(width + 1);
+  expect(await options.count()).toBeLessThanOrEqual(width * 2);
+  await expect(first).toHaveValue("field_0");
+  await expect(first.locator('option[value="field_1"]')).toBeDisabled();
+  await expect(first.locator('option[value="field_0"]')).toBeEnabled();
+  await first.selectOption({ label: "Skip" });
+
+  await page.keyboard.press("Tab");
+  await expect(second).toBeFocused();
+  await expect(first).toHaveValue("");
+  await expect(first.locator("option")).toHaveCount(1);
+  await expect(second.locator('option[value="field_0"]')).toBeEnabled();
+  await second.selectOption("field_0");
+  await expect(second).toHaveValue("field_0");
+
+  await first.evaluate((select) => {
+    select.addEventListener(
+      "mousedown",
+      () => {
+        select.dataset.optionsAtMouseDown = String(
+          select.querySelectorAll("option").length,
+        );
+      },
+      { once: true },
+    );
+  });
+  await first.click();
+  await expect(first).toHaveAttribute(
+    "data-options-at-mouse-down",
+    String(width + 1),
+  );
+});
+
 test("CSV preview maps columns, imports rows, and refreshes the table", async ({
   page,
 }) => {
@@ -1329,8 +1481,14 @@ test("ClickHouse CSV import maps writable columns and refreshes the table", asyn
   });
   await expect(dialog.getByLabel("Map CSV column ID")).toHaveValue("id");
   await expect(dialog.getByLabel("Map CSV column name")).toHaveValue("name");
-  await expect(dialog.getByLabel("Map CSV column extra")).toHaveValue("");
-  await expect(dialog.getByRole("option", { name: /note/ })).toHaveCount(0);
+  const extraMapping = dialog.getByLabel("Map CSV column extra");
+  await expect(extraMapping).toHaveValue("");
+  await extraMapping.focus();
+  await expect(extraMapping.locator("option")).toHaveText([
+    "Skip",
+    "id · bigint · NOT NULL",
+    "name · text",
+  ]);
   await dialog.getByRole("button", { name: "Import 2 rows" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("status")).toContainText("2 rows imported");
@@ -1860,9 +2018,11 @@ test("CSV dialect changes reparse the selected file and map headerless data", as
   await expect(
     dialog.getByRole("table", { name: "CSV preview" }),
   ).toContainText("Column 1");
-  await dialog
-    .getByLabel("Map CSV column Column 1", { exact: true })
-    .selectOption("id");
+  const firstMapping = dialog.getByLabel("Map CSV column Column 1", {
+    exact: true,
+  });
+  await firstMapping.focus();
+  await firstMapping.selectOption("id");
   await dialog.getByRole("button", { name: "Import 3 rows" }).click();
   await expect(dialog).toBeHidden();
   expect(

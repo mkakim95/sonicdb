@@ -287,19 +287,34 @@ function revealActiveTab() {
 
 // Opening, switching and closing all move the active tab, and the strip also
 // narrows when the window or the sidebar is resized.
+const tabLayout = computed((previous: string[] | undefined) => {
+  const next = props.tabs.flatMap((tab) => [tab.id, tab.title]);
+  if (
+    previous?.length === next.length &&
+    previous.every((item, i) => item === next[i])
+  )
+    return previous;
+  return next;
+});
+let revealFrame = 0;
 watch(
-  () => [
-    props.activeId,
-    props.tabs.map((tab) => tab.title),
-    props.windowWidth,
-    props.sidebarWidth,
+  [
+    () => props.activeId,
+    tabLayout,
+    () => props.windowWidth,
+    () => props.sidebarWidth,
   ],
-  async () => {
-    await nextTick();
-    revealActiveTab();
-    updateEdges();
+  () => {
+    if (revealFrame) return;
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = 0;
+      revealActiveTab();
+      updateEdges();
+    });
   },
+  { flush: "post" },
 );
+onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
 </script>
 
 <template>

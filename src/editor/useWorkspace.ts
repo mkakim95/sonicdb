@@ -7,21 +7,18 @@ import {
   triggerRef,
 } from "vue";
 import type { EditorState } from "@codemirror/state";
-import {
-  Workspace,
-  parseWorkspaceDetailed,
-  type ConsoleBinding,
-  type SqlTab,
-  type WorkspaceSnapshot,
-} from "./workspace";
+import { Workspace, type ConsoleBinding, type SqlTab } from "./workspace";
 import type { TableTabSnapshot } from "../queries/tableTabSnapshot";
 import { hashSqlText, type SqlFileBinding } from "./sqlFiles";
 
-const STORAGE_KEY = "sonicdb.sql-workspace.v3";
-const OLD_STORAGE_KEYS = [
-  "sonicdb.sql-workspace.v2",
-  "sonicdb.sql-workspace.v1",
-];
+import {
+  LEGACY_WORKSPACE_KEY,
+  readLegacyWorkspace,
+  WorkspaceConflict,
+  WORKSPACE_SAVE_ERROR,
+  type WorkspaceStorage,
+} from "./workspaceStorage";
+
 // A normal pause saves a draft; a long continuous edit is saved as well.
 const AUTOSAVE_IDLE_MS = 250;
 const AUTOSAVE_MAX_MS = 1_500;
@@ -37,49 +34,26 @@ export interface TabSummary {
   table?: boolean;
 }
 
-/** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
+/** Keep CodeMirror state raw and publish editor and tab changes independently. */
 export function useWorkspace(
   createState: (doc?: string) => EditorState,
-  storage: Pick<Storage, "getItem" | "setItem"> | undefined = typeof window ===
-  "undefined"
-    ? undefined
-    : window.localStorage,
+  storage?: Pick<Storage, "getItem" | "setItem"> | WorkspaceStorage,
 ) {
-  const saveError = ref("");
-  let saved: WorkspaceSnapshot | null = null;
-  let lastSaved = "";
-  let canOverwrite = true;
-  let recoveryNotice = "";
-  let backupBeforeSave: string | null = null;
-  let needsSave = false;
-  try {
-    for (const key of [STORAGE_KEY, ...OLD_STORAGE_KEYS]) {
-      const raw = storage?.getItem(key);
-      if (raw == null) continue;
-      const parsed = parseWorkspaceDetailed(raw);
-      if (!parsed) {
-        canOverwrite = false;
-        saveError.value =
-          "Saved SQL workspace could not be restored. Its stored text has been left untouched.";
-        break;
-      }
-      saved = parsed.snapshot;
-      needsSave = key !== STORAGE_KEY;
-      if (parsed.discardedFile || parsed.discardedTable) {
-        recoveryNotice = parsed.discardedFile
-          ? "A saved file binding was invalid. Its SQL was restored as a draft."
-          : "A saved table context was invalid. Its SQL was restored as a draft.";
-        // Migration already preserves the original under its legacy key.
-        if (key === STORAGE_KEY) backupBeforeSave = raw;
-        needsSave = true;
-      }
-      if (key === STORAGE_KEY) lastSaved = raw;
-      break;
-    }
-  } catch {
-    canOverwrite = false;
-    saveError.value = "SQL text could not be read from local storage.";
-  }
+  const indexed = storage && "snapshot" in storage ? storage : undefined;
+  const legacy = storage && "getItem" in storage ? storage : undefined;
+  const prior = readLegacyWorkspace(legacy);
+  const saveError = ref(indexed?.error ?? prior.error ?? "");
+  const saved = indexed?.snapshot ?? prior.snapshot;
+  const recoveryNotice = indexed?.recoveryNotice ?? prior.recoveryNotice ?? "";
+  const canOverwrite = indexed ? !!indexed.write : !prior.error;
+  let lastSaved = prior.key === LEGACY_WORKSPACE_KEY ? (prior.raw ?? "") : "";
+  let backupBeforeSave = recoveryNotice && lastSaved ? lastSaved : null;
+  const needsSave =
+    indexed?.needsSave ??
+    (!!prior.key && (prior.key !== LEGACY_WORKSPACE_KEY || !!recoveryNotice));
+  // The app supplies the restored snapshot once. The model and writer own
+  // the initial documents from here, so startup state does not pin old text.
+  if (indexed) indexed.snapshot = null;
   const model = shallowRef(new Workspace(createState, saved));
   const tabs = computed<TabSummary[]>(() =>
     model.value.tabs.map((tab) => ({
@@ -89,7 +63,7 @@ export function useWorkspace(
       auto: !!tab.auto,
       file: tab.file,
       ...(tab.table ? { table: true } : {}),
-      fileDirty: model.value.fileDirty(tab.id),
+      fileDirty: model.value.isFileDirty(tab),
     })),
   );
   /**
@@ -109,13 +83,26 @@ export function useWorkspace(
       .reverse();
     return [...seen, ...rest];
   });
-  // A fresh shallow snapshot also invalidates derived values when the same
-  // tab receives a new EditorState. The EditorState itself is never proxied.
-  const activeTab = computed(() => ({ ...model.value.active }));
-  const activeId = computed(() => activeTab.value.id);
+  const editorState = shallowRef(model.value.active.state);
+  // Only external workspace changes send a state back to the mounted editor.
+  // CodeMirror already owns the state from its own transactions.
+  const editorTab = computed(() => ({ ...model.value.active }));
+  const activeTab = computed(() => ({
+    ...editorTab.value,
+    state: editorState.value,
+  }));
+  const activeId = computed(() => editorTab.value.id);
   const hasText = computed(() => model.value.hasText);
+  const activeDocument = computed(() => editorState.value.doc);
+  const hasSql = computed(() => {
+    for (const part of activeDocument.value.iter()) {
+      if (/\S/.test(part)) return true;
+    }
+    return false;
+  });
+  const hasSelection = computed(() => !editorState.value.selection.main.empty);
   const cursor = computed(() => {
-    const state = activeTab.value.state;
+    const state = editorState.value;
     const pos = state.selection.main.head;
     const line = state.doc.lineAt(pos);
     return `Ln ${line.number}, Col ${pos - line.from + 1}`;
@@ -123,51 +110,89 @@ export function useWorkspace(
 
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSince: number | null = null;
+  let revision = needsSave ? 1 : 0;
+  let savedRevision = 0;
+  let saving: Promise<boolean> | undefined;
+  let autosaveBlocked = false;
+  const write = indexed?.write;
+
   function clearAutosave() {
     clearTimeout(autosaveTimer);
     autosaveTimer = undefined;
     pendingSince = null;
   }
-  function scheduleAutosave() {
-    if (!storage || !canOverwrite) return;
+
+  function scheduleAutosave(immediate = false) {
+    if (!storage || !canOverwrite || (write && autosaveBlocked)) return;
     const now = Date.now();
     pendingSince ??= now;
     const remaining = AUTOSAVE_MAX_MS - (now - pendingSince);
-    if (remaining <= 0) {
-      persist();
+    if (remaining <= 0 && !write) {
+      persist(false);
       return;
     }
     clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(persist, Math.min(AUTOSAVE_IDLE_MS, remaining));
+    autosaveTimer = setTimeout(
+      () => void persist(false),
+      immediate ? 0 : Math.max(0, Math.min(AUTOSAVE_IDLE_MS, remaining)),
+    );
   }
 
-  function mutate<T>(
-    action: (workspace: Workspace) => T,
-    save: boolean | "defer" = true,
-  ): T {
-    const result = action(model.value);
-    triggerRef(model);
-    if (save === "defer") scheduleAutosave();
-    else if (save) persist();
-    return result;
-  }
-
-  function persist(): boolean {
+  function persist(force = true): boolean | Promise<boolean> {
     clearAutosave();
     if (!canOverwrite) return false;
     if (!storage) return true;
+    if (write) {
+      if (saving) {
+        return force
+          ? saving.then((ok) =>
+              ok && revision !== savedRevision ? persist() : ok,
+            )
+          : saving;
+      }
+      if (savedRevision === revision) return true;
+      if (!force && autosaveBlocked) return false;
+      const current = revision;
+      saving = write(model.value.snapshot())
+        .then(
+          () => {
+            savedRevision = current;
+            autosaveBlocked = false;
+            saveError.value = "";
+            return true;
+          },
+          (error: unknown) => {
+            autosaveBlocked = true;
+            saveError.value =
+              error instanceof WorkspaceConflict
+                ? error.message
+                : WORKSPACE_SAVE_ERROR;
+            return false;
+          },
+        )
+        .finally(() => {
+          saving = undefined;
+          if (
+            savedRevision !== revision &&
+            !autosaveBlocked &&
+            autosaveTimer === undefined
+          )
+            scheduleAutosave();
+        });
+      return saving;
+    }
+
+    if (!legacy) return true;
     try {
       const next = JSON.stringify(model.value.snapshot());
-      if (next === lastSaved) {
-        saveError.value = "";
-        return true;
+      if (next !== lastSaved) {
+        if (backupBeforeSave !== null) {
+          legacy.setItem(`${LEGACY_WORKSPACE_KEY}.recovery`, backupBeforeSave);
+          backupBeforeSave = null;
+        }
+        legacy.setItem(LEGACY_WORKSPACE_KEY, next);
+        lastSaved = next;
       }
-      if (backupBeforeSave !== null) {
-        storage.setItem(`${STORAGE_KEY}.recovery`, backupBeforeSave);
-        backupBeforeSave = null;
-      }
-      storage.setItem(STORAGE_KEY, next);
-      lastSaved = next;
       saveError.value = "";
       return true;
     } catch {
@@ -176,12 +201,36 @@ export function useWorkspace(
       return false;
     }
   }
-  if (needsSave) persist();
 
-  // The native close guard calls persist explicitly. These events also cover
-  // ordinary browser navigation, minimization, and switching applications.
+  function changed(save: true | "defer") {
+    revision++;
+    if (save === "defer" || write) scheduleAutosave(save === true);
+    else persist();
+  }
+  function mutate<T>(
+    action: (workspace: Workspace) => T,
+    save: boolean | "defer" = true,
+  ): T {
+    const result = action(model.value);
+    editorState.value = model.value.active.state;
+    triggerRef(model);
+    if (save) changed(save);
+    return result;
+  }
+
+  if (needsSave) {
+    if (write) scheduleAutosave(true);
+    else persist();
+  }
+
+  // Native Quit waits for the pending transaction. Browser events also start
+  // a flush while the page is still available.
   function flushPending() {
-    if (pendingSince !== null || (canOverwrite && saveError.value)) persist();
+    if (write) {
+      if (!autosaveBlocked && revision !== savedRevision) void persist(false);
+    } else if (pendingSince !== null || (canOverwrite && saveError.value)) {
+      persist();
+    }
   }
   function flushWhenHidden() {
     if (document.visibilityState === "hidden") flushPending();
@@ -193,6 +242,7 @@ export function useWorkspace(
       document.addEventListener("visibilitychange", flushWhenHidden);
     onScopeDispose(() => {
       flushPending();
+      clearTimeout(baselineTimer);
       window.removeEventListener("blur", flushPending);
       window.removeEventListener("pagehide", flushPending);
       if (typeof document !== "undefined")
@@ -207,19 +257,25 @@ export function useWorkspace(
       .filter((tab) => tab.file && tab.fileBaseline === null)
       .map((tab) => ({
         id: tab.id,
-        text: tab.state.doc.toString(),
+        doc: tab.state.doc,
         revision: tab.file!.diskRevision,
       }));
     await Promise.all(
-      pending.map(async ({ id, text, revision }) => {
-        const hash = await hashSqlText(text);
-        if (token !== baselineToken) return;
-        const tab = model.value.tabs.find((item) => item.id === id);
-        if (tab?.file?.diskRevision === revision)
-          mutate(
-            (workspace) => workspace.verifyFileBaseline(id, text, hash),
-            false,
-          );
+      pending.map(async ({ id, doc, revision }) => {
+        try {
+          const text = doc.toString();
+          const hash = await hashSqlText(text);
+          if (token !== baselineToken) return;
+          const tab = model.value.tabs.find((item) => item.id === id);
+          if (
+            tab?.file?.diskRevision === revision &&
+            tab.state.doc === doc &&
+            model.value.verifyFileBaseline(id, text, hash)
+          )
+            triggerRef(model);
+        } catch {
+          // Keep the restored draft marked dirty when a hash is unavailable.
+        }
       }),
     );
   }
@@ -234,11 +290,19 @@ export function useWorkspace(
   return {
     tabs,
     activeTab,
+    editorTab,
     activeId,
+    hasSql,
+    hasSelection,
     hasText,
     saveError,
+    canRetrySave: computed(
+      () => !!write && saveError.value === WORKSPACE_SAVE_ERROR,
+    ),
     recoveryNotice,
     persist,
+    flushPending,
+    hasUnsavedDrafts: () => !!write && revision !== savedRevision,
     cursor,
     recent,
     checkFileBaselines,
@@ -318,9 +382,23 @@ export function useWorkspace(
       scheduleFileBaselineCheck();
     },
     update: (state: EditorState) => {
-      const changed = state.doc !== model.value.active.state.doc;
-      mutate((workspace) => workspace.update(state), changed ? "defer" : false);
-      if (changed) scheduleFileBaselineCheck();
+      const workspace = model.value;
+      const tab = workspace.active;
+      if (state === tab.state) return;
+      const previous = tab.state.doc;
+      const dirty = state.doc !== previous && workspace.isFileDirty(tab);
+      const table = tab.table;
+      workspace.update(state);
+      editorState.value = state;
+      if (state.doc === previous) return;
+      if (
+        !!state.doc.length !== !!previous.length ||
+        dirty !== workspace.isFileDirty(tab) ||
+        table !== tab.table
+      )
+        triggerRef(model);
+      changed("defer");
+      scheduleFileBaselineCheck();
     },
     // Scroll is read only when switching editors, not rendered by Vue.
     saveScroll: (scroll: SqlTab["scroll"]) => {

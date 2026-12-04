@@ -631,8 +631,32 @@ describe("useTableEdits", () => {
     expect(h.edits.count("t")).toBe(1);
     expect(h.edits.summary("t")).toBe("1 insert");
     expect(h.edits.script("t")).toContain("INSERT INTO");
-    h.edits.removeInsert("t", id);
+    h.edits.removeInserts("t", [id]);
     expect(h.edits.count("t")).toBe(0);
+  });
+  it("removes an insert selection in one reactive update while keeping surviving values editable", async () => {
+    const h = harness([]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    const first = h.edits.addRow("t");
+    const second = h.edits.addRow("t");
+    const third = h.edits.addRow("t");
+    const fourth = h.edits.addRow("t");
+    const orders: number[][] = [];
+    const stop = watch(
+      () => h.edits.inserts("t").map(({ id }) => id),
+      (ids) => orders.push(ids),
+      { flush: "sync" },
+    );
+    h.edits.removeInserts("t", [first, third, first]);
+    stop();
+    h.edits.setNew("t", first, "name", { text: "Removed" });
+    h.edits.setNew("t", second, "name", { text: "Kept" });
+    expect(orders).toEqual([[second, fourth]]);
+    expect(h.edits.inserts("t")[0]!.values).toEqual({ name: { text: "Kept" } });
+    expect(h.edits.script("t")).not.toContain("Removed");
+    h.edits.revertAll("t");
+    h.edits.setNew("t", second, "name", { text: "Retired" });
+    expect(h.edits.inserts("t")).toEqual([]);
   });
   it("marks a row for deletion and restores it", async () => {
     const h = harness([["1", "a", null]]);

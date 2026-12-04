@@ -1,15 +1,22 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from "vue";
+type NoticeAction = { label: string; run: () => boolean | Promise<boolean> };
 const props = defineProps<{
   sources: {
     key: string;
     text: string | null | undefined;
     severity: "info" | "error";
+    action?: NoticeAction;
   }[];
 }>();
-const items = ref<{ id: number; text: string; severity: "info" | "error" }[]>(
-  [],
-);
+const items = ref<
+  {
+    id: number;
+    text: string;
+    severity: "info" | "error";
+    action?: NoticeAction;
+  }[]
+>([]);
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let next = 0;
 function dismiss(id: number) {
@@ -17,13 +24,16 @@ function dismiss(id: number) {
   clearTimeout(timers.get(id));
   timers.delete(id);
 }
+async function runAction(id: number, action: NoticeAction) {
+  if (await action.run()) dismiss(id);
+}
 watch(
   () => props.sources,
   (sources, before) => {
-    for (const { key, text, severity } of sources) {
+    for (const { key, text, severity, action } of sources) {
       if (!text || before?.find((s) => s.key === key)?.text === text) continue;
       const id = ++next;
-      items.value.push({ id, text, severity });
+      items.value.push({ id, text, severity, action });
       if (severity === "info")
         timers.set(
           id,
@@ -47,8 +57,15 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
       :class="['workbench-notice', item.severity]"
       :role="item.severity === 'error' ? 'alert' : 'status'"
     >
-      <span>{{ item.text }}</span
-      ><button
+      <span>{{ item.text }}</span>
+      <button
+        v-if="item.action"
+        class="secondary-button"
+        @click="runAction(item.id, item.action)"
+      >
+        {{ item.action.label }}
+      </button>
+      <button
         class="icon-button"
         aria-label="Dismiss notification"
         @click="dismiss(item.id)"

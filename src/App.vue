@@ -48,6 +48,7 @@ import { useConnectionColors } from "./connections/colors";
 import ResizeHandle from "./components/ResizeHandle.vue";
 import { createSqlState, type EditorAppearance } from "./editor/config";
 import { useWorkspace } from "./editor/useWorkspace";
+import { workspaceStorageKey } from "./editor/workspaceStorage";
 import { useSqlFormatting } from "./editor/useSqlFormatting";
 import { useSqlFiles } from "./editor/useSqlFiles";
 import {
@@ -79,14 +80,19 @@ const editorAppearance = computed<EditorAppearance>(() => ({
   lineWrapping: preferences.values.editorLineWrapping,
 }));
 // A tab is created looking as the settings say, not as the defaults do.
-const workspace = useWorkspace((doc) =>
-  createSqlState(doc, editorAppearance.value),
+const workspace = useWorkspace(
+  (doc) => createSqlState(doc, editorAppearance.value),
+  inject(workspaceStorageKey),
 );
 const {
   tabs,
   activeTab,
+  editorTab,
   activeId,
+  hasSql,
+  hasSelection,
   saveError,
+  canRetrySave,
   recoveryNotice,
   cursor,
   add,
@@ -104,6 +110,8 @@ const {
   rename,
   retitle,
   persist,
+  flushPending,
+  hasUnsavedDrafts,
   getFile,
   fileDirty,
 } = workspace;
@@ -599,15 +607,14 @@ function addTab() {
   editor.value?.captureScroll();
   add();
 }
-const activeSql = computed(() => activeTab.value.state.doc.toString());
-const saveableSql = computed(() => {
+function readSaveableSql() {
   // Keep the selection when present, otherwise the whole tab.
   const state = activeTab.value.state;
   const range = state.selection.main;
   return range.empty
     ? state.doc.toString()
     : state.sliceDoc(range.from, range.to);
-});
+}
 const saveableDatabase = computed(() => {
   const snapshot = session.value.snapshot;
   if (snapshot?.connected && snapshot.engine === "clickhouse")
@@ -879,6 +886,7 @@ const {
   keepDraftsAndQuit,
   fileSaving,
   applyingClose,
+  closingApp,
   editorReady,
   requestAppRestart,
 } = useAppLifecycle({
@@ -889,6 +897,8 @@ const {
   fileDirty,
   saveFile: saveSqlFile,
   persistWorkspace: persist,
+  flushWorkspace: flushPending,
+  hasUnsavedDrafts,
   commitCellEdit: () => resultOutput.value?.commitCellEdit(),
   dialog: computed(() => closeDialog.value?.dialog ?? null),
   keepButton: computed(() => closeDialog.value?.keepButton ?? null),
@@ -952,6 +962,7 @@ const paletteCommands = computed(() =>
 <template>
   <main
     class="workbench"
+    :inert="closingApp"
     :style="{
       '--sidebar-width': `${sidebarWidth}px`,
       '--results-height': `${resultsHeight}px`,
@@ -1025,8 +1036,8 @@ const paletteCommands = computed(() =>
           :warn-after-seconds="preferences.values.transactionWarningSeconds"
           :profiles="profiles"
           :desktop="desktop"
-          :has-sql="!!activeSql.trim()"
-          :has-selection="!activeTab.state.selection.main.empty"
+          :has-sql="hasSql"
+          :has-selection="hasSelection"
           :exporting-query="!!queryExport?.busy"
           :can-export-loaded="!!resultOutput?.canExportLoaded"
           :editor-expanded="verticalMode === 'editor'"
@@ -1109,7 +1120,7 @@ const paletteCommands = computed(() =>
         >
           <SqlEditor
             ref="editor"
-            :tab="activeTab"
+            :tab="editorTab"
             :busy="session.busy"
             :error="errorPosition"
             :engine="activeEngine"
@@ -1241,7 +1252,14 @@ const paletteCommands = computed(() =>
     <WorkbenchNotices
       :sources="[
         { key: 'platform', text: platformError, severity: 'error' },
-        { key: 'workspace', text: saveError, severity: 'error' },
+        {
+          key: 'workspace',
+          text: saveError,
+          severity: 'error',
+          action: canRetrySave
+            ? { label: 'Retry Save', run: persist }
+            : undefined,
+        },
         { key: 'file-error', text: fileError, severity: 'error' },
         { key: 'file-notice', text: fileNotice, severity: 'info' },
         { key: 'recovery', text: recoveryNotice, severity: 'info' },
@@ -1286,7 +1304,7 @@ const paletteCommands = computed(() =>
       :profile-id="session.profileId"
       :database="saveableDatabase ?? ''"
       :target-key="saveableTargetKey"
-      :current-sql="saveableSql"
+      :read-current-sql="readSaveableSql"
       @insert="insertSql"
       @open="openSavedQuery"
     />

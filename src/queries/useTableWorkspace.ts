@@ -444,7 +444,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       restoreRow: (row) => edits.restoreRow(id, row),
       setNew: (insertId, column, value) =>
         edits.setNew(id, insertId, column, value),
-      removeInsert: (insertId) => edits.removeInsert(id, insertId),
+      removeInserts: (insertIds) => edits.removeInserts(id, insertIds),
       editable: (column) =>
         versioned && !readOnly && !tab.relocating && edits.editable(id, column),
       value: (row, column) =>

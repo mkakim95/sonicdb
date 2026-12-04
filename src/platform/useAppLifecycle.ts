@@ -27,7 +27,9 @@ interface LifecycleOptions {
   fileError?: Readonly<Ref<string>>;
   fileDirty?: (id: string) => boolean;
   saveFile?: (id: string) => Promise<boolean>;
-  persistWorkspace?: () => boolean;
+  persistWorkspace?: () => boolean | Promise<boolean>;
+  flushWorkspace?: () => void;
+  hasUnsavedDrafts?: () => boolean;
   commitCellEdit: () => void;
   dialog: Readonly<Ref<HTMLDialogElement | null>>;
   keepButton: Readonly<Ref<HTMLButtonElement | null>>;
@@ -50,6 +52,8 @@ export function useAppLifecycle(options: LifecycleOptions) {
   const fileSkipped = new Set<string>();
   let appFilesResolved = false;
   let restarting = false;
+  let checkingWorkspace = false;
+  const closingApp = ref(false);
   const fileSaving = ref(false);
   const applyingClose = ref(false);
   let draining = false;
@@ -108,7 +112,13 @@ export function useAppLifecycle(options: LifecycleOptions) {
     options.commitCellEdit();
     // A document edit may still be waiting for its short autosave timer.
     // Flush before deciding whether quitting needs a warning.
-    options.persistWorkspace?.();
+    if (checkingWorkspace || closingApp.value || pendingClose.value) return;
+    checkingWorkspace = true;
+    try {
+      await options.persistWorkspace?.();
+    } finally {
+      checkingWorkspace = false;
+    }
     if (
       !appFilesResolved &&
       options.tabs.value.some((tab) => options.fileDirty?.(tab.id))
@@ -123,13 +133,26 @@ export function useAppLifecycle(options: LifecycleOptions) {
       await showCloseDialog({ kind: "app" });
     else await finishAppClose();
   }
-  async function finishAppClose() {
+  async function finishAppClose(discardDrafts = false) {
+    if (closingApp.value) return;
+    closingApp.value = true;
     try {
       await options.closeSessions?.();
+      if (
+        !discardDrafts &&
+        options.persistWorkspace &&
+        !(await options.persistWorkspace())
+      ) {
+        closingApp.value = false;
+        await showCloseDialog({ kind: "app" });
+        return;
+      }
       if (restarting) await confirmAppRestart();
       else await confirmAppClose();
     } catch (error) {
       platformError.value = `Could not close the app: ${error}`;
+    } finally {
+      closingApp.value = false;
     }
   }
   async function finishTabClose(id: string, discard = false): Promise<boolean> {
@@ -173,7 +196,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
       else closeQueue = [];
       await nextTick();
       options.focusEditor();
-    } else if (pending?.kind === "app") await finishAppClose();
+    } else if (pending?.kind === "app") await finishAppClose(true);
   }
   async function saveFileAndClose() {
     const pending = pendingClose.value;
@@ -223,8 +246,11 @@ export function useAppLifecycle(options: LifecycleOptions) {
     }
   }
   async function keepDraftsAndQuit() {
-    if (pendingClose.value?.kind !== "app-files") return;
-    if (!options.persistWorkspace?.()) {
+    const pending = pendingClose.value;
+    if (pending?.kind !== "app-files") return;
+    const saved = await options.persistWorkspace?.();
+    if (pendingClose.value !== pending) return;
+    if (!saved) {
       closeError.value =
         options.saveError?.value ||
         "SQL drafts could not be saved to the workspace.";
@@ -279,13 +305,14 @@ export function useAppLifecycle(options: LifecycleOptions) {
   const { runFileAction, runNativeCommand } = useWorkbenchShortcuts({
     ...options.shortcuts,
     closeTab: () => requestTabClose(options.activeId.value),
-    closing: () => pendingClose.value !== null,
+    closing: () => closingApp.value || pendingClose.value !== null,
   });
 
   function beforeUnload(event: BeforeUnloadEvent) {
-    options.persistWorkspace?.();
+    options.flushWorkspace?.();
     if (
       options.saveError?.value ||
+      options.hasUnsavedDrafts?.() ||
       (!appFilesResolved &&
         options.tabs.value.some((tab) => options.fileDirty?.(tab.id))) ||
       options.tabs.value.some((tab) => options.needsProtection?.(tab.id))
@@ -362,6 +389,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
     keepDraftsAndQuit,
     fileSaving,
     applyingClose,
+    closingApp,
     editorReady,
     requestAppRestart,
   };

@@ -206,9 +206,10 @@
   min-width: 100%;
 }
 .grid-header {
+  display: flex;
   position: sticky;
   top: 0;
-  z-index: 3;
+  z-index: 4;
   background: var(--surface);
   border-bottom: 1px solid var(--grid-border, var(--border));
   font-size: 12px;
@@ -218,15 +219,13 @@
   top: 0;
   height: 100%;
   border-right: 1px solid var(--grid-border, var(--border));
-  overflow: hidden;
   white-space: nowrap;
 }
-/* The column grip is the shared resize handle placed on the header's own
-   border: absolute in the header strip, full height, and above the header
-   cell so a drag can start on the border itself. */
+/* The grip extends across the header's border and travels with the column. */
 .resize-handle.column-grip {
   position: absolute;
   top: 0;
+  right: -1px;
   height: 100%;
   z-index: 5;
 }
@@ -292,8 +291,9 @@
 .grid-row-number {
   display: block;
   position: sticky;
+  flex: 0 0 var(--grid-row-label-width);
   left: 0;
-  z-index: 2;
+  z-index: 3;
   text-align: right;
   padding: 0 8px;
   background: var(--surface);
@@ -306,9 +306,11 @@
   z-index: 4;
 }
 .grid-row {
+  display: flex;
   position: absolute;
   left: 0;
   width: 100%;
+  height: var(--grid-row-height);
   font-size: 12px;
   line-height: 28px;
 }
@@ -319,7 +321,7 @@
 .grid-cell {
   position: absolute;
   top: 0;
-  height: 28px;
+  height: 100%;
   border-right: 1px solid var(--grid-border, var(--border));
   border-bottom: 1px solid var(--grid-border, var(--border));
   background: var(--editor);
@@ -341,7 +343,7 @@
 .grid-cell:hover {
   background: var(--active-line);
 }
-.grid-cell.cell-selected {
+.grid-cell[aria-selected="true"] {
   background: var(--selection);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
@@ -422,14 +424,18 @@
 .grid-sorting .grid-canvas {
   pointer-events: none;
 }
-.grid-cell.grid-pinned {
-  z-index: 1;
+.grid-cell.grid-pinned,
+.grid-column.grid-pinned {
+  position: sticky;
+  flex-shrink: 0;
+  z-index: 2;
 }
 .grid-column.grid-pinned {
   z-index: 6;
   background: var(--surface);
 }
-.grid-header .grid-pinned-grip {
+.grid-column.grid-pinned:focus-within,
+.grid-column.grid-pinned:hover {
   z-index: 7;
 }
 .grid-header .grid-corner {
