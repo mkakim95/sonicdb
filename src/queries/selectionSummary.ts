@@ -1,4 +1,5 @@
 import type { CopyCell } from "./results";
+import { numericType } from "./gridCopy";
 
 export interface SelectionSummary {
   count: number;
@@ -6,8 +7,12 @@ export interface SelectionSummary {
   average: number | null;
 }
 
-const numericType =
-  /\b(int\d*|integer|bigint|smallint|numeric|decimal|real|float\d*|double|money|serial\d*|uint\d*)\b/i;
+export function numericSummaryType(type: string) {
+  return (
+    numericType(type) ||
+    /^(?:money|serial\d*|smallserial|bigserial|double)$/i.test(type)
+  );
+}
 
 export function summarizeSelection(
   rows: CopyCell[][],
@@ -18,15 +23,11 @@ export function summarizeSelection(
   let fractionalSum = 0;
   let numericCount = 0;
   let unsafe = false;
+  const numeric = columnTypes.map(numericSummaryType);
   rows.forEach((row) =>
     row.forEach((cell, column) => {
       count++;
-      if (
-        cell.isNull ||
-        cell.encoding !== "utf8" ||
-        !numericType.test(columnTypes[column] ?? "")
-      )
-        return;
+      if (cell.isNull || cell.encoding !== "utf8" || !numeric[column]) return;
       const text = cell.data.trim();
       const number = Number(text);
       if (!text || !Number.isFinite(number)) return;

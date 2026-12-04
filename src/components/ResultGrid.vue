@@ -232,6 +232,7 @@ const {
   error,
   rowStart,
   rows,
+  width: viewportWidth,
   visibleColumns: scrolledColumns,
   scroll,
   cell,
@@ -391,8 +392,8 @@ function pinColumn(column: number) {
   else if (canPin(column)) pins.value = [...pins.value, column];
 }
 function canPin(column: number) {
-  if (pinned.value.includes(column)) return true;
-  const available = (host.value?.clientWidth ?? 0) - ROW_LABEL_WIDTH;
+  if (pinnedGeometry.value.offsets.has(column)) return true;
+  const available = viewportWidth.value - ROW_LABEL_WIDTH;
   const reserve = pinned.value.length + 1 < columns.value.length ? 112 : 0;
   return pinnedWidth.value + widths.value[column]! + reserve <= available;
 }

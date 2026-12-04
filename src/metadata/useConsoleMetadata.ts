@@ -48,6 +48,7 @@ export interface CompletionStatus {
 const REASONS: Record<PartialReason, string> = {
   truncated: "a catalog listing was cut at the server's limit",
   namespaces: `only the first ${MAX_COMPLETION_NAMESPACES} search_path schemas are read without being named`,
+  matches: "type more of the relation name to narrow the matches",
   relations: `columns are read for at most ${MAX_REFERENCED_RELATIONS} tables at a time`,
   timeout: "the catalog did not answer within 2 seconds",
   offline: "the catalog could not be read; Ctrl+Space tries again",

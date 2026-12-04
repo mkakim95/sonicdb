@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { keys, shortcutLabel } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
-import { computed, ref, toRaw, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  toRaw,
+  useTemplateRef,
+  watch,
+} from "vue";
 import type {
   QueryMessage,
   QueryOutcome,
@@ -23,6 +30,7 @@ import { useLoadedResultExport } from "./useLoadedResultExport";
 import ResultPager from "./ResultPager.vue";
 import CsvImportDialog from "./CsvImportDialog.vue";
 import {
+  numericSummaryType,
   summarizeSelection,
   type SelectionSummary,
 } from "../queries/selectionSummary";
@@ -197,35 +205,49 @@ function onLocalSorted() {
 }
 let selectionToken = 0;
 let selectionDebounce: ReturnType<typeof setTimeout> | undefined;
-function selectedRange(bounds: GridBounds | null) {
+function cancelSelectionSummary() {
   clearTimeout(selectionDebounce);
-  const token = ++selectionToken;
+  selectionDebounce = undefined;
+  selectionToken++;
+}
+onBeforeUnmount(cancelSelectionSummary);
+watch(
+  [() => props.tabId, () => result.value?.resultId, setIndex, panel],
+  () => {
+    selectedRange(null);
+  },
+  { flush: "sync" },
+);
+function selectedRange(bounds: GridBounds | null) {
+  cancelSelectionSummary();
   if (!bounds || !result.value) return emit("selectionSummary", null);
   const count = (bounds.rowEnd - bounds.rowStart) * bounds.columns.length;
   emit("selectionSummary", { count, sum: null, average: null });
-  if (
-    !count ||
-    count > 10_000 ||
-    bounds.rowEnd > (result.value.sets[setIndex.value]?.rowCount ?? 0)
-  )
-    return;
-  const id = result.value.resultId;
   const set = setIndex.value;
-  const schema = result.value.sets[set]!;
-  const types = bounds.columns.map(
-    (column) => schema.columns[column]!.nativeType,
+  const schema = result.value.sets[set];
+  if (!count || count > 10_000 || !schema || bounds.rowEnd > schema.rowCount)
+    return;
+  const columns = bounds.columns.filter((column) =>
+    numericSummaryType(schema.columns[column]?.nativeType ?? ""),
   );
+  if (!columns.length) return;
+  const types = columns.map((column) => schema.columns[column]!.nativeType);
+  const id = result.value.resultId;
+  const token = selectionToken;
   selectionDebounce = setTimeout(async () => {
+    selectionDebounce = undefined;
     try {
       const rows = await readGridCopy(
         id,
         set,
         schema.rowCount,
         schema.columns,
-        bounds,
+        { ...bounds, columns },
       );
-      if (token === selectionToken)
-        emit("selectionSummary", summarizeSelection(rows, types));
+      if (token === selectionToken) {
+        const summary = summarizeSelection(rows, types);
+        emit("selectionSummary", { ...summary, count });
+      }
     } catch {
       /* A large exact value can exceed the copy limit; count remains useful. */
     }
@@ -296,7 +318,15 @@ const selectedTab = computed(() =>
   ),
 );
 const tabItems = computed(() =>
-  props.tabs.map((tab) => ({ tab, view: resultTabPresentation(tab) })),
+  props.tabs.map((tab) => {
+    const view = computed(() => resultTabPresentation(tab));
+    return {
+      tab,
+      get view() {
+        return view.value;
+      },
+    };
+  }),
 );
 const hasData = computed(
   () =>
@@ -377,6 +407,13 @@ const outputStatus = computed(() => {
           <div
             v-for="item in tabItems"
             :key="`${item.tab.outcome.queryId}:${item.tab.setIndex}`"
+            v-memo="[
+              item.view,
+              item.tab.pinned,
+              item.tab.outcome.queryId === outcome?.queryId &&
+                item.tab.setIndex === setIndex,
+              edits?.submitting,
+            ]"
             class="result-tab-item"
           >
             <button

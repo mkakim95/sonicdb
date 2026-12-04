@@ -42,6 +42,16 @@ function tab(sql: string, overrides: Partial<ResultTab> = {}): ResultTab {
 }
 
 describe("result tab presentation", () => {
+  it("reuses a pinned tab's presentation until displayed data changes", () => {
+    const result = tab("SELECT * FROM users", { pinned: true });
+    const before = resultTabPresentation(result);
+    expect(resultTabPresentation(result)).toBe(before);
+    result.outcome.result.sets[0]!.rowCount++;
+    const after = resultTabPresentation(result);
+    expect(after).toMatchObject({ name: "users", rows: "15 rows" });
+    expect(resultTabPresentation(result)).toBe(after);
+  });
+
   it("names a table query and shows its own rows, run time, and SQL tooltip", () => {
     const sql = 'SELECT * FROM "public"."users" WHERE active = true';
     expect(resultTabPresentation(tab(sql))).toMatchObject({

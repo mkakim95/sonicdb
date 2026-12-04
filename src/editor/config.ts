@@ -50,10 +50,11 @@ import {
   localCompletionSource,
 } from "./sqlDialects";
 import type { Engine } from "../connections/types";
-import type {
-  CatalogRequest,
-  ColumnHint,
-  RelationHint,
+import {
+  MAX_RELATION_OPTIONS,
+  type CatalogRequest,
+  type ColumnHint,
+  type RelationHint,
 } from "../metadata/completionCatalog";
 import {
   bindingFor,
@@ -272,43 +273,78 @@ function unambiguousColumns(columns: ColumnHint[]): ColumnHint[] {
 const sameRelation = (a: RelationHint | null, b: RelationHint | null) =>
   !!a && !!b && a.namespace === b.namespace && a.name === b.name;
 
+function relationMatch(prefix: string) {
+  const folded = prefix.toLowerCase();
+  const ascii = /^[\x00-\x7f]*$/;
+  const asciiPrefix = ascii.test(prefix);
+  return (name: string) => {
+    if (!prefix || name === prefix) return 0;
+    if (name.startsWith(prefix)) return 1;
+    const lower = name.toLowerCase();
+    if (lower === folded) return 0;
+    if (lower.startsWith(folded)) return 2;
+    // Let CodeMirror do character-wise Unicode case matching itself.
+    if (!asciiPrefix || !ascii.test(name)) return 3;
+    if (prefix.length === 1) return -1;
+    let from = 0;
+    for (const letter of folded) {
+      const match = lower.indexOf(letter, from);
+      if (match < 0) return -1;
+      from = match + 1;
+    }
+    return 3;
+  };
+}
+
 async function relationOptions(
   request: CompletionRequestContext,
   scope: CompletionScope,
   catalog: CatalogRequest,
 ): Promise<Completion[] | null> {
-  const option = (relation: RelationHint): Completion => ({
-    label: relation.name,
-    type: relation.kind,
-    detail: describe(relation.kind, relation.namespace),
-    apply: applied(request, relation.name),
-  });
-  if (request.qualifier.length === 1) {
-    const found = await catalog.relationsIn(request.qualifier[0]);
-    return found.length ? found.map(option) : null;
+  if (request.qualifier.length > 1) return null;
+  const rank = relationMatch(request.prefix);
+  const qualified = request.qualifier.length === 1;
+  const ctes = new Set(qualified ? [] : scope.ctes);
+  const [relations, namespaces] = qualified
+    ? [await catalog.relationsIn(request.qualifier[0]!), []]
+    : await Promise.all([
+        catalog.visibleRelations((name) => !ctes.has(name) && rank(name) >= 0),
+        catalog.namespaces(),
+      ]);
+  type Match = { name: string; source: RelationHint | "cte" | "namespace" };
+  const ranked: Match[][] = [[], [], [], []];
+  let matches = 0;
+  function collect(name: string, source: Match["source"]) {
+    const score = rank(name);
+    if (score < 0) return;
+    matches++;
+    const bucket = ranked[score]!;
+    if (bucket.length < MAX_RELATION_OPTIONS) bucket.push({ name, source });
   }
-  if (request.qualifier.length) return null;
-  const [relations, namespaces] = await Promise.all([
-    catalog.visibleRelations(),
-    catalog.namespaces(),
-  ]);
-  return [
-    ...scope.ctes.map((name) => ({
+  for (const name of ctes) collect(name, "cte");
+  for (const name of namespaces) collect(name, "namespace");
+  for (const relation of relations) collect(relation.name, relation);
+  if (matches > MAX_RELATION_OPTIONS) catalog.reasons.add("matches");
+  return ranked
+    .flat()
+    .slice(0, MAX_RELATION_OPTIONS)
+    .map(({ name, source }) => ({
       label: name,
-      type: "table",
-      detail: "CTE",
+      type:
+        source === "cte"
+          ? "table"
+          : source === "namespace"
+            ? "namespace"
+            : source.kind,
+      detail:
+        source === "cte"
+          ? "CTE"
+          : source === "namespace"
+            ? undefined
+            : describe(source.kind, source.namespace),
       apply: applied(request, name),
-      boost: 1,
-    })),
-    ...relations
-      .filter((relation) => !scope.ctes.includes(relation.name))
-      .map(option),
-    ...namespaces.map((name) => ({
-      label: name,
-      type: "namespace",
-      apply: applied(request, name),
-    })),
-  ];
+      boost: source === "cte" ? 1 : undefined,
+    }));
 }
 
 /**
@@ -494,7 +530,13 @@ function hintSource(
       from: request.replaceFrom,
       to: request.replaceTo,
       options,
-      validFor: request.quote ? insideQuotes[request.quote] : names,
+      // Relation options are capped and filtered by the current token.
+      validFor:
+        request.mode === "relation"
+          ? undefined
+          : request.quote
+            ? insideQuotes[request.quote]
+            : names,
     };
   };
 }

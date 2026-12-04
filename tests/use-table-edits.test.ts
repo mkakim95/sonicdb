@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { watch } from "vue";
 import {
   useTableEdits,
@@ -677,8 +677,19 @@ describe("useTableEdits", () => {
         column.name === "id" ? { ...column, hasDefault: true } : column,
       ),
     });
+    const read = vi.spyOn(h.deps, "readRows");
+    const version = vi.spyOn(h.deps, "readVersion");
     await h.edits.load("t", "p", "node", `"public"."accounts"`);
     const id = await h.edits.duplicateRow("t", "r", 0, COLUMNS);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      "t",
+      "r",
+      "node",
+      [0],
+      [0, 1, 2],
+    );
+    // Only the mock reader's internal lookup is needed for the version.
+    expect(version).toHaveBeenCalledTimes(1);
     expect(h.edits.inserts("t")).toEqual([
       { id, values: { name: { text: "a" }, note: null } },
     ]);

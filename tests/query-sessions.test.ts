@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
+import * as statements from "../src/queries/statement";
 import {
   QuerySessions,
   executionFailureMessage,
@@ -324,6 +325,7 @@ describe("server-confirmed session context", () => {
 
 describe("result visibility", () => {
   it("shows growing rows before execute resolves and keeps the same result tab at completion", async () => {
+    using split = vi.spyOn(statements, "splitSqlStatements");
     const { sessions, api, execution } = fixture();
     sessions.select("a", "p");
     await sessions.activate("a");
@@ -377,8 +379,10 @@ describe("result visibility", () => {
     expect(sessions.get("a").results.map((result) => result.ordinal)).toEqual([
       1,
     ]);
+    const tabs = sessions.get("a").results;
     await sessions.pollResult("a");
     expect(sessions.get("a").outcome?.result.sets[0]?.rowCount).toBe(3);
+    expect(sessions.get("a").results).toBe(tabs);
     expect(api.resultDescriptor).toHaveBeenCalledTimes(1);
     const unchanged = sessions.get("a").outcome;
     const unchangedTabs = sessions.get("a").results;
@@ -409,6 +413,7 @@ describe("result visibility", () => {
       1,
     ]);
     expect(sessions.get("a").nextResultOrdinal).toBe(2);
+    expect(split).toHaveBeenCalledTimes(1);
   });
 
   it("does not resurrect a running preview after a terminal failure", async () => {

@@ -260,6 +260,7 @@ export function useResultViewport(
     error,
     rowStart,
     rows,
+    width,
     visibleColumns,
     scroll,
     cell,

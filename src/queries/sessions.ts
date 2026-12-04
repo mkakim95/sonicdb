@@ -139,6 +139,20 @@ export function executionFailureMessage(error: unknown): string {
     ? message
     : EXECUTION_FAILED;
 }
+
+function sqlForResultSet(
+  sql: string,
+  statements: string[],
+  engine: Engine,
+  count: number,
+  setIndex: number,
+) {
+  return statements.length === count ||
+    (engine === "clickhouse" && statements.length >= count)
+    ? statements[setIndex]!
+    : sql;
+}
+
 export class QuerySessions {
   readonly states = reactive<Record<string, QueryTab>>({});
   private closing = new Map<string, Promise<void>>();
@@ -157,6 +171,7 @@ export class QuerySessions {
       queryId: string;
       startedAt: number;
       sql: string;
+      statementsFor(engine: Engine): string[];
       published: boolean;
       selectedElsewhere: boolean;
     }
@@ -454,12 +469,23 @@ export class QuerySessions {
     s.error = "";
     const queryId = this.uuid();
     const startedAt = Date.now();
+    const displaySql = origin?.sql ?? sql;
+    const splits = new Map<Engine, string[]>();
+    const statementsFor = (engine: Engine) => {
+      let statements = splits.get(engine);
+      if (!statements) {
+        statements = splitSqlStatements(displaySql, engine);
+        splits.set(engine, statements);
+      }
+      return statements;
+    };
     s.queryId = queryId;
     if (display)
       this.previews.set(id, {
         queryId,
         startedAt,
-        sql: origin?.sql ?? sql,
+        sql: displaySql,
+        statementsFor,
         published: false,
         selectedElsewhere: false,
       });
@@ -521,22 +547,10 @@ export class QuerySessions {
               outcome.result?.sets?.length ??
               (outcome.result?.resultId ? 1 : 0);
             if (count) {
-              const displaySql = origin?.sql ?? sql;
-              const statements = splitSqlStatements(
-                displaySql,
-                outcome.session.engine,
-              );
-              if (
-                outcome.session.engine === "clickhouse" &&
-                statements.length > 1
-              )
+              const engine = outcome.session.engine;
+              const statements = statementsFor(engine);
+              if (engine === "clickhouse" && statements.length > 1)
                 delete outcome.exportSource;
-              const resultSql = (setIndex: number) =>
-                statements.length === count ||
-                (outcome.session.engine === "clickhouse" &&
-                  statements.length >= count)
-                  ? statements[setIndex]!
-                  : displaySql;
               const previous = new Set(
                 s.results.map((tab) => tab.outcome.result.resultId),
               );
@@ -559,7 +573,13 @@ export class QuerySessions {
                     setIndex,
                     ordinal: prior?.ordinal ?? s.nextResultOrdinal++,
                     pinned: prior?.pinned ?? false,
-                    sql: resultSql(setIndex),
+                    sql: sqlForResultSet(
+                      displaySql,
+                      statements,
+                      engine,
+                      count,
+                      setIndex,
+                    ),
                     startedAt: prior?.startedAt ?? startedAt,
                   };
                 }),
@@ -718,13 +738,14 @@ export class QuerySessions {
         messages: [],
         messagesTruncated: false,
       };
-      const statements = splitSqlStatements(preview.sql, snapshot.engine);
       const resultSql = (setIndex: number) =>
-        statements.length === descriptor.sets.length ||
-        (snapshot.engine === "clickhouse" &&
-          statements.length >= descriptor.sets.length)
-          ? statements[setIndex]!
-          : preview.sql;
+        sqlForResultSet(
+          preview.sql,
+          preview.statementsFor(snapshot.engine),
+          snapshot.engine,
+          descriptor.sets.length,
+          setIndex,
+        );
       if (!prior) {
         const previous = new Set(
           s.results.map((tab) => tab.outcome.result.resultId),
@@ -757,32 +778,26 @@ export class QuerySessions {
           })
           .catch(() => {});
       } else {
-        const knownSets = new Set(
-          s.results
-            .filter((tab) => tab.outcome.queryId === queryId)
-            .map((tab) => tab.setIndex),
-        );
-        s.results = [
-          ...s.results.map((tab) =>
-            tab.outcome.queryId === queryId
-              ? { ...tab, outcome, sql: resultSql(tab.setIndex) }
-              : tab,
-          ),
-          ...descriptor.sets.flatMap((_, setIndex) =>
-            knownSets.has(setIndex)
-              ? []
-              : [
-                  {
-                    outcome,
-                    setIndex,
-                    ordinal: s.nextResultOrdinal++,
-                    pinned: false,
-                    sql: resultSql(setIndex),
-                    startedAt: preview.startedAt,
-                  },
-                ],
-          ),
-        ];
+        const priorCount = prior.outcome.result.sets.length;
+        for (const tab of s.results) {
+          if (tab.outcome.queryId !== queryId) continue;
+          tab.outcome = outcome;
+          if (priorCount !== descriptor.sets.length)
+            tab.sql = resultSql(tab.setIndex);
+        }
+        for (
+          let setIndex = priorCount;
+          setIndex < descriptor.sets.length;
+          setIndex++
+        )
+          s.results.push({
+            outcome,
+            setIndex,
+            ordinal: s.nextResultOrdinal++,
+            pinned: false,
+            sql: resultSql(setIndex),
+            startedAt: preview.startedAt,
+          });
         if (s.outcome?.queryId === queryId) s.outcome = outcome;
       }
     } catch {

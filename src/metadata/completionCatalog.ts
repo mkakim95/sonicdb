@@ -19,6 +19,8 @@ export interface ColumnHint {
 export const CATALOG_TTL_MS = 15 * 60 * 1000;
 /** Search-path schemas read without being named; a named one is always read. */
 export const MAX_COMPLETION_NAMESPACES = 50;
+/** Options materialized for one relation-name completion. */
+export const MAX_RELATION_OPTIONS = 500;
 /** Route/database contexts kept, least recently used dropped first. */
 export const MAX_COMPLETION_CONTEXTS = 100;
 /** Column listings kept, least recently used dropped first. */
@@ -36,6 +38,7 @@ export const RETRY_AFTER_MS = 30_000;
 export type PartialReason =
   | "truncated"
   | "namespaces"
+  | "matches"
   | "relations"
   | "timeout"
   | "offline"
@@ -49,7 +52,9 @@ export interface CatalogRequest {
   /** Schema names (PostgreSQL) or database names (ClickHouse). */
   namespaces(): Promise<string[]>;
   /** What an unqualified name can mean, each once, first on the path. */
-  visibleRelations(): Promise<RelationHint[]>;
+  visibleRelations(
+    include?: (name: string) => boolean,
+  ): Promise<RelationHint[]>;
   /** The relations of a named schema or database, and nothing merged in. */
   relationsIn(namespace: string): Promise<RelationHint[]>;
   /** The relation a reference's decoded parts name, or null. */
@@ -417,14 +422,18 @@ export class CompletionCatalog {
       async namespaces() {
         return (await namespaces())?.items ?? [];
       },
-      async visibleRelations() {
+      async visibleRelations(include) {
         const path = await lookupPath();
         const listings = await Promise.all(path.map(relationsOf));
         const seen = new Map<string, RelationHint>();
         for (const listing of listings) {
           if (!listing) break;
           for (const relation of listing.items)
-            if (!seen.has(relation.name)) seen.set(relation.name, relation);
+            if (
+              (!include || include(relation.name)) &&
+              !seen.has(relation.name)
+            )
+              seen.set(relation.name, relation);
           // A missing name in this schema may shadow one from a later one.
           if (listing.truncated) break;
         }

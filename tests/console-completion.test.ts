@@ -348,8 +348,12 @@ describe("CTE and derived table columns", () => {
   };
 
   /** The catalog source's labels at `|`, and the column listings it read. */
-  async function offered(sql: string, engine: Engine = "postgresql") {
-    const { api, asked } = server(engine === "clickhouse" ? events : shop);
+  async function offered(
+    sql: string,
+    engine: Engine = "postgresql",
+    fixture = server(engine === "clickhouse" ? events : shop),
+  ) {
+    const { api, asked } = fixture;
     const config = new CompletionCatalog(api).config(
       engine === "clickhouse" ? clickhouse : postgres,
       engine === "clickhouse" ? "analytics" : "shop",
@@ -371,6 +375,42 @@ describe("CTE and derived table columns", () => {
       columnReads: asked.filter((parent) => parent?.startsWith("t") ?? false),
     };
   }
+
+  it("bounds wide catalog options and finds typed matches late in the search path", async () => {
+    const path = Array.from({ length: 50 }, (_, i) => `schema_${i}`);
+    const listings = Object.fromEntries(
+      path.map((schema) => [
+        namespaceId("shop", schema),
+        Array.from({ length: 1_000 }, (_, i) =>
+          node("table", `${schema}_${i}`),
+        ),
+      ]),
+    );
+    listings[databaseId("shop")] = path.map((name) => node("namespace", name));
+    listings[namespaceId("shop", path[0]!)] = Array.from(
+      { length: 1_000 },
+      (_, i) => node("table", `CASE_EXACT_${i}`),
+    );
+    listings[namespaceId("shop", path[49]!)][999] = node(
+      "table",
+      "late_accounts",
+    );
+    listings[namespaceId("shop", path[49]!)][998] = node("table", "case_exact");
+    const fixture = server(listings, path);
+    const complete = (sql: string) => offered(sql, "postgresql", fixture);
+    expect((await complete("SELECT * FROM |")).labels.length).toBeLessThan(
+      1_000,
+    );
+    expect((await complete("SELECT * FROM late_acc|")).labels).toEqual([
+      "late_accounts",
+    ]);
+    expect((await complete("SELECT * FROM schema_49.lacc|")).labels).toEqual([
+      "late_accounts",
+    ]);
+    expect((await complete("SELECT * FROM CASE_EXACT|")).labels[0]).toBe(
+      "case_exact",
+    );
+  });
 
   it("offers a CTE's explicit column list, not its source's columns", async () => {
     const { labels, columnReads } = await offered(

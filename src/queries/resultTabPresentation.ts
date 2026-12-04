@@ -85,22 +85,98 @@ function shortName(
   return excerpt.length <= 24 ? excerpt : `${excerpt.slice(0, 23)}…`;
 }
 
-export function resultTabPresentation(tab: ResultTab) {
-  const { outcome, setIndex } = tab;
-  const name = shortName(tab.sql, tab.ordinal, outcome.session.engine);
-  return {
-    name: outcome.result.sets.length > 1 ? `${name} #${setIndex + 1}` : name,
-    time: new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(tab.startedAt),
-    rows: formatRows(outcome.result.sets[setIndex]?.rowCount ?? 0),
-    duration: `${formatCount(outcome.elapsedMs)} ms`,
-    partial:
-      (outcome.status !== "completed" && outcome.status !== "running") ||
-      !!outcome.result.limitReason,
-    running: outcome.status === "running",
-    cleared: outcome.result.status === "evicted",
-    title: tab.sql,
+const clock = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+interface TabPresentation {
+  name: string;
+  time: string;
+  rows: string;
+  duration: string;
+  partial: boolean;
+  running: boolean;
+  cleared: boolean;
+  title: string;
+}
+
+const presentations = new WeakMap<
+  ResultTab,
+  {
+    baseName: string;
+    engine: SessionSnapshot["engine"];
+    ordinal: number;
+    startedAt: number;
+    multipleSets: boolean;
+    setIndex: number;
+    rowCount: number;
+    elapsedMs: number;
+    view: TabPresentation;
+  }
+>();
+
+export function resultTabPresentation(tab: ResultTab): TabPresentation {
+  const { outcome, setIndex, sql, ordinal, startedAt } = tab;
+  const engine = outcome.session.engine;
+  const multipleSets = outcome.result.sets.length > 1;
+  const rowCount = outcome.result.sets[setIndex]?.rowCount ?? 0;
+  const { elapsedMs } = outcome;
+  const running = outcome.status === "running";
+  const partial =
+    (!running && outcome.status !== "completed") ||
+    !!outcome.result.limitReason;
+  const cleared = outcome.result.status === "evicted";
+  const previous = presentations.get(tab);
+  const sameName =
+    previous &&
+    previous.view.title === sql &&
+    previous.engine === engine &&
+    previous.ordinal === ordinal;
+  if (
+    sameName &&
+    previous.startedAt === startedAt &&
+    previous.multipleSets === multipleSets &&
+    previous.setIndex === setIndex &&
+    previous.rowCount === rowCount &&
+    previous.elapsedMs === elapsedMs &&
+    previous.view.partial === partial &&
+    previous.view.running === running &&
+    previous.view.cleared === cleared
+  )
+    return previous.view;
+  const baseName = sameName
+    ? previous.baseName
+    : shortName(sql, ordinal, engine);
+  const view = {
+    name: multipleSets ? `${baseName} #${setIndex + 1}` : baseName,
+    time:
+      previous?.startedAt === startedAt
+        ? previous.view.time
+        : clock.format(startedAt),
+    rows:
+      previous?.rowCount === rowCount
+        ? previous.view.rows
+        : formatRows(rowCount),
+    duration:
+      previous?.elapsedMs === elapsedMs
+        ? previous.view.duration
+        : `${formatCount(elapsedMs)} ms`,
+    partial,
+    running,
+    cleared,
+    title: sql,
   };
+  presentations.set(tab, {
+    baseName,
+    engine,
+    ordinal,
+    startedAt,
+    multipleSets,
+    setIndex,
+    rowCount,
+    elapsedMs,
+    view,
+  });
+  return view;
 }

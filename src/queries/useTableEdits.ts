@@ -596,31 +596,37 @@ export function useTableEdits(deps: TableEditsDeps) {
     const tab = tabs[id];
     if (!tab?.table) return null;
     if (tab.textQueue && !(await tab.textQueue.done)) return null;
+    if (tabs[id] !== tab || !tab.table) return null;
+    const table = tab.table;
     const had = !!tab.rows[row];
-    const original = await begin(
-      id,
-      resultId,
-      row,
-      columns,
-      [...tab.table.editable].filter((name) => columns.includes(name)),
+    const displayed = new Set(columns);
+    const key = new Set(table.key);
+    const fields = (tab.info?.columns ?? []).flatMap(({ name, hasDefault }) =>
+      displayed.has(name) &&
+      table.editable.has(name) &&
+      !(hasDefault && key.has(name))
+        ? [name]
+        : [],
     );
+    if (!(await prepareRows(id, resultId, [row], columns, fields))) return null;
+    if (
+      tabs[id] !== tab ||
+      tab.table !== table ||
+      tab.resultId !== resultId ||
+      tab.state !== "editable" ||
+      tab.relocating ||
+      (deps.canEdit && !deps.canEdit(id)) ||
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+    )
+      return null;
+    const original = tab.rows[row];
     if (!original) return null;
     if (!had) release(id, row);
     const insertId = addRow(id);
-    for (const column of tab.info?.columns ?? []) {
-      if (
-        !tab.table.editable.has(column.name) ||
-        (tab.table.key.includes(column.name) && column.hasDefault)
-      )
-        continue;
-      const value = original.original[column.name];
+    for (const name of fields) {
+      const value = original.original[name];
       if (value !== undefined)
-        setNew(
-          id,
-          insertId,
-          column.name,
-          value === null ? null : { text: value },
-        );
+        setNew(id, insertId, name, value === null ? null : { text: value });
     }
     return insertId;
   }

@@ -10,6 +10,7 @@ type TrackedCommand =
   | "export_result_csv"
   | "export_result_json"
   | "result_find"
+  | "result_copy_range"
   | "result_viewport"
   | "sort_result_rows";
 
@@ -24,6 +25,7 @@ interface ResultFixture {
   jsonCell?: { text: string; chunked?: boolean };
   holdCells?: boolean;
   heldCells: (() => void)[];
+  numericSummary?: boolean;
 }
 
 declare global {
@@ -115,9 +117,11 @@ async function fixture(page: Page) {
                     nativeType:
                       i === 0
                         ? "UInt64"
-                        : i === 2 && state.jsonCell?.chunked
-                          ? "jsonb"
-                          : "String",
+                        : i === 1 && state.numericSummary
+                          ? "Array(Int64)"
+                          : i === 2 && state.jsonCell?.chunked
+                            ? "jsonb"
+                            : "String",
                     nativeTypeId: null,
                     typeModifier: null,
                     nullable: true,
@@ -278,6 +282,14 @@ async function fixture(page: Page) {
             };
           },
           result_copy_range: (args) => {
+            if (state.numericSummary) {
+              state.calls.push({ command: "result_copy_range", ...args });
+              if (args.columnStart !== 0 || args.columnEnd !== 1)
+                throw "This selection includes a large text cell.";
+              return Array.from({ length: args.rowEnd - args.rowStart }, () => [
+                { data: "12", isNull: false, encoding: "utf8" },
+              ]);
+            }
             if (
               (args.rowEnd - args.rowStart) *
                 (args.columnEnd - args.columnStart) >
@@ -1545,6 +1557,7 @@ test("column visibility and fitting preserve selection and keep the result usabl
 }) => {
   await fixture(page);
   await run(page);
+  await expect(page.locator(".column-picker-list li")).toHaveCount(0);
   await page.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
   await page.getByRole("button", { name: "Columns", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Result columns" });
@@ -1553,6 +1566,7 @@ test("column visibility and fitting preserve selection and keep the result usabl
     .click();
   await dialog.getByRole("button", { name: "Auto-fit All" }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.locator(".column-picker-list li")).toHaveCount(0);
   await expect(
     page.getByRole("gridcell", { name: "Row 1, exact_id" }),
   ).toHaveCount(0);
@@ -1567,6 +1581,74 @@ test("column visibility and fitting preserve selection and keep the result usabl
   await expect(
     page.getByRole("gridcell", { name: "Row 1, exact_id" }),
   ).toHaveCSS("text-align", "right");
+});
+
+test("summarizes numeric cells without reading the selected text columns", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    window.__resultFixture.numericSummary = true;
+  });
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
+  await grid.press("Shift+ArrowRight");
+  await expect(page.locator(".status-bar")).toContainText(
+    "Count 2 · Sum 12 · Avg 12",
+  );
+  const reads = await page.evaluate(() =>
+    window.__resultFixture.calls.filter(
+      (call) => call.command === "result_copy_range",
+    ),
+  );
+  expect(reads.length).toBeGreaterThan(0);
+  expect(
+    reads.every((call) => call.columnStart === 0 && call.columnEnd === 1),
+  ).toBe(true);
+});
+
+test("cancels a queued selection summary when leaving the result grid", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    window.__resultFixture.numericSummary = true;
+  });
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 1, exact_id" }),
+  ).toBeVisible();
+  await page.clock.install();
+  const selectionWasQueued = await page.evaluate(async () => {
+    const cell = document.querySelector(
+      '[role="gridcell"][aria-label="Row 1, exact_id"]',
+    )!;
+    cell.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, bubbles: true }),
+    );
+    await Promise.resolve();
+    const count = document
+      .querySelector(".status-bar")!
+      .textContent!.includes("Count 1");
+    const messages = [
+      ...document.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+    ].find((tab) => tab.textContent!.includes("Messages"))!;
+    messages.click();
+    return count;
+  });
+  expect(selectionWasQueued).toBe(true);
+  await expect(grid).toHaveCount(0);
+  await page.clock.runFor(150);
+  expect(
+    await page.evaluate(() =>
+      window.__resultFixture.calls.some(
+        (call) => call.command === "result_copy_range",
+      ),
+    ),
+  ).toBe(false);
+  await expect(page.locator(".status-bar")).not.toContainText("Count 1");
 });
 
 test("JSON node actions copy exact values and paths and highlight repeated text", async ({
