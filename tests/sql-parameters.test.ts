@@ -20,6 +20,15 @@ it("keeps positional parameters in PREPARE statements and dollar-bearing identif
   ).toEqual(["$3"]);
 });
 
+it("keeps native arguments across all statements in an atomic routine body", () => {
+  const sql =
+    "CREATE FUNCTION f(int) RETURNS int LANGUAGE SQL " +
+    "BEGIN ATOMIC SELECT $1; SELECT $1 + 1; END; SELECT $2;";
+  expect(sqlParameters(sql, "postgresql").map(({ name }) => name)).toEqual([
+    "$2",
+  ]);
+});
+
 it("renders data as an isolated literal and validates number inputs", () => {
   const sql = "select :id::int, :value, :empty";
   expect(

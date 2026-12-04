@@ -34,7 +34,7 @@ export const csvImportApi = {
     }),
 };
 
-/** Match names once, preferring exact case, then a unique case-insensitive name. */
+/** Reserve literal matches before trying trimmed and case-insensitive names. */
 export function suggestColumnMapping(
   headers: string[],
   columns: RelationColumn[],
@@ -45,7 +45,13 @@ export function suggestColumnMapping(
       .map((column) => column.name),
   );
   const names = headers.map((header) => header.trim());
-  const mapping = names.map((name) => (available.delete(name) ? name : null));
+  const exact = headers.map((header) =>
+    available.delete(header) ? header : null,
+  );
+  const mapping = exact.map((match, index) => {
+    const name = names[index]!;
+    return match ?? (available.delete(name) ? name : null);
+  });
   const byLowerCase = new Map<string, string | null>();
   for (const name of available) {
     const folded = name.toLocaleLowerCase();

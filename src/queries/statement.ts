@@ -33,6 +33,8 @@ function statementRanges(
   let topTokens: string[] = [];
   let nativePositional = false;
   let headerWords: string[] = [];
+  let createsRoutine = false;
+  let inAtomicBody = false;
   const brackets: number[] = [];
   const postgresParameters = parameter && engine === "postgresql";
   const jsonObjects: JsonObjectArguments[] = [];
@@ -81,11 +83,15 @@ function statementRanges(
         ? jsonObject
         : undefined;
     const readingJsonKey = json && !json.hasSeparator;
-    const readHeader = depth === 0 && headerWords.length < 4;
+    const postgres = engine === "postgresql";
+    const readHeader =
+      (postgres || (parameter && engine === "redshift")) &&
+      depth === 0 &&
+      headerWords.length < 4;
     if (
-      parameter &&
-      engine !== "clickhouse" &&
-      (postgresParameters || readHeader) &&
+      (postgresParameters ||
+        readHeader ||
+        (postgres && createsRoutine && depth === 0)) &&
       identifierStart.test(char)
     ) {
       const wordStart = i++;
@@ -103,9 +109,22 @@ function statementRanges(
         headerWords.push(word);
         const [first, second, third, fourth] = headerWords;
         const kind = second === "OR" && third === "REPLACE" ? fourth : second;
-        nativePositional =
-          first === "PREPARE" ||
-          (first === "CREATE" && (kind === "FUNCTION" || kind === "PROCEDURE"));
+        createsRoutine =
+          first === "CREATE" && (kind === "FUNCTION" || kind === "PROCEDURE");
+        nativePositional = first === "PREPARE" || createsRoutine;
+      }
+      if (postgres && createsRoutine && depth === 0) {
+        if (!inAtomicBody && token === "ATOMIC" && previousToken === "BEGIN") {
+          inAtomicBody = true;
+          token = "<atomic body start>";
+        } else if (
+          inAtomicBody &&
+          token === "END" &&
+          (previousToken === ";" || previousToken === "<atomic body start>")
+        ) {
+          // A CASE or column alias can also contain END inside a body statement.
+          inAtomicBody = false;
+        }
       }
       if (readingJsonKey) {
         if (token === "NOT" && json.keyCanEnd) token = "INFIX NOT";
@@ -227,12 +246,13 @@ function statementRanges(
       }
       continue;
     }
-    if (char === ";" && depth === 0) {
+    if (char === ";" && depth === 0 && !inAtomicBody) {
       statements.push({ from: start, to: i + 1 });
       start = -1;
       topTokens = [];
       headerWords = [];
       nativePositional = false;
+      createsRoutine = false;
       brackets.length = 0;
       jsonObjects.length = 0;
     }

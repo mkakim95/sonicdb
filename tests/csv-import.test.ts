@@ -12,6 +12,14 @@ const column = (name: string, generated = false): RelationColumn => ({
 });
 
 describe("CSV column mapping", () => {
+  it("preserves exact matches for column names with surrounding spaces", () => {
+    expect(
+      suggestColumnMapping(
+        [" amount ", "amount", " TOTAL "],
+        [column("amount"), column(" amount "), column("total")],
+      ),
+    ).toEqual([" amount ", "amount", "total"]);
+  });
   it("reserves exact matches before assigning case-insensitive headers", () => {
     expect(
       suggestColumnMapping(

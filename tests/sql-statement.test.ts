@@ -36,6 +36,20 @@ describe("statement at cursor", () => {
       ),
     ).toEqual(["SELECT ';' FROM users;", "SELECT * FROM orders;"]);
   });
+  it.each([
+    "CREATE FUNCTION answer() RETURNS integer LANGUAGE SQL\n" +
+      "BEGIN ATOMIC SELECT CASE WHEN true THEN 42 ELSE 0 END; SELECT 43; END;",
+    "CREATE OR REPLACE PROCEDURE p() LANGUAGE SQL\n" +
+      "BEGIN /* body */ ATOMIC SELECT 1 AS end; END;",
+  ])("keeps a PostgreSQL atomic routine body together", (routine) => {
+    const doc = `SELECT 0;\n${routine}\nSELECT 2;`;
+    expect(at(doc, doc.indexOf("ATOMIC")).sql).toBe(routine);
+    expect(splitSqlStatements(doc)).toEqual([
+      "SELECT 0;",
+      routine,
+      "SELECT 2;",
+    ]);
+  });
   it("keeps semicolons inside strings, identifiers, comments and dollar quotes", () => {
     const sql =
       "SELECT ';', \"a;b\", $$x;y$$, $tag$z;w$tag$ /* ; */;\nDELETE FROM items;";

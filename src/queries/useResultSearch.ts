@@ -101,8 +101,8 @@ export function useResultSearch(options: {
 
   function onFindInput(event: Event) {
     findTerm.value = (event.target as HTMLInputElement).value;
-    clearTimeout(findDebounce);
-    findDebounce = setTimeout(() => void findNext(0), 200);
+    resetSearch();
+    if (findTerm.value) findDebounce = setTimeout(() => void findNext(0), 200);
   }
 
   function resetSearch() {

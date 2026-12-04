@@ -14,10 +14,10 @@ export function summarizeSelection(
   columnTypes: string[],
 ): SelectionSummary {
   let count = 0;
-  let sum = 0;
+  let integerSum = 0n;
+  let fractionalSum = 0;
   let numericCount = 0;
   let unsafe = false;
-  let integerOnly = true;
   rows.forEach((row) =>
     row.forEach((cell, column) => {
       count++;
@@ -27,20 +27,23 @@ export function summarizeSelection(
         !numericType.test(columnTypes[column] ?? "")
       )
         return;
-      const number = Number(cell.data);
-      if (!Number.isFinite(number) || !cell.data.trim()) return;
-      if (/^[+-]?\d+$/.test(cell.data.trim())) {
-        if (!Number.isSafeInteger(number)) unsafe = true;
-      } else integerOnly = false;
-      sum += number;
+      const text = cell.data.trim();
+      const number = Number(text);
+      if (!text || !Number.isFinite(number)) return;
+      if (/^[+-]?\d+$/.test(text)) {
+        if (Number.isSafeInteger(number)) integerSum += BigInt(number);
+        else unsafe = true;
+      } else fractionalSum += number;
       numericCount++;
     }),
   );
+  const integerTotal = Number(integerSum);
+  const sum = integerTotal + fractionalSum;
   const reliable =
     numericCount > 0 &&
     !unsafe &&
     Number.isFinite(sum) &&
-    (!integerOnly || Number.isSafeInteger(sum));
+    Number.isSafeInteger(integerTotal);
   return {
     count,
     sum: reliable ? sum : null,

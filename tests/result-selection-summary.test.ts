@@ -26,3 +26,14 @@ it("does not report a rounded sum for an unsafe integer", () => {
     ),
   ).toEqual({ count: 1, sum: null, average: null });
 });
+
+it("keeps an exact sum when an intermediate integer total leaves the safe range", () => {
+  const rows = ["9007199254740991", "2", "-9007199254740991"].map((data) => [
+    { data, isNull: false, encoding: "utf8" as const },
+  ]);
+  expect(summarizeSelection(rows, ["bigint"])).toEqual({
+    count: 3,
+    sum: 2,
+    average: 2 / 3,
+  });
+});

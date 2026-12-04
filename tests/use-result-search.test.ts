@@ -216,6 +216,24 @@ describe("retained result search", () => {
     expect(view.requests).toHaveLength(1);
   });
 
+  it.each(["", "refunded"])(
+    "ignores the outstanding match when the input changes to %j",
+    async (term) => {
+      vi.useFakeTimers();
+      let resolve!: (hit: FoundCell | null) => void;
+      const view = mount(() => new Promise((yes) => (resolve = yes)));
+      view.type("paid");
+      const pending = view.findNext(1);
+      view.type(term);
+      if (!term) await vi.advanceTimersByTimeAsync(250);
+      resolve({ row: 9, column: 1, index: 1, matches: 1 });
+      await pending;
+      expect(view.findStatus.value).toBe("");
+      expect(view.found.value).toBeNull();
+      expect(view.revealed).toEqual([]);
+    },
+  );
+
   it("clears the match on no results and shows a native search refusal", async () => {
     let response: FoundCell | null = {
       row: 4,
