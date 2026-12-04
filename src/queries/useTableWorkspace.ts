@@ -529,6 +529,14 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       engine: profile.engine,
       profileId: profile.id,
       expectedTargetKey: profile.targetKey,
+      destination: [
+        profile.name,
+        profile.engine === "postgresql" &&
+          (page.source.database || profile.database),
+        page.source.title,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       nodeId: page.source.nodeId,
     };
   });

@@ -105,7 +105,7 @@ defineExpose({ open });
         />
       </div>
       <p v-if="error" class="query-error" role="alert">{{ error }}</p>
-      <div class="settings-actions">
+      <div class="dialog-actions settings-actions">
         <button type="button" class="secondary-button" @click="finish(null)">
           Cancel
         </button>

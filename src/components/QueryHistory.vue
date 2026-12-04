@@ -58,6 +58,10 @@ function onFilter(event: Event) {
   clearTimeout(debounce);
   debounce = setTimeout(() => void reload(), 180);
 }
+function escape() {
+  if (confirming.value) confirming.value = false;
+  else close();
+}
 function close() {
   lifecycle++;
   busy.value = false;
@@ -145,7 +149,7 @@ defineExpose({ open });
 </script>
 
 <template>
-  <dialog ref="dialog" class="history-dialog" @cancel.prevent="close">
+  <dialog ref="dialog" class="history-dialog" @cancel.prevent="escape">
     <h2>Query history</h2>
     <p v-if="!desktop" class="connection-desktop-note">
       Query history is available in the desktop app.

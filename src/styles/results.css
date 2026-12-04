@@ -275,6 +275,13 @@ button.grid-column-label {
   font-size: 8px;
   color: var(--accent) !important;
 }
+.grid-column .grid-fk {
+  position: absolute;
+  right: 5px;
+  top: 1px;
+  font-size: 11px;
+  color: var(--accent);
+}
 .grid-column strong {
   font-weight: 600;
   overflow: hidden;
@@ -330,7 +337,7 @@ button.grid-column-label {
   font-size: 12px;
   line-height: 27px;
 }
-.grid-row:nth-child(even) .grid-cell {
+:where(.grid-even) .grid-cell {
   background: var(
     --grid-even-bg,
     color-mix(in srgb, var(--surface) 40%, var(--editor))

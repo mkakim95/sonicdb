@@ -77,6 +77,23 @@
 .connection-node.colored {
   box-shadow: inset 3px 0 0 var(--connection-color);
 }
+.colored-descendant > .explorer-node,
+.colored-descendant > .explorer-marker,
+.colored-descendant > .explorer-error {
+  box-shadow: inset 2px 0 0 var(--connection-color);
+}
+.read-only-badge {
+  flex: none;
+  align-self: center;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 1px 3px;
+  color: var(--syntax-number);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.1;
+  text-decoration: none;
+}
 .query-controls.colored {
   background: color-mix(in srgb, var(--connection-color) 12%, var(--editor));
   box-shadow: inset 3px 0 0 var(--connection-color);

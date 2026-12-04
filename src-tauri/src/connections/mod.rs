@@ -12,6 +12,7 @@ mod probe;
 mod redshift_password;
 mod store;
 
+use backup::ProfileColor;
 use model::{
     ConnectionDraft, ConnectionProfile, DeleteConnectionResult, PasswordChange,
     SaveConnectionResult,
@@ -58,7 +59,7 @@ pub async fn list_connections<R: tauri::Runtime>(
 pub async fn import_connection_profiles(
     app: tauri::AppHandle,
     state: tauri::State<'_, ConnectionsState>,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<Vec<ProfileColor>>, String> {
     let Some(path) = crate::sql_files::choose_open_path(&app).await? else {
         return Ok(None);
     };
@@ -72,14 +73,16 @@ pub async fn import_connection_profiles(
 pub async fn export_connection_profiles(
     app: tauri::AppHandle,
     state: tauri::State<'_, ConnectionsState>,
+    colors: Vec<ProfileColor>,
 ) -> Result<bool, String> {
-    let bytes = with_store(app.clone(), state.0.clone(), |store| {
+    let bytes = with_store(app.clone(), state.0.clone(), move |store| {
         backup::encode(
             store
                 .list()?
                 .into_iter()
                 .map(|profile| profile.draft)
                 .collect(),
+            colors,
         )
     })
     .await?;
@@ -114,11 +117,7 @@ pub async fn save_connection<R: tauri::Runtime>(
     let credentials_changed = !matches!(password, PasswordChange::Keep)
         || !matches!(ssh_passphrase, None | Some(PasswordChange::Keep));
     let (mut saved, previous_draft) = with_store(app.clone(), state.0.clone(), move |store| {
-        let previous = draft
-            .id
-            .as_deref()
-            .map(|id| store.draft(id))
-            .transpose()?;
+        let previous = draft.id.as_deref().map(|id| store.draft(id)).transpose()?;
         let saved = store.save_with_ssh(
             draft,
             password,

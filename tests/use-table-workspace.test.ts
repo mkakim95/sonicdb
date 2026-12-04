@@ -288,6 +288,7 @@ describe("table workspace lifecycle", () => {
       engine: "postgresql",
       profileId: "p1",
       expectedTargetKey: "original-route",
+      destination: "Warehouse · analytics · public.orders",
       nodeId: f.node.id,
     });
     f.session.value.outcome!.result.sets[0]!.rowVersions = false;
@@ -321,6 +322,7 @@ describe("table workspace lifecycle", () => {
       engine: "clickhouse",
       profileId: profile.id,
       expectedTargetKey: profile.targetKey,
+      destination: "Warehouse · public.orders",
       nodeId: f.node.id,
     });
     f.profiles.value[0]!.readOnly = true;

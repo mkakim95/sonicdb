@@ -86,9 +86,6 @@ defineExpose({ guarded });
       {{ pendingError }}
     </p>
     <div class="dialog-actions">
-      <button :disabled="submitting" @click="resolvePending('submit')">
-        {{ submitting ? "Applying…" : "Apply" }}
-      </button>
       <button
         class="danger-button"
         :disabled="submitting"
@@ -97,11 +94,19 @@ defineExpose({ guarded });
         Discard
       </button>
       <button
+        autofocus
         class="secondary-button"
         :disabled="submitting"
         @click="resolvePending('cancel')"
       >
         Cancel
+      </button>
+      <button
+        class="primary-button"
+        :disabled="submitting"
+        @click="resolvePending('submit')"
+      >
+        {{ submitting ? "Applying…" : "Apply" }}
       </button>
     </div>
   </dialog>

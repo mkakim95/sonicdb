@@ -27,7 +27,7 @@ defineExpose({ dialog, keepButton });
   <dialog
     ref="discardDialog"
     class="discard-dialog"
-    @cancel.prevent="emit('keepEditing')"
+    @cancel.prevent="!fileSaving && !applyingClose && emit('keepEditing')"
   >
     <template v-if="pendingClose?.kind === 'file'">
       <div class="dialog-symbol" aria-hidden="true">!</div>
@@ -38,6 +38,13 @@ defineExpose({ dialog, keepButton });
       </p>
       <div class="dialog-actions">
         <button
+          class="danger-button"
+          :disabled="fileSaving"
+          @click="emit('discard')"
+        >
+          Don't Save
+        </button>
+        <button
           ref="keepButton"
           class="secondary-button"
           :disabled="fileSaving"
@@ -46,14 +53,11 @@ defineExpose({ dialog, keepButton });
           Cancel
         </button>
         <button
-          class="danger-button"
+          class="primary-button"
           :disabled="fileSaving"
-          @click="emit('discard')"
+          @click="emit('saveFileAndClose')"
         >
-          Don't Save
-        </button>
-        <button :disabled="fileSaving" @click="emit('saveFileAndClose')">
-          Save
+          {{ fileSaving ? "Saving…" : "Save" }}
         </button>
       </div>
     </template>
@@ -66,6 +70,13 @@ defineExpose({ dialog, keepButton });
       </p>
       <div class="dialog-actions">
         <button
+          class="secondary-button"
+          :disabled="fileSaving || !!saveError"
+          @click="emit('keepDraftsAndQuit')"
+        >
+          Keep Drafts
+        </button>
+        <button
           ref="keepButton"
           class="secondary-button"
           :disabled="fileSaving"
@@ -74,18 +85,15 @@ defineExpose({ dialog, keepButton });
           Cancel
         </button>
         <button
-          class="secondary-button"
-          :disabled="fileSaving || !!saveError"
-          @click="emit('keepDraftsAndQuit')"
+          class="primary-button"
+          :disabled="fileSaving"
+          @click="emit('saveFilesAndQuit')"
         >
-          Keep Drafts
-        </button>
-        <button :disabled="fileSaving" @click="emit('saveFilesAndQuit')">
-          Save to Files
+          {{ fileSaving ? "Saving…" : "Save to Files" }}
         </button>
       </div>
     </template>
-    <form v-else method="dialog" @submit.prevent="emit('discard')">
+    <template v-else>
       <div class="dialog-symbol" aria-hidden="true">!</div>
       <h2>
         {{
@@ -108,29 +116,36 @@ defineExpose({ dialog, keepButton });
       </p>
       <div class="dialog-actions">
         <button
-          v-if="
-            (pendingClose?.kind === 'tab' || pendingClose?.kind === 'app') &&
-            hasPendingEdits
-          "
-          type="button"
+          v-if="hasPendingEdits || applyingClose"
+          class="danger-button"
           :disabled="applyingClose"
-          @click="emit('submitAndClose')"
+          @click="emit('discard')"
         >
-          Apply and close
+          {{
+            pendingClose?.kind === "tab" ? "Discard and close" : "Close SonicDB"
+          }}
         </button>
         <button
           ref="keepButton"
-          type="button"
           class="secondary-button"
           @click="emit('keepEditing')"
         >
-          Keep editing</button
-        ><button class="danger-button" type="submit" :disabled="applyingClose">
+          Keep editing
+        </button>
+        <button
+          v-if="hasPendingEdits || applyingClose"
+          class="primary-button"
+          :disabled="applyingClose"
+          @click="emit('submitAndClose')"
+        >
+          {{ applyingClose ? "Applying…" : "Apply and close" }}
+        </button>
+        <button v-else class="danger-button" @click="emit('discard')">
           {{
             pendingClose?.kind === "tab" ? "Discard and close" : "Close SonicDB"
           }}
         </button>
       </div>
-    </form>
+    </template>
   </dialog>
 </template>

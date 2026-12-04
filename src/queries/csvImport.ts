@@ -13,6 +13,7 @@ export interface CsvPreview {
 export interface CsvImportTarget {
   engine: "postgresql" | "clickhouse";
   profileId: string;
+  destination: string;
   expectedTargetKey: string;
   nodeId: string;
 }

@@ -33,6 +33,8 @@ test("a connection's active query can be cancelled by its execution identity", a
       const state = {
         calls: [] as { command: string; args: Record<string, unknown> }[],
         active: true,
+        holdRefresh: false,
+        releaseRefresh: null as (() => void) | null,
       };
       Object.assign(window, {
         isTauri: true,
@@ -43,8 +45,14 @@ test("a connection's active query can be cancelled by its execution identity", a
           invoke: window.__createNativeInvoke(
             {
               list_connections: () => [only],
-              list_active_queries: (args) => {
+              list_active_queries: async (args) => {
                 state.calls.push({ command: "list_active_queries", args });
+                if (state.holdRefresh) {
+                  await new Promise<void>((resolve) => {
+                    state.releaseRefresh = resolve;
+                  });
+                  return [];
+                }
                 return state.active
                   ? [
                       {
@@ -93,12 +101,38 @@ test("a connection's active query can be cancelled by its execution identity", a
     },
     profile,
   );
+  await page.clock.install();
   await page.goto("/");
   await connectionAction(page, "Warehouse", "Database monitor…");
   const dialog = page.getByRole("dialog", { name: "Database monitor" });
   await expect(dialog.getByText("SELECT pg_sleep(30)")).toBeVisible();
+  await page.evaluate(() => ((window as any).__monitorTest.holdRefresh = true));
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.waitForFunction(
+    () => !!(window as any).__monitorTest.releaseRefresh,
+  );
   await dialog.getByRole("button", { name: "Cancel query" }).click();
+  await page.evaluate(() => {
+    (window as any).__monitorTest.holdRefresh = false;
+    (window as any).__monitorTest.releaseRefresh();
+  });
   await expect(dialog.getByText(/Cancel this query/)).toBeVisible();
+  const refreshCount = () =>
+    page.evaluate(
+      () =>
+        (window as any).__monitorTest.calls.filter(
+          (call: { command: string }) => call.command === "list_active_queries",
+        ).length,
+    );
+  const before = await refreshCount();
+  await page.clock.fastForward(6000);
+  expect(await refreshCount()).toBe(before);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/Cancel this query/)).toBeHidden();
+  await page.clock.fastForward(3000);
+  await expect.poll(refreshCount).toBeGreaterThan(before);
+  await dialog.getByRole("button", { name: "Cancel query" }).click();
   await dialog.getByRole("button", { name: "Confirm cancellation" }).click();
   await expect(dialog.getByText(/No active queries/)).toBeVisible();
   const calls = await page.evaluate(() => (window as any).__monitorTest.calls);

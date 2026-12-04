@@ -7,7 +7,26 @@ use std::{
     path::Path,
 };
 
-const VERSION: u32 = 1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum ConnectionColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Violet,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ProfileColor {
+    pub id: String,
+    pub color: Option<ConnectionColor>,
+}
+
+pub(super) type PortableProfile = (ConnectionDraft, Option<ConnectionColor>);
 const MAX_PROFILES: usize = 1_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const INVALID: &str = "Choose a valid SonicDB connection profiles JSON file.";
@@ -18,6 +37,8 @@ const TOO_LARGE: &str = "A profile backup can contain up to 1,000 profiles and 1
 struct Backup {
     version: u32,
     profiles: Vec<ConnectionDraft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    colors: Vec<Option<ConnectionColor>>,
 }
 
 fn public_ca(pem: &str) -> Result<String, String> {
@@ -55,14 +76,14 @@ fn portable(mut draft: ConnectionDraft) -> Result<ConnectionDraft, String> {
     Ok(draft)
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Result<Vec<ConnectionDraft>, String> {
+pub(super) fn parse(bytes: &[u8]) -> Result<Vec<PortableProfile>, String> {
     if bytes.len() > MAX_BYTES {
         return Err(TOO_LARGE.into());
     }
     let backup: Backup =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
             .map_err(|_| INVALID)?;
-    if backup.version != VERSION {
+    if !matches!(backup.version, 1 | 2) {
         return Err("This connection profiles file uses an unsupported version.".into());
     }
     if backup.profiles.len() > MAX_PROFILES {
@@ -71,19 +92,47 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<ConnectionDraft>, String> {
     if backup.profiles.is_empty() {
         return Err("The file contains no connection profiles.".into());
     }
-    backup.profiles.into_iter().map(portable).collect()
+    if !backup.colors.is_empty() && backup.colors.len() != backup.profiles.len() {
+        return Err(INVALID.into());
+    }
+    backup
+        .profiles
+        .into_iter()
+        .enumerate()
+        .map(|(index, draft)| {
+            Ok((
+                portable(draft)?,
+                backup.colors.get(index).copied().flatten(),
+            ))
+        })
+        .collect()
 }
 
-pub(super) fn encode(drafts: Vec<ConnectionDraft>) -> Result<Vec<u8>, String> {
+pub(super) fn encode(
+    drafts: Vec<ConnectionDraft>,
+    colors: Vec<ProfileColor>,
+) -> Result<Vec<u8>, String> {
     if drafts.len() > MAX_PROFILES {
         return Err(TOO_LARGE.into());
     }
     if drafts.is_empty() {
         return Err("There are no connection profiles to export.".into());
     }
+    let by_id: std::collections::HashMap<_, _> = colors
+        .into_iter()
+        .filter_map(|entry| entry.color.map(|color| (entry.id, color)))
+        .collect();
+    let mut colors: Vec<_> = drafts
+        .iter()
+        .map(|draft| draft.id.as_ref().and_then(|id| by_id.get(id).copied()))
+        .collect();
+    if colors.iter().all(Option::is_none) {
+        colors.clear();
+    }
     let profiles = drafts.into_iter().map(portable).collect::<Result<_, _>>()?;
     let mut bytes = serde_json::to_vec_pretty(&Backup {
-        version: VERSION,
+        version: if colors.is_empty() { 1 } else { 2 },
+        colors,
         profiles,
     })
     .map_err(|_| "Could not prepare the connection profiles file.")?;
@@ -94,7 +143,7 @@ pub(super) fn encode(drafts: Vec<ConnectionDraft>) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub(super) fn read(path: &Path) -> Result<Vec<ConnectionDraft>, String> {
+pub(super) fn read(path: &Path) -> Result<Vec<PortableProfile>, String> {
     if !path.is_file() {
         return Err(INVALID.into());
     }

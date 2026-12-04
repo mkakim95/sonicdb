@@ -6,9 +6,11 @@
   border-radius: 5px;
   padding: 5px;
 }
-.transaction-warning,
-.query-error {
+.transaction-warning {
   color: var(--syntax-number);
+}
+.query-error {
+  color: var(--error-text);
 }
 .query-error,
 .query-notice {

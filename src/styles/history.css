@@ -5,12 +5,7 @@
   width: min(760px, calc(var(--ui-viewport-width) - 32px));
   max-height: min(calc(var(--ui-viewport-height) * 0.9), 850px);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 10px;
   padding: 24px;
-  background: var(--editor);
-  color: var(--text);
-  box-shadow: var(--shadow);
 }
 /* Only the entries scroll, so the search controls and Close stay put however
    long the history is. A closed dialog keeps the UA's `display: none`. */
@@ -28,9 +23,6 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-}
-.history-dialog::backdrop {
-  background: var(--backdrop);
 }
 .history-dialog h2 {
   font-size: 17px;

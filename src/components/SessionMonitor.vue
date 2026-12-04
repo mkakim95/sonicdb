@@ -57,7 +57,13 @@ function close() {
 
 async function refresh() {
   const target = profile.value;
-  if (!target || view.value !== "queries" || loading.value || cancelling.value)
+  if (
+    !target ||
+    view.value !== "queries" ||
+    loading.value ||
+    pending.value ||
+    cancelling.value
+  )
     return;
   const version = generation;
   loading.value = true;
@@ -66,8 +72,6 @@ async function refresh() {
     if (version !== generation) return;
     queries.value = result;
     error.value = "";
-    if (pending.value && !result.some((row) => sameQuery(row, pending.value!)))
-      pending.value = null;
   } catch (cause) {
     if (version !== generation) return;
     queries.value = [];
@@ -75,6 +79,19 @@ async function refresh() {
   } finally {
     if (version === generation) loading.value = false;
   }
+}
+
+function requestCancellation(query: ActiveQuery) {
+  // Discard any poll already in flight so the confirmed row stays in place.
+  generation++;
+  loading.value = false;
+  pending.value = query;
+}
+
+function escape() {
+  if (cancelling.value) return;
+  if (pending.value) pending.value = null;
+  else close();
 }
 
 function sameQuery(a: ActiveQuery, b: ActiveQuery) {
@@ -134,7 +151,7 @@ defineExpose({ open });
     ref="dialog"
     class="history-dialog session-monitor-dialog"
     aria-labelledby="session-monitor-title"
-    @cancel.prevent="close"
+    @cancel.prevent="escape"
   >
     <h2 id="session-monitor-title">Database monitor</h2>
     <p class="session-monitor-target">
@@ -160,7 +177,7 @@ defineExpose({ open });
         <span>Up to 200 running queries</span>
         <button
           class="secondary-button"
-          :disabled="loading || cancelling"
+          :disabled="loading || cancelling || !!pending"
           @click="refresh"
         >
           {{ loading ? "Refreshing…" : "Refresh" }}
@@ -196,7 +213,11 @@ defineExpose({ open });
               v-if="pending && sameQuery(query, pending)"
               class="session-monitor-confirm"
             >
-              <span>Cancel this query from {{ query.user }}?</span>
+              <span>{{
+                query.user
+                  ? `Cancel this query from ${query.user}?`
+                  : "Cancel this query?"
+              }}</span>
               <button
                 class="secondary-button"
                 :disabled="cancelling"
@@ -217,7 +238,7 @@ defineExpose({ open });
               class="secondary-button"
               aria-label="Cancel query"
               :disabled="!query.id || cancelling"
-              @click="pending = query"
+              @click="requestCancellation(query)"
             >
               Cancel query
             </button>

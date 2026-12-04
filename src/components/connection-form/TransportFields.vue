@@ -29,7 +29,6 @@ const {
   loadCaCertificate,
   enableSsl,
   chooseTlsMode,
-  enableSsh,
   changeSshAuth,
   openSshKeyPicker,
   openClientCertificatePicker,
@@ -53,39 +52,19 @@ const ticked = (event: Event) =>
   <div class="connection-section connection-wide">
     <h3>SSH and TLS</h3>
     <div class="connection-section-fields">
-      <template v-if="draft.aws || draft.ssm">
-        <label class="connection-wide"
-          >Connection route
-          <select
-            :value="route"
-            @change="setRoute(($event.target as HTMLSelectElement).value)"
-          >
-            <option value="direct">Direct</option>
-            <option value="ssh">SSH tunnel</option>
-            <option value="ssm">AWS SSM port forwarding</option>
-          </select>
-        </label>
-      </template>
-      <template v-else>
-        <label class="connection-wide connection-checkbox">
-          <input
-            type="checkbox"
-            :checked="sshEnabled"
-            @change="enableSsh(ticked($event))"
-          />
-          Use SSH tunnel
-        </label>
-        <label
-          v-if="draft.engine === 'postgresql'"
-          class="connection-wide connection-checkbox"
+      <label class="connection-wide"
+        >Connection route
+        <select
+          :value="route"
+          @change="setRoute(($event.target as HTMLSelectElement).value)"
         >
-          <input
-            type="checkbox"
-            @change="setRoute(ticked($event) ? 'ssm' : 'direct')"
-          />
-          Use AWS SSM port forwarding
-        </label>
-      </template>
+          <option value="direct">Direct</option>
+          <option value="ssh">SSH tunnel</option>
+          <option v-if="draft.engine !== 'clickhouse'" value="ssm">
+            AWS SSM port forwarding
+          </option>
+        </select>
+      </label>
       <template v-if="draft.ssm">
         <label class="connection-wide"
           >SSM managed node
@@ -321,7 +300,7 @@ const ticked = (event: Event) =>
         v-if="
           useSsl &&
           draft.tlsMode !== 'require' &&
-          (caSelection === 'custom' || (!draft.aws && caSelection === 'none'))
+          (draft.engine === 'clickhouse' || caSelection === 'custom')
         "
         class="connection-wide connection-nested"
         >CA certificate (PEM)<textarea
@@ -330,14 +309,18 @@ const ticked = (event: Event) =>
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          placeholder="Optional — leave empty to use the system trust store"
+          :placeholder="
+            draft.engine === 'clickhouse'
+              ? 'Optional — leave empty to use the system trust store'
+              : 'Paste the PEM certificate'
+          "
         ></textarea>
       </label>
       <div
         v-if="
           useSsl &&
           draft.tlsMode !== 'require' &&
-          (caSelection === 'custom' || (!draft.aws && caSelection === 'none'))
+          (draft.engine === 'clickhouse' || caSelection === 'custom')
         "
         class="connection-wide connection-nested"
       >

@@ -461,6 +461,12 @@ test("a connection's colour marks its tabs and the toolbar, and is remembered", 
   // The row itself carries it, and the other connection's does not.
   await expect(connection(page, "Warehouse")).toHaveClass(/colored/);
   await expect(connection(page, "Staging")).not.toHaveClass(/colored/);
+  await connection(page, "Warehouse").click();
+  const child = page.locator(".colored-descendant > .explorer-node").first();
+  await expect(child).toHaveCSS("box-shadow", /rgb\(229, 72, 77\).*2px/);
+  await connection(page, "Warehouse").click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(connection(page, "Warehouse copy")).toHaveClass(/colored/);
   await connection(page, "Warehouse").click({ button: "right" });
   await menu.getByRole("menuitem", { name: "New Query Console" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");

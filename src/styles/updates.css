@@ -34,8 +34,7 @@
   max-height: calc(var(--ui-viewport-height) - 40px);
   overflow: auto;
 }
-.updates-dialog .update-version,
-.updates-dialog .update-hint {
+.updates-dialog .update-version {
   color: var(--secondary);
   font-size: 12px;
 }
@@ -50,10 +49,6 @@
 .updates-dialog progress {
   width: 100%;
   accent-color: var(--accent);
-}
-.update-error {
-  color: var(--danger-strong);
-  overflow-wrap: anywhere;
 }
 .update-actions {
   display: flex;

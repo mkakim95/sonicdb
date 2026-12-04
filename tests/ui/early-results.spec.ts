@@ -358,8 +358,14 @@ test("loads PostgreSQL edit keys only after a previewed table read completes", a
   expect(
     await page.evaluate(() => (window as any).__editProgress.relationReads()),
   ).toBe(0);
+  const closeResult = page.getByRole("button", { name: /Close result / });
+  await expect(closeResult).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Add row", exact: true }),
+  ).toHaveCount(0);
   await page.evaluate(() => (window as any).__editProgress.finish());
   await expect(page.locator(".output-status")).toContainText("1 row");
+  await expect(closeResult).toBeEnabled();
   await expect
     .poll(() =>
       page.evaluate(() => (window as any).__editProgress.relationReads()),

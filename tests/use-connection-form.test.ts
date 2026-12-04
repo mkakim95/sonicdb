@@ -666,6 +666,18 @@ describe("choosing how the tunnel logs in", () => {
 describe("choosing which databases the explorer shows", () => {
   const server = ["analytics", "demo-gen", "kcell-zoo", "reporting"];
 
+  it("opens the database picker before a session database has been entered", async () => {
+    const view = form();
+    await view.open();
+    view.chooseAllDatabases(false);
+    expect(view.allDatabases.value).toBe(false);
+    view.draft.value.database = "reporting";
+    await nextTick();
+    expect(view.draft.value.databases).toEqual(["reporting"]);
+    await view.open();
+    expect(view.allDatabases.value).toBe(true);
+  });
+
   it("starts on every database and narrows to the chosen ones", async () => {
     const listDatabases = vi.fn().mockResolvedValue(server);
     const view = form(listDatabases);

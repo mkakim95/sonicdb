@@ -1,12 +1,17 @@
-import { computed, onBeforeUnmount, type Ref, watch } from "vue";
+import { computed, onBeforeUnmount, shallowRef, type Ref, watch } from "vue";
 import type { EditorState } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 import {
   captureExecution,
   positionInEditor,
+  type EditorError,
   type ExecutionOrigin,
 } from "./errors";
-import { QuerySessions, type TableReadContext } from "./sessions";
+import {
+  QuerySessions,
+  type QueryMessage,
+  type TableReadContext,
+} from "./sessions";
 import { queryApi, queriesAvailable } from "./api";
 import { checkQuerySafety, type QueryWarning } from "./safety";
 
@@ -15,7 +20,7 @@ export function useQueryExecution(options: {
   activeTab: Ref<{ state: EditorState }>;
   getState: (id: string) => EditorState | undefined;
   engineOf?: (id: string) => Engine | undefined;
-  revealActiveError?: () => void;
+  revealActiveError?: (error: EditorError) => void;
   confirmDangerous?: (
     id: string,
     sql: string,
@@ -66,24 +71,32 @@ export function useQueryExecution(options: {
       sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
   );
 
-  const errorPosition = computed(() => {
-    const message = session.value.latestExecution?.messages.find(
-      (m) => m.kind === "error" && m.position !== null,
-    );
-    return positionInEditor(
-      sessions.origin(activeId.value),
-      activeTab.value.state.doc,
-      message?.position ?? null,
-    );
-  });
-
-  function navigateError(position: number) {
+  const selectedError = shallowRef<QueryMessage>();
+  function editorError(message?: QueryMessage): EditorError | null {
+    if (!message || message.kind !== "error") return null;
     const range = positionInEditor(
       sessions.origin(activeId.value),
       activeTab.value.state.doc,
-      position,
+      message.position,
     );
-    if (range && range.from === errorPosition.value?.from) revealActiveError();
+    return range && { ...range, message: message.text };
+  }
+  const errorPosition = computed(() => {
+    const messages = session.value.latestExecution?.messages;
+    const selected = selectedError.value;
+    return editorError(
+      selected && messages?.includes(selected)
+        ? selected
+        : messages?.find((m) => m.kind === "error" && m.position !== null),
+    );
+  });
+
+  function navigateError(message: QueryMessage) {
+    if (!session.value.latestExecution?.messages.includes(message)) return;
+    const error = editorError(message);
+    if (!error) return;
+    selectedError.value = message;
+    revealActiveError(error);
   }
 
   // Returns the submission so a caller that owns the statement — the pager —

@@ -449,6 +449,7 @@ export function useConnectionForm(options: {
     if (options.busy.value) return;
     formGeneration++;
     original.value = profile ?? null;
+    resetDatabases({ resetLoading: true });
     draft.value = draftFromProfile(profile, engine, folder);
     if (draft.value.ssm) enableSsl(true);
     sshAside.value = null;
@@ -466,13 +467,12 @@ export function useConnectionForm(options: {
     urlExpanded.value = false;
     urlError.value = "";
     urlNotices.value = [];
-    resetDatabases({ resetLoading: true });
     await nextTick();
     formDialog.value?.showModal();
   }
 
   function closeForm() {
-    if (!options.busy.value) resetForm();
+    if (!options.busy.value && !saving.value && !testing.value) resetForm();
   }
 
   function resetForm() {
@@ -529,6 +529,7 @@ export function useConnectionForm(options: {
       connectTimeoutSeconds: parsed.connectTimeoutSeconds,
     };
     formGeneration++;
+    resetDatabases({ resetLoading: true });
     draft.value = next;
     passwordValue.value = parsed.password || "";
     sshPassphraseValue.value = "";
@@ -537,7 +538,6 @@ export function useConnectionForm(options: {
     sshAside.value = null;
     ssmAside.value = null;
     sshKeyPathAside.value = "";
-    resetDatabases({ resetLoading: true });
     tested.value = "";
     formError.value = "";
     urlNotices.value = [...parsed.notices];
@@ -652,6 +652,8 @@ export function useConnectionForm(options: {
     summary,
     transportNote,
     formError,
+    testing,
+    saving,
     tested,
     connectionUrl,
     urlExpanded,

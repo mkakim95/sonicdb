@@ -1,16 +1,7 @@
 .discard-dialog {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-  color: var(--text);
   width: 420px;
   max-width: calc(var(--ui-viewport-width) - 40px);
   padding: 26px;
-  box-shadow: var(--shadow);
-}
-.discard-dialog::backdrop {
-  background: var(--backdrop-soft);
-  backdrop-filter: blur(2px);
 }
 .dialog-symbol {
   width: 30px;
@@ -35,6 +26,9 @@
   max-height: calc(var(--ui-viewport-height) - 40px);
   overflow: auto;
 }
+.csv-import-destination {
+  overflow-wrap: anywhere;
+}
 .csv-import-dialog .csv-import-intro,
 .csv-import-dialog .csv-import-note,
 .csv-import-dialog .csv-import-error {
@@ -46,7 +40,7 @@
   font-size: 12px;
 }
 .csv-import-error {
-  color: var(--danger-strong);
+  color: var(--error-text);
   font-size: 12px;
 }
 .csv-import-table-wrap {
@@ -177,21 +171,6 @@
   justify-content: flex-end;
   gap: 10px;
 }
-.secondary-button,
-.danger-button {
-  font-size: 12px;
-  padding: 9px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--control-border);
-}
-.danger-button {
-  background: var(--danger-strong);
-  color: var(--on-danger);
-  border-color: var(--danger-strong);
-}
-.danger-button:not(:disabled):hover {
-  background: var(--danger-strong-hover);
-}
 .platform-error {
   position: absolute;
   bottom: 35px;
@@ -288,7 +267,7 @@
   border-radius: 4px;
 }
 .palette-list li[aria-selected="true"] {
-  background: var(--active-line);
+  background: var(--accent-soft);
 }
 .palette-list small {
   display: block;

@@ -16,12 +16,12 @@ import SqlRelationActions from "./SqlRelationActions.vue";
 import type { MetadataNode, MetadataSearchHit } from "../metadata/types";
 import type { ConnectionProfile } from "../connections/types";
 import type { Engine } from "../connections/types";
-import type { ErrorRange } from "../queries/errors";
+import type { EditorError } from "../queries/errors";
 const props = defineProps<{
   tab: SqlTab;
   profile?: ConnectionProfile;
   database?: string;
-  error?: ErrorRange | null;
+  error?: EditorError | null;
   /** The dialect the tab speaks: its connection's, or PostgreSQL's without one. */
   engine?: Engine;
   /** Reads the tables and views of the database the tab runs in. */
@@ -108,16 +108,16 @@ function applyCompletion() {
 }
 let displayedError = "";
 function applyError() {
-  const key = `${props.tab.id}:${props.error?.from}:${props.error?.to}`;
+  const key = `${props.tab.id}:${props.error?.from}:${props.error?.to}:${props.error?.message}`;
   if (!view || key === displayedError) return;
   displayedError = key;
   view.dispatch({ effects: queryError.of(props.error ?? null) });
 }
-function revealError() {
-  if (!view || !props.error) return;
+function revealError(error: EditorError) {
+  if (!view) return;
   view.dispatch({
-    selection: { anchor: props.error.from, head: props.error.to },
-    effects: EditorView.scrollIntoView(props.error.from, { y: "center" }),
+    selection: { anchor: error.from, head: error.to },
+    effects: EditorView.scrollIntoView(error.from, { y: "center" }),
   });
   view.focus();
 }

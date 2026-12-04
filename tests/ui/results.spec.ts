@@ -173,6 +173,19 @@ async function fixture(page: Page) {
                   position,
                   truncated: false,
                 },
+                ...(args.sql.includes("missing_table")
+                  ? [
+                      {
+                        kind: "error" as const,
+                        text: "relation missing_table does not exist",
+                        sqlState: "42P01",
+                        position:
+                          Array.from(args.sql.split("missing_table")[0]!)
+                            .length + 1,
+                        truncated: false,
+                      },
+                    ]
+                  : []),
               ],
               messagesTruncated: false,
               analysisAvailable: false,
@@ -494,6 +507,12 @@ test("result tabs show a recognizable query, per-set rows, duration, and partial
     "title",
     "SELECT * FROM invoices",
   );
+  const header = (await page.locator(".output-header").boundingBox())!;
+  const strip = (await tabs.boundingBox())!;
+  const card = (await first.boundingBox())!;
+  expect(strip.y).toBeGreaterThanOrEqual(header.y);
+  expect(strip.y + strip.height).toBeLessThanOrEqual(header.y + header.height);
+  expect(card.y + card.height).toBeLessThanOrEqual(strip.y + strip.height);
   await run(page, "SELECT * FROM limited_result");
   const limited = tabs.getByRole("tab").first();
   await expect(limited).toContainText("limited_result #1");
@@ -890,7 +909,7 @@ test("maps a selected Unicode SQL error into CodeMirror and clears it after edit
   page,
 }) => {
   await fixture(page);
-  const sql = "-- prefix\nSELECT '🙂Ж', bad_name";
+  const sql = "-- prefix\nSELECT '🙂Ж', bad_name FROM missing_table";
   await page.locator(".cm-content").fill(sql);
   // Execute only line two; offsets returned by PostgreSQL start at this selection.
   await page.locator(".cm-content").press("End");
@@ -898,13 +917,20 @@ test("maps a selected Unicode SQL error into CodeMirror and clears it after edit
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.getByRole("tabpanel", { name: "Messages" })).toBeVisible();
   await expect(page.locator(".cm-query-error")).toHaveText("b");
-  await page.getByRole("button", { name: "Go to error" }).click();
+  const links = page.getByRole("button", { name: "Go to error" });
+  await links.nth(1).click();
+  await expect(page.locator(".cm-query-error")).toHaveText("m");
+  await expect(page.locator(".cm-query-error")).toHaveAttribute(
+    "title",
+    "relation missing_table does not exist",
+  );
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await links.first().click();
+  await expect(page.locator(".cm-query-error")).toHaveText("b");
   await page.locator(".cm-content").press("ArrowRight");
   await page.locator(".cm-content").press("x");
   await expect(page.locator(".cm-query-error")).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Go to error" }),
-  ).toBeDisabled();
+  await expect(links.nth(1)).toBeDisabled();
 });
 for (const colorScheme of ["light", "dark"] as const)
   test(`result inspector ${colorScheme} theme`, async ({ page }) => {
@@ -1316,6 +1342,30 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   });
   await expect.poll(async () => (await pinned.boundingBox())?.x).toBe(left);
 
+  await pinned.click();
+  await grid.press("ArrowRight");
+  const first = grid.getByRole("gridcell", {
+    name: "Row 1, exact_id",
+    exact: true,
+  });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => grid.evaluate((el) => el.scrollLeft)).toBe(0);
+  await grid.press("ArrowRight");
+  const second = grid.getByRole("gridcell", {
+    name: "Row 1, column_1",
+    exact: true,
+  });
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  const pinBounds = (await pinned.boundingBox())!;
+  const nextBounds = (await second.boundingBox())!;
+  expect(nextBounds.x).toBeGreaterThanOrEqual(
+    pinBounds.x + pinBounds.width - 1,
+  );
+  expect(nextBounds.x).toBeLessThan(
+    (await grid.boundingBox())!.x + (await grid.boundingBox())!.width,
+  );
+  await grid.press("Home");
+  await expect(pinned).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "Row View", exact: true }).click();
   const row = page.getByRole("dialog", { name: "Row View" });
   await row
@@ -1356,4 +1406,77 @@ test("parameters run against the template's connection without rewriting the edi
       sql: "SELECT (42)::integer, (NULL), (42), ':ignored'",
       historySql: sql,
     });
+});
+
+test("keeps row stripes stable and scrolls by the minimum distance during keyboard selection", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const row = grid.getByRole("gridcell", {
+    name: "Row 3, exact_id",
+    exact: true,
+  });
+  await expect(row).toBeVisible();
+  const color = await row.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  await grid.evaluate((el) => {
+    el.scrollTop = 28;
+  });
+  await expect(
+    grid.getByRole("rowheader", { name: "Row 1", exact: true }),
+  ).toHaveCount(0);
+  await expect(row).toHaveCSS("background-color", color);
+  await row.click();
+  const last = await grid.evaluate((el) =>
+    Math.floor((el.scrollTop + el.clientHeight - 34) / 28),
+  );
+  await grid
+    .getByRole("gridcell", { name: `Row ${last}, exact_id`, exact: true })
+    .click();
+  const before = await grid.evaluate((el) => el.scrollTop);
+  await grid.press("ArrowDown");
+  await expect(
+    grid.getByRole("gridcell", {
+      name: `Row ${last + 1}, exact_id`,
+      exact: true,
+    }),
+  ).toHaveAttribute("aria-selected", "true");
+  const delta = (await grid.evaluate((el) => el.scrollTop)) - before;
+  expect(delta).toBeGreaterThan(0);
+  expect(delta).toBeLessThanOrEqual(28);
+  await grid.press("PageDown");
+  await expect
+    .poll(() => grid.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(before + delta);
+  await grid.press("Meta+Home");
+  await expect(
+    grid.getByRole("gridcell", { name: "Row 1, exact_id", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await grid.press("Meta+a");
+  await expect(grid.getByRole("gridcell", { selected: false })).toHaveCount(0);
+  await grid.press("Escape");
+  await grid.getByRole("button", { name: "Select all cells" }).click();
+  await expect(grid.getByRole("gridcell", { selected: false })).toHaveCount(0);
+});
+
+test("closes individual result tabs and keeps the latest query messages", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const tabs = page.getByRole("tablist", { name: "Query result tabs" });
+  const close = tabs.getByRole("button", { name: /Close result/ });
+  await expect(close).toHaveCount(3);
+  await close.first().click();
+  await expect(tabs.getByRole("tab", { selected: true })).toContainText("#2");
+  await close.last().click();
+  await close.first().click();
+  await expect(
+    page.getByRole("heading", { name: "No result open" }),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: /Messages/ }).click();
+  await expect(page.getByText("NOTICE: synthetic result")).toBeVisible();
 });

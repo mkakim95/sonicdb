@@ -293,6 +293,39 @@ export class QuerySessions {
     s.selectedSetIndex = setIndex;
     void this.syncVisibility();
   }
+  async closeResult(
+    id: string,
+    resultId: string,
+    setIndex: number,
+  ): Promise<void> {
+    const s = this.states[id];
+    if (!s || s.closing) return;
+    const index = s.results.findIndex(
+      (entry) =>
+        entry.outcome.result.resultId === resultId &&
+        entry.setIndex === setIndex,
+    );
+    if (index < 0 || s.results[index]!.outcome.status === "running") return;
+    s.results.splice(index, 1);
+    if (
+      s.outcome?.result.resultId === resultId &&
+      s.selectedSetIndex === setIndex
+    ) {
+      const next = s.results[index] ?? s.results[index - 1];
+      s.outcome = next?.outcome ?? null;
+      s.selectedSetIndex = next?.setIndex ?? 0;
+      const preview = this.previews.get(id);
+      if (preview)
+        preview.selectedElsewhere =
+          !!next && next.outcome.queryId !== preview.queryId;
+    }
+    const release = !s.results.some(
+      (entry) => entry.outcome.result.resultId === resultId,
+    );
+    if (release && s.latestResultId === resultId) s.latestResultId = null;
+    await this.syncVisibility();
+    if (release) await this.api.releaseResult?.(resultId).catch(() => {});
+  }
   toggleResultPin(id: string, resultId: string, setIndex: number) {
     const tab = this.get(id).results.find(
       (entry) =>

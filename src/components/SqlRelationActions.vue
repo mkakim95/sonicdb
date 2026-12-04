@@ -351,7 +351,13 @@ defineExpose({ keydown, contextmenu, close });
     >
       <header>
         <strong>{{ title }}</strong
-        ><button aria-label="Close documentation" @click="close">×</button>
+        ><button
+          class="icon-button"
+          aria-label="Close documentation"
+          @click="close"
+        >
+          ×
+        </button>
       </header>
       <div v-if="loading" role="status">Loading table information…</div>
       <p v-if="message" role="status">{{ message }}</p>
@@ -426,8 +432,11 @@ defineExpose({ keydown, contextmenu, close });
         >Key details are available for PostgreSQL.</small
       >
       <footer v-if="target">
-        <button @click="openData">Open Data <kbd>⌘B</kbd></button
-        ><button @click="showInTree">Show in tree</button>
+        <button class="primary-button" @click="openData">
+          Open Data <kbd>⌘B</kbd></button
+        ><button class="secondary-button" @click="showInTree">
+          Show in tree
+        </button>
       </footer>
     </div>
   </Teleport>
@@ -461,9 +470,18 @@ footer {
 header strong {
   overflow-wrap: anywhere;
 }
-button {
-  font: inherit;
-  cursor: pointer;
+.redshift-storage {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 10px;
+}
+.redshift-storage dt {
+  color: var(--secondary);
+}
+.redshift-storage dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .sql-documentation-body {
   overflow: auto;
@@ -499,6 +517,6 @@ small {
 }
 kbd {
   margin-left: 10px;
-  color: var(--muted);
+  color: inherit;
 }
 </style>

@@ -84,7 +84,8 @@ const problems = computed(() =>
 const flagged = computed(
   () => new Set(problems.value.map((problem) => sectionOf(problem.field))),
 );
-const confirmingClose = ref(false);
+const discardDialog = useTemplateRef<HTMLDialogElement>("discardDialog");
+const keepEditing = useTemplateRef<HTMLButtonElement>("keepEditing");
 let handoffClose = false;
 let executionPending = false;
 let disposed = false;
@@ -141,9 +142,10 @@ async function showProblem(field: string) {
   )?.focus();
 }
 function requestClose() {
-  if (designer.changed.value && !designer.stale.value)
-    confirmingClose.value = true;
-  else dialog.value?.close();
+  if (designer.changed.value && !designer.stale.value) {
+    discardDialog.value?.showModal();
+    keepEditing.value?.focus();
+  } else dialog.value?.close();
 }
 async function apply(run: boolean) {
   const handoff = await designer.prepare(run);
@@ -361,7 +363,9 @@ function closed() {
           Open in Console
         </button>
         <button
-          class="primary"
+          :class="
+            mode.kind === 'dropColumn' ? 'danger-button' : 'primary-button'
+          "
           :disabled="!designer.canApply.value"
           @click="apply(true)"
         >
@@ -378,15 +382,34 @@ function closed() {
     <div v-if="designer.status.value !== 'ready'" class="dialog-actions">
       <button @click="requestClose">Cancel</button>
     </div>
-    <div
-      v-if="confirmingClose"
-      role="alertdialog"
-      aria-label="Discard changes?"
-      class="designer-discard"
-    >
-      <p>Discard your changes to this table?</p>
-      <button @click="dialog?.close()">Discard</button>
-      <button autofocus @click="confirmingClose = false">Keep editing</button>
+  </dialog>
+  <dialog
+    ref="discardDialog"
+    role="alertdialog"
+    aria-labelledby="designer-discard-title"
+    aria-describedby="designer-discard-description"
+    class="discard-dialog"
+  >
+    <h2 id="designer-discard-title">Discard changes?</h2>
+    <p id="designer-discard-description">Discard your changes to this table?</p>
+    <div class="dialog-actions">
+      <button
+        ref="keepEditing"
+        class="secondary-button"
+        autofocus
+        @click="discardDialog?.close()"
+      >
+        Keep editing
+      </button>
+      <button
+        class="danger-button"
+        @click="
+          discardDialog?.close();
+          dialog?.close();
+        "
+      >
+        Discard
+      </button>
     </div>
   </dialog>
 </template>

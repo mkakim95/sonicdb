@@ -490,8 +490,13 @@ test("Add column closes an untouched form and asks before discarding edits", asy
   await page.getByRole("menuitem", { name: "Add column…" }).click();
   await dialog.getByLabel("Column name", { exact: true }).fill("kept");
   await page.keyboard.press("Escape");
-  const discard = dialog.getByRole("alertdialog", { name: "Discard changes?" });
-  await discard.getByRole("button", { name: "Keep editing" }).click();
+  const discard = page.getByRole("alertdialog", { name: "Discard changes?" });
+  await expect(
+    discard.getByRole("button", { name: "Keep editing" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(discard).toBeHidden();
+  await expect(dialog.getByLabel("Column name", { exact: true })).toBeFocused();
   await expect(dialog.getByLabel("Column name", { exact: true })).toHaveValue(
     "kept",
   );
@@ -696,7 +701,7 @@ test("closing with changes asks first; Escape without changes just closes", asyn
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Table comment").fill("Mine");
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  const discard = dialog.getByRole("alertdialog", { name: "Discard changes?" });
+  const discard = page.getByRole("alertdialog", { name: "Discard changes?" });
   await discard.getByRole("button", { name: "Keep editing" }).click();
   await expect(dialog.getByLabel("Table comment")).toHaveValue("Mine");
   await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -999,7 +1004,10 @@ test("Edit column requires identity start and keeps primary key non-null", async
     dialog.getByRole("button", { name: "Execute", exact: true }),
   ).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard changes?" })
+    .getByRole("button", { name: "Discard", exact: true })
+    .click();
   await row(page, "id bigint").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Edit column…" }).click();
   const key = page.getByRole("dialog", { name: "Edit column id in orders" });

@@ -287,6 +287,20 @@ const executed = (page: Page) =>
 const openDatabase = (page: Page) =>
   tree(page).getByRole("treeitem", { name: "analytics" }).click();
 
+test("hover keeps the selected tree row highlighted", async ({ page }) => {
+  await native(page);
+  await openDatabase(page);
+  const row = tree(page).getByRole("treeitem", { name: "analytics" });
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  const editor = page.getByLabel("SQL editor");
+  await editor.hover();
+  const selected = await row.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  await row.hover();
+  await expect(row).toHaveCSS("background-color", selected);
+});
+
 test("double-clicking a table opens its first 500 rows in a tab of its own", async ({
   page,
 }) => {
@@ -435,7 +449,7 @@ test("routing the active profile through a bastion drops the previous server's t
 
   await connectionAction(page, "Warehouse", "Edit…");
   const form = page.getByRole("dialog");
-  await form.getByLabel("Use SSH tunnel").check();
+  await form.getByLabel("Connection route").selectOption("ssh");
   await form.getByLabel("Authentication").selectOption("privateKey");
   await form
     .getByRole("textbox", { name: /SSH host/i })

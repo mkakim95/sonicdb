@@ -132,31 +132,53 @@ test("small labels are readable in the dark theme", async ({ page }) => {
         .locator(selector)
         .evaluate((element) => parseFloat(getComputedStyle(element).fontSize)),
     ).toBeGreaterThanOrEqual(12);
-  const contrast = await page.evaluate(() => {
-    const style = getComputedStyle(document.documentElement);
-    const rgb = (value: string) => {
-      const hex = value.trim().slice(1);
-      return [0, 2, 4].map(
-        (offset) => parseInt(hex.slice(offset, offset + 2), 16) / 255,
-      );
-    };
-    const luminance = (value: string) =>
-      rgb(value)
-        .map((channel) =>
-          channel <= 0.04045
-            ? channel / 12.92
-            : ((channel + 0.055) / 1.055) ** 2.4,
-        )
-        .reduce(
-          (sum, channel, index) =>
-            sum + channel * [0.2126, 0.7152, 0.0722][index],
-          0,
-        );
-    const foreground = luminance(style.getPropertyValue("--muted"));
-    const background = luminance(style.getPropertyValue("--editor"));
-    return (foreground + 0.05) / (background + 0.05);
-  });
-  expect(contrast).toBeGreaterThanOrEqual(4.5);
+});
+
+test("error text and accented labels meet contrast requirements in each theme", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await openFromFooter(page);
+  for (const theme of ["dark", "light", "umber"]) {
+    await settings(page).getByLabel("Theme").selectOption(theme);
+    const pairs = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const luminance = (token: string) => {
+        const hex = style.getPropertyValue(token).trim().slice(1);
+        return [0, 2, 4].reduce((sum, offset, index) => {
+          const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+          return (
+            sum +
+            (channel <= 0.04045
+              ? channel / 12.92
+              : ((channel + 0.055) / 1.055) ** 2.4) *
+              [0.2126, 0.7152, 0.0722][index]
+          );
+        }, 0);
+      };
+      return [
+        ["--muted", "--editor"],
+        ["--muted", "--accent-soft"],
+        ["--accent", "--accent-soft"],
+        ["--error-text", "--editor"],
+        ["--error-text", "--surface"],
+        ["--error-text", "--panel"],
+      ].map(([foreground, background]) => {
+        const a = luminance(foreground);
+        const b = luminance(background);
+        return {
+          foreground,
+          background,
+          ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+        };
+      });
+    });
+    for (const pair of pairs)
+      expect(
+        pair.ratio,
+        `${theme} ${pair.foreground} on ${pair.background}`,
+      ).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test("Umber applies the warm palette and is restored from settings", async ({

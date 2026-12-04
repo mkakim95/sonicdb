@@ -45,7 +45,7 @@ defineProps<{ kind: Engine | "folder" | "source"; label?: string }>();
   >
     <!-- Four columns and the short fifth, the ClickHouse mark. -->
     <path
-      fill="#f7ce46"
+      fill="var(--clickhouse-mark)"
       d="M0 0h2v11H0zM3 0h2v14H3zM6 0h2v14H6zM9 0h2v14H9zM12 5h2v3h-2z"
     />
     <path fill="#ea3323" d="M0 11h2v3H0z" />

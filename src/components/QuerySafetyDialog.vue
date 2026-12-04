@@ -47,7 +47,7 @@ defineExpose({ confirm });
             : "Run dangerous SQL?"
         }}
       </h2>
-      <p class="query-safety-target">{{ request.target }}</p>
+      <p class="query-safety-target">Target: {{ request.target }}</p>
       <template v-if="request.dropContext">
         <p>
           Table: {{ request.dropContext.table }}. Stored column values will be
@@ -97,7 +97,14 @@ defineExpose({ confirm });
   overflow: auto;
 }
 .query-safety-target {
-  color: var(--muted);
+  display: inline-block;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--text);
+  font-weight: 650;
   overflow-wrap: anywhere;
 }
 .query-safety-reasons {

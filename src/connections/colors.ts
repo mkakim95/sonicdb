@@ -56,10 +56,15 @@ export function useConnectionColors(
     loaded = true;
     colors.value = readColors(storage);
   }
-  function setColor(profileId: string, name: ConnectionColor | null) {
+  function setColors(
+    entries: ReadonlyArray<{ id: string; color: ConnectionColor | null }>,
+  ) {
+    if (!entries.length) return;
     const next = { ...colors.value };
-    if (name) next[profileId] = name;
-    else delete next[profileId];
+    for (const { id, color } of entries) {
+      if (color) next[id] = color;
+      else delete next[id];
+    }
     colors.value = next;
     try {
       storage?.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -69,7 +74,9 @@ export function useConnectionColors(
   }
   return {
     colors,
-    setColor,
+    setColors,
+    setColor: (id: string, color: ConnectionColor | null) =>
+      setColors([{ id, color }]),
     colorOf: (profileId: string | undefined) =>
       profileId ? colorValue(colors.value[profileId]) : "",
   };

@@ -22,6 +22,8 @@ async function native(page: Page) {
       const eventHandlers: Record<string, number> = {};
       let nextCallback = 0;
       const state = {
+        releaseSave: null as (() => void) | null,
+        holdSave: false,
         saves: [] as string[],
         saveBindings: [] as SqlFileBinding[],
         opens: 0,
@@ -68,6 +70,10 @@ async function native(page: Page) {
                 );
               },
               save_sql_file: async (args) => {
+                if (state.holdSave)
+                  await new Promise<void>((resolve) => {
+                    state.releaseSave = resolve;
+                  });
                 state.saves.push(String(args.text));
                 state.saveBindings.push(args.file);
                 if (state.saveResult === "error")
@@ -423,9 +429,19 @@ test("Quit waits for a successful file save before closing", async ({
     .fill("SELECT changed;");
   await page.evaluate(() => {
     (window as any).__fileMock.saveResult = "conflict";
+    (window as any).__fileMock.holdSave = true;
     (window as any).__fileMock.emitClose();
   });
   await page.getByRole("button", { name: "Save to Files" }).click();
+  await page.waitForFunction(() => !!(window as any).__fileMock.releaseSave);
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog").getByRole("button", { name: "Saving…" }),
+  ).toBeDisabled();
+  await page.evaluate(() => {
+    (window as any).__fileMock.holdSave = false;
+    (window as any).__fileMock.releaseSave();
+  });
   await expect(
     page.getByRole("dialog").getByText(/changed on disk/i),
   ).toBeVisible();

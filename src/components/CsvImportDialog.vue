@@ -75,6 +75,9 @@ async function submit() {
     @cancel="submitting && $event.preventDefault()"
   >
     <h2>Import CSV</h2>
+    <p class="csv-import-destination">
+      Destination: <strong>{{ target.destination }}</strong>
+    </p>
     <p class="csv-import-intro">
       {{ preview.name }} · {{ formatCount(preview.rows) }} data rows. Map file
       columns to table columns. Unmapped columns are skipped.
@@ -174,6 +177,7 @@ async function submit() {
         Cancel
       </button>
       <button
+        class="primary-button"
         :disabled="!!problem || submitting || preview.rows === 0"
         @click="submit"
       >

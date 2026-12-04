@@ -1,11 +1,11 @@
-.cell-changed {
-  background: var(--cell-changed) !important;
+.grid-cell.cell-changed:not(.cell-selected) {
+  background: var(--cell-changed);
 }
 .row-new {
   background: var(--row-new);
 }
-.row-deleted {
-  opacity: 0.55;
+.row-deleted .grid-cell {
+  color: var(--error-text);
   text-decoration: line-through;
 }
 .cell-editor {
@@ -24,11 +24,15 @@
 }
 .edit-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+}
+.edit-bar button {
+  padding: 4px 9px;
 }
 .edit-bar p {
   margin: 0 0 0 8px;
@@ -39,4 +43,14 @@
   min-height: 120px;
   box-sizing: border-box;
   resize: vertical;
+  padding: 8px;
+  background: var(--editor);
+  color: var(--text);
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
 }

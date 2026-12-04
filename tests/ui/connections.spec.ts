@@ -92,9 +92,10 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
               hasPassword: false,
             },
           ];
-          return 1;
+          return [{ id: "imported-1", color: "red" }];
         },
-        export_connection_profiles: () => {
+        export_connection_profiles: ({ colors }) => {
+          Object.assign(state, { exportedColors: colors });
           state.transferred.push("export");
           return true;
         },
@@ -227,7 +228,7 @@ test("connection actions stay visible while only the fields scroll at 1280×720"
   for (const name of ["Test connection", "Save connection"])
     await expect(actions.getByRole("button", { name })).toBeInViewport();
 
-  await dialog.getByLabel("Use SSH tunnel").check();
+  await dialog.getByLabel("Connection route").selectOption("ssh");
   await dialog.getByLabel("Use SSL").check();
   await dialog.getByText("Additional settings", { exact: true }).click();
   const before = {
@@ -486,13 +487,18 @@ test("a connection can be saved and reopened in read-only mode", async ({
   await native(page, [profile]);
   await connectionAction(page, "Warehouse", "Edit…");
   await page.getByLabel("Read-only connection").check();
+  await page.getByLabel("Connection color").selectOption("red");
   await page.getByRole("button", { name: "Save connection" }).click();
   const saved = await page.evaluate(
     () => (window as any).__connectionTest.calls.at(-1)?.draft.readOnly,
   );
   expect(saved).toBe(true);
+  await expect(page.getByRole("treeitem", { name: /Warehouse/ })).toHaveClass(
+    /colored/,
+  );
   await connectionAction(page, "Warehouse", "Edit…");
   await expect(page.getByLabel("Read-only connection")).toBeChecked();
+  await expect(page.getByLabel("Connection color")).toHaveValue("red");
 });
 
 test("enabling SSH shows tunnel fields and requires them before save", async ({
@@ -500,7 +506,7 @@ test("enabling SSH shows tunnel fields and requires them before save", async ({
 }) => {
   await native(page);
   await addDataSource(page);
-  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
     .getByRole("textbox", { name: "Name", exact: true })
@@ -548,7 +554,7 @@ test("saved SSH passphrase is shown as kept and can be replaced or forgotten", a
     .getByRole("button", { name: "Keep it" })
     .click();
   await expect(passphrase).toHaveAttribute("placeholder", "Saved passphrase");
-  await page.getByLabel("Use SSH tunnel").uncheck();
+  await page.getByLabel("Connection route").selectOption("direct");
   // Disabling the tunnel has already decided the passphrase, so the form
   // reports what saving will do instead of asking for a done action.
   await expect(passphrase).toBeHidden();
@@ -566,7 +572,7 @@ test("a tunnel can log in with a password and never asks for a key", async ({
 }) => {
   await native(page);
   await addDataSource(page);
-  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Connection route").selectOption("ssh");
   // Password is what a fresh tunnel offers, because it needs no file first.
   await expect(page.getByLabel("Authentication")).toHaveValue("password");
   await expect(
@@ -657,6 +663,7 @@ test("no typed field in the connection form is subject to WebKit correction", as
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
+  await page.getByRole("combobox", { name: "CA trust" }).selectOption("custom");
   const fields = page.locator(
     ".connection-fields input:not([type='number']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
@@ -681,19 +688,30 @@ test("no typed field in the connection form is subject to WebKit correction", as
   expect(unguarded).toEqual([]);
 });
 
-// `.connection-fields input` styles every field in the grid; the checkbox is
-// not a field, and a 100%-wide one turns the whole row into its hit area.
-test("the tunnel switch is a checkbox beside its label, not a field", async ({
+test("the connection route stays selectable across direct, SSH, and SSM", async ({
   page,
 }) => {
-  await native(page);
-  await addDataSource(page);
-  const checkbox = await page.getByLabel("Use SSH tunnel").boundingBox();
-  const row = await page
-    .locator("label", { hasText: "Use SSH tunnel" })
-    .boundingBox();
-  expect(checkbox!.width).toBeLessThan(40);
-  expect(row!.height).toBeLessThan(24);
+  await native(page, [profile]);
+  await connectionAction(page, "Warehouse", "Edit…");
+  const route = page.getByLabel("Connection route");
+  await expect(route).toHaveValue("direct");
+  await route.selectOption("ssh");
+  await expect(page.getByLabel("SSH host")).toBeVisible();
+  await route.selectOption("ssm");
+  await expect(page.getByLabel("SSH host")).toBeHidden();
+  await page.getByLabel("SSM managed node").fill("i-0123456789abcdef");
+  const details = page.getByText("Additional settings", { exact: true });
+  await details.click();
+  const plugin = page.getByLabel("Session Manager plugin path");
+  await plugin.fill("relative/path");
+  await details.click();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(plugin).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "full path",
+  );
+  await route.selectOption("direct");
+  await expect(page.getByLabel("SSM managed node")).toBeHidden();
 });
 
 // Unticking the box to look at the form without the tunnel must not cost the
@@ -704,12 +722,12 @@ test("re-enabling the tunnel keeps its settings and saves without retyping", asy
 }) => {
   await native(page, [tunnelProfile]);
   await connectionAction(page, "SSH Profile", "Edit…");
-  await page.getByLabel("Use SSH tunnel").uncheck();
+  await page.getByLabel("Connection route").selectOption("direct");
   await expect(
     page.getByRole("textbox", { name: "SSH host", exact: true }),
   ).toBeHidden();
 
-  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Connection route").selectOption("ssh");
   await expect(
     page.getByRole("textbox", { name: "SSH host", exact: true }),
   ).toHaveValue("bastion.example.test");
@@ -749,7 +767,7 @@ test("the native key chooser fills the path, and cancelling leaves it alone", as
 }) => {
   await native(page);
   await addDataSource(page);
-  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   const keyPath = page.getByRole("textbox", { name: /SSH private key/i });
 
@@ -810,7 +828,7 @@ test("a saved database password cannot be kept across a bastion change", async (
 test("test failure message identifies the failing hop", async ({ page }) => {
   await native(page);
   await addDataSource(page);
-  await page.getByLabel("Use SSH tunnel").check();
+  await page.getByLabel("Connection route").selectOption("ssh");
   await page.getByLabel("Authentication").selectOption("privateKey");
   await page
     .getByRole("textbox", { name: "Name", exact: true })
@@ -894,6 +912,12 @@ test("test and save cannot be duplicated while a request is pending", async ({
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(
     page.getByRole("button", { name: "Test connection" }),
+  ).toHaveText("Testing…");
+  await expect(
+    page.getByRole("button", { name: "Save connection" }),
+  ).toHaveText("Save connection");
+  await expect(
+    page.getByRole("button", { name: "Test connection" }),
   ).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "Save connection" }),
@@ -906,6 +930,12 @@ test("test and save cannot be duplicated while a request is pending", async ({
     (window as any).__connectionTest.pendingSave = true;
   });
   await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(
+    page.getByRole("button", { name: "Save connection" }),
+  ).toHaveText("Saving…");
+  await expect(
+    page.getByRole("button", { name: "Test connection" }),
+  ).toHaveText("Test connection");
   await expect(
     page.getByRole("button", { name: "Save connection" }),
   ).toBeDisabled();
@@ -1145,7 +1175,7 @@ test("folders group connections in the tree, and the form files one into them", 
   // apart without reading the line under the name.
   await expect(
     tree.locator('[aria-level="2"]').first().locator(".tree-icon path").first(),
-  ).toHaveAttribute("fill", "#f7ce46");
+  ).toHaveCSS("fill", "rgb(247, 206, 70)");
   await expect(
     tree.locator('[aria-level="2"]').last().locator(".tree-icon path"),
   ).toHaveAttribute("fill", "#5090bf");
@@ -1443,9 +1473,18 @@ test("TLS verification modes explain their guarantees and hide unused CA setting
     page.getByRole("textbox", { name: "CA certificate (PEM)" }),
   ).toBeHidden();
   await page.getByLabel("Certificate check").selectOption("verify-ca");
+  const pem = page.getByRole("textbox", { name: "CA certificate (PEM)" });
+  await expect(pem).toBeHidden();
+  const ca = page.getByRole("combobox", { name: "CA trust" });
+  await ca.selectOption("custom");
+  await expect(pem).toBeVisible();
+  await page.getByRole("button", { name: "Load PEM file…" }).click();
+  await expect(pem).toHaveValue(/BEGIN CERTIFICATE/);
+  await ca.selectOption("none");
+  await expect(pem).toBeHidden();
   await expect(
-    page.getByRole("textbox", { name: "CA certificate (PEM)" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Load PEM file…" }),
+  ).toBeHidden();
 });
 
 test("client certificate and key can be chosen and are cleared when TLS is disabled", async ({
@@ -1626,6 +1665,9 @@ test("imports profiles from the connection menu and reports a successful export"
     sidebar.getByText("Imported Warehouse", { exact: true }),
   ).toBeVisible();
 
+  await expect(
+    sidebar.getByRole("treeitem", { name: /Imported Warehouse/ }),
+  ).toHaveClass(/colored/);
   await sidebar.getByRole("button", { name: "New", exact: true }).click();
   await page
     .getByRole("menuitem", { name: "Export Connection Profiles…" })
@@ -1645,4 +1687,7 @@ test("imports profiles from the connection menu and reports a successful export"
         ).__connectionTest.transferred,
     ),
   ).toEqual(["import", "export"]);
+  expect(
+    await page.evaluate(() => (window as any).__connectionTest.exportedColors),
+  ).toEqual([{ id: "imported-1", color: "red" }]);
 });

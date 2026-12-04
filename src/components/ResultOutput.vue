@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, toRaw, useTemplateRef, watch } from "vue";
-import type { QueryOutcome, ResultTab } from "../queries/sessions";
+import type {
+  QueryMessage,
+  QueryOutcome,
+  ResultTab,
+} from "../queries/sessions";
 import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
@@ -45,7 +49,7 @@ const props = defineProps<{
   importDisabledReason?: string;
 }>();
 const emit = defineEmits<{
-  navigate: [position: number];
+  navigate: [message: QueryMessage];
   toggleExpand: [];
   /** Draw the page starting at this row offset. */
   goto: [offset: number];
@@ -60,6 +64,7 @@ const emit = defineEmits<{
   stabilizeOrder: [];
   openRow: [target: RowTarget];
   selectTab: [resultId: string, setIndex: number];
+  closeTab: [resultId: string, setIndex: number];
   pinTab: [resultId: string, setIndex: number];
   selectionSummary: [summary: SelectionSummary | null];
   load: [];
@@ -195,7 +200,11 @@ function selectedRange(bounds: GridBounds | null) {
   const count =
     (bounds.rowEnd - bounds.rowStart) * (bounds.columnEnd - bounds.columnStart);
   emit("selectionSummary", { count, sum: null, average: null });
-  if (count > 10_000) return;
+  if (
+    count > 10_000 ||
+    bounds.rowEnd > (result.value.sets[setIndex.value]?.rowCount ?? 0)
+  )
+    return;
   const id = result.value.resultId;
   const set = setIndex.value;
   const types =
@@ -297,7 +306,9 @@ const outputStatus = computed(() => {
       ? "Running query…"
       : props.page?.rows === -1
         ? "Data not loaded"
-        : "No query executed";
+        : props.latestExecution
+          ? "No result selected"
+          : "No query executed";
   const rows = formatRows(outcome.rowsSeen);
   const summary = `${rows} · ${formatCount(outcome.elapsedMs)} ms`;
   if (outcome.status === "completed") return summary;
@@ -342,39 +353,75 @@ const outputStatus = computed(() => {
       </div>
       <div v-if="tabs.length" class="result-tabs-row">
         <div class="result-tabs" role="tablist" aria-label="Query result tabs">
-          <button
+          <div
             v-for="item in tabItems"
             :key="`${item.tab.outcome.queryId}:${item.tab.setIndex}`"
-            role="tab"
-            class="result-tab"
-            :title="item.view.title"
-            :aria-selected="
-              item.tab.outcome.queryId === outcome?.queryId &&
-              item.tab.setIndex === setIndex
-            "
-            @click="
-              panel = 'results';
-              emit(
-                'selectTab',
-                item.tab.outcome.result.resultId,
-                item.tab.setIndex,
-              );
-            "
+            class="result-tab-item"
           >
-            <span class="result-tab-heading">
-              <span v-if="item.tab.pinned" aria-label="Pinned">📌</span>
-              <span class="result-tab-name">{{ item.view.name }}</span>
-              <span class="result-tab-time">{{ item.view.time }}</span>
-            </span>
-            <span class="result-tab-detail">
-              {{ item.view.rows }} · {{ item.view.duration }}
-              <span v-if="item.view.partial" class="result-tab-partial"
-                >Partial</span
-              >
-              <span v-else-if="item.view.running">Running</span>
-              <span v-else-if="item.view.cleared">Cleared</span>
-            </span>
-          </button>
+            <button
+              role="tab"
+              class="result-tab"
+              :title="item.view.title"
+              :aria-selected="
+                item.tab.outcome.queryId === outcome?.queryId &&
+                item.tab.setIndex === setIndex
+              "
+              @click="
+                panel = 'results';
+                emit(
+                  'selectTab',
+                  item.tab.outcome.result.resultId,
+                  item.tab.setIndex,
+                );
+              "
+            >
+              <span class="result-tab-heading">
+                <svg
+                  v-if="item.tab.pinned"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  role="img"
+                  aria-label="Pinned"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m9 2 5 5-2 1-2 3-5-5 3-2z M7.5 8.5 3 13" />
+                </svg>
+                <span class="result-tab-name">{{ item.view.name }}</span>
+                <span class="result-tab-time">{{ item.view.time }}</span>
+              </span>
+              <span class="result-tab-detail">
+                {{ item.view.rows }} · {{ item.view.duration }}
+                <span v-if="item.view.partial" class="result-tab-partial"
+                  >Partial</span
+                >
+                <span v-else-if="item.view.running">Running</span>
+                <span v-else-if="item.view.cleared">Cleared</span>
+              </span>
+            </button>
+            <button
+              class="result-tab-close"
+              :aria-label="`Close result ${item.view.name}`"
+              :title="
+                item.view.running
+                  ? 'This result is still running'
+                  : `Close result ${item.view.name}`
+              "
+              :disabled="item.view.running || edits?.submitting"
+              @click="
+                emit(
+                  'closeTab',
+                  item.tab.outcome.result.resultId,
+                  item.tab.setIndex,
+                )
+              "
+            >
+              ×
+            </button>
+          </div>
         </div>
         <button
           v-if="selectedTab"
@@ -432,7 +479,7 @@ const outputStatus = computed(() => {
         <p>Results were cleared. Run the query again.</p>
       </div>
       <div
-        v-else-if="page && page.rows < 0 && !hasData"
+        v-else-if="page && (page.rows < 0 || !outcome) && !hasData"
         class="unloaded-table"
         role="tabpanel"
         aria-label="Results"
@@ -549,7 +596,7 @@ const outputStatus = computed(() => {
             v-if="page && edits?.state === 'editable' && setIndex === 0"
             class="secondary-button"
             :disabled="busy || edits.submitting"
-            @click="edits.addRow()"
+            @click="grid?.addNewRow()"
           >
             Add row
           </button>
@@ -716,14 +763,18 @@ const outputStatus = computed(() => {
               ? "No tabular result"
               : busy
                 ? "Running query…"
-                : "Your results will appear here"
+                : latestExecution
+                  ? "No result open"
+                  : "Your results will appear here"
           }}
         </h2>
         <p>
           {{
             outcome
               ? "See Messages for command details."
-              : "Write a query. Connect a database. Explore your data."
+              : latestExecution
+                ? "Run a query to open a new result."
+                : "Write a query. Connect a database. Explore your data."
           }}
         </p>
       </div>
@@ -767,7 +818,7 @@ const outputStatus = computed(() => {
               v-if="message.kind === 'error' && message.position !== null"
               class="secondary-button"
               :disabled="!canNavigate"
-              @click="emit('navigate', message.position)"
+              @click="emit('navigate', message)"
             >
               Go to error
             </button>

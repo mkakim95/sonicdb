@@ -296,6 +296,12 @@ test("renames and deletes only after row confirmation", async ({ page }) => {
   await row(page, "Daily count")
     .getByRole("button", { name: "Rename", exact: true })
     .click();
+  await dialog(page).getByLabel("New name").fill("Abandoned name");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page).getByLabel("New name")).toBeHidden();
+  await row(page, "Daily count")
+    .getByRole("button", { name: "Rename", exact: true })
+    .click();
   await dialog(page).getByLabel("New name").fill("Order count");
   await dialog(page).getByRole("button", { name: "Save name" }).click();
   await expect(row(page, "Order count")).toBeVisible();
@@ -308,6 +314,14 @@ test("renames and deletes only after row confirmation", async ({ page }) => {
   expect(
     await page.evaluate(() => (window as any).__savedTest.rows.length),
   ).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect(row(page, "Order count")).toBeVisible();
+  await expect(
+    row(page, "Order count").getByRole("button", { name: "Confirm delete" }),
+  ).toBeHidden();
+  await row(page, "Order count")
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
   await row(page, "Order count")
     .getByRole("button", { name: "Confirm delete" })
     .click();

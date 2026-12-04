@@ -81,23 +81,51 @@
 .designer-problems {
   color: var(--danger);
 }
-.designer-discard {
-  padding: 16px;
-  border: 1px solid var(--border);
+.designer-warnings {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-inline-start: 3px solid currentColor;
+  color: var(--syntax-number);
+  background: var(--panel);
+}
+ul.designer-warnings {
+  padding-inline-start: 30px;
+}
+.designer-engine {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.table-designer .designer-engine label {
+  display: grid;
+  gap: 4px;
+}
+.designer-engine input {
+  min-width: 0;
+}
+.designer-engine > :is(pre, p) {
+  grid-column: 1 / -1;
+}
+.column-list {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.column-list ol {
+  margin: 0;
+  padding-inline-start: 24px;
+}
+.column-list ol:empty {
+  display: none;
+}
+.column-list li {
+  margin-block: 3px;
+  overflow-wrap: anywhere;
 }
 
 .table-designer {
   box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 12px;
   padding: 22px;
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow);
-}
-.table-designer::backdrop {
-  background: var(--backdrop-soft);
-  backdrop-filter: blur(2px);
 }
 .table-designer fieldset {
   border: 1px solid var(--border);
@@ -124,16 +152,11 @@
 .table-designer input:disabled {
   opacity: 0.6;
 }
-.table-designer button {
+.table-designer :where(button:not(.primary-button, .danger-button)) {
   padding: 6px 10px;
   border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--panel);
-}
-.table-designer button.primary {
-  background: var(--accent);
-  color: var(--editor);
-  border-color: var(--accent);
 }
 .designer-grid th {
   color: var(--secondary);

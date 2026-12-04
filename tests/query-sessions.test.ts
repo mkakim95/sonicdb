@@ -53,6 +53,31 @@ function fixture() {
   };
 }
 describe("query session ownership", () => {
+  it("closes a single result set and releases its handle only after the last set closes", async () => {
+    const { api, sessions, execution } = fixture();
+    sessions.select("a", "p");
+    await sessions.activate("a");
+    const run = sessions.run("a", "select 1; select 2; select 3");
+    execution.resolve({
+      queryId: "query-1",
+      status: "completed",
+      session: snapshot,
+      result: { resultId: "r1", status: "completed", sets: [{}, {}, {}] },
+    });
+    await run;
+    await sessions.closeResult("a", "r1", 2);
+    expect(sessions.get("a").selectedSetIndex).toBe(0);
+    await sessions.closeResult("a", "r1", 0);
+    expect(sessions.get("a").selectedSetIndex).toBe(1);
+    expect(api.releaseResult).not.toHaveBeenCalled();
+    sessions.toggleResultPin("a", "r1", 1);
+    await sessions.closeResult("a", "r1", 1);
+    expect(sessions.get("a").results).toEqual([]);
+    expect(sessions.get("a").outcome).toBeNull();
+    expect(sessions.get("a").latestExecution?.queryId).toBe("query-1");
+    expect(api.setResultActive).toHaveBeenLastCalledWith("r1", false);
+    expect(api.releaseResult).toHaveBeenCalledExactlyOnceWith("r1");
+  });
   it("maps retained ClickHouse script results to their statements when a later command fails", async () => {
     const { sessions, execution } = fixture();
     sessions.select("a", "p");

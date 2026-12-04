@@ -122,22 +122,26 @@ onBeforeUnmount(() => void updates.dispose());
         max="100"
         aria-label="Update progress"
       />
-      <p v-else class="update-hint">
+      <p v-else class="dialog-notice">
         SonicDB will check for unsaved work before restarting.
       </p>
     </template>
     <p v-else-if="phase === 'current'" role="status">You're up to date.</p>
-    <p v-if="error" class="update-error" role="alert">{{ error }}</p>
+    <p v-if="error" class="dialog-error" role="alert">{{ error }}</p>
     <div class="update-actions">
-      <button :disabled="installing" @click="close">
+      <button class="secondary-button" :disabled="installing" @click="close">
         {{ release ? "Later" : "Close" }}
       </button>
-      <button v-if="phase === 'installed'" class="primary" @click="restart">
+      <button
+        v-if="phase === 'installed'"
+        class="primary-button"
+        @click="restart"
+      >
         Restart SonicDB
       </button>
       <button
         v-else-if="release"
-        class="primary"
+        class="primary-button"
         :disabled="busy"
         @click="install"
       >
@@ -145,7 +149,7 @@ onBeforeUnmount(() => void updates.dispose());
       </button>
       <button
         v-else-if="phase !== 'unavailable'"
-        class="primary"
+        class="primary-button"
         :disabled="busy"
         @click="updates.check"
       >

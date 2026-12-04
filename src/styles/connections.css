@@ -310,9 +310,11 @@
 .connection-desktop-note {
   color: var(--error-text) !important;
 }
-.connection-test-result,
+.connection-test-result {
+  color: var(--accent);
+}
 .connection-help {
-  color: var(--accent) !important;
+  color: var(--secondary);
 }
 .connection-form-error,
 .connection-test-result,
@@ -326,20 +328,6 @@
 }
 .connection-dialog .dialog-actions {
   margin-top: 0;
-}
-.primary-button {
-  background: var(--accent);
-  color: var(--editor);
-  padding: 9px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-.primary-button:hover:not(:disabled) {
-  filter: brightness(0.9);
-  background: var(--accent);
-}
-.primary-button:disabled {
-  opacity: 0.5;
 }
 @media (max-width: 540px) {
   .connection-fields,

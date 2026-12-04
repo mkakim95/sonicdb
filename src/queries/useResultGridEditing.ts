@@ -3,7 +3,6 @@ import type { GridBounds, GridSelection } from "./gridCopy";
 import type { ColumnDescriptor, ViewCell } from "./results";
 import type { CellValue } from "./tableEdits";
 import type { GridEdits } from "./useTableEdits";
-import { ROW_HEIGHT } from "./window";
 
 export function useResultGridEditing(
   props: { edits?: GridEdits | null },
@@ -12,7 +11,7 @@ export function useResultGridEditing(
     columns,
     rowCount,
     newRows,
-    displayCount,
+    scrollToCell,
     cell,
     selection,
     bounds,
@@ -25,7 +24,7 @@ export function useResultGridEditing(
     columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
     rowCount: Readonly<Ref<number>>;
     newRows: Readonly<Ref<readonly GridEdits["inserts"][number][]>>;
-    displayCount: Readonly<Ref<number>>;
+    scrollToCell: (row: number, column: number) => void;
     cell: (row: number, column: number) => ViewCell | undefined;
     selection: Readonly<Ref<GridSelection | null>>;
     bounds: Readonly<Ref<GridBounds | null>>;
@@ -215,18 +214,28 @@ export function useResultGridEditing(
       props.edits.set(focus.row, name, null);
     host.value?.focus({ preventScroll: true });
   }
-  function addNewRow() {
+  async function addNewRow() {
     closeMenu(false);
-    props.edits?.addRow();
-    const row = displayCount.value - 1;
+    if (
+      props.edits?.state !== "editable" ||
+      props.edits.submitting ||
+      isSorting()
+    )
+      return;
+    const insertId = props.edits.addRow();
+    await nextTick();
+    const index = newRows.value.findIndex((insert) => insert.id === insertId);
+    if (index < 0) return;
+    const row = rowCount.value + index;
     const column = columns.value.findIndex((item) =>
       props.edits?.editable(item.name),
     );
-    if (column >= 0) {
-      select(row, column);
-      host.value?.scrollTo({ top: row * ROW_HEIGHT });
-      void startEdit(row, column);
-    }
+    const focusColumn = Math.max(0, column);
+    select(row, focusColumn);
+    await nextTick();
+    scrollToCell(row, focusColumn);
+    if (column >= 0) await startEdit(row, column);
+    else host.value?.focus({ preventScroll: true });
   }
   async function duplicateSelected() {
     closeMenu(false);

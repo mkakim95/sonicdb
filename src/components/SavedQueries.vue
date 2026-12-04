@@ -107,6 +107,11 @@ function onFilter(event: Event) {
   clearTimeout(debounce);
   debounce = setTimeout(() => void reload(), 180);
 }
+function escape() {
+  if (renaming.value) renaming.value = "";
+  else if (confirming.value) confirming.value = "";
+  else close();
+}
 function close() {
   clearTimeout(debounce);
   generation++;
@@ -209,7 +214,7 @@ defineExpose({ open, openToSave });
     ref="dialog"
     class="history-dialog saved-queries-dialog"
     aria-labelledby="saved-queries-title"
-    @cancel.prevent="close"
+    @cancel.prevent="escape"
   >
     <h2 id="saved-queries-title">Saved queries</h2>
     <p v-if="!desktop" class="connection-desktop-note">
@@ -230,7 +235,7 @@ defineExpose({ open, openToSave });
           this connection</label
         >
         <button
-          class="secondary-button"
+          class="primary-button"
           :disabled="busy || !source.sql.trim() || !name.trim()"
           type="submit"
         >

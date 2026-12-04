@@ -130,6 +130,13 @@ async function guarded(
     await action();
   }
 }
+async function closeResult(resultId: string, setIndex: number) {
+  const id = activeId.value;
+  const close = () => sessions.closeResult(id, resultId, setIndex);
+  if (resultId !== sessions.get(id).latestResultId) return close();
+  resultOutput.value?.commitCellEdit();
+  await guarded(close);
+}
 const historyDialog =
   useTemplateRef<InstanceType<typeof QueryHistory>>("history");
 const savedQueriesDialog =
@@ -174,7 +181,7 @@ const {
     profiles.value.find(
       (profile) => profile.id === sessions.states[id]?.profileId,
     )?.engine,
-  revealActiveError: () => editor.value?.revealError(),
+  revealActiveError: (error) => editor.value?.revealError(error),
   confirmDangerous: (id, sql, warnings) => {
     const tab = sessions.get(id);
     const profile = profiles.value.find((item) => item.id === tab.profileId);
@@ -452,6 +459,11 @@ function renameTab(id: string, title: string) {
 }
 /** The colour of the connection a tab runs on, if it was given one. */
 const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
+const tabReadOnly = (id: string) =>
+  profiles.value.some(
+    (profile) =>
+      profile.id === sessions.states[id]?.profileId && profile.readOnly,
+  );
 const tabContext = (id: string) => {
   const state = sessions.states[id];
   const profile = profiles.value.find(
@@ -867,6 +879,7 @@ const paletteCommands = computed(() =>
           :tabs="tabs"
           :active-id="activeId"
           :tab-color="tabColor"
+          :tab-read-only="tabReadOnly"
           :tab-detail="tabDetail"
           :tab-context="tabContext"
           :window-width="windowWidth"
@@ -1034,6 +1047,7 @@ const paletteCommands = computed(() =>
             (resultId, setIndex) =>
               sessions.selectResult(activeId, resultId, setIndex)
           "
+          @close-tab="closeResult"
           @pin-tab="
             (resultId, setIndex) =>
               sessions.toggleResultPin(activeId, resultId, setIndex)

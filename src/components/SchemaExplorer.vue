@@ -580,6 +580,15 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
         :key="row.key"
         :ref="measure(row)"
         class="tree-slot"
+        :class="{
+          'colored-descendant':
+            row.kind === 'object' && !!colorOf(row.profileId),
+        }"
+        :style="
+          row.kind !== 'folder'
+            ? { '--connection-color': colorOf(row.profileId) || undefined }
+            : undefined
+        "
         role="none"
       >
         <div v-if="row.kind === 'folder'" class="connection-item" role="none">
@@ -615,10 +624,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                 selected: selected(row),
                 colored: !!colorOf(row.profileId),
               }"
-              :style="{
-                ...indent(row.depth),
-                '--connection-color': colorOf(row.profileId) || undefined,
-              }"
+              :style="indent(row.depth)"
               :aria-level="row.depth + 1"
               :aria-expanded="desktop ? opened(row.profileId) : undefined"
               :aria-selected="selected(row)"
@@ -645,6 +651,11 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                   />{{ connectionLabel(stateOf(row.profileId)) }} ·
                   {{ engineLabel(row.profile) }} · {{ row.profile.host }}</small
                 ></span
+              ><abbr
+                v-if="row.profile.readOnly"
+                class="read-only-badge"
+                title="Read-only connection"
+                >RO</abbr
               ><span
                 v-if="rootOf(row.profileId)?.loading"
                 class="explorer-spinner"

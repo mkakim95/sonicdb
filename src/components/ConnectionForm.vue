@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { computed, ref, toRef, watch } from "vue";
+import { computed, ref, toRef } from "vue";
+import {
+  CONNECTION_COLORS,
+  useConnectionColors,
+  type ConnectionColor,
+} from "../connections/colors";
 import { connectionLabel } from "../connections/aws";
 import { useConnectionAwsFields } from "../connections/useConnectionAwsFields";
 import { useConnectionForm } from "../connections/useConnectionForm";
@@ -36,10 +41,16 @@ const props = defineProps<{
   ) => Promise<string[] | undefined>;
 }>();
 const desktop = toRef(props, "desktop");
+const { colors, setColor } = useConnectionColors();
+const selectedColor = ref<ConnectionColor | "">("");
 const form = useConnectionForm({
   desktop,
   busy: toRef(props, "busy"),
-  saveProfile: props.saveProfile,
+  async saveProfile(...args) {
+    const result = await props.saveProfile(...args);
+    if (result) setColor(result.profile.id, selectedColor.value || null);
+    return result;
+  },
   testProfile: props.testProfile,
   listDatabases: props.listDatabases,
 });
@@ -49,6 +60,8 @@ const {
   draft,
   summary,
   formError,
+  testing,
+  saving,
   tested,
   clearHistoryOffered,
   clearHistoryOnSave,
@@ -60,18 +73,21 @@ const {
 } = form;
 void formDialog;
 
+const formBusy = computed(() => props.busy || saving.value || testing.value);
+
 // The engine was chosen in the New menu before this dialog opened, so the
 // heading says it back: the select below is there to correct the choice, not
 // to announce it.
 const engineLabel = computed(() => connectionLabel(draft.value));
 const awsFields = useConnectionAwsFields(draft, desktop);
 
-// The timeouts live out of the way, so a complaint about one has to open the
-// place it is set rather than pointing at a section the user cannot see.
+// Reveal errors in fields inside the advanced disclosure.
 const advancedOpen = ref(false);
-watch(formError, (message) => {
-  if (/timeout/i.test(message)) advancedOpen.value = true;
-});
+async function submit(action: () => Promise<void>) {
+  await action();
+  if (/timeout|session-manager-plugin/i.test(formError.value))
+    advancedOpen.value = true;
+}
 
 const ticked = (event: Event) =>
   (event.target as HTMLInputElement | null)?.checked ?? false;
@@ -81,6 +97,7 @@ async function openDialog(
   engine?: Parameters<typeof open>[1],
   folder?: Parameters<typeof open>[2],
 ) {
+  selectedColor.value = (profile && colors.value[profile.id]) || "";
   advancedOpen.value = Boolean(profile?.folder || folder);
   awsFields.resetCa(Boolean(profile?.caCertificatePem));
   await open(profile, engine, folder);
@@ -95,7 +112,7 @@ defineExpose({ open: openDialog });
     class="connection-dialog"
     @cancel.prevent="closeForm"
   >
-    <form novalidate @submit.prevent="save">
+    <form novalidate @submit.prevent="submit(save)">
       <h2 class="connection-form-heading">
         {{
           original ? `Edit ${original.name}` : `Add ${engineLabel} connection`
@@ -105,19 +122,32 @@ defineExpose({ open: openDialog });
         <p v-if="!desktop" class="connection-desktop-note">
           Connections are available in the desktop app.
         </p>
-        <fieldset class="connection-fields" :disabled="busy">
+        <fieldset class="connection-fields" :disabled="formBusy">
           <ConnectionFields
             :form="form"
             :aws-fields="awsFields"
             :desktop="desktop"
-            :busy="busy"
+            :busy="formBusy"
           />
+          <label class="connection-wide">
+            Connection color
+            <select v-model="selectedColor">
+              <option value="">None</option>
+              <option
+                v-for="color in CONNECTION_COLORS"
+                :key="color.name"
+                :value="color.name"
+              >
+                {{ color.label }}
+              </option>
+            </select>
+          </label>
           <AwsFields :form="form" :aws-fields="awsFields" />
           <TransportFields
             :form="form"
             :aws-fields="awsFields"
             :desktop="desktop"
-            :busy="busy"
+            :busy="formBusy"
           />
 
           <details
@@ -203,16 +233,17 @@ defineExpose({ open: openDialog });
             type="button"
             class="secondary-button"
             aria-label="Test connection"
-            :disabled="busy || !desktop"
-            @click="runTest"
+            :disabled="formBusy || !desktop"
+            :aria-busy="testing"
+            @click="submit(runTest)"
           >
-            {{ busy ? "Working…" : "Test connection" }}
+            {{ testing ? "Testing…" : "Test connection" }}
           </button>
           <span class="connection-actions-gap"></span>
           <button
             type="button"
             class="secondary-button"
-            :disabled="busy"
+            :disabled="formBusy"
             @click="closeForm"
           >
             Cancel</button
@@ -220,9 +251,10 @@ defineExpose({ open: openDialog });
             type="submit"
             class="primary-button"
             aria-label="Save connection"
-            :disabled="busy || !desktop"
+            :aria-busy="saving"
+            :disabled="formBusy || !desktop"
           >
-            Save connection
+            {{ saving ? "Saving…" : "Save connection" }}
           </button>
         </div>
       </div>

@@ -6,6 +6,7 @@ import { useMenu } from "./useMenu";
 const props = defineProps<{
   tabs: TabSummary[];
   activeId: string;
+  tabReadOnly: (id: string) => boolean;
   tabColor: (id: string) => string | undefined;
   tabDetail: (id: string) => string;
   tabContext: (id: string) => string;
@@ -182,7 +183,11 @@ watch(
           role="tab"
           :aria-selected="tab.id === activeId"
           :aria-label="tab.title"
-          :aria-description="tabContext(tab.id)"
+          :aria-description="
+            [tabContext(tab.id), tabReadOnly(tab.id) && 'Read-only connection']
+              .filter(Boolean)
+              .join(' · ')
+          "
           :title="`${tabDetail(tab.id)} — double-click to rename`"
           @click="emit('activate', tab.id)"
           @dblclick="startRename(tab.id)"
@@ -191,6 +196,11 @@ watch(
           ><span class="tab-label"
             ><span class="tab-title">{{ tab.title }}</span
             ><span class="tab-context">{{ tabContext(tab.id) }}</span></span
+          ><abbr
+            v-if="tabReadOnly(tab.id)"
+            class="read-only-badge"
+            title="Read-only connection"
+            >RO</abbr
           ><span
             v-if="tab.fileDirty"
             class="file-dirty"

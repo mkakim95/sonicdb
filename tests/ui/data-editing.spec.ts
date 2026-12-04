@@ -671,6 +671,8 @@ test("a read-only connection shows table data without edit or import controls", 
     page.getByRole("note").filter({ hasText: "This connection is read-only." }),
   ).toHaveCount(0);
   await expect(page.getByText("Read only", { exact: true })).toBeVisible();
+  await expect(page.locator(".connection-node .read-only-badge")).toBeVisible();
+  await expect(page.locator(".tab-item.active .read-only-badge")).toBeVisible();
   await expect(page.getByRole("button", { name: "Import CSV" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add row" })).toHaveCount(0);
   await cell(page, 1, "name").dblclick();
@@ -849,10 +851,14 @@ test("the editor shortcut runs its SQL after the pending-change guard", async ({
   await expect(
     page.getByRole("dialog", { name: "Unsaved changes" }),
   ).toBeVisible();
-  await page
-    .getByRole("dialog", { name: "Unsaved changes" })
-    .getByRole("button", { name: "Discard" })
-    .click();
+  const pending = page.getByRole("dialog", { name: "Unsaved changes" });
+  await expect(pending.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(pending.getByRole("button")).toHaveText([
+    "Discard",
+    "Cancel",
+    "Apply",
+  ]);
+  await pending.getByRole("button", { name: "Discard" }).click();
   expect((await sql(page)).at(-1)).toBe(
     `SELECT * FROM "public"."accounts" LIMIT 500`,
   );
@@ -943,6 +949,10 @@ test("Keep editing cancels Quit while a table save is in flight", async ({
   const dialog = page.getByRole("dialog").filter({ hasText: "Close SonicDB?" });
   await dialog.getByRole("button", { name: "Apply and close" }).click();
   await page.waitForFunction(() => !!(window as any).__editTest.releaseApply);
+  await page.keyboard.press("Escape");
+  await expect(
+    dialog.getByRole("button", { name: "Applying…" }),
+  ).toBeDisabled();
   await dialog.getByRole("button", { name: "Keep editing" }).click();
   await expect(dialog).toBeHidden();
   await page.evaluate(() => (window as any).__editTest.releaseApply());
@@ -977,6 +987,7 @@ test("row shortcuts add, delete, and duplicate without reusing a default key", a
   await expect(
     page.getByRole("rowheader", { name: "Row 2" }).locator(".."),
   ).toHaveClass(/row-deleted/);
+  await grid.press("Meta+Home");
   await page.getByRole("rowheader", { name: "Row 1", exact: true }).click();
   await grid.press("Meta+d");
   await expect(
@@ -1236,6 +1247,9 @@ test("CSV preview maps columns, imports rows, and refreshes the table", async ({
   const dialog = page.getByRole("dialog", {
     name: "Import CSV into PostgreSQL",
   });
+  await expect(dialog).toContainText(
+    "Destination: Warehouse · analytics · public.accounts",
+  );
   await expect(dialog).toContainText("data.csv · 2 data rows");
   await expect(
     dialog.getByRole("table", { name: "CSV preview" }),
@@ -1546,4 +1560,79 @@ test("Enter during a delayed edit preserves the confirmed cell after moving on",
   await expect(cell(page, 1, "name")).toHaveText("abc");
   await input.press("Enter");
   await expect(cell(page, 1, "note")).toHaveText("memo");
+});
+
+test("adding a row to an empty table focuses its editor and exposes its selection", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(
+    () => ((window as any).__editTest.tables.accounts.rows = []),
+  );
+  await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Expand results" }).click();
+  await expect(page.getByText("No rows returned")).toBeVisible();
+  await page.getByRole("button", { name: "Add row" }).click();
+  const editor = page.getByRole("textbox", { name: "Edit id" });
+  await expect(editor).toBeFocused();
+  await expect(page.getByText("No rows returned")).toHaveCount(0);
+  await editor.press("Escape");
+  await page
+    .getByRole("gridcell", { name: "New row 1, note" })
+    .click({ modifiers: ["Shift"] });
+  await expect(page.getByRole("gridcell", { selected: true })).toHaveCount(3);
+  const first = (await page
+    .getByRole("gridcell", { name: "New row 1, id", exact: true })
+    .boundingBox())!;
+  const second = (await page
+    .getByRole("gridcell", { name: "New row 1, name", exact: true })
+    .boundingBox())!;
+  await page.mouse.move(first.x + 10, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(second.x + 10, second.y + second.height / 2, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await expect(page.getByRole("gridcell", { selected: true })).toHaveCount(2);
+});
+
+test("adding a row from the toolbar reveals its editor on a long page", async ({
+  page,
+}) => {
+  await native(page);
+  await page.evaluate(
+    () =>
+      ((window as any).__editTest.tables.accounts.rows = Array.from(
+        { length: 150 },
+        (_, i) => [String(i), "name", "note"],
+      )),
+  );
+  await openTable(page, "accounts");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await page.getByRole("button", { name: "Add row" }).click();
+  const editor = grid.getByRole("textbox", { name: "Edit id" });
+  await expect(editor).toBeFocused();
+  await expect(editor).toBeInViewport();
+  expect(await grid.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+  await editor.press("Escape");
+  await page.getByRole("button", { name: /Close result / }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Unsaved changes" }),
+  ).toBeVisible();
+});
+
+test("closing a result commits an active editor to the pending-changes guard", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  await page
+    .getByRole("textbox", { name: "Edit name" })
+    .fill("Retain this text");
+  await page.getByRole("button", { name: /Close result / }).click();
+  const guard = page.getByRole("dialog", { name: "Unsaved changes" });
+  await expect(guard).toBeVisible();
+  await guard.getByRole("button", { name: "Cancel" }).click();
+  await expect(cell(page, 1, "name")).toHaveText("Retain this text");
 });

@@ -12,6 +12,9 @@ export interface ErrorRange {
   from: number;
   to: number;
 }
+export interface EditorError extends ErrorRange {
+  message: string;
+}
 export function captureExecution(
   state: EditorState,
   engine?: Engine,

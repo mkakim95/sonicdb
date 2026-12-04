@@ -228,9 +228,12 @@ impl ProfileStore {
         .collect()
     }
 
-    pub fn import_profiles(&self, mut drafts: Vec<ConnectionDraft>) -> Result<usize, String> {
+    pub fn import_profiles(
+        &self,
+        drafts: Vec<super::backup::PortableProfile>,
+    ) -> Result<Vec<super::backup::ProfileColor>, String> {
         // Validate every profile before changing storage or opening any connection.
-        for (index, draft) in drafts.iter().enumerate() {
+        for (index, (draft, _)) in drafts.iter().enumerate() {
             draft
                 .validate()
                 .map_err(|error| format!("Profile {}: {error}", index + 1))?;
@@ -242,13 +245,16 @@ impl ProfileStore {
             .into_iter()
             .map(|profile| profile.draft.name)
             .collect();
-        for draft in &mut drafts {
+        let mut imported = Vec::with_capacity(drafts.len());
+        for (mut draft, color) in drafts {
             if taken.contains(&draft.name) {
                 draft.name = copy_name(&draft.name, &taken);
             }
             taken.push(draft.name.clone());
-            draft.id = Some(uuid::Uuid::new_v4().to_string());
-            let json = serde_json::to_string(draft).map_err(|_| STORAGE_ERROR)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            draft.id = Some(id.clone());
+            imported.push(super::backup::ProfileColor { id, color });
+            let json = serde_json::to_string(&draft).map_err(|_| STORAGE_ERROR)?;
             transaction
                 .execute(
                     "INSERT INTO connection_profiles (id, config) VALUES (?1, ?2)",
@@ -257,7 +263,7 @@ impl ProfileStore {
                 .map_err(|_| STORAGE_ERROR)?;
         }
         transaction.commit().map_err(|_| STORAGE_ERROR)?;
-        Ok(drafts.len())
+        Ok(imported)
     }
 
     #[cfg(test)]
@@ -566,29 +572,39 @@ mod tests {
             )
             .unwrap()
             .profile;
-        let bytes = backup::encode(vec![original.draft.clone()]).unwrap();
+        let drafts = vec![original.draft.clone()];
+        let old_format = backup::encode(drafts.clone(), vec![]).unwrap();
+        assert!(backup::parse(&old_format).unwrap()[0].1.is_none());
+        let bytes = backup::encode(
+            drafts,
+            vec![backup::ProfileColor {
+                id: original.draft.id.clone().unwrap(),
+                color: Some(backup::ConnectionColor::Red),
+            }],
+        )
+        .unwrap();
         let json = String::from_utf8_lossy(&bytes);
         assert!(!json.contains("database-secret"));
         assert!(!json.contains("ssh-secret"));
         assert!(!json.contains(original.draft.id.as_ref().unwrap()));
         let mut parsed = backup::parse(&bytes).unwrap();
         assert_eq!(
-            parsed[0].ssh.as_ref().unwrap().host,
+            parsed[0].0.ssh.as_ref().unwrap().host,
             original.draft.ssh.as_ref().unwrap().host
         );
         let mut invalid = parsed[0].clone();
-        invalid.port = 0;
+        invalid.0.port = 0;
         parsed.push(invalid);
         assert!(store.import_profiles(parsed).is_err());
         assert_eq!(store.list().unwrap().len(), 1);
 
-        assert_eq!(
-            store
-                .import_profiles(backup::parse(&bytes).unwrap())
-                .unwrap(),
-            1
-        );
+        let imported = store
+            .import_profiles(backup::parse(&bytes).unwrap())
+            .unwrap();
         let profiles = store.list().unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].color, Some(backup::ConnectionColor::Red));
+        assert_eq!(Some(&imported[0].id), profiles[1].draft.id.as_ref());
         assert_eq!(profiles.len(), 2);
         assert_ne!(profiles[1].draft.id, original.draft.id);
         assert_ne!(profiles[1].draft.name, original.draft.name);

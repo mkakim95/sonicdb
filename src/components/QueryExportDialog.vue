@@ -77,7 +77,9 @@ function submit() {
       <div class="dialog-actions">
         <button type="button" class="secondary-button" @click="dialog?.close()">
           Cancel</button
-        ><button type="submit" :disabled="!!problem">Choose file…</button>
+        ><button class="primary-button" type="submit" :disabled="!!problem">
+          Choose file…
+        </button>
       </div>
     </form>
   </dialog>

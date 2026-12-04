@@ -10,15 +10,23 @@ export function useDatabasePicker(options: {
   listDatabases: () => Promise<string[] | undefined>;
 }) {
   const { draft } = options;
-  // Which databases the explorer shows. An empty list is every one of them,
-  // which is what a profile that has never been narrowed has; the tick box is
-  // that list being empty rather than a second field to keep in step.
+  // A new profile can start choosing databases before the session database is typed.
+  const followSession = ref(false);
   const offeredDatabases = ref<string[]>([]);
   const loadingDatabases = ref(false);
   const databasesError = ref("");
   const databaseFilter = ref("");
   let requestGeneration = 0;
-  const allDatabases = computed(() => draft.value.databases.length === 0);
+  const allDatabases = computed(
+    () => !followSession.value && draft.value.databases.length === 0,
+  );
+  watch(
+    () => draft.value.database.trim(),
+    (session) => {
+      if (followSession.value) draft.value.databases = session ? [session] : [];
+    },
+    { flush: "sync" },
+  );
   /**
    * The rows the picker draws: what the server offered, plus anything already
    * chosen that it did not — a database that was renamed or dropped must be
@@ -93,6 +101,7 @@ export function useDatabasePicker(options: {
    * is never left with nothing in it.
    */
   function chooseAllDatabases(all: boolean) {
+    followSession.value = !all && !draft.value.database.trim();
     if (all) {
       draft.value.databases = [];
       return;
@@ -102,6 +111,7 @@ export function useDatabasePicker(options: {
   }
 
   function chooseDatabase(name: string, chosen: boolean) {
+    followSession.value = false;
     const kept = chosenDatabases(draft.value).filter(
       (database) => database !== name,
     );
@@ -109,6 +119,7 @@ export function useDatabasePicker(options: {
   }
 
   function resetDatabases({ resetLoading = false } = {}) {
+    followSession.value = false;
     requestGeneration++;
     offeredDatabases.value = [];
     databasesError.value = "";

@@ -252,7 +252,11 @@ test("clears only after a confirmation, and for the scope on screen", async ({
     dialog(page).getByText("Delete every statement recorded for Warehouse?"),
   ).toBeVisible();
 
-  await dialog(page).getByRole("button", { name: "Keep history" }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeVisible();
+  await expect(
+    dialog(page).getByRole("button", { name: "Keep history" }),
+  ).toBeHidden();
   await dialog(page).getByRole("button", { name: "Clear…" }).click();
   await dialog(page).getByRole("button", { name: "Delete" }).click();
   await expect

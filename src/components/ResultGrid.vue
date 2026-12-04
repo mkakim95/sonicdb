@@ -9,7 +9,12 @@ import type {
   GridSelection,
 } from "../queries/gridCopy";
 import type { Engine } from "../connections/types";
-import { ROW_HEIGHT, HEADER_HEIGHT, ROW_LABEL_WIDTH } from "../queries/window";
+import {
+  nearestScrollOffset,
+  ROW_HEIGHT,
+  HEADER_HEIGHT,
+  ROW_LABEL_WIDTH,
+} from "../queries/window";
 import { MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH } from "../queries/columnSizing";
 import { useResultGridSelection } from "../queries/useResultGridSelection";
 import { useResultGridReferences } from "../queries/useResultGridReferences";
@@ -204,7 +209,6 @@ const {
   columns,
   rowCount,
   newRows,
-  displayCount,
   cell,
   selection,
   bounds,
@@ -212,6 +216,7 @@ const {
   closeMenu,
   editInput,
   isSorting,
+  scrollToCell,
 });
 const { exactRow, foreignKey, goToReference } = useResultGridReferences(props, {
   columns,
@@ -233,6 +238,12 @@ const visibleColumns = computed(() => [
   ...scrolledColumns.value.filter(
     (column) => !pinnedGeometry.value.offsets.has(column),
   ),
+]);
+const columnOrder = computed(() => [
+  ...pinned.value,
+  ...columns.value
+    .map((_, index) => index)
+    .filter((index) => !pinnedGeometry.value.offsets.has(index)),
 ]);
 function columnLeft(column: number) {
   const pinnedLeft = pinnedGeometry.value.offsets.get(column);
@@ -356,6 +367,31 @@ function copyFromMenu(format: CopyFormat) {
   host.value?.focus({ preventScroll: true });
   void copy(format);
 }
+function selectAll() {
+  if (!displayCount.value || !columns.value.length || localSort.value.busy)
+    return;
+  select(displayCount.value - 1, columns.value.length - 1);
+  select(0, 0, true);
+  host.value?.focus({ preventScroll: true });
+}
+function scrollToCell(row: number, column: number) {
+  const el = host.value;
+  if (!el) return;
+  el.scrollTop = nearestScrollOffset(
+    el.scrollTop,
+    Math.max(ROW_HEIGHT, el.clientHeight - HEADER_HEIGHT),
+    row * ROW_HEIGHT,
+    ROW_HEIGHT,
+  );
+  if (!pinned.value.includes(column))
+    el.scrollLeft = nearestScrollOffset(
+      el.scrollLeft,
+      el.clientWidth - ROW_LABEL_WIDTH - pinnedWidth.value,
+      offsets.value[column]!,
+      widths.value[column]!,
+    );
+  scroll();
+}
 function move(event: KeyboardEvent) {
   if (localSort.value.busy) return;
   if (editing.value) return;
@@ -401,6 +437,11 @@ function move(event: KeyboardEvent) {
     }
     return;
   }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    selectAll();
+    return;
+  }
   if (!displayCount.value || !columns.value.length) return;
   const current = selection.value?.focus ?? {
     row: visible.value.rowStart,
@@ -426,9 +467,26 @@ function move(event: KeyboardEvent) {
   }
   if (event.key === "ArrowDown") row++;
   else if (event.key === "ArrowUp") row--;
-  else if (event.key === "ArrowRight") column++;
-  else if (event.key === "ArrowLeft") column--;
-  else if (event.key === "Escape") {
+  else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    const order = columnOrder.value;
+    const index = order.indexOf(column) + (event.key === "ArrowRight" ? 1 : -1);
+    column = order[Math.max(0, Math.min(order.length - 1, index))]!;
+  } else if (event.key === "PageDown" || event.key === "PageUp") {
+    const page = Math.max(
+      1,
+      Math.floor(
+        ((host.value?.clientHeight ?? 0) - HEADER_HEIGHT) / ROW_HEIGHT,
+      ),
+    );
+    row += event.key === "PageDown" ? page : -page;
+  } else if (event.key === "Home" || event.key === "End") {
+    column =
+      event.key === "Home"
+        ? columnOrder.value[0]!
+        : columnOrder.value[columnOrder.value.length - 1]!;
+    if (event.metaKey || event.ctrlKey)
+      row = event.key === "Home" ? 0 : displayCount.value - 1;
+  } else if (event.key === "Escape") {
     selection.value = null;
     return;
   } else return;
@@ -437,16 +495,7 @@ function move(event: KeyboardEvent) {
   row = Math.max(0, Math.min(displayCount.value - 1, row));
   column = Math.max(0, Math.min(columns.value.length - 1, column));
   select(row, column, event.shiftKey);
-  if (host.value) {
-    if (row < visible.value.rowStart || row >= visible.value.rowEnd - 1)
-      host.value.scrollTop = row * ROW_HEIGHT;
-    if (
-      !pinned.value.includes(column) &&
-      (column < visible.value.columnStart ||
-        column >= visible.value.columnEnd - 1)
-    )
-      host.value.scrollLeft = offsets.value[column]!;
-  }
+  void nextTick(() => scrollToCell(row, column));
 }
 /**
  * Select one cell and scroll it into view, for the find bar: the match is
@@ -472,6 +521,7 @@ function reveal(row: number, column: number) {
 }
 defineExpose({
   reveal,
+  addNewRow,
   commitCellEdit: commitEdit,
   openColumns: () => columnsDialog.value?.open(),
   openRowView,
@@ -504,7 +554,7 @@ defineExpose({
       {{ pasteMessage }}
     </div>
     <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
-    <div v-if="!rowCount" class="result-empty">
+    <div v-if="!displayCount" class="result-empty">
       {{
         result.status === "running" ? "Waiting for rows…" : "No rows returned"
       }}
@@ -537,9 +587,16 @@ defineExpose({
           role="row"
           :style="{ height: `${HEADER_HEIGHT}px` }"
         >
-          <span class="grid-corner" :style="{ width: `${ROW_LABEL_WIDTH}px` }"
-            >#</span
+          <button
+            class="grid-corner"
+            aria-label="Select all cells"
+            title="Select all cells"
+            :style="{ width: `${ROW_LABEL_WIDTH}px` }"
+            :disabled="!displayCount || !columns.length || localSort.busy"
+            @click="selectAll"
           >
+            #
+          </button>
           <div
             v-for="column in visibleColumns"
             :key="column"
@@ -640,7 +697,10 @@ defineExpose({
           role="row"
           :aria-rowindex="row + 2"
           class="grid-row"
-          :class="{ 'row-deleted': edits?.deleted(row) }"
+          :class="{
+            'row-deleted': edits?.deleted(row),
+            'grid-even': (rowOffset + row) % 2 === 1,
+          }"
           :style="{
             top: `${HEADER_HEIGHT + row * ROW_HEIGHT}px`,
             height: `${ROW_HEIGHT}px`,
@@ -739,14 +799,26 @@ defineExpose({
             :key="column"
             role="gridcell"
             class="grid-cell cell-changed"
-            :class="{ 'grid-pinned': pinned.includes(column) }"
+            :class="{
+              'grid-pinned': pinned.includes(column),
+              'cell-selected': selected(rowCount + index, column),
+            }"
+            :aria-selected="selected(rowCount + index, column)"
+            :tabindex="
+              selection?.focus.row === rowCount + index &&
+              selection.focus.column === column
+                ? 0
+                : -1
+            "
             :aria-colindex="column + 1"
             :aria-label="`New row ${index + 1}, ${columns[column]!.name}`"
             :style="{
               left: `${columnLeft(column)}px`,
               width: `${widths[column]}px`,
             }"
-            @click="select(rowCount + index, column)"
+            @pointerdown="startDrag(rowCount + index, column, $event)"
+            @pointerenter="continueDrag(rowCount + index, column, $event)"
+            @click="selectCell(rowCount + index, column, $event)"
             @dblclick.stop="startEdit(rowCount + index, column)"
             @contextmenu.stop="
               contextMenu($event, { row: rowCount + index, column })
@@ -808,7 +880,7 @@ defineExpose({
       :row-offset="rowOffset"
     />
     <ValueInspector
-      v-if="selection"
+      v-if="selection && selection.focus.row < rowCount"
       :result-id="result.resultId"
       :set-index="setIndex"
       :row="selection.focus.row"

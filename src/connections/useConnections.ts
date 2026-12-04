@@ -9,6 +9,7 @@ import {
   saveConnection,
   testConnection,
 } from "./api";
+import { useConnectionColors } from "./colors";
 import { errorText } from "./errors";
 import type {
   ConnectionDraft,
@@ -17,6 +18,7 @@ import type {
 } from "./types";
 
 export function useConnections() {
+  const { colors, setColor, setColors } = useConnectionColors();
   const desktop = connectionsAvailable();
   const profiles = ref<ConnectionProfile[]>([]);
   const listError = ref("");
@@ -92,6 +94,8 @@ export function useConnections() {
         profiles.value = [...profiles.value, result.profile].sort((a, b) =>
           a.name.localeCompare(b.name),
         );
+        const color = colors.value[id];
+        if (color) setColor(result.profile.id, color);
         notice.value = result.warning ?? `${result.profile.name} created.`;
         return result.profile;
       });
@@ -117,11 +121,20 @@ export function useConnections() {
       await run(async () => {
         listError.value = "";
         if (action === "export") {
-          if (await invoke("export_connection_profiles"))
+          if (
+            await invoke("export_connection_profiles", {
+              colors: profiles.value.flatMap(({ id }) => {
+                const color = colors.value[id];
+                return color ? [{ id, color }] : [];
+              }),
+            })
+          )
             notice.value = "Connection profiles exported without credentials.";
         } else {
-          const count = await invoke("import_connection_profiles");
-          if (count === null) return;
+          const imported = await invoke("import_connection_profiles");
+          if (imported === null) return;
+          setColors(imported);
+          const count = imported.length;
           await load();
           notice.value = `Imported ${count} connection ${count === 1 ? "profile" : "profiles"}. Add any required credentials in Edit Connection.`;
         }

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { columnWidth, planWindow, WindowCache } from "../src/queries/window";
+import {
+  nearestScrollOffset,
+  columnWidth,
+  planWindow,
+  WindowCache,
+} from "../src/queries/window";
 import type { ResultViewport } from "../src/queries/results";
 const viewport = (start: number): ResultViewport => ({
   rowStart: start,
@@ -16,6 +21,14 @@ const viewport = (start: number): ResultViewport => ({
   ],
 });
 describe("bounded result window", () => {
+  it("moves only the distance needed to reveal a cell", () => {
+    expect(nearestScrollOffset(40, 100, 60, 28)).toBe(40);
+    expect(nearestScrollOffset(40, 100, 30, 28)).toBe(30);
+    expect(nearestScrollOffset(40, 100, 133, 28)).toBe(61);
+    expect(nearestScrollOffset(40, 100, 150, 180)).toBe(150);
+    expect(nearestScrollOffset(60, 100, 50, 180)).toBe(60);
+  });
+
   it("shows a clear message when the stored result was evicted", async () => {
     const cache = new WindowCache(async () => {
       throw "Result data was evicted to keep memory bounded. Rerun the query.";

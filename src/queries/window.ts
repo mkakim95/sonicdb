@@ -3,6 +3,18 @@ import { resultErrorText } from "./resultError";
 export const ROW_HEIGHT = 28;
 export const HEADER_HEIGHT = 34;
 export const ROW_LABEL_WIDTH = 72;
+/** Keep visible cells in place, including a wide column spanning the viewport. */
+export function nearestScrollOffset(
+  offset: number,
+  span: number,
+  start: number,
+  size: number,
+): number {
+  if (span <= 0) return offset;
+  if (size >= span)
+    return Math.max(start, Math.min(offset, start + size - span));
+  return Math.max(start + size - span, Math.min(offset, start));
+}
 export interface VisibleRange {
   rowStart: number;
   rowEnd: number;
