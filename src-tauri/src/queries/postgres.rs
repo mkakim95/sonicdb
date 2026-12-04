@@ -1,5 +1,5 @@
 use super::csv_import::{copy_error, quote};
-use super::full_export::{formats::pg_column, ExportSink};
+use super::full_export::{formats::pg_column, StreamSink, WRITE_BYTES};
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
 #[cfg(test)]
 use crate::connections::model::TlsMode;
@@ -380,25 +380,53 @@ fn redshift_numeric(name: &str) -> bool {
         (Ok(precision @ 1..=38), Ok(scale)) if scale <= precision)
 }
 
-fn csv_record<'a>(buffer: &mut Vec<u8>, fields: impl Iterator<Item = Option<&'a str>>) {
+async fn flush_export_csv<S: StreamSink + ?Sized>(
+    sink: &mut S,
+    buffer: &mut Vec<u8>,
+) -> Result<(), String> {
+    sink.send_chunk(buffer)
+        .await
+        .map_err(|error| format!("Could not write export: {error}"))?;
+    buffer.clear();
+    Ok(())
+}
+
+async fn csv_record<'a, S: StreamSink + ?Sized>(
+    sink: &mut S,
+    buffer: &mut Vec<u8>,
+    fields: impl Iterator<Item = Option<&'a str>> + Send,
+) -> Result<(), String> {
     for (index, field) in fields.enumerate() {
+        if buffer.len() > WRITE_BYTES - 4 {
+            flush_export_csv(sink, buffer).await?;
+        }
         if index > 0 {
             buffer.push(b',');
         }
         if let Some(field) = field {
             buffer.push(b'"');
-            for byte in field.bytes() {
-                if byte == b'"' {
-                    buffer.push(b'"');
+            for part in field.as_bytes().chunks(WRITE_BYTES / 4) {
+                // An escaped span can be twice as long as the source.
+                if buffer.len() + 2 * part.len() + 2 > WRITE_BYTES {
+                    flush_export_csv(sink, buffer).await?;
                 }
-                buffer.push(byte);
+                for &byte in part {
+                    if byte == b'"' {
+                        buffer.push(b'"');
+                    }
+                    buffer.push(byte);
+                }
             }
             buffer.push(b'"');
         } else {
             buffer.extend_from_slice(b"\\N");
         }
     }
+    if buffer.len() == WRITE_BYTES {
+        flush_export_csv(sink, buffer).await?;
+    }
     buffer.push(b'\n');
+    Ok(())
 }
 
 pub struct PostgresSession {
@@ -734,7 +762,7 @@ impl PostgresSession {
         result
     }
 
-    pub(super) async fn export_csv<S: ExportSink + ?Sized>(
+    pub(super) async fn export_csv<S: StreamSink + ?Sized>(
         &self,
         query: ExportQuery<'_>,
         sink: &mut S,
@@ -753,7 +781,8 @@ impl PostgresSession {
                 .prepare(selected)
                 .await
                 .map_err(|e| safe_error(&self.engine, e))?;
-            sink.columns(statement.columns().iter().map(pg_column).collect())?;
+            sink.send_columns(statement.columns().iter().map(pg_column).collect())
+                .await?;
         }
         // Extended COPY accepts one statement only; the newline also keeps a
         // trailing SQL line comment from hiding the closing parenthesis.
@@ -767,13 +796,14 @@ impl PostgresSession {
         futures_util::pin_mut!(stream);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| safe_error(&self.engine, e))?;
-            sink.write_chunk(&chunk)
+            sink.send_chunk(&chunk)
+                .await
                 .map_err(|error| format!("Could not write export: {error}"))?;
         }
-        Ok(sink.rows())
+        sink.row_count().await
     }
 
-    async fn export_redshift<S: ExportSink + ?Sized>(
+    async fn export_redshift<S: StreamSink + ?Sized>(
         &self,
         selected: &str,
         sink: &mut S,
@@ -798,7 +828,7 @@ impl PostgresSession {
                 .await
                 .map_err(|e| safe_error(&self.engine, e))?;
             let mut header = false;
-            let mut buffer = Vec::with_capacity(65536);
+            let mut buffer = Vec::with_capacity(WRITE_BYTES);
             loop {
                 self.observer.lock().unwrap().descriptions.clear();
                 let fetch = format!("FETCH FORWARD 1000 FROM {cursor}");
@@ -848,25 +878,23 @@ impl PostgresSession {
                                             }
                                         })
                                         .collect();
-                                    sink.columns(columns)?;
+                                    sink.send_columns(columns).await?;
                                 }
                                 csv_record(
+                                    sink,
                                     &mut buffer,
                                     raw.iter().map(|column| Some(column.name())),
-                                );
+                                )
+                                .await?;
                                 header = true;
                             }
                         }
                         SimpleQueryMessage::Row(row) => {
-                            csv_record(&mut buffer, (0..row.len()).map(|i| row.get(i)));
+                            csv_record(sink, &mut buffer, (0..row.len()).map(|i| row.get(i)))
+                                .await?;
                             rows += 1;
                         }
                         _ => {}
-                    }
-                    if buffer.len() >= 65536 {
-                        sink.write_chunk(&buffer)
-                            .map_err(|error| format!("Could not write export: {error}"))?;
-                        buffer.clear();
                     }
                 }
                 if rows == 0 {
@@ -874,14 +902,13 @@ impl PostgresSession {
                 }
             }
             if !buffer.is_empty() {
-                sink.write_chunk(&buffer)
-                    .map_err(|error| format!("Could not write export: {error}"))?;
+                flush_export_csv(sink, &mut buffer).await?;
             }
             self.client
                 .simple_query(&format!("CLOSE {cursor}"))
                 .await
                 .map_err(|e| safe_error(&self.engine, e))?;
-            Ok(sink.rows())
+            sink.row_count().await
         }
         .await;
         let rollback = self
@@ -902,7 +929,7 @@ impl PostgresSession {
         tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
         draft.validate()?;
-        let tls = crate::connections::postgres_tls::connector_for(draft)?;
+        let tls = crate::connections::postgres_tls::build_connector(draft).await?;
         let timeout = Duration::from_secs(draft.query_timeout_seconds);
         let template =
             postgres_wire::config(draft, "SonicDB", timeout, draft.read_only, tls.is_some());
@@ -1447,13 +1474,19 @@ mod live_tests;
 mod redshift_tests;
 
 #[cfg(test)]
-#[test]
-fn redshift_cursor_csv_distinguishes_null_empty_and_escaped_text() {
+#[tokio::test]
+async fn redshift_cursor_csv_distinguishes_null_empty_and_escaped_text() {
+    use super::full_export::{CsvSink, Progress};
+    let mut output = Vec::new();
+    let mut sink = CsvSink::new(&mut output, Arc::new(Progress::default()));
     let mut buffer = Vec::new();
     csv_record(
+        &mut sink,
         &mut buffer,
         [None, Some(""), Some(r"\N"), Some("a\"b\nc")].into_iter(),
-    );
+    )
+    .await
+    .unwrap();
     assert_eq!(
         String::from_utf8(buffer).unwrap(),
         "\\N,\"\",\"\\N\",\"a\"\"b\nc\"\n"

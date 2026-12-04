@@ -16,6 +16,7 @@ const STORAGE_ERROR: &str = "The metadata cache is unavailable.";
 
 pub struct MetadataCache {
     db: Connection,
+    last_sweep_ms: u64,
 }
 
 /// A cached scope: the children of one node, and whether the server had more.
@@ -127,23 +128,44 @@ impl MetadataCache {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|_| STORAGE_ERROR)?;
         }
-        let db = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
+        let mut db = Connection::open(path).map_err(|_| STORAGE_ERROR)?;
         db.busy_timeout(Duration::from_secs(3))
             .map_err(|_| STORAGE_ERROR)?;
         // A file written by an older layout is dropped rather than read with a
         // column missing: every row in it can be fetched again from the server.
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap_or(0);
-        if version != SCHEMA_VERSION {
-            db.execute_batch(DROP_SCHEMA).map_err(|_| STORAGE_ERROR)?;
-        }
-        db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?;
-        db.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|_| STORAGE_ERROR)?;
-        let mut cache = Self { db };
+        if version != SCHEMA_VERSION {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| STORAGE_ERROR)?;
+            let version: u32 = tx
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|_| STORAGE_ERROR)?;
+            if version != SCHEMA_VERSION {
+                tx.execute_batch(DROP_SCHEMA).map_err(|_| STORAGE_ERROR)?;
+                tx.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(|_| STORAGE_ERROR)?;
+            }
+            tx.commit().map_err(|_| STORAGE_ERROR)?;
+        }
+        let mut cache = Self {
+            db,
+            last_sweep_ms: now_ms,
+        };
         cache.sweep(now_ms)?;
         Ok(cache)
+    }
+
+    pub fn sweep_if_due(&mut self, now_ms: u64) -> Result<(), String> {
+        const INTERVAL_MS: u64 = 60 * 60 * 1000;
+        if now_ms < self.last_sweep_ms || now_ms - self.last_sweep_ms >= INTERVAL_MS {
+            self.sweep(now_ms)?;
+            self.last_sweep_ms = now_ms;
+        }
+        Ok(())
     }
 
     /// Drop profiles nobody has browsed within the retention window. Whole
@@ -350,6 +372,21 @@ mod tests {
 
     fn cache(directory: &tempfile::TempDir) -> MetadataCache {
         MetadataCache::open(directory.path(), NOW).unwrap()
+    }
+
+    #[test]
+    fn reopening_current_cache_does_not_commit_a_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let observer = cache(&directory);
+        let version = || {
+            observer
+                .db
+                .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = version();
+        drop(cache(&directory));
+        assert_eq!(version(), before);
     }
 
     fn node(name: &str, kind: MetadataKind, detail: &str) -> MetadataNode {

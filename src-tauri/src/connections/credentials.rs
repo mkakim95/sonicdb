@@ -299,6 +299,53 @@ impl CredentialStore for DevCredentialStore {
     }
 }
 
+#[cfg(any(target_os = "macos", all(test, debug_assertions)))]
+#[derive(Clone)]
+struct PromotionGuard {
+    database: std::path::PathBuf,
+    profiles: std::sync::Arc<std::sync::Mutex<()>>,
+}
+
+#[cfg(any(target_os = "macos", all(test, debug_assertions)))]
+impl PromotionGuard {
+    fn while_current<T>(
+        &self,
+        reference: &str,
+        promote: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _guard = self
+            .profiles
+            .lock()
+            .map_err(|_| "Saved credential access is unavailable.")?;
+        let db = rusqlite::Connection::open_with_flags(
+            &self.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|_| "Could not verify the saved credential reference.")?;
+        let current = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM connection_profiles WHERE credential_ref = ?1 OR ssh_credential_ref = ?1)",
+            [reference],
+            |row| row.get::<_, bool>(0),
+        ).map_err(|_| "Could not verify the saved credential reference.")?;
+        if !current {
+            return Err(MISSING_PASSWORD.into());
+        }
+        promote()
+    }
+}
+
+#[cfg(any(target_os = "macos", all(test, debug_assertions)))]
+fn promote_if_current<T>(
+    guard: Option<&PromotionGuard>,
+    reference: &str,
+    promote: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match guard {
+        Some(guard) => guard.while_current(reference, promote),
+        None => promote(),
+    }
+}
+
 /// A development build's credential store: the plain-text file beside the
 /// profiles, with the OS keychain still behind it.
 ///
@@ -314,15 +361,21 @@ impl CredentialStore for DevCredentialStore {
 pub struct MigratingCredentialStore {
     local: std::sync::Arc<dyn CredentialStore>,
     keychain: std::sync::Arc<dyn CredentialStore>,
+    #[cfg(any(target_os = "macos", test))]
+    promotion: Option<PromotionGuard>,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, test))]
 impl MigratingCredentialStore {
     pub fn new(
         local: std::sync::Arc<dyn CredentialStore>,
         keychain: std::sync::Arc<dyn CredentialStore>,
     ) -> Self {
-        Self { local, keychain }
+        Self {
+            local,
+            keychain,
+            promotion: None,
+        }
     }
 }
 
@@ -343,11 +396,18 @@ impl CredentialStore for MigratingCredentialStore {
                 // rather than once per rebuild. The password is already in
                 // hand; a copy that fails costs another question later, not
                 // this connection.
-                if let Err(error) = self.local.set(reference, &secret) {
-                    eprintln!(
-                        "SonicDB development build: a password recovered from the keychain could not be written to the development credential file ({error})."
-                    );
-                }
+                let promote = || {
+                    if let Err(error) = self.local.set(reference, &secret) {
+                        eprintln!(
+                            "SonicDB development build: a password recovered from the keychain could not be written to the development credential file ({error})."
+                        );
+                    }
+                    Ok(())
+                };
+                #[cfg(any(target_os = "macos", test))]
+                promote_if_current(self.promotion.as_ref(), reference, promote)?;
+                #[cfg(not(any(target_os = "macos", test)))]
+                promote()?;
                 Ok(secret)
             }
             // Neither store has it. The file is the one this build writes, so
@@ -409,7 +469,10 @@ fn announce_once(file: &std::path::Path) {
 
 /// The credential store this build uses.
 #[cfg(debug_assertions)]
-pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+pub(super) fn vault(
+    directory: &std::path::Path,
+    profiles: std::sync::Arc<std::sync::Mutex<()>>,
+) -> std::sync::Arc<dyn CredentialStore> {
     if keychain_requested(std::env::var_os("SONICDB_KEYCHAIN").as_deref()) {
         return std::sync::Arc::new(OsCredentialStore);
     }
@@ -420,29 +483,43 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
     // all; elsewhere `OsCredentialStore` refuses every call and would answer a
     // missing password with a notice about the platform.
     #[cfg(target_os = "macos")]
-    return std::sync::Arc::new(MigratingCredentialStore::new(
+    return std::sync::Arc::new(MigratingCredentialStore {
         local,
-        std::sync::Arc::new(OsCredentialStore),
-    ));
+        keychain: std::sync::Arc::new(OsCredentialStore),
+        promotion: Some(PromotionGuard {
+            database: directory.join("profiles.sqlite3"),
+            profiles,
+        }),
+    });
     #[cfg(not(target_os = "macos"))]
-    return local;
+    {
+        let _ = profiles;
+        local
+    }
 }
 
 /// A shipped build stores passwords in Keychain. Ad-hoc release signatures
 /// still require renewed permission after updates; the development writer is
 /// not compiled into this build.
 #[cfg(not(debug_assertions))]
-pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn CredentialStore> {
+pub(super) fn vault(
+    directory: &std::path::Path,
+    profiles: std::sync::Arc<std::sync::Mutex<()>>,
+) -> std::sync::Arc<dyn CredentialStore> {
     #[cfg(target_os = "macos")]
     {
-        return std::sync::Arc::new(ReleaseCredentialStore::new(
-            std::sync::Arc::new(OsCredentialStore),
-            directory.join("dev-credentials.json"),
-        ));
+        return std::sync::Arc::new(ReleaseCredentialStore {
+            keychain: std::sync::Arc::new(OsCredentialStore),
+            development_file: directory.join("dev-credentials.json"),
+            promotion: Some(PromotionGuard {
+                database: directory.join("profiles.sqlite3"),
+                profiles,
+            }),
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = directory;
+        let _ = (directory, profiles);
         std::sync::Arc::new(OsCredentialStore)
     }
 }
@@ -459,6 +536,7 @@ pub(super) fn vault(directory: &std::path::Path) -> std::sync::Arc<dyn Credentia
 struct ReleaseCredentialStore {
     keychain: std::sync::Arc<dyn CredentialStore>,
     development_file: std::path::PathBuf,
+    promotion: Option<PromotionGuard>,
 }
 
 #[cfg(any(
@@ -466,6 +544,7 @@ struct ReleaseCredentialStore {
     all(target_os = "macos", not(debug_assertions))
 ))]
 impl ReleaseCredentialStore {
+    #[cfg(test)]
     fn new(
         keychain: std::sync::Arc<dyn CredentialStore>,
         development_file: std::path::PathBuf,
@@ -473,6 +552,7 @@ impl ReleaseCredentialStore {
         Self {
             keychain,
             development_file,
+            promotion: None,
         }
     }
 
@@ -536,15 +616,17 @@ impl CredentialStore for ReleaseCredentialStore {
         match self.keychain.get(reference) {
             Ok(secret) => Ok(secret),
             Err(error) if error == MISSING_PASSWORD => {
-                let Some(secret) = self.development_password(reference)? else {
-                    return Err(error);
-                };
-                if let Err(write_error) = self.keychain.set(reference, &secret) {
-                    eprintln!(
-                        "SonicDB: could not save a recovered password to Keychain: {write_error}"
-                    );
-                }
-                Ok(secret)
+                promote_if_current(self.promotion.as_ref(), reference, || {
+                    let Some(secret) = self.development_password(reference)? else {
+                        return Err(error);
+                    };
+                    if let Err(write_error) = self.keychain.set(reference, &secret) {
+                        eprintln!(
+                            "SonicDB: could not save a recovered password to Keychain: {write_error}"
+                        );
+                    }
+                    Ok(secret)
+                })
             }
             Err(error) => Err(error),
         }

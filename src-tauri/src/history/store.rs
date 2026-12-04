@@ -101,17 +101,17 @@ CREATE INDEX query_history_recent ON query_history (profile, id DESC);\
 PRAGMA user_version = 3;\
 COMMIT;";
 
-/// Drop everything past the newest entries that fit both bounds. The newest
-/// entry is always kept, so an append never deletes what it just recorded —
-/// unreachable today, because a submission is capped at 1 MiB and the byte
-/// bound is far larger, but the rule costs one comparison.
-const EVICT: &str = "\
-DELETE FROM query_history WHERE id IN (\
-SELECT id FROM (\
-SELECT id, ROW_NUMBER() OVER (ORDER BY id DESC) AS position, \
-SUM(LENGTH(CAST(sql AS BLOB))) OVER (ORDER BY id DESC) AS running \
-FROM query_history WHERE profile = ?1) \
-WHERE position > ?2 OR (position > 1 AND running > ?3))";
+// Backfill once for existing databases. The covering index keeps the SQL
+// bodies off the retention path on every subsequent append.
+const ADD_RETENTION_INDEXES: &str = "\
+BEGIN IMMEDIATE;\
+ALTER TABLE query_history ADD COLUMN sql_bytes INTEGER NOT NULL DEFAULT 0;\
+UPDATE query_history SET sql_bytes = LENGTH(CAST(sql AS BLOB));\
+DROP INDEX IF EXISTS query_history_recent;\
+CREATE INDEX query_history_recent ON query_history (profile, id DESC, sql_bytes);\
+CREATE INDEX query_history_expiry ON query_history (started_at_ms);\
+PRAGMA user_version = 4;\
+COMMIT;";
 
 const COLUMNS: &str =
     "id, profile, database, %TEXT%, started_at_ms, duration_ms, status, rows_seen, error_summary, target_key";
@@ -123,8 +123,7 @@ pub struct HistoryStore {
 
 impl HistoryStore {
     /// Open the store, creating it on first use, and sweep entries past the
-    /// retention window. Every operation opens it, exactly as the metadata
-    /// cache does, so nothing holds a file handle between calls.
+    /// retention window. The history worker holds the connection for later use.
     pub fn open(directory: &Path, now_ms: u64) -> Result<Self, String> {
         std::fs::create_dir_all(directory).map_err(|_| STORAGE_ERROR)?;
         #[cfg(unix)]
@@ -156,20 +155,31 @@ impl HistoryStore {
         // user asked to be rid of, so deletion overwrites it.
         db.pragma_update(None, "secure_delete", "ON")
             .map_err(|_| STORAGE_ERROR)?;
-        let version: i64 = db
+        let mut version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| STORAGE_ERROR)?;
         match version {
-            0 => db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?,
+            0 => {
+                db.execute_batch(SCHEMA).map_err(|_| STORAGE_ERROR)?;
+                version = 3;
+            }
             1 => {
                 db.execute_batch("BEGIN IMMEDIATE; ALTER TABLE query_history ADD COLUMN target_key TEXT; PRAGMA user_version = 2; COMMIT;").map_err(|_| STORAGE_ERROR)?;
                 redact_stored(&db)?;
+                version = 3;
             }
-            2 => redact_stored(&db)?,
-            3 => (),
+            2 => {
+                redact_stored(&db)?;
+                version = 3;
+            }
+            3 | 4 => (),
             // A file a later version wrote is left alone rather than rewritten
             // under a schema this build happens to expect.
             _ => return Err(STORAGE_ERROR.into()),
+        }
+        if version == 3 {
+            db.execute_batch(ADD_RETENTION_INDEXES)
+                .map_err(|_| STORAGE_ERROR)?;
         }
         let store = Self {
             db,
@@ -185,14 +195,23 @@ impl HistoryStore {
         self
     }
 
-    fn sweep(&self, now_ms: u64) -> Result<(), String> {
+    pub fn sweep(&self, now_ms: u64) -> Result<(), String> {
         let cutoff = now_ms.saturating_sub(RETENTION.as_millis() as u64) as i64;
-        self.db
-            .execute(
-                "DELETE FROM query_history WHERE started_at_ms < ?1",
-                [cutoff],
-            )
+        // The common case is an indexed read. Only start a write transaction
+        // when there are entries to remove.
+        let expired = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM query_history WHERE started_at_ms < ?1)")
+            .and_then(|mut statement| statement.query_row([cutoff], |row| row.get::<_, bool>(0)))
             .map_err(|_| STORAGE_ERROR)?;
+        if expired {
+            self.db
+                .execute(
+                    "DELETE FROM query_history WHERE started_at_ms < ?1",
+                    [cutoff],
+                )
+                .map_err(|_| STORAGE_ERROR)?;
+        }
         Ok(())
     }
 
@@ -210,7 +229,7 @@ impl HistoryStore {
         transaction
             .execute(
                 "INSERT INTO query_history (profile, database, sql, started_at_ms, duration_ms, \
-                 status, rows_seen, error_summary, target_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 status, rows_seen, error_summary, target_key, sql_bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     entry.profile,
                     entry.database,
@@ -224,19 +243,51 @@ impl HistoryStore {
                     entry.rows_seen as i64,
                     summary,
                     entry.target_key,
+                    entry.sql.len() as i64,
                 ],
             )
             .map_err(|_| STORAGE_ERROR)?;
-        transaction
-            .execute(
-                EVICT,
-                params![
-                    entry.profile,
-                    self.limits.entries as i64,
-                    self.limits.sql_bytes as i64
-                ],
+        let (mut count, mut bytes): (i64, i64) = transaction
+            .query_row(
+                "SELECT COUNT(*), SUM(sql_bytes) FROM query_history WHERE profile = ?1",
+                [&entry.profile],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|_| STORAGE_ERROR)?;
+        let entries_limit = self.limits.entries as i64;
+        let bytes_limit = self.limits.sql_bytes as i64;
+        if count > 1 && (count > entries_limit || bytes > bytes_limit) {
+            let oldest_to_remove = {
+                let mut statement = transaction
+                    .prepare_cached(
+                        "SELECT id, sql_bytes FROM query_history WHERE profile = ?1 ORDER BY id",
+                    )
+                    .map_err(|_| STORAGE_ERROR)?;
+                let mut rows = statement
+                    .query([&entry.profile])
+                    .map_err(|_| STORAGE_ERROR)?;
+                let mut last = None;
+                // Keep at least the newest entry even if it exceeds the budget.
+                while count > 1 && (count > entries_limit || bytes > bytes_limit) {
+                    let row = rows
+                        .next()
+                        .map_err(|_| STORAGE_ERROR)?
+                        .ok_or(STORAGE_ERROR)?;
+                    last = Some(row.get::<_, i64>(0).map_err(|_| STORAGE_ERROR)?);
+                    count -= 1;
+                    bytes -= row.get::<_, i64>(1).map_err(|_| STORAGE_ERROR)?;
+                }
+                last
+            };
+            if let Some(id) = oldest_to_remove {
+                transaction
+                    .execute(
+                        "DELETE FROM query_history WHERE profile = ?1 AND id <= ?2",
+                        params![entry.profile, id],
+                    )
+                    .map_err(|_| STORAGE_ERROR)?;
+            }
+        }
         transaction.commit().map_err(|_| STORAGE_ERROR)?;
         Ok(())
     }
@@ -487,15 +538,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_opens_at_version_three_and_a_later_version_is_refused() {
+    fn a_new_file_opens_at_version_four_and_a_later_version_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
         let version: i64 = store
             .db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
-        store.db.execute_batch("PRAGMA user_version = 4").unwrap();
+        assert_eq!(version, 4);
+        store.db.execute_batch("PRAGMA user_version = 5").unwrap();
         drop(store);
         assert!(
             HistoryStore::open(directory.path(), NOW).is_err(),
@@ -541,7 +592,7 @@ mod tests {
                     .db
                     .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                     .unwrap(),
-                3
+                4
             );
             let page = store.page(None, "", None).unwrap();
             assert_eq!(page.entries.len(), cases.len());

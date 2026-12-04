@@ -4,6 +4,15 @@ use crate::aws::model::AwsCaBundle;
 const RDS_CA: &str = include_str!("../../certs/aws-rds-global-bundle.pem");
 const REDSHIFT_CA: &str = include_str!("../../certs/aws-redshift-ca-bundle.pem");
 
+pub(crate) async fn build_connector(
+    draft: &ConnectionDraft,
+) -> Result<Option<native_tls::TlsConnector>, String> {
+    let draft = draft.clone();
+    tauri::async_runtime::spawn_blocking(move || connector_for(&draft))
+        .await
+        .map_err(|_| "Could not initialize the database TLS connector.")?
+}
+
 pub(crate) fn connector_for(
     draft: &ConnectionDraft,
 ) -> Result<Option<native_tls::TlsConnector>, String> {

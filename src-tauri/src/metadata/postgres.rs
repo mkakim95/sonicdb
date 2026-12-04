@@ -40,8 +40,24 @@ pub const MAX_SEARCH_DATABASES: usize = 16;
 struct Connected {
     database: String,
     client: Client,
-    _task: crate::connections::postgres_wire::Task,
-    _route: crate::connections::postgres_wire::Route,
+    transport: Option<(
+        crate::connections::postgres_wire::Task,
+        crate::connections::postgres_wire::Route,
+    )>,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        if let Some((mut task, route)) = self.transport.take() {
+            // The client drops with this entry. Give the wire task a bounded
+            // interval to send Terminate before releasing the tunnel.
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(1), &mut task.0).await;
+                drop(task);
+                drop(route);
+            });
+        }
+    }
 }
 
 pub struct PostgresCatalog {
@@ -125,6 +141,7 @@ impl PostgresCatalog {
     ) -> Result<&Client, String> {
         let wanted = database.unwrap_or(self.draft.database.as_str()).to_string();
         identifier(&wanted)?;
+        self.open.retain(|open| !open.client.is_closed());
         match self.open.iter().position(|open| open.database == wanted) {
             // Moving it to the end is what makes the front least recently used.
             Some(index) => {
@@ -166,8 +183,7 @@ impl PostgresCatalog {
         Ok(Connected {
             database: database.to_owned(),
             client,
-            _task: task,
-            _route: route,
+            transport: Some((task, route)),
         })
     }
 }

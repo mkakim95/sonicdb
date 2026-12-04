@@ -9,7 +9,7 @@ pub enum Cell {
 }
 /// A retained cell, read back out of its row. Text is the UTF-8 it was stored
 /// as; only whole characters are ever sliced from it.
-pub(super) enum Value<'a> {
+pub(in crate::queries) enum Value<'a> {
     Null,
     Text(&'a [u8]),
     Binary(&'a [u8]),

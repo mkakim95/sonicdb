@@ -106,23 +106,72 @@ fn identifier(value: &str, engine: &Engine) -> String {
         format!("`{}`", value.replace('\\', "\\\\").replace('`', "\\`"))
     }
 }
-fn literal(value: &str, engine: &Engine) -> String {
-    let value = value
-        .replace('\\', "\\\\")
-        .replace('\'', "''")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
-        .replace('\0', "\\0");
-    format!(
-        "{}'{value}'",
-        if *engine == Engine::PostgreSql {
-            "E"
-        } else {
-            ""
-        }
-    )
+fn write_literal(writer: &mut impl Write, value: &str, engine: &Engine) -> io::Result<()> {
+    writer.write_all(if *engine == Engine::PostgreSql {
+        b"E'"
+    } else {
+        b"'"
+    })?;
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        let escaped: &[u8] = match byte {
+            b'\\' => b"\\\\",
+            b'\'' => b"''",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            b'\t' => b"\\t",
+            b'\0' => b"\\0",
+            _ => continue,
+        };
+        writer.write_all(&bytes[start..index])?;
+        writer.write_all(escaped)?;
+        start = index + 1;
+    }
+    writer.write_all(&bytes[start..])?;
+    writer.write_all(b"'")
 }
+
+fn write_sql_cell(
+    writer: &mut impl Write,
+    field: &Field,
+    column: &Column,
+    engine: &Engine,
+) -> Result<(), String> {
+    if field.is_null() {
+        return writer.write_all(b"NULL").map_err(error);
+    }
+    let value = field.text()?;
+    let mut write = || -> io::Result<()> {
+        match (engine, column.sql_type.as_str()) {
+            (Engine::Redshift, "super") => {
+                writer.write_all(b"JSON_PARSE(")?;
+                write_literal(writer, value, engine)?;
+                writer.write_all(b")")
+            }
+            (Engine::Redshift, "varbyte") => {
+                writer.write_all(b"TO_VARBYTE(")?;
+                write_literal(writer, value.strip_prefix("\\x").unwrap_or(value), engine)?;
+                writer.write_all(b", 'hex')")
+            }
+            (Engine::Redshift, "varchar" | "numeric") => write_literal(writer, value, engine),
+            _ => {
+                writer.write_all(b"CAST(")?;
+                write_literal(writer, value, engine)?;
+                if engine.is_postgres_wire() {
+                    writer.write_all(b" AS ")?;
+                    writer.write_all(column.sql_type.as_bytes())?;
+                } else {
+                    writer.write_all(b", ")?;
+                    write_literal(writer, &column.sql_type, engine)?;
+                }
+                writer.write_all(b")")
+            }
+        }
+    };
+    write().map_err(error)
+}
+
 fn markdown(value: &str) -> String {
     let mut out = String::new();
     for c in value.replace("\r\n", "\n").chars() {
@@ -156,11 +205,58 @@ impl Field {
         !self.quoted && self.bytes == b"\\N"
     }
 }
+const MAX_FIELD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ROW_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FIELDS: usize = 16_384;
+
+#[derive(Default)]
+struct RecordBuffer {
+    field: Field,
+    fields: Vec<Field>,
+    bytes: usize,
+}
+
+impl RecordBuffer {
+    fn push(&mut self, byte: u8) -> Result<(), String> {
+        if self.field.bytes.len() >= MAX_FIELD_BYTES {
+            return Err(
+                "A field exceeds this format's 16 MiB limit. Export as CSV to keep the full value."
+                    .into(),
+            );
+        }
+        if self.bytes >= MAX_ROW_BYTES {
+            return Err(
+                "A row exceeds this format's 32 MiB limit. Export as CSV to keep the full row."
+                    .into(),
+            );
+        }
+        self.bytes += 1;
+        self.field.bytes.push(byte);
+        Ok(())
+    }
+
+    fn end_field(&mut self, end_record: bool) -> Result<Option<Vec<Field>>, String> {
+        if self.fields.len() >= MAX_FIELDS {
+            return Err("This export format supports at most 16,384 columns.".into());
+        }
+        self.fields.push(std::mem::take(&mut self.field));
+        Ok(if end_record {
+            self.bytes = 0;
+            Some(std::mem::take(&mut self.fields))
+        } else {
+            None
+        })
+    }
+
+    fn complete(&self) -> bool {
+        self.fields.is_empty() && self.field.bytes.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct Parser {
     state: u8,
-    field: Field,
-    fields: Vec<Field>,
+    record: RecordBuffer,
     skip_lf: bool,
 }
 impl Parser {
@@ -175,23 +271,19 @@ impl Parser {
             if byte == b'"' {
                 self.state = 3;
             } else {
-                self.field.bytes.push(byte);
+                self.record.push(byte)?;
             }
             return Ok(None);
         }
         if self.state == 3 && byte == b'"' {
-            self.field.bytes.push(byte);
+            self.record.push(byte)?;
             self.state = 2;
             return Ok(None);
         }
         if byte == b',' || byte == b'\n' || byte == b'\r' {
-            self.fields.push(std::mem::take(&mut self.field));
             self.state = 0;
-            if byte != b',' {
-                self.skip_lf = byte == b'\r';
-                return Ok(Some(std::mem::take(&mut self.fields)));
-            }
-            return Ok(None);
+            self.skip_lf = byte == b'\r';
+            return self.record.end_field(byte != b',');
         }
         if self.state == 3 {
             return Err("Invalid CSV after a quoted field.".into());
@@ -200,16 +292,16 @@ impl Parser {
             if self.state != 0 {
                 return Err("Invalid quote in CSV field.".into());
             }
-            self.field.quoted = true;
+            self.record.field.quoted = true;
             self.state = 2;
         } else {
-            self.field.bytes.push(byte);
+            self.record.push(byte)?;
             self.state = 1;
         }
         Ok(None)
     }
     fn complete(&self) -> bool {
-        self.state == 0 && self.fields.is_empty() && self.field.bytes.is_empty()
+        self.state == 0 && self.record.complete()
     }
 }
 
@@ -450,32 +542,7 @@ impl FormatSink {
                     if index != 0 {
                         self.writer.write_all(b", ").map_err(error)?;
                     }
-                    let value = if field.is_null() {
-                        "NULL".into()
-                    } else if self.engine == Engine::Redshift && column.sql_type == "super" {
-                        format!("JSON_PARSE({})", literal(field.text()?, &self.engine))
-                    } else if self.engine == Engine::Redshift && column.sql_type == "varbyte" {
-                        let value = field.text()?;
-                        let hex = value.strip_prefix("\\x").unwrap_or(value);
-                        format!("TO_VARBYTE({}, 'hex')", literal(hex, &self.engine))
-                    } else if self.engine == Engine::Redshift
-                        && matches!(column.sql_type.as_str(), "varchar" | "numeric")
-                    {
-                        literal(field.text()?, &self.engine)
-                    } else if self.engine.is_postgres_wire() {
-                        format!(
-                            "CAST({} AS {})",
-                            literal(field.text()?, &self.engine),
-                            column.sql_type
-                        )
-                    } else {
-                        format!(
-                            "CAST({}, {})",
-                            literal(field.text()?, &self.engine),
-                            literal(&column.sql_type, &self.engine)
-                        )
-                    };
-                    self.writer.write_all(value.as_bytes()).map_err(error)?;
+                    write_sql_cell(&mut self.writer, field, column, &self.engine)?;
                 }
                 self.writer.write_all(b");\n").map_err(error)?;
             }
@@ -544,6 +611,7 @@ impl FormatSink {
     }
 }
 impl ExportSink for FormatSink {
+    #[cfg(test)]
     fn needs_types(&self) -> bool {
         true
     }
@@ -552,18 +620,20 @@ impl ExportSink for FormatSink {
         Ok(())
     }
     fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
-        for byte in bytes {
+        for chunk in bytes.chunks(16 * 1024) {
             if self.progress.is_cancelled() {
                 return Err(io::Error::other("Export cancelled."));
             }
-            if let Some(fields) = (if self.engine == Engine::ClickHouse {
-                self.tsv.feed(*byte)
-            } else {
-                self.parser.feed(*byte)
-            })
-            .map_err(io::Error::other)?
-            {
-                self.record(fields).map_err(io::Error::other)?;
+            for &byte in chunk {
+                if let Some(fields) = (if self.engine == Engine::ClickHouse {
+                    self.tsv.feed(byte)
+                } else {
+                    self.parser.feed(byte)
+                })
+                .map_err(io::Error::other)?
+                {
+                    self.record(fields).map_err(io::Error::other)?;
+                }
             }
         }
         Ok(())
@@ -637,28 +707,18 @@ impl Seek for ProgressFile {
 /// ClickHouse TSV keeps nested tuples/arrays in one column. Decode escapes
 /// after splitting fields so escaped delimiters and literal \\N stay data.
 #[derive(Default)]
-struct TsvParser {
-    field: Vec<u8>,
-    fields: Vec<Field>,
-}
+struct TsvParser(RecordBuffer);
 impl TsvParser {
     fn complete(&self) -> bool {
-        self.field.is_empty() && self.fields.is_empty()
+        self.0.complete()
     }
     fn feed(&mut self, byte: u8) -> Result<Option<Vec<Field>>, String> {
         if byte != b'\t' && byte != b'\n' {
-            self.field.push(byte);
+            self.0.push(byte)?;
             return Ok(None);
         }
-        let raw = std::mem::take(&mut self.field);
-        let quoted = raw != b"\\N";
-        let field = Field { bytes: raw, quoted };
-        self.fields.push(field);
-        Ok(if byte == b'\n' {
-            Some(std::mem::take(&mut self.fields))
-        } else {
-            None
-        })
+        self.0.field.quoted = self.0.field.bytes != b"\\N";
+        self.0.end_field(byte == b'\n')
     }
 }
 

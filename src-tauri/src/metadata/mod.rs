@@ -16,7 +16,10 @@ mod wiring_tests;
 
 pub use ddl::touches_schema;
 
-use crate::connections::{model::Engine, ConnectionsState};
+use crate::connections::{
+    model::{ConnectionDraft, Engine},
+    ConnectionsState,
+};
 use model::{MetadataChildren, MetadataSearchResult};
 use std::{
     collections::{HashMap, HashSet},
@@ -132,7 +135,7 @@ pub struct MetadataManager {
     slots: Arc<Mutex<HashMap<String, Arc<CatalogSlot>>>>,
     // SQLite work is serialized on a blocking worker, matching how connection
     // profiles are stored.
-    cache_gate: Arc<Mutex<()>>,
+    cache: Arc<Mutex<Option<cache::MetadataCache>>>,
     // A discard that could not be written must not leave a stale tree being
     // served. Until it succeeds, the profile does not read from the cache.
     unflushed: Arc<Mutex<HashSet<String>>>,
@@ -224,12 +227,27 @@ impl MetadataManager {
         profile: &str,
         catalog: &mut Option<Catalog>,
     ) -> Result<(), String> {
+        self.open_matching(app, profile, catalog, None).await
+    }
+
+    async fn open_matching<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        profile: &str,
+        catalog: &mut Option<Catalog>,
+        check: Option<&(dyn Fn(&ConnectionDraft) -> Result<(), String> + Sync)>,
+    ) -> Result<(), String> {
+        let validate = |draft: &ConnectionDraft| check.map_or(Ok(()), |check| check(draft));
         let connections = app.state::<ConnectionsState>();
-        if let Some(existing) = catalog.as_ref() {
+        if catalog.is_some() || check.is_some() {
             let current =
                 crate::connections::profile_target(app.clone(), &connections, profile.to_string())
                     .await?;
-            if existing.fingerprint() == cache::fingerprint(&current) {
+            validate(&current)?;
+            if catalog
+                .as_ref()
+                .is_some_and(|existing| existing.fingerprint() == cache::fingerprint(&current))
+            {
                 return Ok(());
             }
             *catalog = None;
@@ -237,6 +255,7 @@ impl MetadataManager {
         let (draft, password, request) =
             crate::connections::session_credentials(app.clone(), &connections, profile.to_string())
                 .await?;
+        validate(&draft)?;
         let opening = async {
             let tunnel = match &request {
                 Some(request) => Some(request.open().await?),
@@ -259,6 +278,41 @@ impl MetadataManager {
                 .map_err(|_| "Connecting to read object metadata timed out.")??,
         );
         Ok(())
+    }
+
+    // Poll through the existing slot so monitor activity shares its connection
+    // budget and follows the same profile invalidation and idle expiry rules.
+    async fn poll_catalog<R: tauri::Runtime, T>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        profile: &str,
+        target: &str,
+        changed_message: &str,
+        validate_engine: impl Fn(&Engine) -> Result<(), String> + Sync,
+        read: impl for<'a> FnOnce(
+            &'a mut Catalog,
+        ) -> futures_util::future::BoxFuture<'a, Result<T, String>>,
+    ) -> Result<T, String> {
+        self.until_disconnected(profile, async {
+            let slot = self.slot(profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            let validate = |draft: &ConnectionDraft| {
+                if draft.target_key() != target {
+                    return Err(changed_message.into());
+                }
+                validate_engine(&draft.engine)
+            };
+            self.open_matching(app, profile, &mut guard, Some(&validate))
+                .await?;
+            let result = read(
+                guard
+                    .as_mut()
+                    .ok_or("The metadata connection is unavailable.")?,
+            )
+            .await;
+            self.settle(&slot, &mut guard, result)
+        })
+        .await
     }
 
     async fn until_disconnected<T>(
@@ -328,26 +382,27 @@ impl MetadataManager {
         // against the profile rather than on its shape alone.
         let expansion = model::expansion(&draft.engine, parent.as_deref())?;
         let fingerprint = cache::fingerprint(&draft);
-        let reading = self.cache_ready(&app, &profile, &fingerprint).await;
-        let warning = reading.is_none().then(|| {
+        let cached = self
+            .cache_ready(
+                &app,
+                &profile,
+                &fingerprint,
+                (!refresh).then(|| expansion.clone()),
+            )
+            .await;
+        let warning = cached.is_none().then(|| {
             "The metadata cache is unavailable, so objects are loaded from the server.".to_string()
         });
 
-        if reading.is_some() && !refresh {
-            let owned = profile.clone();
-            let wanted = expansion.clone();
-            if let Ok(Some(scope)) = self
-                .with_cache(&app, move |cache| cache.children(&owned, &wanted, now_ms()))
-                .await
-            {
-                return Ok(MetadataChildren {
-                    nodes: scope.nodes,
-                    truncated: scope.truncated,
-                    source: model::MetadataSource::Cache,
-                    loaded_at_ms: scope.loaded_at_ms,
-                    warning: None,
-                });
-            }
+        let (reading, scope) = cached.unzip();
+        if let Some(scope) = scope.flatten() {
+            return Ok(MetadataChildren {
+                nodes: scope.nodes,
+                truncated: scope.truncated,
+                source: model::MetadataSource::Cache,
+                loaded_at_ms: scope.loaded_at_ms,
+                warning: None,
+            });
         }
 
         let slot = self.slot(&profile, Instant::now())?;
@@ -664,19 +719,24 @@ impl MetadataManager {
         app: &tauri::AppHandle<R>,
         action: impl FnOnce(&mut cache::MetadataCache) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let gate = self.cache_gate.clone();
+        let cache = self.cache.clone();
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _guard = gate
+            let mut guard = cache
                 .lock()
                 .map_err(|_| "The metadata cache is unavailable.")?;
-            let directory = app
-                .path()
-                .app_data_dir()
-                .map_err(|_| "Application data directory is unavailable.")?
-                .join("metadata");
-            let mut cache = cache::MetadataCache::open(&directory, now_ms())?;
-            action(&mut cache)
+            let now = now_ms();
+            if guard.is_none() {
+                let directory = app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|_| "Application data directory is unavailable.")?
+                    .join("metadata");
+                *guard = Some(cache::MetadataCache::open(&directory, now)?);
+            }
+            let cache = guard.as_mut().unwrap();
+            cache.sweep_if_due(now)?;
+            action(cache)
         })
         .await
         .map_err(|_| "Could not complete the metadata cache operation.")?
@@ -711,7 +771,8 @@ impl MetadataManager {
         app: &tauri::AppHandle<R>,
         profile: &str,
         target: &str,
-    ) -> Option<u64> {
+        expansion: Option<model::Expansion>,
+    ) -> Option<(u64, Option<cache::CachedScope>)> {
         let owed = self.unflushed.lock().unwrap().contains(profile);
         let owned = profile.to_string();
         let fingerprint = target.to_string();
@@ -727,7 +788,9 @@ impl MetadataManager {
                 if cache.align(&owned, &fingerprint)? || owed {
                     retire(&counters, &owned);
                 }
-                Ok(generation(&counters, &owned))
+                let scope = expansion
+                    .and_then(|wanted| cache.children(&owned, &wanted, now_ms()).ok().flatten());
+                Ok((generation(&counters, &owned), scope))
             })
             .await;
         if aligned.is_ok() && owed {

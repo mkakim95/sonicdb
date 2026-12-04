@@ -1,4 +1,4 @@
-use super::{clickhouse::ClickHouseCatalog, postgres::PostgresCatalog};
+use super::{clickhouse::ClickHouseCatalog, postgres::PostgresCatalog, Catalog, MetadataManager};
 use crate::connections::model::{validate_id, validate_identity, Engine};
 use crate::connections::{self, model::ConnectionDraft};
 use serde::Serialize;
@@ -21,6 +21,7 @@ pub struct ActiveQuery {
     pub query: String,
 }
 
+#[cfg(test)]
 pub async fn list(
     draft: &ConnectionDraft,
     password: &str,
@@ -87,17 +88,23 @@ pub async fn list_active_queries<R: tauri::Runtime>(
     target_key: String,
 ) -> Result<Vec<ActiveQuery>, String> {
     validate_id(&profile_id)?;
-    let state = app.state::<connections::ConnectionsState>();
-    let (draft, password, request) =
-        connections::session_credentials(app.clone(), state.inner(), profile_id).await?;
-    if draft.target_key() != target_key {
-        return Err("The connection changed. Reopen Active queries for the new target.".into());
-    }
-    let tunnel = match request {
-        Some(request) => Some(request.open().await?),
-        None => None,
-    };
-    list(&draft, &password, tunnel).await
+    app.state::<MetadataManager>()
+        .poll_catalog(
+            &app,
+            &profile_id,
+            &target_key,
+            "The connection changed. Reopen Active queries for the new target.",
+            |_| Ok(()),
+            |catalog| {
+                Box::pin(async move {
+                    match catalog {
+                        Catalog::Postgres(catalog) => catalog.active_queries().await,
+                        Catalog::ClickHouse(catalog) => catalog.active_queries().await,
+                    }
+                })
+            },
+        )
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]

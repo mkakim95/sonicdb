@@ -44,6 +44,28 @@ fn format_from_wire(format: &str) -> ExportFormat {
 }
 
 #[test]
+fn formatted_exports_reject_oversized_fields_before_the_record_ends() {
+    let file = tempfile::tempfile().unwrap();
+    let mut sink = FormatSink::new(
+        file,
+        ExportFormat::Json,
+        Engine::PostgreSql,
+        None,
+        Arc::new(Progress::default()),
+    )
+    .unwrap();
+    let chunk = [b'a'; 64 * 1024];
+    for _ in 0..256 {
+        sink.write_chunk(&chunk).unwrap();
+    }
+    assert!(sink
+        .write_chunk(b"a")
+        .unwrap_err()
+        .to_string()
+        .contains("16 MiB"));
+}
+
+#[test]
 fn full_json_preserves_exact_strings_nulls_and_duplicate_columns() {
     let format = format_from_wire("json");
     assert_eq!(format.extension(), "json");

@@ -2,7 +2,7 @@ use super::model::*;
 use super::relation::{RelationColumn, RelationInfo};
 use crate::connections::clickhouse_transport::RequestAuth;
 use crate::connections::clickhouse_transport::{
-    clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
+    build_clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
 use crate::connections::model::ConnectionDraft;
 use std::{sync::Arc, time::Duration};
@@ -222,22 +222,10 @@ impl ClickHouseCatalog {
         } else {
             None
         };
-        let builder = clickhouse_client(
-            draft,
-            forwarder.as_ref(),
-            Duration::from_secs(draft.connect_timeout_seconds),
-            Some(Duration::from_secs(draft.connect_timeout_seconds) + QUERY_TIMEOUT),
-            1,
-        )?;
-        let client = builder
-            .build()
-            .map_err(|_| "Could not initialize verified HTTP transport.")?;
-        Ok(Self::from_transport(
-            draft,
-            password,
-            client,
-            forwarder.map(Arc::new),
-        ))
+        let forwarder = forwarder.map(Arc::new);
+        let timeout = Duration::from_secs(draft.connect_timeout_seconds) + QUERY_TIMEOUT;
+        let client = build_clickhouse_client(draft, forwarder.clone(), Some(timeout)).await?;
+        Ok(Self::from_transport(draft, password, client, forwarder))
     }
 
     pub(crate) fn from_transport(

@@ -57,12 +57,10 @@ pub(crate) fn clickhouse_client(
     }
 
     if let Some(pem) = &draft.ca_certificate_pem {
-        builder = builder
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(
-                reqwest::Certificate::from_pem(pem.as_bytes())
-                    .map_err(|_| "Invalid CA certificate.")?,
-            );
+        builder = builder.tls_built_in_root_certs(false).add_root_certificate(
+            reqwest::Certificate::from_pem(pem.as_bytes())
+                .map_err(|_| "Invalid CA certificate.")?,
+        );
     }
 
     match draft.tls_mode {
@@ -98,6 +96,27 @@ pub(crate) fn clickhouse_client(
     }
 
     Ok(builder)
+}
+
+pub(crate) async fn build_clickhouse_client(
+    draft: &ConnectionDraft,
+    forwarder: Option<std::sync::Arc<crate::ssh::forward::Forwarder>>,
+    request_timeout: Option<Duration>,
+) -> Result<reqwest::Client, String> {
+    let draft = draft.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        clickhouse_client(
+            &draft,
+            forwarder.as_deref(),
+            Duration::from_secs(draft.connect_timeout_seconds),
+            request_timeout,
+            1,
+        )?
+        .build()
+        .map_err(|_| "Could not initialize verified HTTP transport.".into())
+    })
+    .await
+    .map_err(|_| "Could not initialize verified HTTP transport.")?
 }
 
 pub(crate) async fn open_clickhouse_forwarder(

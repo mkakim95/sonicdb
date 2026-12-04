@@ -11,6 +11,14 @@ struct StoredProfile {
     ssh_credential_ref: Option<String>,
 }
 
+pub(super) struct DuplicateCredentials {
+    id: String,
+    password_ref: Option<String>,
+    ssh_ref: Option<String>,
+    password: PasswordChange,
+    passphrase: PasswordChange,
+}
+
 /// The credential references and Vault writes a profile save will need. This
 /// plan performs the identity checks before any secret or SQLite state changes.
 struct CredentialPlan {
@@ -137,6 +145,22 @@ impl StoredProfile {
     }
 }
 
+enum PendingSecret {
+    Absent,
+    Provided(String),
+    Stored(String),
+}
+
+impl PendingSecret {
+    fn resolve(self, vault: &dyn CredentialStore) -> Result<Option<String>, String> {
+        match self {
+            Self::Absent => Ok(None),
+            Self::Provided(value) => Ok(Some(value)),
+            Self::Stored(reference) => vault.get(&reference).map(Some),
+        }
+    }
+}
+
 pub struct ProfileStore {
     db: Connection,
     vault: Arc<dyn CredentialStore>,
@@ -198,6 +222,16 @@ impl ProfileStore {
 
     pub fn draft(&self, id: &str) -> Result<ConnectionDraft, String> {
         Ok(self.get(id)?.draft)
+    }
+
+    pub fn contains(&self, id: &str) -> Result<bool, String> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM connection_profiles WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| STORAGE_ERROR.into())
     }
 
     pub fn query_policy(&self, id: &str) -> Result<(bool, Engine), String> {
@@ -357,18 +391,42 @@ impl ProfileStore {
     /// saved secrets, named apart from every existing one. The copies are new
     /// Keychain entries: deleting either profile must not take the other's
     /// password with it.
-    pub fn duplicate(&self, id: &str) -> Result<SaveConnectionResult, String> {
-        let old = self.get(id)?;
-        let secret = |reference: &Option<String>| -> Result<PasswordChange, String> {
-            Ok(match reference {
-                Some(reference) => PasswordChange::Replace {
-                    value: self.vault.get(reference)?,
-                },
-                None => PasswordChange::Forget,
+    pub(super) fn prepare_duplicate(
+        &self,
+        id: String,
+    ) -> Result<impl FnOnce() -> Result<DuplicateCredentials, String> + Send + 'static, String>
+    {
+        let old = self.get(&id)?;
+        let vault = self.vault.clone();
+        Ok(move || {
+            let copy_secret = |reference: &Option<String>| -> Result<PasswordChange, String> {
+                Ok(match reference {
+                    Some(reference) => PasswordChange::Replace {
+                        value: vault.get(reference)?,
+                    },
+                    None => PasswordChange::Forget,
+                })
+            };
+            let password = copy_secret(&old.credential_ref)?;
+            let passphrase = copy_secret(&old.ssh_credential_ref)?;
+            Ok(DuplicateCredentials {
+                id,
+                password_ref: old.credential_ref,
+                ssh_ref: old.ssh_credential_ref,
+                password,
+                passphrase,
             })
-        };
-        let password = secret(&old.credential_ref)?;
-        let ssh_passphrase = secret(&old.ssh_credential_ref)?;
+        })
+    }
+
+    pub(super) fn save_duplicate(
+        &self,
+        copy: DuplicateCredentials,
+    ) -> Result<SaveConnectionResult, String> {
+        let old = self.get(&copy.id)?;
+        if old.credential_ref != copy.password_ref || old.ssh_credential_ref != copy.ssh_ref {
+            return Err("The saved credentials changed. Duplicate the connection again.".into());
+        }
         let taken: Vec<String> = self
             .list()?
             .into_iter()
@@ -377,7 +435,13 @@ impl ProfileStore {
         let mut draft = old.draft;
         draft.id = None;
         draft.name = copy_name(&draft.name, &taken);
-        self.save_with_ssh(draft, password, ssh_passphrase)
+        self.save_with_ssh(draft, copy.password, copy.passphrase)
+    }
+
+    #[cfg(test)]
+    fn duplicate(&self, id: &str) -> Result<SaveConnectionResult, String> {
+        let copy = self.prepare_duplicate(id.to_owned())?()?;
+        self.save_duplicate(copy)
     }
 
     pub fn delete(&self, id: &str) -> Result<DeleteConnectionResult, String> {
@@ -414,11 +478,30 @@ impl ProfileStore {
         }
     }
 
-    pub fn resolve_password(
+    pub(super) fn prepare_credentials(
+        &self,
+        draft: ConnectionDraft,
+        password: PasswordChange,
+        passphrase: PasswordChange,
+    ) -> Result<
+        impl FnOnce() -> Result<(ConnectionDraft, String, Option<String>), String> + Send + 'static,
+        String,
+    > {
+        let password = self.pending_password(&draft, password)?;
+        let passphrase = self.pending_passphrase(&draft, passphrase)?;
+        let vault = self.vault.clone();
+        Ok(move || {
+            let password = password.resolve(vault.as_ref())?.unwrap_or_default();
+            let passphrase = passphrase.resolve(vault.as_ref())?;
+            Ok((draft, password, passphrase))
+        })
+    }
+
+    fn pending_password(
         &self,
         draft: &ConnectionDraft,
         password: PasswordChange,
-    ) -> Result<String, String> {
+    ) -> Result<PendingSecret, String> {
         draft.validate()?;
         let password = if draft.uses_iam_auth() {
             if matches!(password, PasswordChange::Replace { .. }) {
@@ -434,28 +517,27 @@ impl ProfileStore {
         match password {
             PasswordChange::Replace { value } => {
                 validate_password(&value)?;
-                Ok(value)
+                Ok(PendingSecret::Provided(value))
             }
-            PasswordChange::Forget => Ok(String::new()),
+            PasswordChange::Forget => Ok(PendingSecret::Absent),
             PasswordChange::Keep => {
                 let Some(id) = &draft.id else {
-                    return Ok(String::new());
+                    return Ok(PendingSecret::Absent);
                 };
                 let old = self.get(id)?;
                 check_same_target(draft, &old)?;
-                match old.credential_ref {
-                    Some(reference) => self.vault.get(&reference),
-                    None => Ok(String::new()),
-                }
+                Ok(old
+                    .credential_ref
+                    .map_or(PendingSecret::Absent, PendingSecret::Stored))
             }
         }
     }
 
-    pub fn resolve_ssh_passphrase(
+    fn pending_passphrase(
         &self,
         draft: &ConnectionDraft,
         passphrase: PasswordChange,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<PendingSecret, String> {
         draft.validate()?;
         match passphrase {
             PasswordChange::Replace { value } => {
@@ -463,22 +545,44 @@ impl ProfileStore {
                     return Err("Enable SSH before entering an SSH credential.".into());
                 }
                 validate_password(&value)?;
-                Ok(Some(value))
+                Ok(PendingSecret::Provided(value))
             }
-            PasswordChange::Forget => Ok(None),
+            PasswordChange::Forget => Ok(PendingSecret::Absent),
             PasswordChange::Keep => {
                 let Some(id) = &draft.id else {
-                    return Ok(None);
+                    return Ok(PendingSecret::Absent);
                 };
                 let old = self.get(id)?;
                 if old.ssh_credential_ref.is_some() {
                     check_same_ssh_identity(draft, &old)?;
                 }
-                old.ssh_credential_ref
-                    .map(|reference| self.vault.get(&reference))
-                    .transpose()
+                Ok(old
+                    .ssh_credential_ref
+                    .map_or(PendingSecret::Absent, PendingSecret::Stored))
             }
         }
+    }
+
+    #[cfg(test)]
+    fn resolve_password(
+        &self,
+        draft: &ConnectionDraft,
+        password: PasswordChange,
+    ) -> Result<String, String> {
+        Ok(self
+            .pending_password(draft, password)?
+            .resolve(self.vault.as_ref())?
+            .unwrap_or_default())
+    }
+
+    #[cfg(test)]
+    fn resolve_ssh_passphrase(
+        &self,
+        draft: &ConnectionDraft,
+        passphrase: PasswordChange,
+    ) -> Result<Option<String>, String> {
+        self.pending_passphrase(draft, passphrase)?
+            .resolve(self.vault.as_ref())
     }
 }
 

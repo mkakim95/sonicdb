@@ -10,16 +10,39 @@ mod wiring_tests;
 pub use store::HistoryPage;
 
 use crate::{connections::ConnectionsState, queries::model::QueryOutcome};
-use std::{
-    sync::{Arc, Mutex},
-    time::SystemTime,
-};
+use futures_util::future::BoxFuture;
+use std::{path::PathBuf, sync::Mutex, time::SystemTime};
 use tauri::Manager;
+use tokio::sync::{mpsc, oneshot};
 
-/// Opening the app initializes only a lock. SQLite runs lazily on blocking
-/// workers, and every history operation is serialized in this process.
+type Action = Box<dyn FnOnce(Result<&store::HistoryStore, String>) + Send>;
+type Job = BoxFuture<'static, Option<Action>>;
+
+/// Read, clear and append share a bounded FIFO. A query can return once its
+/// record is queued, while a subsequent history command waits for earlier jobs.
 #[derive(Default)]
-pub struct HistoryState(Arc<Mutex<()>>);
+pub struct HistoryState(Mutex<Option<mpsc::Sender<Job>>>);
+
+impl HistoryState {
+    fn sender<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+    ) -> Result<mpsc::Sender<Job>, String> {
+        let mut queue = self.0.lock().map_err(|_| store::STORAGE_ERROR)?;
+        if let Some(sender) = queue.as_ref().filter(|sender| !sender.is_closed()) {
+            return Ok(sender.clone());
+        }
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "Application data directory is unavailable.")?
+            .join("history");
+        let (sender, receiver) = mpsc::channel(32);
+        tauri::async_runtime::spawn(run_jobs(directory, receiver));
+        *queue = Some(sender.clone());
+        Ok(sender)
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -28,23 +51,60 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+async fn run_jobs(directory: PathBuf, mut receiver: mpsc::Receiver<Job>) {
+    let mut store: Option<store::HistoryStore> = None;
+    while let Some(job) = receiver.recv().await {
+        let Some(action) = job.await else { continue };
+        let directory = directory.clone();
+        store = tauri::async_runtime::spawn_blocking(move || {
+            let now = now_ms();
+            let ready = match store.as_mut() {
+                Some(store) => store.sweep(now),
+                None => {
+                    store::HistoryStore::open(&directory, now).map(|opened| store = Some(opened))
+                }
+            };
+            action(ready.map(|()| store.as_ref().unwrap()));
+            store
+        })
+        .await
+        .unwrap_or(None);
+    }
+}
+
 async fn with_history<R: tauri::Runtime, T: Send + 'static>(
-    app: tauri::AppHandle<R>,
-    gate: Arc<Mutex<()>>,
+    app: &tauri::AppHandle<R>,
+    state: &HistoryState,
     action: impl FnOnce(&store::HistoryStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = gate.lock().map_err(|_| store::STORAGE_ERROR)?;
-        let directory = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "Application data directory is unavailable.")?
-            .join("history");
-        let store = store::HistoryStore::open(&directory, now_ms())?;
-        action(&store)
-    })
-    .await
-    .map_err(|_| "Could not complete the query history operation.")?
+    let (reply, result) = oneshot::channel();
+    let action: Action = Box::new(move |store| {
+        let _ = reply.send(store.and_then(action));
+    });
+    state
+        .sender(app)?
+        .send(Box::pin(async { Some(action) }))
+        .await
+        .map_err(|_| store::STORAGE_ERROR)?;
+    result
+        .await
+        .map_err(|_| "Could not complete the query history operation.")?
+}
+
+/// Wait for records already accepted before acknowledging a normal quit.
+pub(crate) async fn flush_pending<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let state = app.state::<HistoryState>();
+    let sender = state.0.lock().ok().and_then(|queue| queue.clone());
+    if let Some(sender) = sender {
+        let (reply, result) = oneshot::channel();
+        let barrier: Job = Box::pin(async move {
+            let _ = reply.send(());
+            None
+        });
+        if sender.send(barrier).await.is_ok() {
+            let _ = result.await;
+        }
+    }
 }
 
 pub(crate) enum RecordedSql {
@@ -67,64 +127,67 @@ pub(crate) async fn record<R: tauri::Runtime>(
     database: Option<String>,
     target_key: Option<String>,
 ) -> Result<(), String> {
+    // Capture the user's recording preference at completion. A delayed write
+    // must never record SQL from a period in which history was disabled.
     let connections = app.state::<ConnectionsState>();
-    // The switch is read at record time, not from the session: a session that
-    // connected an hour ago never saw it being turned off. The database is the
-    // opposite case and is not taken from here, see below.
     let draft =
-        crate::connections::profile_target(app.clone(), &connections, profile_id.to_string())
+        crate::connections::profile_target(app.clone(), &connections, profile_id.to_owned())
             .await?;
     if !draft.history_enabled {
         return Ok(());
     }
-    // The server received the original submission; only the durable recall copy
-    // is cleaned, so a history secret can never change what was executed.
-    let (sql, has_parameters) = match sql {
-        RecordedSql::Original(sql) => (sql, false),
-        RecordedSql::Parameterized(sql) => (sql, true),
-    };
-    let sql = crate::queries::redact::for_history(&sql, &outcome.session.engine);
-    // A credential failure can precede the session learning its engine. With
-    // no reached database, a differing saved engine is also cleaned rather
-    // than trusting either account of a submission that never connected.
-    let sql = if database.is_none() && draft.engine != outcome.session.engine {
-        crate::queries::redact::for_history(&sql, &draft.engine)
-    } else {
-        sql
-    };
-    let entry = store::NewEntry {
-        profile: profile_id.to_string(),
-        target_key,
-        // Where the statement ran, not where the profile now points: editing a
-        // profile from A to B leaves an open session on A, and an entry naming
-        // B would send someone looking for a statement that never ran there.
-        // Only a submission that never connected falls back to the profile,
-        // which is then the best statement of what it was aiming at.
-        database: database.unwrap_or(draft.database),
-        sql,
-        started_at_ms,
-        duration_ms: outcome.elapsed_ms,
-        status: outcome.status.name(),
-        // The outcome carries the count as decimal text so JavaScript cannot
-        // round it; reading it back is exact.
-        rows_seen: outcome.rows_seen.parse().unwrap_or_default(),
-        // Only a failure has a summary worth keeping: every other status
-        // explains itself, while a server's message does not repeat.
-        error_summary: matches!(outcome.status, crate::queries::model::QueryStatus::Failed).then(
-            || {
-                if has_parameters {
-                    "Parameterized query failed.".into()
-                } else {
-                    outcome.message.clone()
-                }
-            },
-        ),
-    };
     let state = app.state::<HistoryState>();
-    with_history(app.clone(), state.0.clone(), move |store| {
-        store.append(entry)
-    })
-    .await
+    let sender = state.sender(app)?;
+    let app = app.clone();
+    let profile = profile_id.to_owned();
+    let engine = outcome.session.engine.clone();
+    let duration_ms = outcome.elapsed_ms;
+    let status = outcome.status.name();
+    let rows_seen = outcome.rows_seen.parse().unwrap_or_default();
+    let error_summary =
+        matches!(outcome.status, crate::queries::model::QueryStatus::Failed).then(|| match &sql {
+            RecordedSql::Original(_) => outcome.message.clone(),
+            RecordedSql::Parameterized(_) => "Parameterized query failed.".into(),
+        });
+
+    let job: Job = Box::pin(async move {
+        // A record that raced with profile deletion must not recreate its
+        // history after the ordered clear has run.
+        let connections = app.state::<ConnectionsState>();
+        if !crate::connections::profile_exists(app.clone(), &connections, profile.clone())
+            .await
+            .ok()?
+        {
+            return None;
+        }
+        let action: Action = Box::new(move |store| {
+            let Ok(store) = store else { return };
+            let (RecordedSql::Original(sql) | RecordedSql::Parameterized(sql)) = sql;
+            let sql = crate::queries::redact::for_history(&sql, &engine);
+            // A failed connection may predate the session learning its engine.
+            let sql = if database.is_none() && draft.engine != engine {
+                crate::queries::redact::for_history(&sql, &draft.engine)
+            } else {
+                sql
+            };
+            let _ = store.append(store::NewEntry {
+                profile,
+                target_key,
+                database: database.unwrap_or(draft.database),
+                sql,
+                started_at_ms,
+                duration_ms,
+                status,
+                rows_seen,
+                error_summary,
+            });
+        });
+        Some(action)
+    });
+    sender
+        .send(job)
+        .await
+        .map_err(|_| store::STORAGE_ERROR.into())
 }
 
 /// Forget one profile's history when the profile itself is deleted.
@@ -133,10 +196,7 @@ pub(crate) async fn forget_profile<R: tauri::Runtime>(
     profile_id: String,
 ) -> Result<usize, String> {
     let state = app.state::<HistoryState>();
-    with_history(app.clone(), state.0.clone(), move |store| {
-        store.clear(Some(&profile_id))
-    })
-    .await
+    with_history(&app, &state, move |store| store.clear(Some(&profile_id))).await
 }
 
 #[tauri::command]
@@ -151,7 +211,7 @@ pub async fn query_history_page<R: tauri::Runtime>(
     if let Some(id) = &profile_id {
         crate::connections::model::validate_id(id)?;
     }
-    with_history(app, state.0.clone(), move |store| {
+    with_history(&app, &state, move |store| {
         store.filtered_page(
             profile_id.as_deref(),
             filter.as_deref().unwrap_or(""),
@@ -168,7 +228,7 @@ pub async fn query_history_sql<R: tauri::Runtime>(
     state: tauri::State<'_, HistoryState>,
     id: i64,
 ) -> Result<String, String> {
-    with_history(app, state.0.clone(), move |store| store.sql(id)).await
+    with_history(&app, &state, move |store| store.sql(id)).await
 }
 
 #[tauri::command]
@@ -180,7 +240,7 @@ pub async fn query_history_clear<R: tauri::Runtime>(
     if let Some(id) = &profile_id {
         crate::connections::model::validate_id(id)?;
     }
-    with_history(app, state.0.clone(), move |store| {
+    with_history(&app, &state, move |store| {
         store.clear(profile_id.as_deref())
     })
     .await

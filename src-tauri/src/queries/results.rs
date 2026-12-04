@@ -20,8 +20,9 @@ pub use model::{
 };
 #[cfg(test)]
 pub use packed::Cell;
+use packed::Row;
 pub use packed::RowBuilder;
-use packed::{Row, Value};
+pub(super) use packed::Value;
 pub use search::ResultSearch;
 pub use sort::sort_result;
 
@@ -91,6 +92,31 @@ struct StoredResult {
 impl Drop for StoredResult {
     fn drop(&mut self) {
         self.searchable.store(false, Ordering::Release);
+    }
+}
+
+/// An immutable view of the data and its displayed order when export starts.
+pub(super) struct ExportRows {
+    rows: Arc<Vec<Row>>,
+    order: Option<Arc<Vec<u32>>>,
+    live: Arc<AtomicBool>,
+    width: usize,
+}
+
+impl ExportRows {
+    pub(super) fn check_live(&self) -> Result<(), String> {
+        if !self.live.load(Ordering::Acquire) {
+            return Err("Result was released or replaced during export.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn cell(&self, row: usize, column: usize) -> Result<Value<'_>, String> {
+        let source = self.order.as_ref().map_or(row, |order| order[row] as usize);
+        self.rows
+            .get(source)
+            .and_then(|row| row.get(column, self.width))
+            .ok_or_else(|| "Invalid cell coordinates.".into())
     }
 }
 
@@ -494,6 +520,23 @@ impl ResultStore {
         }
         Ok(e.generation)
     }
+    pub(super) fn export_rows(
+        &mut self,
+        id: &str,
+        generation: u64,
+        set: usize,
+    ) -> Result<ExportRows, String> {
+        self.check_export(id, generation)?;
+        let entry = &self.entries[id];
+        let set = entry.sets.get(set).ok_or("Invalid result set.")?;
+        Ok(ExportRows {
+            rows: set.rows.clone(),
+            order: set.order.clone(),
+            live: entry.searchable.clone(),
+            width: set.columns.len(),
+        })
+    }
+
     pub fn check_export(&mut self, id: &str, generation: u64) -> Result<(), String> {
         if self.export_generation(id)? != generation {
             return Err("Result was replaced during export.".into());

@@ -3,13 +3,13 @@ use super::{
     ExceptionScanner, Reply,
 };
 use crate::connections::clickhouse_transport::RequestAuth;
-use crate::queries::full_export::ExportSink;
+use crate::queries::full_export::StreamSink;
 
 impl ClickHouseSession {
     /// A one-shot, read-only request avoids the result store and the editor's
     /// stateful session. The chosen database is sent explicitly because no
     /// `USE` request is made on this separate connection.
-    pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
+    pub(crate) async fn export_csv<S: StreamSink + ?Sized>(
         &self,
         sql: &str,
         query_id: &str,
@@ -86,20 +86,21 @@ impl ClickHouseSession {
                         return Err(drain_tagged_exception(&mut response, scanner).await.message)
                     }
                 };
-                sink.write_chunk(&safe).map_err(write_error)?;
+                sink.send_chunk(&safe).await.map_err(write_error)?;
             } else {
-                sink.write_chunk(&chunk).map_err(write_error)?;
+                sink.send_chunk(&chunk).await.map_err(write_error)?;
             }
         }
         if let Some(scanner) = &scanner {
-            sink.write_chunk(&scanner.tail).map_err(write_error)?;
+            sink.send_chunk(&scanner.tail).await.map_err(write_error)?;
         }
+        let rows = sink.row_count().await?;
         if let Some(expected) = reported {
-            if wait == "1" && sink.rows() != expected {
+            if wait == "1" && rows != expected {
                 return Err("ClickHouse returned a different row count than it reported. The export was discarded.".into());
             }
         }
-        Ok(sink.rows())
+        Ok(rows)
     }
 
     pub(crate) async fn cancel_export(&self, query_id: &str) {

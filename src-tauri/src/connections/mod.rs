@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 // Opening the app initializes only a lock. SQLite/Keychain run lazily on
-// blocking workers; every credential operation is serialized in this process.
+// blocking workers. Credential reads run after releasing the profile store lock.
 #[derive(Default)]
 pub struct ConnectionsState(Arc<Mutex<()>>, probe_cancellation::ProbeCancellation);
 
@@ -32,8 +32,17 @@ async fn with_store<R: tauri::Runtime, T: Send + 'static>(
     gate: Arc<Mutex<()>>,
     action: impl FnOnce(store::ProfileStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    with_store_then(app, gate, action, Ok).await
+}
+
+async fn with_store_then<R: tauri::Runtime, T: Send + 'static, U: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    gate: Arc<Mutex<()>>,
+    prepare: impl FnOnce(store::ProfileStore) -> Result<T, String> + Send + 'static,
+    complete: impl FnOnce(T) -> Result<U, String> + Send + 'static,
+) -> Result<U, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = gate
+        let guard = gate
             .lock()
             .map_err(|_| "Connection storage is unavailable. Restart SonicDB.")?;
         let directory = app
@@ -41,8 +50,11 @@ async fn with_store<R: tauri::Runtime, T: Send + 'static>(
             .app_data_dir()
             .map_err(|_| "Application data directory is unavailable.")?
             .join("connections");
-        let store = store::ProfileStore::open(&directory, credentials::vault(&directory))?;
-        action(store)
+        let store =
+            store::ProfileStore::open(&directory, credentials::vault(&directory, gate.clone()))?;
+        let prepared = prepare(store)?;
+        drop(guard);
+        complete(prepared)
     })
     .await
     .map_err(|_| "Could not complete the connection storage operation.")?
@@ -117,6 +129,14 @@ pub(crate) async fn connection_query_policy<R: tauri::Runtime>(
     id: String,
 ) -> Result<(bool, model::Engine), String> {
     with_store(app, state.0.clone(), move |store| store.query_policy(&id)).await
+}
+
+pub(crate) async fn profile_exists<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: &ConnectionsState,
+    id: String,
+) -> Result<bool, String> {
+    with_store(app, state.0.clone(), move |store| store.contains(&id)).await
 }
 
 #[tauri::command]
@@ -209,7 +229,17 @@ pub async fn duplicate_connection<R: tauri::Runtime>(
     state: tauri::State<'_, ConnectionsState>,
     id: String,
 ) -> Result<SaveConnectionResult, String> {
-    with_store(app, state.0.clone(), move |store| store.duplicate(&id)).await
+    let copy = with_store_then(
+        app.clone(),
+        state.0.clone(),
+        move |store| store.prepare_duplicate(id),
+        |resolve| resolve(),
+    )
+    .await?;
+    with_store(app, state.0.clone(), move |store| {
+        store.save_duplicate(copy)
+    })
+    .await
 }
 
 /// The form asks for the key by its path, and only a native panel can report
@@ -271,11 +301,12 @@ pub async fn test_connection<R: tauri::Runtime>(
             // Replacing/forgetting a passphrase must prove that credential, not borrow
             // an already authenticated session from an editor.
             let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
-            let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
-                let secret = store.resolve_password(&draft, password)?;
-                let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
-                Ok((draft, secret, passphrase))
-            })
+            let (draft, secret, passphrase) = with_store_then(
+                app,
+                state.0.clone(),
+                move |store| store.prepare_credentials(draft, password, change),
+                |resolve| resolve(),
+            )
             .await?;
             let test_id = if fresh {
                 uuid::Uuid::new_v4().to_string()
@@ -327,11 +358,12 @@ pub async fn list_databases<R: tauri::Runtime>(
     // A replaced or forgotten passphrase must prove that credential rather
     // than borrow an authenticated session, exactly as a connection test does.
     let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
-    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
-        let secret = store.resolve_password(&draft, password)?;
-        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
-        Ok((draft, secret, passphrase))
-    })
+    let (draft, secret, passphrase) = with_store_then(
+        app,
+        state.0.clone(),
+        move |store| store.prepare_credentials(draft, password, change),
+        |resolve| resolve(),
+    )
     .await?;
     let listing_id = if fresh {
         uuid::Uuid::new_v4().to_string()
@@ -375,34 +407,62 @@ pub(crate) async fn profile_target<R: tauri::Runtime>(
     state: &ConnectionsState,
     id: String,
 ) -> Result<ConnectionDraft, String> {
-    with_store(app, state.0.clone(), move |store| {
-        store
-            .list()?
-            .into_iter()
-            .find(|profile| profile.draft.id.as_deref() == Some(&id))
-            .map(|profile| profile.draft)
-            .ok_or_else(|| "Connection profile no longer exists. Select another profile.".into())
-    })
-    .await
+    with_store(app, state.0.clone(), move |store| store.draft(&id)).await
 }
 
-// Resolve only a stored profile, on the existing serialized blocking boundary.
+// Resolve the saved references under the profile lock, then let the vault
+// coordinate lookups by reference while a Keychain prompt may be on screen.
 pub(crate) async fn session_credentials<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: &ConnectionsState,
     id: String,
 ) -> Result<(ConnectionDraft, String, Option<crate::ssh::TunnelRequest>), String> {
     let manager = app.state::<crate::ssh::SshManager>().inner().clone();
-    with_store(app, state.0.clone(), move |store| {
-        let profile = store
-            .list()?
-            .into_iter()
-            .find(|profile| profile.draft.id.as_deref() == Some(&id))
-            .ok_or("Connection profile no longer exists. Select another profile.")?;
-        let password = store.resolve_password(&profile.draft, PasswordChange::Keep)?;
-        let passphrase = store.resolve_ssh_passphrase(&profile.draft, PasswordChange::Keep)?;
-        let tunnel = tunnel_request(manager, &profile.draft, passphrase, id);
-        Ok((profile.draft, password, tunnel))
-    })
-    .await
+    let profile = id.clone();
+    let (draft, password, passphrase) = with_store_then(
+        app,
+        state.0.clone(),
+        move |store| {
+            let draft = store.draft(&profile)?;
+            store.prepare_credentials(draft, PasswordChange::Keep, PasswordChange::Keep)
+        },
+        |resolve| resolve(),
+    )
+    .await?;
+    let tunnel = tunnel_request(manager, &draft, passphrase, id);
+    Ok((draft, password, tunnel))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_pending_credential_read_leaves_the_profile_store_available() {
+    use std::time::Duration;
+
+    let mock = crate::test_app::mock_app();
+    let app = mock.handle();
+    let gate = app.state::<ConnectionsState>().0.clone();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (release, permission) = std::sync::mpsc::channel();
+    let task = tokio::spawn(with_store_then(
+        app.clone(),
+        gate,
+        |_| Ok(()),
+        move |()| {
+            started.send(()).unwrap();
+            permission.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        },
+    ));
+    waiting.await.unwrap();
+    let listed = tokio::time::timeout(
+        Duration::from_secs(2),
+        list_connections(app.clone(), app.state()),
+    )
+    .await;
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(listed
+        .expect("a Keychain wait must leave profile reads available")
+        .unwrap()
+        .is_empty());
 }

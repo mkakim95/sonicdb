@@ -1,4 +1,4 @@
-use super::results::{ExactCell, ResultStore};
+use super::results::{ExportRows, ResultStore, Value};
 use serde::Serialize;
 use std::{
     io::{BufWriter, Write},
@@ -8,8 +8,8 @@ use std::{
 
 const EXPORT_CELL_CHUNK_BYTES: usize = 65536;
 
-// A metadata-only plan. Exact data is read in <=64 KiB source pages. A generation
-// check on every page prevents an ID reused by a new query from mixing values.
+// A metadata-only plan until the destination is selected. Streaming captures
+// the rows and sort order together, after verifying the result generation.
 pub struct ExportPlan {
     id: String,
     generation: u64,
@@ -83,37 +83,41 @@ fn quoted_body(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Visit one exact cell in bounded pages. The store lock is released before
-/// `visit` writes anything, and each page checks that the result generation is
-/// still the one the export started with.
-fn stream_cell(
-    store: &Arc<Mutex<ResultStore>>,
-    plan: &ExportPlan,
-    row: usize,
-    column: usize,
-    mut visit: impl FnMut(&ExactCell) -> Result<(), String>,
+/// Borrow text in UTF-8 chunks and encode binary in bounded pieces so large
+/// cells remain interruptible when their result is released.
+fn stream_body(
+    snapshot: &ExportRows,
+    value: Value<'_>,
+    mut visit: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut offset = 0;
-    loop {
-        let cell = {
-            let mut store = store.lock().unwrap();
-            store.check_export(&plan.id, plan.generation)?;
-            store.cell(
-                &plan.id,
-                plan.set,
-                row,
-                column,
-                offset,
-                EXPORT_CELL_CHUNK_BYTES,
-            )?
-        };
-        let finished = cell.is_null || cell.next_offset == cell.total_bytes;
-        visit(&cell)?;
-        if finished {
-            return Ok(());
+    match value {
+        Value::Text(mut bytes) => {
+            while !bytes.is_empty() {
+                snapshot.check_live()?;
+                let mut end = bytes.len().min(EXPORT_CELL_CHUNK_BYTES);
+                while bytes.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+                    end -= 1;
+                }
+                let (part, remaining) = bytes.split_at(end);
+                visit(&String::from_utf8_lossy(part))?;
+                bytes = remaining;
+            }
         }
-        offset = cell.next_offset;
+        Value::Binary(bytes) => {
+            const DIGITS: &[u8; 16] = b"0123456789abcdef";
+            let mut encoded = [0; 8192];
+            for part in bytes.chunks(encoded.len() / 2) {
+                snapshot.check_live()?;
+                for (&byte, pair) in part.iter().zip(encoded.chunks_exact_mut(2)) {
+                    pair[0] = DIGITS[(byte >> 4) as usize];
+                    pair[1] = DIGITS[(byte & 15) as usize];
+                }
+                visit(std::str::from_utf8(&encoded[..part.len() * 2]).expect("hex is ASCII"))?;
+            }
+        }
+        Value::Null => {}
     }
+    Ok(())
 }
 
 fn stream_csv(
@@ -123,10 +127,10 @@ fn stream_csv(
 ) -> Result<(), String> {
     let io_error =
         |_| "CSV output could not be written. Check destination access and free space.".to_string();
-    store
+    let snapshot = store
         .lock()
         .unwrap()
-        .check_export(&plan.id, plan.generation)?;
+        .export_rows(&plan.id, plan.generation, plan.set)?;
     for (i, header) in plan.headers.iter().enumerate() {
         if i > 0 {
             writer.write_all(b",").map_err(io_error)?;
@@ -137,34 +141,28 @@ fn stream_csv(
     }
     writer.write_all(b"\r\n").map_err(io_error)?;
     for row in 0..plan.rows {
+        snapshot.check_live()?;
         for column in 0..plan.headers.len() {
             if column > 0 {
                 writer.write_all(b",").map_err(io_error)?;
             }
-            stream_cell(store, plan, row, column, |cell| {
-                if cell.is_null {
-                    return writer.write_all(b"\\N").map_err(io_error);
-                }
-                if cell.offset == 0 {
-                    writer.write_all(b"\"").map_err(io_error)?;
-                    if cell.encoding == super::results::CellEncoding::Hex {
-                        writer.write_all(b"\\x").map_err(io_error)?;
-                    }
-                }
-                quoted_body(writer, &cell.data).map_err(io_error)?;
-                if cell.next_offset == cell.total_bytes {
-                    writer.write_all(b"\"").map_err(io_error)?;
-                }
-                Ok(())
+            let value = snapshot.cell(row, column)?;
+            if matches!(value, Value::Null) {
+                writer.write_all(b"\\N").map_err(io_error)?;
+                continue;
+            }
+            writer.write_all(b"\"").map_err(io_error)?;
+            if matches!(value, Value::Binary(_)) {
+                writer.write_all(b"\\x").map_err(io_error)?;
+            }
+            stream_body(&snapshot, value, |text| {
+                quoted_body(writer, text).map_err(io_error)
             })?;
+            writer.write_all(b"\"").map_err(io_error)?;
         }
         writer.write_all(b"\r\n").map_err(io_error)?;
     }
-    store
-        .lock()
-        .unwrap()
-        .check_export(&plan.id, plan.generation)?;
-    Ok(())
+    snapshot.check_live()
 }
 /// Write through a sibling temporary file and rename it into place, so a
 /// failure anywhere above leaves the destination the user chose untouched.
@@ -280,12 +278,13 @@ fn stream_json(
     let io_error = |_| {
         "JSON output could not be written. Check destination access and free space.".to_string()
     };
-    store
+    let snapshot = store
         .lock()
         .unwrap()
-        .check_export(&plan.id, plan.generation)?;
+        .export_rows(&plan.id, plan.generation, plan.set)?;
     writer.write_all(b"[").map_err(io_error)?;
     for row in 0..plan.rows {
+        snapshot.check_live()?;
         writer
             .write_all(if row == 0 { b"\n{" } else { b",\n{" })
             .map_err(io_error)?;
@@ -295,37 +294,26 @@ fn stream_json(
             }
             json_string(writer, key).map_err(io_error)?;
             writer.write_all(b": ").map_err(io_error)?;
-            stream_cell(store, plan, row, column, |cell| {
-                // A SQL NULL is the one value that is not a string, so it can
-                // never be confused with the text of an empty cell.
-                if cell.is_null {
-                    return writer.write_all(b"null").map_err(io_error);
-                }
-                if cell.offset == 0 {
-                    writer.write_all(b"\"").map_err(io_error)?;
-                    // The CSV export's convention, escaped for JSON: the value
-                    // a reader gets back is \x followed by hex.
-                    if cell.encoding == super::results::CellEncoding::Hex {
-                        writer.write_all(b"\\\\x").map_err(io_error)?;
-                    }
-                }
-                escaped_body(writer, &cell.data).map_err(io_error)?;
-                if cell.next_offset == cell.total_bytes {
-                    writer.write_all(b"\"").map_err(io_error)?;
-                }
-                Ok(())
+            let value = snapshot.cell(row, column)?;
+            if matches!(value, Value::Null) {
+                writer.write_all(b"null").map_err(io_error)?;
+                continue;
+            }
+            writer.write_all(b"\"").map_err(io_error)?;
+            if matches!(value, Value::Binary(_)) {
+                writer.write_all(b"\\\\x").map_err(io_error)?;
+            }
+            stream_body(&snapshot, value, |text| {
+                escaped_body(writer, text).map_err(io_error)
             })?;
+            writer.write_all(b"\"").map_err(io_error)?;
         }
         writer.write_all(b"}").map_err(io_error)?;
     }
     writer
         .write_all(if plan.rows == 0 { b"]\n" } else { b"\n]\n" })
         .map_err(io_error)?;
-    store
-        .lock()
-        .unwrap()
-        .check_export(&plan.id, plan.generation)?;
-    Ok(())
+    snapshot.check_live()
 }
 /// Returns how many keys had to be renamed, for the outcome to report.
 pub fn save_json(

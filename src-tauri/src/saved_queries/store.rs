@@ -219,7 +219,9 @@ fn preview(mut summary: SavedQuerySummary) -> SavedQuerySummary {
         end -= 1;
     }
     summary.sql_truncated = end < summary.sql_preview.len();
-    summary.sql_preview.truncate(end);
+    if summary.sql_truncated {
+        summary.sql_preview = summary.sql_preview[..end].to_owned();
+    }
     summary
 }
 
@@ -242,6 +244,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SavedQueryStore::open(dir.path()).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn filtering_full_sql_retains_only_preview_sized_allocations() {
+        let (_dir, store) = store();
+        let saved = store
+            .save(
+                SavedQueryDraft {
+                    sql: format!("SELECT '{} Needle'", "é".repeat(300_000)),
+                    ..draft()
+                },
+                1,
+            )
+            .unwrap();
+        let matches = store.list(None, "needle").unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].sql_preview, saved.sql_preview);
+        assert!(matches[0].sql_truncated);
+        assert!(matches[0].sql_preview.capacity() <= PREVIEW_BYTES);
     }
     #[test]
     fn every_field_round_trips_and_survives_reopen() {

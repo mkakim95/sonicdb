@@ -7,7 +7,7 @@ mod response;
 mod script;
 use super::{model::*, summary};
 use crate::connections::clickhouse_transport::{
-    clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
+    build_clickhouse_client, clickhouse_url, open_clickhouse_forwarder,
 };
 use crate::connections::model::ConnectionDraft;
 use std::{sync::Arc, time::Duration};
@@ -133,18 +133,11 @@ impl ClickHouseSession {
         } else {
             None
         };
-        let builder = clickhouse_client(
-            draft,
-            forwarder.as_ref(),
-            Duration::from_secs(draft.connect_timeout_seconds),
-            None,
-            1,
-        )?;
+        let forwarder = forwarder.map(Arc::new);
+        let client = build_clickhouse_client(draft, forwarder.clone(), None).await?;
         Ok(Self {
-            forwarder: forwarder.map(Arc::new),
-            client: builder
-                .build()
-                .map_err(|_| "Could not initialize verified HTTP transport.")?,
+            forwarder,
+            client,
             draft: draft.clone(),
             password: password.into(),
             session_id: uuid::Uuid::new_v4().to_string(),

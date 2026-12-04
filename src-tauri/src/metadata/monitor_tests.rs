@@ -2,11 +2,15 @@ use super::monitor;
 use crate::connections::model::{self, Engine, TlsMode};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 async fn answer(listener: &TcpListener, body: &str) -> String {
     let (mut socket, _) = listener.accept().await.unwrap();
+    answer_on(&mut socket, body, "close").await
+}
+
+async fn answer_on(socket: &mut TcpStream, body: &str, connection: &str) -> String {
     let mut request = Vec::new();
     let mut buf = [0; 4096];
     loop {
@@ -27,11 +31,75 @@ async fn answer(listener: &TcpListener, body: &str) -> String {
         }
     }
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{body}",
         body.len()
     );
     socket.write_all(response.as_bytes()).await.unwrap();
     String::from_utf8(request).unwrap()
+}
+
+#[tokio::test]
+async fn monitor_and_diagnostics_reuse_one_http_connection() {
+    use super::diagnostics::{database_diagnostics, DiagnosticSection};
+    use crate::connections::model::PasswordChange;
+    use std::time::Duration;
+    use tauri::Manager;
+
+    let mock = crate::test_app::mock_app();
+    let app = mock.handle();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = model::example();
+    draft.engine = Engine::ClickHouse;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    let profile = saved.profile.draft.id.unwrap();
+    let target = saved.profile.target_key;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert!(answer_on(&mut socket, "", "keep-alive")
+            .await
+            .contains("system.processes"));
+        assert!(answer_on(&mut socket, "", "keep-alive")
+            .await
+            .contains("system.mutations"));
+        assert!(answer_on(&mut socket, "", "close")
+            .await
+            .contains("system.processes"));
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(
+            monitor::list_active_queries(app.clone(), profile.clone(), target.clone())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        database_diagnostics(
+            app.clone(),
+            profile.clone(),
+            target.clone(),
+            DiagnosticSection::Mutations,
+        )
+        .await
+        .unwrap();
+        assert!(monitor::list_active_queries(app, profile, target)
+            .await
+            .unwrap()
+            .is_empty());
+        server.await.unwrap();
+    })
+    .await
+    .expect("all three polls should use the one accepted socket");
 }
 
 #[tokio::test]

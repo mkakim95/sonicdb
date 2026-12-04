@@ -168,7 +168,7 @@ pub(crate) async fn connect_catalog(
     app_name: &str,
     timeout: Duration,
 ) -> Result<(Client, Task, Route), String> {
-    let tls = postgres_tls::connector_for(draft)?;
+    let tls = postgres_tls::build_connector(draft).await?;
     let template = config(draft, app_name, timeout, true, tls.is_some());
     crate::aws::authenticate(draft, password, |auth| {
         let mut config = template.clone();

@@ -1,14 +1,14 @@
-//! Bounded, uncached server diagnostics on independent metadata connections.
+//! Bounded server diagnostics on the shared metadata connections.
 mod clickhouse;
 #[cfg(test)]
 mod live_tests;
 mod postgres;
 mod redshift;
 
-use crate::connections::{
-    self,
-    model::{validate_id, ConnectionDraft, Engine},
-};
+use super::{Catalog, MetadataManager};
+#[cfg(test)]
+use crate::connections::model::ConnectionDraft;
+use crate::connections::model::{validate_id, Engine};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -24,6 +24,23 @@ pub enum DiagnosticSection {
     Mutations,
     Merges,
     Replicas,
+}
+
+impl DiagnosticSection {
+    fn validate(self, engine: &Engine) -> Result<(), String> {
+        match (engine, self) {
+            (Engine::PostgreSql, Self::Blocking | Self::Transactions)
+            | (Engine::Redshift, Self::RedshiftLocks)
+            | (Engine::ClickHouse, Self::Mutations | Self::Merges | Self::Replicas) => Ok(()),
+            (Engine::PostgreSql, _) => {
+                Err("This diagnostic is not available for PostgreSQL.".into())
+            }
+            (Engine::Redshift, _) => Err("This diagnostic is not available for Redshift.".into()),
+            (Engine::ClickHouse, _) => {
+                Err("This diagnostic is not available for ClickHouse.".into())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -142,38 +159,37 @@ pub struct DatabaseDiagnostics {
     pub limited_visibility: bool,
 }
 
-pub async fn read(
+async fn read_catalog(
+    catalog: &mut Catalog,
+    section: DiagnosticSection,
+) -> Result<DatabaseDiagnostics, String> {
+    match catalog {
+        Catalog::Postgres(catalog) if catalog.draft.engine == Engine::Redshift => {
+            redshift::read(catalog).await
+        }
+        Catalog::Postgres(catalog) => postgres::read(catalog, section).await,
+        Catalog::ClickHouse(catalog) => clickhouse::read(catalog, section).await,
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn read(
     draft: &ConnectionDraft,
     password: &str,
     tunnel: Option<crate::ssh::SshLease>,
     section: DiagnosticSection,
 ) -> Result<DatabaseDiagnostics, String> {
-    match (&draft.engine, section) {
-        (Engine::PostgreSql, DiagnosticSection::Blocking | DiagnosticSection::Transactions) => {
-            let mut catalog =
-                super::postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
-                    .await?;
-            postgres::read(&mut catalog, section).await
-        }
-        (
-            Engine::ClickHouse,
-            DiagnosticSection::Mutations | DiagnosticSection::Merges | DiagnosticSection::Replicas,
-        ) => {
-            let catalog =
-                super::clickhouse::ClickHouseCatalog::connect_with_tunnel(draft, password, tunnel)
-                    .await?;
-            clickhouse::read(&catalog, section).await
-        }
-        (Engine::PostgreSql, _) => Err("This diagnostic is not available for PostgreSQL.".into()),
-        (Engine::Redshift, DiagnosticSection::RedshiftLocks) => {
-            let mut catalog =
-                super::postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel)
-                    .await?;
-            redshift::read(&mut catalog).await
-        }
-        (Engine::Redshift, _) => Err("This diagnostic is not available for Redshift.".into()),
-        (Engine::ClickHouse, _) => Err("This diagnostic is not available for ClickHouse.".into()),
-    }
+    section.validate(&draft.engine)?;
+    let mut catalog = match draft.engine {
+        Engine::PostgreSql | Engine::Redshift => Catalog::Postgres(Box::new(
+            super::postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel).await?,
+        )),
+        Engine::ClickHouse => Catalog::ClickHouse(Box::new(
+            super::clickhouse::ClickHouseCatalog::connect_with_tunnel(draft, password, tunnel)
+                .await?,
+        )),
+    };
+    read_catalog(&mut catalog, section).await
 }
 
 #[tauri::command]
@@ -184,15 +200,14 @@ pub async fn database_diagnostics<R: tauri::Runtime>(
     section: DiagnosticSection,
 ) -> Result<DatabaseDiagnostics, String> {
     validate_id(&profile_id)?;
-    let state = app.state::<connections::ConnectionsState>();
-    let (draft, password, request) =
-        connections::session_credentials(app.clone(), state.inner(), profile_id).await?;
-    if draft.target_key() != target_key {
-        return Err("The connection changed. Reopen the monitor for the new target.".into());
-    }
-    let tunnel = match request {
-        Some(request) => Some(request.open().await?),
-        None => None,
-    };
-    read(&draft, &password, tunnel, section).await
+    app.state::<MetadataManager>()
+        .poll_catalog(
+            &app,
+            &profile_id,
+            &target_key,
+            "The connection changed. Reopen the monitor for the new target.",
+            |engine| section.validate(engine),
+            |catalog| Box::pin(read_catalog(catalog, section)),
+        )
+        .await
 }

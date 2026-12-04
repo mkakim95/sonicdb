@@ -239,16 +239,26 @@ pub fn create_protected_menu<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn confirm_app_close(app: tauri::AppHandle, state: tauri::State<'_, CloseGuard>) {
+pub async fn confirm_app_close(app: tauri::AppHandle) {
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::history::flush_pending(&app),
+    )
+    .await;
     crate::ssm::kill_all_children();
-    state.confirm();
+    app.state::<CloseGuard>().confirm();
     app.exit(0);
 }
 
 #[tauri::command]
-pub fn confirm_app_restart(app: tauri::AppHandle, state: tauri::State<'_, CloseGuard>) {
+pub async fn confirm_app_restart(app: tauri::AppHandle) {
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::history::flush_pending(&app),
+    )
+    .await;
     crate::ssm::kill_all_children();
-    state.confirm();
+    app.state::<CloseGuard>().confirm();
     app.restart();
 }
 

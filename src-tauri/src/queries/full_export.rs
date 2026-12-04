@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::{
+    future::Future,
     io::{self, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
@@ -223,6 +224,7 @@ mod formats_tests;
 pub(crate) mod formats;
 
 pub(crate) trait ExportSink: Send {
+    #[cfg(test)]
     fn needs_types(&self) -> bool {
         false
     }
@@ -244,6 +246,206 @@ impl<W: Write + Send> ExportSink for CsvSink<W> {
         self.writer
             .flush()
             .map_err(|e| format!("Could not finish CSV: {e}"))
+    }
+}
+
+/// Async side of the export pipeline. The blocking sink remains owned by its
+/// writer, and sending waits when the disk is slower than the database.
+pub(crate) trait StreamSink: Send {
+    fn needs_types(&self) -> bool;
+    fn send_columns(
+        &mut self,
+        columns: Vec<formats::Column>,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn send_chunk(&mut self, bytes: &[u8]) -> impl Future<Output = io::Result<()>> + Send;
+    fn row_count(&mut self) -> impl Future<Output = Result<u64, String>> + Send;
+}
+
+#[cfg(test)]
+impl<T: ExportSink + ?Sized> StreamSink for T {
+    fn needs_types(&self) -> bool {
+        ExportSink::needs_types(self)
+    }
+
+    async fn send_columns(&mut self, columns: Vec<formats::Column>) -> Result<(), String> {
+        self.columns(columns)
+    }
+
+    async fn send_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_chunk(bytes)
+    }
+
+    async fn row_count(&mut self) -> Result<u64, String> {
+        Ok(self.rows())
+    }
+}
+
+enum WriteMessage {
+    Columns(Vec<formats::Column>),
+    Chunk(Box<[u8]>),
+    Count(tokio::sync::oneshot::Sender<u64>),
+    Publish,
+}
+
+const WRITER_STOPPED: &str = "The export writer stopped before completing the file.";
+pub(super) const WRITE_BYTES: usize = 64 * 1024;
+
+pub(crate) struct ExportWriter {
+    needs_types: bool,
+    queue: tokio::sync::mpsc::Sender<WriteMessage>,
+    worker: tauri::async_runtime::JoinHandle<Result<Option<FullExportOutcome>, String>>,
+}
+
+impl ExportWriter {
+    pub(crate) async fn start(
+        path: std::path::PathBuf,
+        engine: crate::connections::model::Engine,
+        options: formats::ExportOptions,
+        progress: Arc<Progress>,
+    ) -> Result<Self, String> {
+        let needs_types = options.format != formats::ExportFormat::Csv;
+        let writer_progress = progress.clone();
+        let (sink, temporary, path) = tauri::async_runtime::spawn_blocking(move || {
+            let parent = path.parent().ok_or("Invalid export destination.")?;
+            let temporary = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|_| "Cannot create export at the selected destination.")?;
+            let file = temporary
+                .reopen()
+                .map_err(|_| "Cannot open export destination.")?;
+            let sink: Box<dyn ExportSink> = if needs_types {
+                Box::new(formats::FormatSink::new(
+                    file,
+                    options.format,
+                    engine,
+                    options.target,
+                    writer_progress.clone(),
+                )?)
+            } else {
+                Box::new(CsvSink::new(
+                    io::BufWriter::with_capacity(WRITE_BYTES, file),
+                    writer_progress.clone(),
+                ))
+            };
+            Ok::<_, String>((sink, temporary, path))
+        })
+        .await
+        .map_err(|_| WRITER_STOPPED)??;
+        let (queue, mut receiver) = tokio::sync::mpsc::channel(2);
+        let worker = tauri::async_runtime::spawn_blocking(move || {
+            let mut sink = sink;
+            while let Some(message) = receiver.blocking_recv() {
+                if progress.is_cancelled() {
+                    break;
+                }
+                match message {
+                    WriteMessage::Columns(columns) => sink.columns(columns)?,
+                    WriteMessage::Chunk(bytes) => sink
+                        .write_chunk(&bytes)
+                        .map_err(|error| format!("Could not write export: {error}"))?,
+                    WriteMessage::Count(reply) => {
+                        let _ = reply.send(sink.rows());
+                    }
+                    WriteMessage::Publish => {
+                        return finish(sink, temporary, path, progress).map(Some)
+                    }
+                }
+            }
+            Ok(None)
+        });
+        Ok(Self {
+            needs_types,
+            queue,
+            worker,
+        })
+    }
+
+    pub(crate) fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        let queue = self.queue.clone();
+        async move { queue.closed().await }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.queue.is_closed()
+    }
+
+    pub(crate) async fn finish(self, publish: bool) -> Result<Option<FullExportOutcome>, String> {
+        if publish {
+            let _ = self.queue.send(WriteMessage::Publish).await;
+        }
+        drop(self.queue);
+        self.worker.await.map_err(|_| WRITER_STOPPED.to_string())?
+    }
+}
+
+impl StreamSink for ExportWriter {
+    fn needs_types(&self) -> bool {
+        self.needs_types
+    }
+
+    async fn send_columns(&mut self, columns: Vec<formats::Column>) -> Result<(), String> {
+        self.queue
+            .send(WriteMessage::Columns(columns))
+            .await
+            .map_err(|_| WRITER_STOPPED.into())
+    }
+
+    async fn send_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        for chunk in bytes.chunks(WRITE_BYTES) {
+            let permit = self
+                .queue
+                .reserve()
+                .await
+                .map_err(|_| io::Error::other(WRITER_STOPPED))?;
+            permit.send(WriteMessage::Chunk(chunk.into()));
+        }
+        Ok(())
+    }
+
+    async fn row_count(&mut self) -> Result<u64, String> {
+        let (reply, count) = tokio::sync::oneshot::channel();
+        self.queue
+            .send(WriteMessage::Count(reply))
+            .await
+            .map_err(|_| WRITER_STOPPED)?;
+        count.await.map_err(|_| WRITER_STOPPED.into())
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn export_writer_discards_unpublished_output_and_confirms_written_rows() {
+    use super::export::ExportStatus;
+    use crate::connections::model::Engine;
+    use formats::{ExportFormat, ExportOptions};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("query.csv");
+    std::fs::write(&path, b"original").unwrap();
+    for publish in [false, true] {
+        let mut writer = ExportWriter::start(
+            path.clone(),
+            Engine::PostgreSql,
+            ExportOptions {
+                format: ExportFormat::Csv,
+                target: None,
+            },
+            Arc::new(Progress::default()),
+        )
+        .await
+        .unwrap();
+        writer.send_chunk(b"column\nfirst\nsecond\n").await.unwrap();
+        assert_eq!(writer.row_count().await.unwrap(), 2);
+        let result = writer.finish(publish).await.unwrap();
+        if publish {
+            let saved = result.unwrap();
+            assert!(matches!(saved.status, ExportStatus::Saved));
+            assert_eq!(saved.rows_exported, 2);
+            assert_eq!(std::fs::read(&path).unwrap(), b"column\nfirst\nsecond\n");
+        } else {
+            assert!(result.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
 
