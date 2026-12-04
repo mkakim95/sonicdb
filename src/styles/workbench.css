@@ -118,19 +118,7 @@
   gap: 14px;
   background: var(--editor);
 }
-@container (max-width: 1050px) {
-  .query-controls {
-    height: auto;
-    min-height: 46px;
-    flex-wrap: wrap;
-    align-content: center;
-    padding: 5px;
-    gap: 3px;
-  }
-  .query-controls .toolbar-right {
-    margin-left: 0;
-  }
-}
+
 .read-only-label {
   flex-shrink: 0;
   color: var(--syntax-number);
@@ -484,4 +472,185 @@
 .output-header > .panel-action {
   flex-shrink: 0;
   margin-left: 8px;
+}
+
+.resize-handle:is(:focus-visible, :hover, .dragging)::after {
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+  z-index: 2;
+}
+
+.query-controls {
+  height: auto;
+  min-height: 46px;
+  padding: 7px 12px;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.query-controls .toolbar-right {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.query-controls
+  :is(
+    .run-button,
+    .run-options-button,
+    .database-trigger,
+    .transaction-trigger,
+    .transaction-action,
+    .toolbar-right > button,
+    .toolbar-export > button
+  ) {
+  height: 28px;
+  min-height: 28px;
+  padding-block: 0;
+  white-space: nowrap;
+}
+.query-controls .run-button {
+  background: var(--accent);
+  color: var(--editor);
+  font-weight: 650;
+}
+.query-controls .run-button:disabled {
+  opacity: 0.55;
+}
+.query-controls .stop-button {
+  background: var(--danger);
+  color: var(--editor);
+  border-radius: 5px;
+}
+.query-controls .transaction-action {
+  font-size: 12px;
+  padding-inline: 5px;
+}
+.connection-trigger {
+  gap: 5px;
+}
+.connection-menu-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-menu .menu {
+  min-width: 220px;
+  max-width: min(320px, 85vw);
+}
+.connection-menu .menu-item .menu-hint {
+  margin-left: auto;
+}
+.palette-group {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 8px 7px 3px;
+}
+@container (max-width:800px) {
+  .query-controls {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .query-controls .toolbar-right {
+    gap: 4px;
+  }
+  .query-controls .secondary-button {
+    padding-inline: 7px;
+  }
+  .query-controls .transaction-action span {
+    display: none;
+  }
+  .transaction-warning-word {
+    display: none;
+  }
+  .transaction-warning-icon {
+    display: inline;
+  }
+}
+
+.sql-tabs {
+  overflow-y: hidden;
+  scrollbar-width: none;
+  --left-edge: #000;
+  --right-edge: #000;
+  mask-image: linear-gradient(
+    to right,
+    var(--left-edge),
+    black 14px,
+    black calc(100% - 14px),
+    var(--right-edge)
+  );
+}
+.sql-tabs::-webkit-scrollbar {
+  display: none;
+}
+.sql-tabs.fade-left {
+  --left-edge: transparent;
+}
+.sql-tabs.fade-right {
+  --right-edge: transparent;
+}
+.tab-item:is(.insert-before, .insert-after)::after {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tab-item.insert-before::after {
+  left: 0;
+}
+.tab-item.insert-after::after {
+  right: 0;
+}
+.tab-state {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 650;
+}
+.tab-context-menu {
+  max-height: calc(var(--ui-viewport-height) - 4px);
+  overflow: auto;
+}
+.tab-context-menu button:disabled {
+  opacity: 0.45;
+}
+.workspace-tab-list {
+  flex: none;
+  position: relative;
+  align-self: center;
+}
+.workspace-tab-list .menu {
+  right: 0;
+  left: auto;
+  max-height: min(320px, 55vh);
+  overflow: auto;
+  max-width: 280px;
+}
+.workspace-tab-list .menu-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workspace-tab-list .menu-item span,
+.workspace-tab-list .menu-item small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-tab-list .menu-item small {
+  color: var(--muted);
+}
+@container (max-width:800px) {
+  .query-controls :is(.connection-hint, .dialect-label) {
+    display: none;
+  }
+}
+
+:is(.connection-menu, .workspace-tab-list)
+  [role="menuitemradio"][aria-checked="true"]::before {
+  content: "✓";
+  color: var(--accent);
+  font-weight: bold;
 }

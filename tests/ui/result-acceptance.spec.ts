@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { ResultDescriptor } from "../../src/ipc/generated/ResultDescriptor";
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
 import { installNativeMock } from "./nativeMock";
@@ -182,7 +183,7 @@ async function fixture(page: Page) {
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("acceptance");
+  await chooseConnection(page, "acceptance");
 }
 
 async function run(page: Page, sql: string) {

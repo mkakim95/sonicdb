@@ -138,10 +138,16 @@ async fn records_and_exports(engine: Engine, tab: &str, sql: &str) {
     );
 
     // The submission is in history, with the database it ran against.
-    let page =
-        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
-            .await
-            .unwrap();
+    let page = super::query_history_page(
+        app.clone(),
+        app.state(),
+        Some(profile.clone()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let [entry] = &page.entries[..] else {
         panic!("expected one entry, got {}", page.entries.len())
     };
@@ -188,7 +194,7 @@ async fn records_and_exports(engine: Engine, tab: &str, sql: &str) {
     crate::connections::delete_connection(app.clone(), app.state(), profile)
         .await
         .unwrap();
-    let after = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let after = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     assert!(
@@ -357,10 +363,16 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
         "sonicdb",
         "an edited profile does not move a session that is already connected"
     );
-    let page =
-        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
-            .await
-            .unwrap();
+    let page = super::query_history_page(
+        app.clone(),
+        app.state(),
+        Some(profile.clone()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let recorded = serde_json::to_value(&page).unwrap();
     assert_eq!(
         recorded["entries"][0]["targetKey"], original_target,
@@ -376,10 +388,16 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     assert_eq!(only_cell(&mock, &third, "current_database"), "postgres");
 
     // Newest first, each entry naming the database its own statement ran in.
-    let page =
-        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
-            .await
-            .unwrap();
+    let page = super::query_history_page(
+        app.clone(),
+        app.state(),
+        Some(profile.clone()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let named: Vec<&str> = page
         .entries
         .iter()
@@ -421,7 +439,7 @@ async fn live_history_follows_a_clickhouse_session_moved_by_use() {
             outcome.message
         );
     }
-    let page = super::query_history_page(app.clone(), app.state(), Some(profile), None, None)
+    let page = super::query_history_page(app.clone(), app.state(), Some(profile), None, None, None)
         .await
         .unwrap();
     let databases: Vec<&str> = page

@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { CommandArgs } from "../../src/ipc/commands";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
@@ -187,8 +188,9 @@ async function native(
               }
               Object.assign(existing, draft, {
                 id: existing.id,
-                sqlPreview: draft.sql,
-                sqlTruncated: false,
+                sqlPreview: draft.sql.slice(0, 4096),
+                sqlTruncated: draft.sql.length > 4096,
+                updatedAtMs: existing.updatedAtMs + 1,
               });
               return { ...existing };
             },
@@ -223,8 +225,7 @@ async function native(
     ] as const,
   );
   await page.goto("/");
-  if (options.bound)
-    await page.getByLabel("Query connection").selectOption(profile.id);
+  if (options.bound) await chooseConnection(page, profile.id);
 }
 const dialog = (page: Page) =>
   page.getByRole("dialog", { name: "Saved queries" });
@@ -245,7 +246,7 @@ async function editHost(page: Page) {
 async function openFirst(page: Page) {
   await page.getByRole("button", { name: "Saved", exact: true }).click();
   await row(page, "Daily count")
-    .getByRole("button", { name: "Open", exact: true })
+    .getByRole("button", { name: "Open in new tab", exact: true })
     .click();
 }
 
@@ -255,6 +256,9 @@ test("saves the current document for any connection without running it", async (
   await native(page, { seed: false });
   await page.locator(".cm-content").fill("SELECT 1;");
   await page.getByRole("button", { name: "Saved", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("Daily count");
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
   await expect(row(page, "Daily count")).toContainText("SELECT 1;");
@@ -284,7 +288,10 @@ test("opens full SQL in a named tab on its original connection without executing
   await expect(page.locator(".cm-content")).toHaveText(
     "SELECT count(*) FROM orders;",
   );
-  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "profile-1",
+  );
   expect(
     await page.evaluate(() => (window as any).__savedTest.executed),
   ).toEqual([]);
@@ -346,7 +353,10 @@ test("changed profile targets leave saved queries unbound", async ({
   await native(page, { bound: true });
   await editHost(page);
   await openFirst(page);
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "",
+  );
   await expect(
     page.getByRole("button", { name: "Run query", exact: true }),
   ).toBeDisabled();
@@ -387,9 +397,12 @@ for (const legacy of [false, true]) {
     ]);
     expect(saves[0].sql).toBe("SELECT full_historic_statement;");
     await row(page, "Historic renamed")
-      .getByRole("button", { name: "Open", exact: true })
+      .getByRole("button", { name: "Open in new tab", exact: true })
       .click();
-    await expect(page.getByLabel("Query connection")).toHaveValue("");
+    await expect(page.getByLabel("Query connection")).toHaveAttribute(
+      "value",
+      "",
+    );
     await expect(page.locator(".cm-content")).toHaveText(
       "SELECT full_historic_statement;",
     );
@@ -406,7 +419,10 @@ test("any-connection queries inherit the active profile and non-default database
     .getByRole("menuitem", { name: "reporting", exact: true })
     .click();
   await openFirst(page);
-  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "profile-1",
+  );
   await expect(
     page.getByRole("button", { name: "Query database" }),
   ).toContainText("reporting");
@@ -421,7 +437,10 @@ test("any-connection queries do not inherit a stale active route", async ({
   await native(page, { bound: true, any: true });
   await editHost(page);
   await openFirst(page);
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "",
+  );
   await expect(page.locator(".query-notice")).toBeVisible();
 });
 
@@ -435,7 +454,10 @@ test("any-connection queries inherit the database confirmed after USE", async ({
     page.getByRole("button", { name: "Query database" }),
   ).toContainText("after_use");
   await openFirst(page);
-  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "profile-1",
+  );
   await expect(
     page.getByRole("button", { name: "Query database" }),
   ).toContainText("after_use");
@@ -454,6 +476,9 @@ test("saving from an editor with a stale route keeps its confirmed binding", asy
   await page.getByRole("tab").first().click();
   await page.getByRole("button", { name: "Saved", exact: true }).click();
   await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
+  await dialog(page)
     .getByLabel("Name", { exact: true })
     .fill("Original source");
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
@@ -461,9 +486,12 @@ test("saving from an editor with a stale route keeps its confirmed binding", asy
     await page.evaluate(() => (window as any).__savedTest.saves[0].targetKey),
   ).toBe("original-target");
   await row(page, "Original source")
-    .getByRole("button", { name: "Open", exact: true })
+    .getByRole("button", { name: "Open in new tab", exact: true })
     .click();
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "",
+  );
 });
 
 test("saving an editor selection keeps only the selected SQL", async ({
@@ -476,6 +504,9 @@ test("saving an editor selection keeps only the selected SQL", async ({
   for (let index = 0; index < 9; index++)
     await page.keyboard.press("Shift+ArrowRight");
   await page.getByRole("button", { name: "Saved", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("Selection");
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
   expect(
@@ -494,7 +525,26 @@ test("an unknown ClickHouse database never falls back to a saved default", async
       page.evaluate(() => (window as any).__savedTest.executed.length),
     )
     .toBe(1);
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Execute query and export all rows…" })
+    .click();
+  const exportDialog = page.getByRole("dialog", {
+    name: "Execute query and export all rows",
+  });
+  await expect(exportDialog.getByRole("status")).toContainText(
+    "The current database is unknown",
+  );
+  await expect(
+    exportDialog.getByRole("button", { name: "Choose file…" }),
+  ).toBeDisabled();
+  await exportDialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
   await page.getByRole("button", { name: "Saved", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("Unknown source");
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
   await expect
@@ -505,7 +555,10 @@ test("an unknown ClickHouse database never falls back to a saved default", async
   expect(saved.database).toBe("");
   await page.keyboard.press("Escape");
   await openFirst(page);
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "",
+  );
 });
 test("a cancelled saved-query read cannot open a tab or close a newer dialog", async ({
   page,
@@ -516,13 +569,16 @@ test("a cancelled saved-query read cannot open a tab or close a newer dialog", a
   });
   await page.getByRole("button", { name: "Saved", exact: true }).click();
   await row(page, "Daily count")
-    .getByRole("button", { name: "Open", exact: true })
+    .getByRole("button", { name: "Open in new tab", exact: true })
     .click();
   await expect
     .poll(() => page.evaluate(() => !!(window as any).__savedTest.releaseSql))
     .toBe(true);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Saved", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("New draft");
   await page.evaluate(() => (window as any).__savedTest.releaseSql());
   await expect(dialog(page)).toBeVisible();
@@ -551,6 +607,9 @@ test("a cancelled history save cannot replace a newer editor save source", async
     .toBe(true);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Saved", exact: true }).click();
+  await dialog(page)
+    .getByRole("button", { name: "Save current query…" })
+    .click();
   await dialog(page).getByLabel("Name", { exact: true }).fill("Editor draft");
   await page.evaluate(() => (window as any).__savedTest.releaseSql());
   await expect(dialog(page).getByLabel("Name", { exact: true })).toHaveValue(
@@ -563,4 +622,53 @@ test("a cancelled history save cannot replace a newer editor save source", async
   expect(
     await page.evaluate(() => (window as any).__savedTest.saves[0].sql),
   ).toBe("SELECT editor_source;");
+});
+
+test("the library starts collapsed and updating saved SQL preserves its original destination", async ({
+  page,
+}) => {
+  await native(page, { bound: true });
+  await page.locator(".cm-content").fill("SELECT revised;");
+  await page.getByRole("button", { name: "Saved", exact: true }).click();
+  const d = dialog(page),
+    item = row(page, "Daily count");
+  await expect(d.getByLabel("Name", { exact: true })).toBeHidden();
+  await item.getByRole("button", { name: "Update SQL" }).click();
+  await item.getByRole("button", { name: "Replace SQL" }).click();
+  await expect(item.locator(".sql-preview")).toContainText("SELECT revised;");
+  expect(
+    await page.evaluate(() => (window as any).__savedTest.saves[0]),
+  ).toMatchObject({
+    sql: "SELECT revised;",
+    id: "saved-1",
+    name: "Daily count",
+    profileId: "profile-1",
+    targetKey: "original-target",
+    database: "analytics",
+  });
+});
+
+test("updating only the tail of a saved query refreshes its expanded SQL", async ({
+  page,
+}) => {
+  await native(page);
+  const prefix = "-- " + "x".repeat(4093);
+  await page.evaluate((prefix) => {
+    Object.assign((window as any).__savedTest.rows[0], {
+      sql: prefix + "\nSELECT old_tail;",
+      sqlPreview: prefix,
+      sqlTruncated: true,
+    });
+  }, prefix);
+  await page.locator(".cm-content").fill(prefix + "\nSELECT new_tail;");
+  await page.getByRole("button", { name: "Saved", exact: true }).click();
+  const item = row(page, "Daily count");
+  await item.getByRole("button", { name: "Expand full SQL" }).click();
+  await expect(item.locator(".sql-preview")).toContainText("old_tail");
+  await item.getByRole("button", { name: "Collapse SQL" }).click();
+  await item.getByRole("button", { name: "Update SQL" }).click();
+  await item.getByRole("button", { name: "Replace SQL" }).click();
+  await expect(dialog(page).getByText("SQL updated.")).toBeVisible();
+  await item.getByRole("button", { name: "Expand full SQL" }).click();
+  await expect(item.locator(".sql-preview")).toContainText("new_tail");
 });

@@ -113,3 +113,86 @@
   color: var(--secondary);
   font-style: italic;
 }
+.explorer-tools,
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.explorer-tools .icon-button {
+  width: 23px;
+  font-size: 16px;
+}
+.empty-actions {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.empty-actions button,
+.explorer-reconnect {
+  color: var(--accent);
+  font-size: 12px;
+  padding: 3px 5px;
+}
+.notice-dismiss {
+  float: right;
+  color: var(--secondary);
+  padding: 0 4px;
+}
+.explorer-scope {
+  align-self: flex-start;
+  margin: 0 12px 5px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--secondary);
+  background: var(--surface);
+}
+.explorer-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.explorer-detail {
+  max-width: 40%;
+  flex-shrink: 3;
+}
+.explorer-hit {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.explorer-hit:focus-visible,
+.explorer-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.tree-slot {
+  position: relative;
+}
+.explorer-actions {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  padding: 0 4px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--secondary);
+  visibility: hidden;
+}
+.tree-slot:hover .explorer-actions,
+.tree-slot:focus-within .explorer-actions {
+  visibility: visible;
+}
+.tree-slot:hover .explorer-node,
+.tree-slot:focus-within .explorer-node {
+  padding-right: 26px;
+}
+.submenu {
+  overflow-y: auto;
+}

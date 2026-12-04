@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { useModalDialog } from "../platform/useModalDialog";
 import { computed, nextTick, ref, useTemplateRef } from "vue";
+import { macKeyboard } from "../platform/shortcutLabels";
+import { shortcutOf } from "../platform/useWorkbenchShortcuts";
 import type { TabSummary } from "../editor/useWorkspace";
 
 /**
@@ -16,6 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{ choose: [id: string] }>();
 
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const modal = useModalDialog(dialog);
 const input = useTemplateRef<HTMLInputElement>("input");
 const filter = ref("");
 const active = ref(0);
@@ -31,16 +35,33 @@ const shown = computed(() => {
 async function open() {
   filter.value = "";
   active.value = props.tabs.length > 1 ? 1 : 0;
-  if (!dialog.value?.open) dialog.value?.showModal();
+  if (!dialog.value?.open) modal.open();
   await nextTick();
   input.value?.focus();
+  reveal();
 }
 function close() {
-  dialog.value?.close();
+  modal.close();
+}
+function reveal() {
+  void nextTick(() =>
+    dialog.value
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" }),
+  );
+}
+function cycle(event: KeyboardEvent) {
+  if (shortcutOf(event, macKeyboard()) === "recentTabs") {
+    event.preventDefault();
+    move(1);
+  }
 }
 function move(step: number) {
   const count = shown.value.length;
-  if (count) active.value = (active.value + step + count) % count;
+  if (count) {
+    active.value = (active.value + step + count) % count;
+    reveal();
+  }
 }
 function onInput(event: Event) {
   filter.value = (event.target as HTMLInputElement).value;
@@ -58,10 +79,11 @@ defineExpose({ open });
   <dialog
     ref="dialog"
     class="discard-dialog goto-dialog"
-    aria-label="Recent tabs"
+    aria-labelledby="RecentTabs-title"
     @cancel.prevent="close"
     @click.self="close"
   >
+    <h2 hidden id="RecentTabs-title">Recent tabs</h2>
     <input
       ref="input"
       class="goto-input"
@@ -80,7 +102,7 @@ defineExpose({ open });
       @keydown.down.prevent="move(1)"
       @keydown.up.prevent="move(-1)"
       @keydown.enter.prevent="choose(shown[active])"
-      @keydown.meta.e.prevent="move(1)"
+      @keydown="cycle"
     />
     <ul id="recent-tabs" class="goto-results" role="listbox" aria-label="Tabs">
       <li

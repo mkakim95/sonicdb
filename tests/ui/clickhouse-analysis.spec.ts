@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -136,7 +137,7 @@ async function nativeClickHouse(page: Page) {
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("ch");
+  await chooseConnection(page, "ch");
 }
 
 test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected query", async ({
@@ -185,7 +186,7 @@ test("ClickHouse Entire script shows separate selectable results and no single-q
   );
   await expect(
     page.getByRole("tab", { name: "Analysis", exact: true }),
-  ).toHaveCount(0);
+  ).toBeDisabled();
 });
 
 test("ClickHouse script failure keeps earlier result SQL and displays the stopped statement", async ({

@@ -5,21 +5,58 @@ import {
   type ExportFormat,
   type ExportOptions,
 } from "../queries/fullExport";
+const props = defineProps<{
+  target: string;
+  sql: string;
+  routeProblem: string;
+}>();
+const setting = "sonicdb.export-options.v1";
+function restored(): Partial<ExportOptions> {
+  try {
+    const value = JSON.parse(localStorage.getItem(setting) ?? "null");
+    if (
+      !value ||
+      !["csv", "json", "ndjson", "xlsx", "markdown", "sql"].includes(
+        value.format,
+      )
+    )
+      return {};
+    if (
+      value.format === "sql" &&
+      (typeof value.target?.table !== "string" ||
+        typeof (value.target?.namespace ?? "") !== "string" ||
+        exportOptionsProblem(value))
+    )
+      return {};
+    return value;
+  } catch {
+    return {};
+  }
+}
+const last = restored();
 const emit = defineEmits<{ close: []; export: [options: ExportOptions] }>();
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
-const format = ref<ExportFormat>("csv");
-const namespace = ref("");
-const table = ref("");
+const format = ref<ExportFormat>(last.format ?? "csv");
+const namespace = ref(last.target?.namespace ?? "");
+const table = ref(last.target?.table ?? "");
 const options = computed<ExportOptions>(() => ({
   format: format.value,
   ...(format.value === "sql"
     ? { target: { namespace: namespace.value, table: table.value } }
     : {}),
 }));
-const problem = computed(() => exportOptionsProblem(options.value));
+const problem = computed(
+  () => props.routeProblem || exportOptionsProblem(options.value),
+);
 onMounted(() => dialog.value?.showModal());
 function submit() {
-  if (!problem.value) emit("export", options.value);
+  if (problem.value) return;
+  try {
+    localStorage.setItem(setting, JSON.stringify(options.value));
+  } catch {
+    /* Export still works without local storage. */
+  }
+  emit("export", options.value);
 }
 </script>
 <template>
@@ -35,6 +72,10 @@ function submit() {
         Runs this query again on a separate read-only connection. Includes all
         returned rows; temporary tables and uncommitted changes are unavailable.
       </p>
+      <p>
+        <strong>{{ target }}</strong>
+      </p>
+      <pre class="history-sql clamped">{{ sql.slice(0, 500) }}</pre>
       <label for="query-export-format">Format</label>
       <select id="query-export-format" v-model="format" autofocus>
         <option value="csv">CSV</option>

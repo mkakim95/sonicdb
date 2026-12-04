@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { installNativeMock } from "./nativeMock";
 import { expect, test } from "@playwright/test";
 
@@ -109,7 +110,7 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
   });
 
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("pg");
+  await chooseConnection(page, "pg");
   await page.locator(".cm-content").fill("SELECT * FROM orders");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("tab", { name: "Analysis" }).click();
@@ -135,6 +136,15 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
     tree.getByRole("treeitem", { name: /Index Scan using items_order_idx/ }),
   ).toContainText("Slowest node");
   await expect(panel).toContainText("21 ms");
+  await expect(tree.getByRole("progressbar").first()).toBeVisible();
+  await tree
+    .getByRole("button", { name: /Collapse / })
+    .first()
+    .click();
+  await expect(tree.getByRole("treeitem")).toHaveCount(1);
+  await tree.getByRole("button", { name: /Expand / }).click();
+  await expect(tree.getByRole("treeitem")).toHaveCount(3);
+  await expect(panel.getByRole("button", { name: "Copy plan" })).toBeVisible();
   const calls = await page.evaluate(() => (window as any).__pgAnalysisCalls);
   const executed = calls.find((call: any) => call.command === "execute_query");
   const analyzed = calls.filter(

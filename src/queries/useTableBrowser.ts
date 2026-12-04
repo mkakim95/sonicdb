@@ -378,6 +378,17 @@ export function useTableBrowser(options: TableBrowserOptions) {
      * page holds; the same clause again is a reload of the page on screen, and
      * keeps it.
      */
+    applyClauses: (draft: { filter: string; order: string }) =>
+      onActivePage((id, page) => {
+        const filter = clauseText("where", draft.filter),
+          order = clauseText("order", draft.order);
+        return runPage(
+          id,
+          page.size,
+          page.filter === filter && page.order === order ? page.offset : 0,
+          { filter, order },
+        );
+      }),
     filterPage: (typed: string) =>
       onActivePage((id, page) => {
         const filter = clauseText("where", typed);

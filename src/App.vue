@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {
+  shortcutLabel,
+  macKeyboard as canRevealExport,
+} from "./platform/shortcutLabels";
 import { QUERY_HISTORY_VISIBLE } from "./features";
 import {
   computed,
@@ -28,6 +32,8 @@ import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
   connectionState,
+  sessionState,
+  sessionLabel,
   type ConnectionState,
 } from "./queries/status";
 import SqlEditor from "./components/SqlEditor.vue";
@@ -48,10 +54,12 @@ import { useWorkbenchLayout } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
 import { formatCount, formatRows } from "./formatCount";
 import type { SelectionSummary } from "./queries/selectionSummary";
+import { setWorkbenchTitle } from "./platform/desktop";
 import WorkspaceTabs from "./components/WorkspaceTabs.vue";
 import { useConsoleMetadata } from "./metadata/useConsoleMetadata";
 import { useAppLifecycle } from "./platform/useAppLifecycle";
 import SettingsDialog from "./components/SettingsDialog.vue";
+import WorkbenchNotices from "./components/WorkbenchNotices.vue";
 import AppUpdates from "./components/AppUpdates.vue";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
@@ -114,7 +122,7 @@ const {
   resultsMax,
   toggleTree,
   toggleVertical,
-} = useWorkbenchLayout();
+} = useWorkbenchLayout(() => preferences.values.interfaceScale / 100);
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const pendingEditsDialog =
   useTemplateRef<InstanceType<typeof PendingEditsDialog>>("pendingEditsDialog");
@@ -177,6 +185,10 @@ const {
   activeId,
   activeTab,
   getState,
+  routeFor: (id, profileId) =>
+    getBinding(id)?.targetKey ??
+    profiles.value.find((p) => p.id === profileId)?.targetKey ??
+    null,
   engineOf: (id) =>
     profiles.value.find(
       (profile) => profile.id === sessions.states[id]?.profileId,
@@ -448,6 +460,54 @@ function openConsole(request: ConsoleRequest) {
     });
 }
 
+function duplicateTab(id: string) {
+  const source = tabs.value.find((tab) => tab.id === id);
+  const state = getState(id);
+  if (!source || !state) return;
+  editor.value?.captureScroll();
+  const copy = add(state.doc.toString(), `${source.title} (copy)`);
+  const original = sessions.states[id];
+  const binding = getBinding(id);
+  const table = getTable(id);
+  const profile = profiles.value.find(
+    (item) => item.id === original?.profileId,
+  );
+  const database = table
+    ? original?.database
+    : (original?.snapshot?.currentDatabase ?? original?.database);
+  if (
+    !table &&
+    original?.snapshot?.connected &&
+    original.snapshot.engine === "clickhouse" &&
+    original.snapshot.currentDatabase == null
+  ) {
+    sessions.note(
+      copy.id,
+      "Choose a connection before running this copy. The original session’s current database is unknown.",
+    );
+    return;
+  }
+  if (binding)
+    setBinding(copy.id, { ...binding, database: database ?? binding.database });
+  if (table) {
+    workspace.setTable(copy.id, { ...table });
+    restoreTable(copy.id);
+  }
+  if (
+    profile &&
+    (!binding ||
+      (table
+        ? tableRouteMatches(profile, binding, table)
+        : profile.targetKey === binding.targetKey))
+  ) {
+    sessions.select(copy.id, profile.id, database);
+  } else if (binding || original?.profileId) {
+    sessions.note(
+      copy.id,
+      "Choose a connection before running this copy. The original route changed or was removed.",
+    );
+  }
+}
 function renameTab(id: string, title: string) {
   const state = sessions.states[id];
   const profile = profiles.value.find(({ id }) => id === state?.profileId);
@@ -474,6 +534,25 @@ const tabContext = (id: string) => {
         .filter(Boolean)
         .join(" · ")
     : "No connection";
+};
+watch(
+  [
+    () => activeTab.value.title,
+    () =>
+      profiles.value.find((p) => p.id === session.value.profileId)?.name ??
+      "No connection",
+  ],
+  ([title, connection]) =>
+    setWorkbenchTitle(`${title} — ${connection} — SonicDB`),
+  { immediate: true },
+);
+const tabState = (id: string) => {
+  const s = sessions.states[id];
+  return {
+    running: !!s?.busy,
+    transaction: !!s?.snapshot?.connected && s.snapshot.transaction !== "none",
+    edits: edits.count(id) > 0,
+  };
 };
 const tabDetail = (id: string) => {
   const state = sessions.states[id];
@@ -542,6 +621,9 @@ const saveableTargetKey = computed(() =>
  * runs the whole document explicitly; the highlight shows exactly what was
  * sent without replacing the editor selection the user was typing with.
  */
+function insertSql(sql: string) {
+  editor.value?.dispatch(activeTab.value.state.replaceSelection(sql));
+}
 type RunMode = "default" | "current" | "selection" | "all";
 async function doRun(mode: RunMode = "default") {
   const id = activeId.value;
@@ -572,7 +654,15 @@ async function doRun(mode: RunMode = "default") {
     )
       return;
     editor.value?.highlightExecution(range.from, range.from + range.sql.length);
-    await runQuery(fullDocument, parameters ? { ...range, parameters } : range);
+    try {
+      await runQuery(
+        fullDocument,
+        parameters ? { ...range, parameters } : range,
+      );
+    } finally {
+      if (id === activeId.value && !session.value.busy)
+        editor.value?.highlightExecution(0, 0);
+    }
   }
 }
 function runFromKeyboard(fullDocument = false) {
@@ -588,12 +678,18 @@ const {
   openQueryExport,
   closeQueryExport,
   queryExportLabel,
+  exportPreview,
+  exportProblem,
+  revealExport,
   startQueryExport,
   cancelQueryExport,
 } = useQueryExport({
   session,
   state: () => activeTab.value.state,
   engine: () => activeEngine.value,
+  targetKey: () => getBinding(activeId.value)?.targetKey ?? null,
+  currentKey: (id) =>
+    profiles.value.find((p) => p.id === id)?.targetKey ?? null,
   desktop,
 });
 // Recall binds only to the route on which the statement actually ran.
@@ -649,6 +745,7 @@ const {
   goToPage,
   resizePage,
   sortPage,
+  applyClauses,
   filterPage,
   orderPage,
   stabilizeOrder,
@@ -733,6 +830,20 @@ watch(activeId, () => {
   selectionSummary.value = null;
 });
 const shortcuts = {
+  settings: () => settingsDialog.value?.open(),
+  queryHistory: () => historyDialog.value?.open(),
+  savedQueries: () => savedQueriesDialog.value?.open(),
+  toggleTree,
+  selectTab: (index: number) => {
+    const tab = tabs.value[index];
+    if (tab) activateTab(tab.id);
+  },
+  stepTab: (step: number) => {
+    const list = tabs.value;
+    const index = list.findIndex((tab) => tab.id === activeId.value);
+    const next = list[(index + step + list.length) % list.length];
+    if (next) activateTab(next.id);
+  },
   addTab,
   restoreTab,
   runQuery: runFromKeyboard,
@@ -813,6 +924,7 @@ const paletteCommands = computed(() =>
     session: session.value,
     profiles: profiles.value,
     desktop,
+    theme: preferences.values.theme,
     sidebarHidden: sidebarHidden.value,
     verticalMode: verticalMode.value,
     actions: {
@@ -861,6 +973,7 @@ const paletteCommands = computed(() =>
       <ResizeHandle
         v-show="!sidebarHidden"
         label="Resize sidebar"
+        :default-value="280"
         axis="x"
         :value="sidebarWidth"
         :min="180"
@@ -880,6 +993,7 @@ const paletteCommands = computed(() =>
           :active-id="activeId"
           :tab-color="tabColor"
           :tab-read-only="tabReadOnly"
+          :tab-state="tabState"
           :tab-detail="tabDetail"
           :tab-context="tabContext"
           :window-width="windowWidth"
@@ -890,6 +1004,7 @@ const paletteCommands = computed(() =>
           @close-many="requestTabsClose"
           @move="move"
           @rename="renameTab"
+          @duplicate="duplicateTab"
           @focus-editor="editor?.focus()"
           @open-file="openSqlFile()"
           @save-file="saveSqlFile($event)"
@@ -942,7 +1057,14 @@ const paletteCommands = computed(() =>
           role="status"
           :aria-live="queryExport.busy ? 'off' : 'polite'"
         >
-          <span>{{ queryExportLabel }}</span>
+          <span>{{ queryExportLabel }}</span
+          ><button
+            v-if="queryExport.saved && canRevealExport()"
+            class="secondary-button"
+            @click="revealExport"
+          >
+            Reveal in Finder
+          </button>
           <button
             v-if="queryExport.busy && queryExport.stage !== 'choosing'"
             class="secondary-button"
@@ -984,6 +1106,7 @@ const paletteCommands = computed(() =>
           <SqlEditor
             ref="editor"
             :tab="activeTab"
+            :busy="session.busy"
             :error="errorPosition"
             :engine="activeEngine"
             :completion="completion"
@@ -1000,6 +1123,7 @@ const paletteCommands = computed(() =>
         <ResizeHandle
           v-show="verticalMode === 'split'"
           label="Resize results"
+          :default-value="320"
           axis="y"
           :value="resultsHeight"
           :min="130"
@@ -1038,6 +1162,7 @@ const paletteCommands = computed(() =>
           @resize="guarded(() => resizePage($event))"
           @count="guarded(() => countPage($event))"
           @sort="guarded(() => sortPage($event))"
+          @clauses="guarded(() => applyClauses($event))"
           @filter="guarded(() => filterPage($event))"
           @order="guarded(() => orderPage($event))"
           @stabilize-order="guarded(stabilizeOrder)"
@@ -1057,7 +1182,13 @@ const paletteCommands = computed(() =>
     </div>
     <footer class="status-bar">
       <div>
-        <span class="small-dot" />{{ tabDetail(activeId) }}
+        <span
+          class="status-dot"
+          :data-state="connectionState([session], session.profileId)"
+          :title="sessionLabel(sessionState(session))"
+        /><span class="status-detail" :title="tabDetail(activeId)">{{
+          tabDetail(activeId)
+        }}</span>
         <span class="status-divider">|</span><span>{{ executionStatus }}</span>
         <span v-if="selectedStatus" class="status-divider">|</span>
         <span v-if="selectedStatus" role="status">{{ selectedStatus }}</span>
@@ -1071,18 +1202,26 @@ const paletteCommands = computed(() =>
       </div>
       <div>
         <div class="panel-actions" role="group" aria-label="Workspace panels">
-          <button class="panel-action" @click="toggleTree">
+          <button
+            class="panel-action"
+            :title="shortcutLabel('toggleTree', 'Toggle connection tree')"
+            @click="toggleTree"
+          >
             {{ sidebarHidden ? "Show tree" : "Hide tree" }}
           </button>
         </div>
         <button
           class="panel-action"
-          title="Command palette (⌘K or Ctrl+K)"
+          :title="shortcutLabel('palette', 'Command palette')"
           @click="palette?.open()"
         >
           Commands
         </button>
-        <button class="settings-toggle" @click="settingsDialog?.open()">
+        <button
+          class="settings-toggle"
+          :title="shortcutLabel('settings', 'Settings')"
+          @click="settingsDialog?.open()"
+        >
           Settings
         </button>
         <button
@@ -1092,20 +1231,18 @@ const paletteCommands = computed(() =>
           @click="showDiagnostics = !showDiagnostics"
         >
           Diagnostics</button
-        ><span>{{ cursor }}</span>
+        ><span class="status-cursor">{{ cursor }}</span>
       </div>
     </footer>
-    <div
-      v-if="
-        platformError || saveError || fileError || fileNotice || recoveryNotice
-      "
-      class="platform-error"
-      role="alert"
-    >
-      {{
-        platformError || saveError || fileError || fileNotice || recoveryNotice
-      }}
-    </div>
+    <WorkbenchNotices
+      :sources="[
+        { key: 'platform', text: platformError, severity: 'error' },
+        { key: 'workspace', text: saveError, severity: 'error' },
+        { key: 'file-error', text: fileError, severity: 'error' },
+        { key: 'file-notice', text: fileNotice, severity: 'info' },
+        { key: 'recovery', text: recoveryNotice, severity: 'info' },
+      ]"
+    />
     <CommandPalette ref="palette" :commands="paletteCommands" />
     <SettingsDialog ref="settingsDialog" />
     <QueryParametersDialog ref="queryParametersDialog" />
@@ -1127,6 +1264,7 @@ const paletteCommands = computed(() =>
       ref="history"
       :profiles="profiles"
       :profile-id="session.profileId"
+      @insert="insertSql"
       @recall="recallIntoNewTab"
       @save="
         (sql, entry) =>
@@ -1145,6 +1283,7 @@ const paletteCommands = computed(() =>
       :database="saveableDatabase ?? ''"
       :target-key="saveableTargetKey"
       :current-sql="saveableSql"
+      @insert="insertSql"
       @open="openSavedQuery"
     />
     <SessionMonitor ref="sessionMonitor" />
@@ -1180,6 +1319,16 @@ const paletteCommands = computed(() =>
     />
     <QueryExportDialog
       v-if="exportDialogOpen"
+      :route-problem="exportProblem"
+      :sql="exportPreview.sql"
+      :target="
+        [
+          profiles.find((p) => p.id === exportPreview.profileId)?.name,
+          exportPreview.database ?? 'Unknown database',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      "
       @close="closeQueryExport()"
       @export="startQueryExport"
     />

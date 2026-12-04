@@ -71,3 +71,21 @@ it("opens the palette with either shortcut", () => {
     "palette",
   );
 });
+
+it("opens settings, switches tabs, and finds workspace tools", () => {
+  expect(shortcutOf(key("Comma", ","), true)).toBe("settings");
+  expect(shortcutOf(key("KeyY", "¥", { altKey: true }), true)).toBe(
+    "queryHistory",
+  );
+  expect(shortcutOf(key("KeyH", "˙", { altKey: true }), true)).toBeNull();
+  expect(shortcutOf(key("Digit3", "3"), true)).toBe("tab3");
+  expect(shortcutOf(key("BracketLeft", "{", { shiftKey: true }), true)).toBe(
+    "previousTab",
+  );
+  expect(
+    shortcutOf(key("Tab", "Tab", { metaKey: false, ctrlKey: true }), true),
+  ).toBe("nextTab");
+  expect(shortcutOf(key("KeyB", "B", { shiftKey: true }), true)).toBe(
+    "toggleTree",
+  );
+});

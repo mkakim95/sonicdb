@@ -106,6 +106,22 @@ test("a connection's active query can be cancelled by its execution identity", a
   await connectionAction(page, "Warehouse", "Database monitor…");
   const dialog = page.getByRole("dialog", { name: "Database monitor" });
   await expect(dialog.getByText("SELECT pg_sleep(30)")).toBeVisible();
+  await expect(dialog.getByText("1 active query (up to 200)")).toBeVisible();
+  await dialog.getByLabel("Filter queries").fill("unmatched");
+  await expect(dialog.getByText("No matching queries.")).toBeVisible();
+  await dialog.getByLabel("Filter queries").fill("reporting");
+  await dialog.getByLabel("Sort by").selectOption("user");
+  await expect(dialog.locator(".tok-keyword").first()).toHaveText("SELECT");
+  const auto = dialog.getByRole("checkbox", { name: /Auto-refresh/ });
+  await auto.uncheck();
+  const count = await page.evaluate(
+    () => (window as any).__monitorTest.calls.length,
+  );
+  await page.clock.fastForward(6000);
+  expect(
+    await page.evaluate(() => (window as any).__monitorTest.calls.length),
+  ).toBe(count);
+  await auto.check();
   await page.evaluate(() => ((window as any).__monitorTest.holdRefresh = true));
   await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.waitForFunction(
@@ -148,4 +164,59 @@ test("a connection's active query can be cancelled by its execution identity", a
       clientPort: 0,
     },
   });
+});
+
+test("monitor expansion and copying identify the displayed SQL as a possible prefix", async ({
+  page,
+}) => {
+  const prefix = "SELECT '" + "x".repeat(4088);
+  await installNativeMock(
+    page,
+    ([only, query]) => {
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: "main" } },
+          transformCallback: () => 1,
+          invoke: window.__createNativeInvoke({
+            list_connections: () => [only],
+            list_active_queries: () => [
+              {
+                id: "31",
+                startedAt: "2026-01-01",
+                user: "analyst",
+                database: "analytics",
+                elapsedMs: 10,
+                application: "",
+                client: "",
+                clientPort: 0,
+                query,
+              },
+            ],
+          }),
+        },
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (sql: string) => {
+            (window as any).__copied = sql;
+          },
+          write: async (items: ClipboardItem[]) => {
+            (window as any).__copied = await (
+              await items[0]!.getType("text/plain")
+            ).text();
+          },
+        },
+      });
+    },
+    [profile, prefix] as const,
+  );
+  await page.goto("/");
+  await connectionAction(page, "Warehouse", "Database monitor…");
+  const dialog = page.getByRole("dialog", { name: "Database monitor" });
+  await expect(dialog.getByText(/SQL may be truncated/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Expand displayed SQL" }).click();
+  await dialog.getByRole("button", { name: "Copy displayed SQL" }).click();
+  await expect(dialog.getByText("Displayed SQL copied.")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__copied)).toBe(prefix);
 });

@@ -344,3 +344,35 @@ for (const bytes of [1024, 102400, 1048576]) {
     expect(await page.locator(".cm-line").count()).toBeLessThan(250);
   });
 }
+
+test("tab actions duplicate SQL independently and support keyboard navigation", async ({
+  page,
+}) => {
+  const first = page.getByRole("tab", { name: "Query 1", exact: true });
+  await editor(page).fill("select 42;");
+  await first.press("Shift+F10");
+  await expect(
+    page.getByRole("menuitem", { name: "Close Others" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("menuitem", { name: "Close to the Right" }),
+  ).toBeDisabled();
+  await page.getByRole("menuitem", { name: "Duplicate Tab" }).click();
+  const copy = page.getByRole("tab", { name: "Query 1 (copy)", exact: true });
+  await expect(copy).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toHaveText("select 42;");
+  await editor(page).fill("select 99;");
+  await copy.press("Home");
+  await expect(first).toBeFocused();
+  await expect(editor(page)).toHaveText("select 42;");
+  await first.press("End");
+  await expect(copy).toBeFocused();
+  await copy.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Rename Tab" }).click();
+  await page.getByLabel("Tab name").fill("Report");
+  await page.getByLabel("Tab name").press("Enter");
+  await expect(page).toHaveTitle("Report — No connection — SonicDB");
+  await page.getByRole("button", { name: "List workspace tabs" }).click();
+  await page.getByRole("menuitemradio", { name: /Query 1/ }).click();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+});

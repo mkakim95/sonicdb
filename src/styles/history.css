@@ -145,3 +145,38 @@
 .history-dialog .dialog-actions {
   margin-top: 16px;
 }
+.history-sql {
+  max-height: none;
+  overflow: visible;
+}
+.history-sql.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.history-status {
+  text-transform: none;
+}
+.history-filters,
+.history-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.history-filters {
+  margin-top: 10px;
+}
+.history-filters button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.history-dialog .utility-close {
+  position: absolute;
+  right: 16px;
+  top: 14px;
+}
+.history-entry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

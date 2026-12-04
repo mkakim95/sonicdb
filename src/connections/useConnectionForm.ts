@@ -1,5 +1,7 @@
-import { computed, nextTick, type Ref, ref, watch } from "vue";
+import { useModalDialog } from "../platform/useModalDialog";
+import { computed, nextTick, onScopeDispose, type Ref, ref, watch } from "vue";
 import {
+  cancelConnectionTest,
   chooseSshPrivateKey,
   chooseClientTlsFile,
   readCaCertificateFile,
@@ -46,6 +48,7 @@ export function useConnectionForm(options: {
     draft: ConnectionDraft,
     password: PasswordChange,
     sshPassphrase?: PasswordChange,
+    probeId?: string,
   ) => Promise<ConnectionTestResult | undefined>;
   listDatabases: (
     draft: ConnectionDraft,
@@ -54,6 +57,7 @@ export function useConnectionForm(options: {
   ) => Promise<string[] | undefined>;
 }) {
   const formDialog = ref<HTMLDialogElement | null>(null);
+  const modal = useModalDialog(formDialog);
   const original = ref<ConnectionProfile | null>(null);
   const draft = ref<ConnectionDraft>(emptyDraft("postgresql"));
   const passwordValue = ref("");
@@ -70,7 +74,17 @@ export function useConnectionForm(options: {
   const urlNotices = ref<string[]>([]);
   const testing = ref(false);
   const saving = ref(false);
-  let formGeneration = 0;
+  let formGeneration = 0,
+    probeRevision = 0;
+  const cancellingTest = ref(false),
+    testNotice = ref("");
+  let activeProbe: string | null = null;
+  onScopeDispose(() => {
+    const id = activeProbe;
+    activeProbe = null;
+    if (id) void cancelConnectionTest(id).catch(() => {});
+  }, true);
+
   const targetChanged = computed(() =>
     connectionTargetChanged(draft.value, original.value),
   );
@@ -293,11 +307,48 @@ export function useConnectionForm(options: {
       forgetSshPassphrase,
     ],
     () => {
-      tested.value = "";
       formError.value = "";
     },
     { deep: true },
   );
+
+  // These presentation fields are never used to establish the test connection.
+  const probeSettings = computed(() =>
+    JSON.stringify({
+      ...draft.value,
+      name: undefined,
+      folder: undefined,
+      readOnly: undefined,
+    }),
+  );
+  watch(
+    [
+      probeSettings,
+      passwordValue,
+      sshPassphraseValue,
+      forgetPassword,
+      forgetSshPassphrase,
+    ],
+    () => {
+      probeRevision++;
+      tested.value = "";
+      testNotice.value = "";
+    },
+    { flush: "sync" },
+  );
+  async function cancelTest() {
+    const id = activeProbe;
+    if (!id || cancellingTest.value) return;
+    cancellingTest.value = true;
+    try {
+      await cancelConnectionTest(id);
+    } catch (error) {
+      if (activeProbe === id) {
+        cancellingTest.value = false;
+        formError.value = errorText(error);
+      }
+    }
+  }
 
   function changeEngine() {
     if (draft.value.engine === "redshift") enableAws(true);
@@ -463,12 +514,13 @@ export function useConnectionForm(options: {
     clearHistoryOnSave.value = false;
     formError.value = "";
     tested.value = "";
+    testNotice.value = "";
     connectionUrl.value = "";
     urlExpanded.value = false;
     urlError.value = "";
     urlNotices.value = [];
     await nextTick();
-    formDialog.value?.showModal();
+    modal.open();
   }
 
   function closeForm() {
@@ -477,7 +529,8 @@ export function useConnectionForm(options: {
 
   function resetForm() {
     formGeneration++;
-    formDialog.value?.close();
+    testNotice.value = "";
+    modal.close();
     passwordValue.value = "";
     sshPassphraseValue.value = "";
     forgetPassword.value = false;
@@ -616,7 +669,12 @@ export function useConnectionForm(options: {
     )
       return;
     testing.value = true;
-    const generation = formGeneration;
+    cancellingTest.value = false;
+    testNotice.value = "";
+    const generation = formGeneration,
+      revision = probeRevision;
+    const id = crypto.randomUUID();
+    activeProbe = id;
     const request = prepareConnectionPayload();
     tested.value = "";
     try {
@@ -624,13 +682,32 @@ export function useConnectionForm(options: {
         request.draft,
         request.password,
         request.sshPassphrase,
+        id,
       );
-      if (result && generation === formGeneration)
+      if (
+        result &&
+        activeProbe === id &&
+        !cancellingTest.value &&
+        generation === formGeneration &&
+        revision === probeRevision
+      )
         tested.value = `${result.message} (${result.elapsedMs} ms)`;
     } catch (error) {
-      if (generation === formGeneration) formError.value = errorText(error);
+      if (
+        activeProbe === id &&
+        !cancellingTest.value &&
+        generation === formGeneration &&
+        revision === probeRevision
+      )
+        formError.value = errorText(error);
     } finally {
-      testing.value = false;
+      if (activeProbe === id) {
+        if (cancellingTest.value && generation === formGeneration)
+          testNotice.value = "Connection test cancelled.";
+        activeProbe = null;
+        testing.value = false;
+        cancellingTest.value = false;
+      }
     }
   }
 
@@ -696,6 +773,9 @@ export function useConnectionForm(options: {
     closeForm,
     validate,
     save,
+    cancelTest,
+    cancellingTest,
+    testNotice,
     runTest,
   };
 }

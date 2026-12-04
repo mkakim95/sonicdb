@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { TableTabSnapshot } from "../../src/queries/tableTabSnapshot";
 import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
@@ -305,7 +306,7 @@ test("persists a renamed, reordered PostgreSQL table and restores its page after
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("pg");
+  await chooseConnection(page, "pg");
   const tree = page.getByRole("tree", { name: "Connections and objects" });
   await tree.getByRole("treeitem", { name: "analytics" }).click();
   await tree.getByRole("treeitem", { name: "public" }).click();

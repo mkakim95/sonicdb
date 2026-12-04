@@ -17,17 +17,42 @@ const props = defineProps<{
   name: string;
   nativeType: string;
   editable?: boolean;
+  local?: boolean;
   pending?: CellValue | undefined;
 }>();
-const emit = defineEmits<{ close: []; apply: [value: CellValue] }>();
+const emit = defineEmits<{
+  close: [];
+  cancel: [];
+  apply: [value: CellValue];
+}>();
 const page = shallowRef<ExactCellChunk | null>(null);
 const editText = ref("");
 const editReady = ref(false);
 let editReadGeneration = 0;
-let editDirty = false;
+const dirty = ref(false);
+function discard() {
+  dirty.value = false;
+}
+defineExpose({ dirty, discard });
+function apply(value: CellValue) {
+  if (!editReady.value) return;
+  discard();
+  emit("apply", value);
+}
+function cancel() {
+  discard();
+  emit("cancel");
+}
+function formatBytes(n: number) {
+  return n < 1024
+    ? n + " B"
+    : n < 1048576
+      ? Number((n / 1024).toFixed(1)) + " KiB"
+      : Number((n / 1048576).toFixed(1)) + " MiB";
+}
 function onEditInput() {
   mode.value = "edit";
-  editDirty = true;
+  dirty.value = true;
   editReady.value = true;
 }
 const loading = ref(false),
@@ -153,14 +178,28 @@ async function read(offset: number) {
   error.value = "";
   copied.value = "";
   try {
-    const value = await resultApi.cell(
-      props.resultId,
-      props.setIndex,
-      props.row,
-      props.column,
-      offset,
-      65536,
-    );
+    const local = props.local || props.pending !== undefined;
+    const data =
+      props.pending?.text ??
+      (props.local && props.pending === undefined ? "<default>" : "");
+    const size = local ? new TextEncoder().encode(data).length : 0;
+    const value: ExactCellChunk = local
+      ? {
+          data,
+          encoding: "utf8",
+          isNull: props.pending === null,
+          offset: 0,
+          nextOffset: size,
+          totalBytes: size,
+        }
+      : await resultApi.cell(
+          props.resultId,
+          props.setIndex,
+          props.row,
+          props.column,
+          offset,
+          65536,
+        );
     if (token === generation) {
       page.value = value;
       if (isJsonType.value && canLoadJson.value) void loadFullJson();
@@ -173,14 +212,21 @@ async function read(offset: number) {
   }
 }
 watch(
-  () => [props.resultId, props.setIndex, props.row, props.column],
+  () => [
+    props.resultId,
+    props.setIndex,
+    props.row,
+    props.column,
+    props.pending,
+    props.local,
+  ],
   () => {
     previous.value = [];
     page.value = null;
     fullJsonText.value = null;
     loadingJson.value = false;
     jsonError.value = "";
-    mode.value = "auto";
+    mode.value = props.editable ? "edit" : "auto";
     void read(0);
   },
   { immediate: true },
@@ -196,10 +242,11 @@ watch(
   ],
   async () => {
     const token = ++editReadGeneration;
-    editDirty = false;
+    dirty.value = false;
     editReady.value = false;
+    mode.value = props.editable ? "edit" : "auto";
     if (!props.editable) return;
-    if (props.pending !== undefined) {
+    if (props.local || props.pending !== undefined) {
       editText.value = props.pending?.text ?? "";
       editReady.value = true;
       return;
@@ -211,7 +258,7 @@ watch(
         props.row,
         props.column,
       );
-      if (token === editReadGeneration && !editDirty) {
+      if (token === editReadGeneration && !dirty.value) {
         editText.value = exact.isNull ? "" : exact.data;
         editReady.value = true;
       }
@@ -244,15 +291,20 @@ async function copy() {
   error.value = "";
   copied.value = "";
   try {
-    const exact = resultApi.copyCell(
-      props.resultId,
-      props.setIndex,
-      props.row,
-      props.column,
-    );
-    const text = exact.then((cell) => (cell.isNull ? "NULL" : cell.data));
+    const text = dirty.value
+      ? Promise.resolve(editText.value)
+      : props.local || props.pending !== undefined
+        ? Promise.resolve(
+            page.value?.isNull ? "NULL" : (page.value?.data ?? ""),
+          )
+        : resultApi
+            .copyCell(props.resultId, props.setIndex, props.row, props.column)
+            .then((cell) => (cell.isNull ? "NULL" : cell.data));
     await writeClipboardText(text);
-    if (token === generation) copied.value = "Exact value copied.";
+    if (token === generation)
+      copied.value = dirty.value
+        ? "Edited value copied."
+        : "Exact value copied.";
   } catch (e) {
     if (token === generation) error.value = copyErrorText(e, "value");
   } finally {
@@ -318,6 +370,9 @@ async function copy() {
       :nodes="jsonNodes"
     />
     <textarea
+      @keydown.meta.enter.prevent.stop="apply({ text: editText })"
+      @keydown.ctrl.enter.prevent.stop="apply({ text: editText })"
+      @keydown.esc.prevent.stop="cancel"
       v-else-if="editable"
       v-model="editText"
       @input="onEditInput"
@@ -337,21 +392,23 @@ async function copy() {
     <p v-if="loading" role="status">Loading value…</p>
     <div v-if="page" class="inspector-meta">
       <template v-if="fullJsonText !== null && activeMode === 'json'">
-        Full JSON · {{ formatCount(page.totalBytes) }} bytes
+        Full JSON · {{ formatBytes(page.totalBytes) }}
       </template>
       <template v-else>
-        Bytes {{ page.offset }}–{{ page.nextOffset }} of {{ page.totalBytes }}
+        {{ formatBytes(page.offset) }}–{{ formatBytes(page.nextOffset) }} of
+        {{ formatBytes(page.totalBytes) }}
       </template>
     </div>
     <div class="inspector-actions">
       <button
         v-if="editable"
         :disabled="!editReady"
-        @click="emit('apply', { text: editText })"
+        @click="apply({ text: editText })"
       >
         Apply
       </button>
-      <button v-if="editable" @click="emit('apply', null)">Set NULL</button>
+      <button v-if="editable" @click="cancel">Cancel</button>
+      <button v-if="editable" @click="apply(null)">Set NULL</button>
       <button
         class="secondary-button"
         v-if="activeMode !== 'json'"
@@ -373,7 +430,7 @@ async function copy() {
         :disabled="loading || copying || !page"
         @click="copy"
       >
-        Copy exact value
+        {{ dirty ? "Copy edited value" : "Copy exact value" }}
       </button>
     </div>
     <p v-if="copied" role="status">{{ copied }}</p>

@@ -62,7 +62,35 @@ function jsonKeys(headers: string[]): string[] {
   });
 }
 
-function sqlValue(cell: CopyCell, engine: Engine): string {
+export type DisplayCopyCell = CopyCell & { isDefault?: boolean };
+export function numericType(type: string) {
+  return /^(?:Nullable\(|LowCardinality\()*(?:u?int\d*|integer|bigint|smallint|numeric|decimal\d*|real|float\d*|double precision)(?:\(\d+(?:,\s*\d+)?\))?\)*$/i.test(
+    type,
+  );
+}
+function scalar(cell: CopyCell, type: string) {
+  if (cell.isNull || cell.encoding !== "utf8") return;
+  if (
+    numericType(type) &&
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(cell.data)
+  )
+    return cell.data;
+  if (/^(?:Nullable\(|LowCardinality\()*(?:bool|boolean)\)*$/i.test(type)) {
+    if (/^(?:true|t|1)$/i.test(cell.data)) return "true";
+    if (/^(?:false|f|0)$/i.test(cell.data)) return "false";
+  }
+}
+export function sqlValue(
+  cell: DisplayCopyCell,
+  engine: Engine,
+  type = "",
+): string {
+  if (cell.isDefault) return "DEFAULT";
+  const literal = scalar(cell, type);
+  if (literal !== undefined)
+    return literal === "true" || literal === "false"
+      ? literal.toUpperCase()
+      : literal;
   if (cell.isNull) return "NULL";
   if (cell.encoding === "hex") {
     if (engine === "redshift") return `TO_VARBYTE('${cell.data}', 'hex')`;
@@ -91,28 +119,20 @@ function markdownField(field: string): string {
 export function formatGridCopy(
   format: CopyFormat,
   headers: string[],
-  cells: CopyCell[][],
+  cells: DisplayCopyCell[][],
   engine: Engine,
   table = quoteIdentifier(engine, "table_name"),
-  nativeType = "",
+  nativeType: string | readonly string[] = "",
 ): string {
+  const types = typeof nativeType === "string" ? [nativeType] : nativeType;
   if (format === "in") {
     if (headers.length !== 1 || !cells.length)
       throw new Error("Select one column to copy as an IN clause.");
-    const numeric =
-      /^(?:Nullable\(|LowCardinality\()*(?:u?int\d*|integer|bigint|smallint|numeric|decimal\d*|real|float\d*|double precision)\b/i.test(
-        nativeType,
+    if (cells.some(([cell]) => cell?.isDefault))
+      throw new Error(
+        "Default values are not available until the new rows are applied.",
       );
-    const values = cells.map(([cell]) =>
-      numeric &&
-      cell &&
-      !cell.isNull &&
-      cell.encoding === "utf8" &&
-      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(cell.data)
-        ? cell.data
-        : sqlValue(cell!, engine),
-    );
-    return `IN (${values.join(", ")})`;
+    return `IN (${cells.map(([cell]) => sqlValue(cell!, engine, types[0])).join(", ")})`;
   }
   if (format === "markdown") {
     const line = (fields: string[]) => `| ${fields.join(" | ")} |`;
@@ -128,17 +148,24 @@ export function formatGridCopy(
   }
   if (format === "json") {
     const keys = jsonKeys(headers);
-    return JSON.stringify(
-      cells.map((row) =>
-        Object.fromEntries(
-          row.map((cell, column) => [
-            keys[column],
-            cell.isNull ? null : value(cell),
-          ]),
-        ),
-      ),
-      null,
-      2,
+    // Emit validated number tokens directly to preserve large integers and decimals.
+    return (
+      "[\n" +
+      cells
+        .map((row) => {
+          const fields = row.flatMap((cell, index) =>
+            cell.isDefault
+              ? []
+              : [
+                  `    ${JSON.stringify(keys[index])}: ${cell.isNull ? "null" : (scalar(cell, types[index] ?? "") ?? JSON.stringify(value(cell)))}`,
+                ],
+          );
+          return fields.length
+            ? "  {\n" + fields.join(",\n") + "\n  }"
+            : "  {}";
+        })
+        .join(",\n") +
+      "\n]"
     );
   }
   if (format === "insert") {
@@ -147,7 +174,8 @@ export function formatGridCopy(
       .join(", ");
     return `INSERT INTO ${table} (${names}) VALUES\n${cells
       .map(
-        (row) => `  (${row.map((cell) => sqlValue(cell, engine)).join(", ")})`,
+        (row) =>
+          `  (${row.map((cell, i) => sqlValue(cell, engine, types[i])).join(", ")})`,
       )
       .join(",\n")};`;
   }
@@ -156,7 +184,9 @@ export function formatGridCopy(
       headers.map(csvField).join(","),
       ...cells.map((row) =>
         row
-          .map((cell) => (cell.isNull ? "\\N" : csvField(value(cell))))
+          .map((cell) =>
+            cell.isNull || cell.isDefault ? "" : csvField(value(cell)),
+          )
           .join(","),
       ),
     ].join("\n");

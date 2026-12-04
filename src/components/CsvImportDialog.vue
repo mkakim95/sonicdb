@@ -87,12 +87,20 @@ async function submit() {
         <thead>
           <tr>
             <th>CSV column</th>
+            <th>Sample value</th>
             <th>Table column</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="(header, index) in preview.headers" :key="index">
             <th scope="row">{{ header || `Column ${index + 1}` }}</th>
+            <td class="csv-import-sample">
+              {{
+                preview.sample[0]
+                  ? (preview.sample[0][index] ?? "NULL") || "(empty)"
+                  : "—"
+              }}
+            </td>
             <td>
               <select
                 :aria-label="`Map CSV column ${header || index + 1}`"
@@ -113,7 +121,8 @@ async function submit() {
                     mapping[index] !== column.name
                   "
                 >
-                  {{ column.name }} · {{ column.dataType }}
+                  {{ column.name }} · {{ column.dataType
+                  }}{{ column.notNull ? " · NOT NULL" : "" }}
                 </option>
               </select>
             </td>
@@ -142,6 +151,7 @@ async function submit() {
                 v-for="(value, column) in row"
                 :key="column"
                 class="csv-import-sample"
+                :class="{ skipped: !mapping[column] }"
               >
                 {{ value === null ? "NULL" : value === "" ? "(empty)" : value }}
               </td>

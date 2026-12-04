@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import ExpandableSql from "./ExpandableSql.vue";
+import { useModalDialog } from "../platform/useModalDialog";
 import { connectionLabel } from "../connections/aws";
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { writeClipboardText } from "../platform/clipboard";
+import { elapsedTime } from "../platform/listNavigation";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import DatabaseDiagnostics from "./DatabaseDiagnostics.vue";
 import MonitorTabs from "./MonitorTabs.vue";
 import type { ConnectionProfile } from "../connections/types";
@@ -12,6 +16,7 @@ import {
 } from "../queries/monitor";
 
 const dialog = ref<HTMLDialogElement | null>(null);
+const modal = useModalDialog(dialog);
 const profile = ref<ConnectionProfile | null>(null);
 const queries = ref<ActiveQuery[]>([]);
 const loading = ref(false);
@@ -20,6 +25,36 @@ const pending = ref<ActiveQuery | null>(null);
 const error = ref("");
 const notice = ref("");
 const view = ref("queries");
+const diagnostics = ref<InstanceType<typeof DatabaseDiagnostics> | null>(null);
+const automatic = ref(true),
+  refreshedAt = ref(""),
+  filter = ref(""),
+  sort = ref("duration");
+const shown = computed(() =>
+  queries.value
+    .filter((q) =>
+      [q.user, q.database, q.query, q.application, q.client, q.id].some(
+        (value) =>
+          value.toLowerCase().includes(filter.value.trim().toLowerCase()),
+      ),
+    )
+    .sort((a, b) =>
+      sort.value === "user"
+        ? a.user.localeCompare(b.user)
+        : sort.value === "database"
+          ? a.database.localeCompare(b.database)
+          : b.elapsedMs - a.elapsedMs,
+    ),
+);
+async function copySql(sql: string) {
+  const token = generation;
+  try {
+    await writeClipboardText(Promise.resolve(sql));
+    if (token === generation) notice.value = "Displayed SQL copied.";
+  } catch (cause) {
+    if (token === generation) error.value = errorText(cause);
+  }
+}
 const views = [
   { id: "queries", label: "Active queries" },
   { id: "diagnostics", label: "Diagnostics" },
@@ -33,15 +68,22 @@ async function open(target: ConnectionProfile) {
   view.value = "queries";
   profile.value = target;
   queries.value = [];
+  automatic.value = true;
+  refreshedAt.value = "";
+  filter.value = "";
+  sort.value = "duration";
   loading.value = false;
   cancelling.value = false;
   pending.value = null;
   error.value = "";
   notice.value = "";
   await nextTick();
-  if (!dialog.value?.open) dialog.value?.showModal();
+  if (!dialog.value?.open) modal.open();
   void refresh();
-  timer = setInterval(() => void refresh(), 3000);
+  timer = setInterval(() => {
+    if (automatic.value && document.visibilityState === "visible")
+      void refresh();
+  }, 3000);
 }
 
 function close() {
@@ -52,7 +94,7 @@ function close() {
   pending.value = null;
   loading.value = false;
   cancelling.value = false;
-  dialog.value?.close();
+  modal.close();
 }
 
 async function refresh() {
@@ -71,6 +113,7 @@ async function refresh() {
     const result = await listActiveQueries(target.id, target.targetKey ?? "");
     if (version !== generation) return;
     queries.value = result;
+    refreshedAt.value = new Date().toLocaleTimeString();
     error.value = "";
   } catch (cause) {
     if (version !== generation) return;
@@ -89,7 +132,7 @@ function requestCancellation(query: ActiveQuery) {
 }
 
 function escape() {
-  if (cancelling.value) return;
+  if (cancelling.value || diagnostics.value?.escape()) return;
   if (pending.value) pending.value = null;
   else close();
 }
@@ -136,12 +179,6 @@ async function confirmCancellation() {
   }
 }
 
-function duration(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 onBeforeUnmount(close);
 defineExpose({ open });
 </script>
@@ -151,9 +188,18 @@ defineExpose({ open });
     ref="dialog"
     class="history-dialog session-monitor-dialog"
     aria-labelledby="session-monitor-title"
+    @click.self="modal.onBackdrop($event, escape)"
     @cancel.prevent="escape"
   >
     <h2 id="session-monitor-title">Database monitor</h2>
+    <button
+      type="button"
+      class="icon-button utility-close"
+      aria-label="Dismiss dialog"
+      @click="escape"
+    >
+      ×
+    </button>
     <p class="session-monitor-target">
       {{ profile?.name }} ·
       {{ profile ? connectionLabel(profile) : "" }}
@@ -165,6 +211,7 @@ defineExpose({ open });
       @change="view = $event"
     />
     <DatabaseDiagnostics
+      ref="diagnostics"
       v-if="view === 'diagnostics' && profile"
       :key="`${profile.id}:${profile.targetKey}`"
       :profile="profile"
@@ -173,8 +220,31 @@ defineExpose({ open });
       <p v-if="profile?.engine === 'clickhouse'" class="session-monitor-hint">
         Shows queries on this ClickHouse server.
       </p>
+      <p class="session-monitor-hint">
+        SQL may be truncated by the server or the monitor.
+      </p>
       <div class="session-monitor-controls">
-        <span>Up to 200 running queries</span>
+        <strong
+          >{{ queries.length }} active
+          {{ queries.length === 1 ? "query" : "queries" }} (up to 200)</strong
+        >
+        <label
+          ><input type="checkbox" v-model="automatic" /> Auto-refresh every 3
+          seconds</label
+        >
+        <span v-if="refreshedAt">Last refreshed: {{ refreshedAt }}</span>
+        <label
+          >Filter queries
+          <input type="search" v-model="filter" :disabled="!!pending"
+        /></label>
+        <label
+          >Sort by
+          <select v-model="sort" :disabled="!!pending">
+            <option value="duration">Duration</option>
+            <option value="user">User</option>
+            <option value="database">Database</option>
+          </select></label
+        >
         <button
           class="secondary-button"
           :disabled="loading || cancelling || !!pending"
@@ -192,23 +262,34 @@ defineExpose({ open });
         <p v-else-if="!queries.length && !error" class="history-empty">
           No active queries.
         </p>
+        <p v-else-if="!shown.length && !error" class="history-empty">
+          No matching queries.
+        </p>
         <ul v-else class="session-monitor-list">
           <li
-            v-for="query in queries"
+            v-for="query in shown"
             :key="`${query.id}:${query.startedAt}:${query.user}`"
             class="session-monitor-entry"
           >
             <div class="session-monitor-meta">
               <strong>{{ query.user || "Unknown user" }}</strong>
               <span v-if="query.database">{{ query.database }}</span>
-              <span>{{ duration(query.elapsedMs) }}</span>
+              <span>{{ elapsedTime(query.elapsedMs) }}</span>
               <span v-if="query.application">{{ query.application }}</span>
               <span v-if="query.client">{{ query.client }}</span>
               <code>{{ query.id }}</code>
             </div>
-            <pre class="session-monitor-sql">{{
-              query.query || "Query text unavailable"
-            }}</pre>
+            <ExpandableSql
+              :sql="query.query || 'Query text unavailable'"
+              :engine="profile?.engine"
+              expand-label="Expand displayed SQL"
+            /><button
+              v-if="query.query"
+              class="secondary-button"
+              @click="copySql(query.query)"
+            >
+              Copy displayed SQL
+            </button>
             <div
               v-if="pending && sameQuery(query, pending)"
               class="session-monitor-confirm"

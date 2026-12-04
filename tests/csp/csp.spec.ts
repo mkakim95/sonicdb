@@ -1,3 +1,4 @@
+import { chooseConnection } from "../ui/chooseConnection";
 import { readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import { installNativeMock } from "../ui/nativeMock";
@@ -234,10 +235,11 @@ test("the production JSON worker prepares exact values under the app policy", as
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("p");
+  await chooseConnection(page, "p");
   await editor(page).fill("select 1;");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("gridcell").first().click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   const tree = page.getByLabel("Formatted JSON");
   await expect(tree).toBeVisible();
   expect(page.workers()).toHaveLength(1);

@@ -82,13 +82,17 @@ export function listDatabases(
   if (!isTauri()) return desktopOnly();
   return invoke("list_databases", { draft, password, sshPassphrase });
 }
+export function cancelConnectionTest(probeId: string) {
+  return invoke("cancel_connection_test", { probeId });
+}
 export function testConnection(
   draft: ConnectionDraft,
   password: PasswordChange,
   sshPassphrase?: PasswordChange,
+  probeId?: string,
 ): Promise<ConnectionTestResult> {
   if (!isTauri()) return desktopOnly();
-  return invoke("test_connection", { draft, password, sshPassphrase });
+  return invoke("test_connection", { draft, password, sshPassphrase, probeId });
 }
 
 export function listAwsProfiles() {

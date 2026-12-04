@@ -319,9 +319,14 @@ test("New Table flags a cleared name and Problems lead to their fields", async (
   await name.fill("");
   await expect(dialog.getByLabel("Problems")).toContainText("Name the table.");
   await expect(name).toHaveAttribute("aria-invalid", "true");
-  await expect(dialog.getByLabel("SQL preview")).toHaveText(
-    "-- Fix the problems above to see the SQL.",
+  await expect(dialog.getByLabel("SQL preview")).toContainText(
+    'CREATE TABLE "designer_fixture"."invoices"',
   );
+  await expect(dialog.getByText(/Showing the last valid SQL/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Copy SQL" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Collapse", exact: true }).click();
+  await expect(dialog.getByLabel("SQL preview")).toBeHidden();
+  await dialog.getByRole("button", { name: "Expand", exact: true }).click();
   await dialog.getByLabel("Column 1 name").fill("");
   await dialog
     .getByRole("button", { name: "Name the column.", exact: true })
@@ -945,7 +950,7 @@ async function editColumn(
 ) {
   await native(page, options);
   await openSchema(page);
-  await row(page, "orders").click();
+  await row(page, "orders").locator(".explorer-twisty").click();
   await tree(page)
     .getByRole("treeitem", { name: new RegExp(`^${name} `) })
     .click({ button: "right" });
@@ -1059,7 +1064,7 @@ test("ClickHouse Edit column separates codec metadata from explicit materializat
     .filter({ has: page.locator("strong", { hasText: /^Clicks$/ }) })
     .click();
   await row(page, "designer_fixture").click();
-  await row(page, "events MergeTree").click();
+  await row(page, "events MergeTree").locator(".explorer-twisty").click();
   await row(page, "payload String").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Edit column…" }).click();
   const dialog = page.getByRole("dialog", {
@@ -1142,7 +1147,7 @@ test("Drop column previews dependencies and uses a targeted confirmation", async
 }) => {
   await native(page, { dropWarnings: true });
   await openSchema(page);
-  await row(page, "orders").click();
+  await row(page, "orders").locator(".explorer-twisty").click();
   await tree(page)
     .getByRole("treeitem", { name: /^note / })
     .click({ button: "right" });
@@ -1198,7 +1203,7 @@ test("Drop column blocks generated dependencies until explicitly selected", asyn
 }) => {
   await native(page);
   await openSchema(page);
-  await row(page, "orders").click();
+  await row(page, "orders").locator(".explorer-twisty").click();
   await tree(page)
     .getByRole("treeitem", { name: /^total numeric/ })
     .click({ button: "right" });

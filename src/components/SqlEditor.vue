@@ -19,6 +19,7 @@ import type { Engine } from "../connections/types";
 import type { EditorError } from "../queries/errors";
 const props = defineProps<{
   tab: SqlTab;
+  busy: boolean;
   profile?: ConnectionProfile;
   database?: string;
   error?: EditorError | null;
@@ -74,6 +75,7 @@ watch(
     applyCompletion();
     applyAppearance();
     if (id === previousId) return;
+    if (!props.busy) highlightExecution(0, 0);
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
     applyError();

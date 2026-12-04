@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { writeClipboardText } from "../platform/clipboard";
+import { computed, ref, watch } from "vue";
 import { formatCount } from "../formatCount";
 import { formatByteCount, type ClickHouseAnalysis } from "../queries/analysis";
 import type { PostgresPlan } from "../queries/postgresAnalysis";
@@ -38,13 +39,49 @@ const redshiftPlanParts = computed(
   () =>
     props.redshiftPlan
       ?.join("\n")
-      .split(/(\bDS_BCAST_INNER\b|\bDS_DIST_ALL_INNER\b)/) ?? [],
+      .split(
+        /(\bDS_BCAST_INNER\b|\bDS_DIST_ALL_INNER\b|\bDS_DIST_BOTH\b|\bXN Nested Loop\b)/,
+      ) ?? [],
 );
 const redistributionHelp: Record<string, string> = {
+  DS_DIST_BOTH: "Both sides are redistributed between compute nodes.",
+  "XN Nested Loop":
+    "Nested loop join. Inspect input sizes and join conditions.",
   DS_BCAST_INNER: "The inner side is broadcast to all compute nodes.",
   DS_DIST_ALL_INNER: "The inner side is redistributed to a single slice.",
 };
 
+const collapsed = ref(new Set<string>());
+const copyNotice = ref("");
+watch(
+  () => props.postgresPlan,
+  () => {
+    collapsed.value = new Set();
+    copyNotice.value = "";
+  },
+);
+const visibleNodes = computed(() => {
+  const nodes = props.postgresPlan?.nodes ?? [];
+  let hiddenDepth = Infinity;
+  return nodes.flatMap((node, i) => {
+    if (node.depth > hiddenDepth) return [];
+    hiddenDepth = collapsed.value.has(node.path) ? node.depth : Infinity;
+    return [{ node, branch: (nodes[i + 1]?.depth ?? -1) > node.depth }];
+  });
+});
+function toggle(path: string) {
+  if (!collapsed.value.delete(path)) collapsed.value.add(path);
+}
+async function copyPlan() {
+  try {
+    await writeClipboardText(
+      Promise.resolve(JSON.stringify(props.postgresPlan?.raw, null, 2)),
+    );
+    copyNotice.value = "Plan copied.";
+  } catch {
+    copyNotice.value = "Could not copy plan.";
+  }
+}
 function formatMillis(value: number): string {
   return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
 }
@@ -94,9 +131,11 @@ function formatMillis(value: number): string {
           Highlighting uses estimated own time: node time × loops, less child
           time. Parallel work can make this estimate approximate.
         </p>
+        <button class="secondary-button" @click="copyPlan">Copy plan</button>
+        <span role="status">{{ copyNotice }}</span>
         <div class="postgres-plan" role="tree" aria-label="Execution plan">
           <div
-            v-for="node in postgresPlan.nodes"
+            v-for="{ node, branch } in visibleNodes"
             :key="node.path"
             class="postgres-plan-node"
             :class="{ 'is-slowest': node.path === postgresPlan.slowestPath }"
@@ -105,6 +144,14 @@ function formatMillis(value: number): string {
             :style="{ paddingInlineStart: `${node.depth * 18 + 10}px` }"
           >
             <div class="postgres-plan-node-main">
+              <button
+                v-if="branch"
+                :aria-expanded="!collapsed.has(node.path)"
+                :aria-label="`${collapsed.has(node.path) ? 'Expand' : 'Collapse'} ${node.label}`"
+                @click="toggle(node.path)"
+              >
+                {{ collapsed.has(node.path) ? "▸" : "▾" }}
+              </button>
               <strong>{{ node.depth ? "↳ " : "" }}{{ node.label }}</strong>
               <span
                 v-if="node.path === postgresPlan.slowestPath"
@@ -116,6 +163,30 @@ function formatMillis(value: number): string {
             <div class="postgres-plan-node-stats">
               <span>Own {{ formatMillis(node.ownMs) }}</span>
               <span>Total {{ formatMillis(node.totalMs) }}</span>
+              <span v-if="node.percent !== null"
+                ><progress
+                  max="100"
+                  :value="Math.min(100, node.percent)"
+                  aria-label="Share of execution time"
+                />{{ node.percent.toFixed(1) }}% of execution time</span
+              >
+              <span
+                v-if="node.estimatedRows !== null"
+                :class="{ 'plan-skew': node.skewed }"
+                >Estimated {{ formatCount(node.estimatedRows) }} rows{{
+                  node.skewed ? " · estimate off by over 10×" : ""
+                }}</span
+              >
+              <span v-if="node.tempReadBlocks !== null"
+                >{{ formatCount(node.tempReadBlocks) }} temp blocks read</span
+              >
+              <span v-if="node.tempWrittenBlocks !== null"
+                >{{ formatCount(node.tempWrittenBlocks) }} temp blocks
+                written</span
+              >
+              <code v-for="[key, value] in node.conditions" :key="key"
+                >{{ key }}: {{ value }}</code
+              >
               <span v-if="node.rows !== null"
                 >{{ formatCount(node.rows) }} rows/loop</span
               >

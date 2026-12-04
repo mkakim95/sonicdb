@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
 import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
@@ -322,7 +323,7 @@ test("Run menu submits the cursor statement, selection, and whole script explici
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
   const sql = editor(page);
   await sql.fill("SELECT 1;\nSELECT 2;");
   await sql.press("End");
@@ -332,15 +333,18 @@ test("Run menu submits the cursor statement, selection, and whole script explici
   const menuButton = page.getByRole("button", { name: "Run options" });
   await menuButton.click();
   const menu = page.getByRole("menu", { name: "Run options" });
+  const mac = await page.evaluate(() =>
+    /Mac|iPhone|iPad/.test(navigator.platform),
+  );
   await expect(
     menu.getByRole("menuitem", { name: /Current query/ }),
-  ).toContainText("⌘/Ctrl+Enter");
+  ).toContainText(mac ? "⌘Enter" : "Ctrl+Enter");
   await expect(menu.getByRole("menuitem", { name: /Selection/ })).toContainText(
-    "⌘/Ctrl+Enter",
+    mac ? "⌘Enter" : "Ctrl+Enter",
   );
   await expect(
     menu.getByRole("menuitem", { name: /Entire script/ }),
-  ).toContainText("⇧⌘/Ctrl+Enter");
+  ).toContainText(mac ? "⇧⌘Enter" : "Shift+Ctrl+Enter");
   await menu.getByRole("menuitem", { name: /Current query/ }).click();
   await expect.poll(() => executed(page)).toEqual(["|SELECT 2;"]);
 
@@ -359,7 +363,7 @@ test("Run menu arrow navigation skips unavailable Selection", async ({
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
   await editor(page).fill("SELECT 1;");
   await page.getByRole("button", { name: "Run options" }).click();
   const menu = page.getByRole("menu", { name: "Run options" });
@@ -381,7 +385,10 @@ test("right-clicking a database opens a console bound to it", async ({
   await native(page);
   await consoleOn(page, "reporting");
 
-  await expect(page.getByLabel("Query connection")).toHaveValue(profile.id);
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    profile.id,
+  );
   await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
   // Nothing connects until a statement runs, and nothing is read from the
   // catalog beyond what the tree itself opened.
@@ -510,7 +517,7 @@ test("a dirty SQL file is saved before an open transaction can close", async ({
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
   await run(page, "BEGIN");
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
   await editor(page).fill("BEGIN -- draft");

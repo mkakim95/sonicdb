@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref } from "vue";
+import { navigateSqlRow, elapsedTime } from "../platform/listNavigation";
+import ExpandableSql from "./ExpandableSql.vue";
+import { useModalDialog } from "../platform/useModalDialog";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import {
   QueryHistory,
   historyApi,
   historyAvailable,
   type HistoryEntry,
+  type HistoryStatus,
 } from "../queries/history";
 import { errorText } from "../connections/errors";
 import { writeClipboardText } from "../platform/clipboard";
@@ -16,6 +20,7 @@ const props = defineProps<{
   profileId: string;
 }>();
 const emit = defineEmits<{
+  insert: [sql: string];
   recall: [sql: string, entry: HistoryEntry];
   save: [sql: string, entry: HistoryEntry];
 }>();
@@ -24,8 +29,22 @@ const desktop = historyAvailable();
 const history = new QueryHistory(historyApi);
 const state = history.state;
 const dialog = ref<HTMLDialogElement | null>(null);
+const modal = useModalDialog(dialog);
 const scope = ref("");
 const term = ref("");
+const status = ref("");
+const labels: Record<string, string> = {
+  completed: "Completed",
+  failed: "Failed",
+  timedOut: "Timed out",
+  cancelled: "Cancelled",
+  truncated: "Truncated",
+};
+const shown = computed(() =>
+  state.entries.filter(
+    (entry) => !status.value || status.value === entry.status,
+  ),
+);
 const busy = ref(false);
 const notice = ref("");
 const confirming = ref(false);
@@ -39,14 +58,19 @@ async function open() {
   // select widens it to every connection.
   scope.value = props.profileId;
   term.value = "";
+  status.value = "";
   confirming.value = false;
   notice.value = "";
   await nextTick();
-  dialog.value?.showModal();
+  modal.open();
   if (desktop) void reload();
 }
 function reload() {
-  return history.load(scope.value || null, term.value.trim());
+  return history.load(
+    scope.value || null,
+    term.value.trim(),
+    (status.value || undefined) as HistoryStatus | undefined,
+  );
 }
 function changeScope(event: Event) {
   scope.value = (event.target as HTMLSelectElement).value;
@@ -66,9 +90,9 @@ function close() {
   lifecycle++;
   busy.value = false;
   clearTimeout(debounce);
-  dialog.value?.close();
+  modal.close();
 }
-async function recall(entry: HistoryEntry) {
+async function recall(entry: HistoryEntry, insert = false) {
   const token = lifecycle;
   if (busy.value) return;
   busy.value = true;
@@ -80,8 +104,9 @@ async function recall(entry: HistoryEntry) {
     // connection cannot be checked against the entry from its id alone.
     const sql = await history.sql(entry.id);
     if (token !== lifecycle) return;
-    emit("recall", sql, entry);
     close();
+    if (insert) emit("insert", sql);
+    else emit("recall", sql, entry);
   } catch (error) {
     if (token === lifecycle) notice.value = errorText(error);
   } finally {
@@ -149,8 +174,22 @@ defineExpose({ open });
 </script>
 
 <template>
-  <dialog ref="dialog" class="history-dialog" @cancel.prevent="escape">
-    <h2>Query history</h2>
+  <dialog
+    ref="dialog"
+    class="history-dialog"
+    aria-labelledby="history-title"
+    @click.self="modal.onBackdrop($event, escape)"
+    @cancel.prevent="escape"
+  >
+    <h2 id="history-title">Query history</h2>
+    <button
+      type="button"
+      class="icon-button utility-close"
+      aria-label="Dismiss dialog"
+      @click="escape"
+    >
+      ×
+    </button>
     <p v-if="!desktop" class="connection-desktop-note">
       Query history is available in the desktop app.
     </p>
@@ -207,28 +246,52 @@ defineExpose({ open });
       <p v-if="notice" class="connection-test-result" role="status">
         {{ notice }}
       </p>
+      <div class="history-filters" aria-label="Filter by status">
+        <button
+          v-for="key in ['', ...Object.keys(labels)]"
+          :key="key"
+          class="secondary-button"
+          :aria-pressed="status === key"
+          @click="
+            status = key;
+            reload();
+          "
+        >
+          {{ labels[key] ?? "All statuses" }}
+        </button>
+      </div>
       <div class="history-scroll">
-        <ol v-if="state.entries.length" class="history-list">
+        <ol v-if="shown.length" class="history-list">
           <li
-            v-for="entry in state.entries"
+            v-for="entry in shown"
+            tabindex="0"
+            @keydown="
+              navigateSqlRow(
+                $event,
+                () => recall(entry),
+                () => copy(entry),
+              )
+            "
             :key="entry.id"
             class="history-entry"
           >
             <div class="history-meta">
               <span :class="`history-status status-${entry.status}`">{{
-                entry.status
+                labels[entry.status] ?? entry.status
               }}</span>
               <span>{{ profileName(entry.profileId) }}</span>
               <span v-if="entry.database">{{ entry.database }}</span>
               <span>{{ when(entry.startedAtMs) }}</span>
-              <span>{{ entry.durationMs }} ms</span>
+              <span>{{ elapsedTime(entry.durationMs) }}</span>
               <span>{{ formatRows(entry.rowsSeen) }}</span>
             </div>
-            <pre class="history-sql">{{ entry.sqlPreview }}</pre>
-            <small v-if="entry.sqlTruncated"
-              >Statement shortened for this list. Open or copy it for the whole
-              text.</small
-            >
+            <ExpandableSql
+              :sql="entry.sqlPreview"
+              :engine="profiles.find((p) => p.id === entry.profileId)?.engine"
+              :full="
+                entry.sqlTruncated ? () => history.sql(entry.id) : undefined
+              "
+            />
             <p v-if="entry.errorSummary" class="history-error">
               {{ entry.errorSummary }}
             </p>
@@ -239,6 +302,12 @@ defineExpose({ open });
                 @click="recall(entry)"
               >
                 Open in new tab</button
+              ><button
+                class="secondary-button"
+                :disabled="busy"
+                @click="recall(entry, true)"
+              >
+                Insert in current tab</button
               ><button
                 class="secondary-button"
                 :disabled="busy"
@@ -258,7 +327,7 @@ defineExpose({ open });
         </ol>
         <p v-else-if="!state.loading && !state.error" class="history-empty">
           {{
-            term
+            term || status
               ? "No statement here matches that search."
               : "Nothing has been recorded for this connection yet."
           }}

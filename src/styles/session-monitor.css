@@ -152,3 +152,15 @@
   flex: 1;
   min-width: 170px;
 }
+.session-monitor-controls {
+  flex-wrap: wrap;
+}
+.lock-status {
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  padding: 2px 8px;
+  color: var(--accent);
+}
+.lock-status.waiting {
+  color: var(--syntax-number);
+}

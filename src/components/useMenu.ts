@@ -1,5 +1,27 @@
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+/** The row remains the keyboard destination when its overflow button disappears. */
+export function menuOpener(event: MouseEvent | KeyboardEvent) {
+  const button = event.currentTarget as HTMLElement;
+  return (
+    button
+      .closest(".tree-slot")
+      ?.querySelector<HTMLElement>("[role=treeitem]") ?? button
+  );
+}
+
+/** Clamp a fixed popup to the visual viewport even when the workbench is zoomed. */
+export function contextPosition(
+  element: HTMLElement,
+  at: { x: number; y: number },
+) {
+  const box = element.getBoundingClientRect();
+  const scale = box.width / element.offsetWidth || 1;
+  return {
+    x: Math.max(4, Math.min(at.x, window.innerWidth - box.width - 4)) / scale,
+    y: Math.max(4, Math.min(at.y, window.innerHeight - box.height - 4)) / scale,
+  };
+}
 /**
  * What a popup menu owes over a row of buttons, shared by the sidebar's `+`
  * and a folder's own context menu: one open item at a time, a focus ring over
@@ -16,29 +38,38 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
   /** The engines, open beside their item rather than under it. */
   const sub = ref(false);
 
-  /**
-   * The items focus moves through, in the order they are drawn. A submenu is
-   * nested in the menu's own markup, so opening one simply makes the ring
-   * longer: there is no second list to keep in step with what is on screen.
-   */
-  function items(): HTMLElement[] {
+  /** Arrow navigation stays inside the currently focused menu level. */
+  function items(
+    level = document.activeElement?.closest('[role="menu"]'),
+  ): HTMLElement[] {
+    if (!level || !menu.value?.contains(level)) level = menu.value;
     return [
-      ...(menu.value?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ??
-        []),
-    ].filter((item) => !item.matches(':disabled, [aria-disabled="true"]'));
+      ...(level?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []),
+    ].filter(
+      (item) =>
+        item.closest("[role=menu]") === level &&
+        !item.matches(':disabled, [aria-disabled="true"]'),
+    );
   }
 
   function move(step: number) {
     const list = items();
     if (!list.length) return;
     const at = list.indexOf(document.activeElement as HTMLElement);
-    list[(at + step + list.length) % list.length]?.focus();
+    list[
+      at < 0
+        ? step < 0
+          ? list.length - 1
+          : 0
+        : (at + step + list.length) % list.length
+    ]?.focus();
   }
 
-  async function openMenu() {
+  async function openMenu(focusFirst = true) {
+    sub.value = false;
     open.value = true;
     await nextTick();
-    items()[0]?.focus();
+    if (focusFirst) items(menu.value)[0]?.focus();
   }
 
   /** Closing returns the focus the menu took, unless it went somewhere itself. */
@@ -48,11 +79,40 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
     if (restoreFocus) returnFocus()?.focus();
   }
 
-  /**
-   * Opening a submenu is idempotent on purpose: the pointer is over the item
-   * before the click lands, and hovering has already opened it, so a toggle
-   * here would close the submenu the click was asking for.
-   */
+  /** Measure in viewport pixels, then convert to the zoomed menu coordinates. */
+  function positionSubmenu() {
+    const parent = menu.value;
+    const panel = parent?.querySelector<HTMLElement>(".submenu");
+    const anchor = parent?.querySelector<HTMLElement>(
+      "[aria-haspopup=menu][aria-expanded=true]",
+    );
+    if (!parent || !panel || !anchor) return;
+    const box = parent.getBoundingClientRect(),
+      item = anchor.getBoundingClientRect();
+    const scale = box.width / (parent.offsetWidth || box.width) || 1;
+    panel.style.maxHeight = `${(window.innerHeight - 8) / scale}px`;
+    panel.style.maxWidth = `${(window.innerWidth - 8) / scale}px`;
+    const size = panel.getBoundingClientRect();
+    const x =
+      box.right + size.width < window.innerWidth - 4
+        ? box.right - 2
+        : Math.max(
+            4,
+            Math.min(
+              box.left - size.width + 2,
+              window.innerWidth - size.width - 4,
+            ),
+          );
+    const y = Math.max(
+      4,
+      Math.min(item.top - 5, window.innerHeight - size.height - 4),
+    );
+    panel.style.left = `${(x - box.left) / scale - parent.clientLeft}px`;
+    panel.style.top = `${(y - box.top) / scale - parent.clientTop}px`;
+  }
+  watch(sub, positionSubmenu, { flush: "post" });
+  onMounted(() => window.addEventListener("resize", positionSubmenu));
+  onBeforeUnmount(() => window.removeEventListener("resize", positionSubmenu));
   async function openSub() {
     sub.value = true;
     await nextTick();
@@ -98,6 +158,7 @@ export function useMenu(returnFocus: () => HTMLElement | null | undefined) {
     openMenu,
     closeMenu,
     openSub,
+    positionSubmenu,
     closeSub,
     onEscape,
     onFocusOut,

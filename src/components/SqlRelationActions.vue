@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcutLabel } from "../platform/shortcutLabels";
 import {
   nextTick,
   onBeforeUnmount,
@@ -301,8 +302,12 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
     event,
     "SQL table",
     [
-      { id: "open", label: "Open Data", hint: "⌘B" },
-      { id: "docs", label: "Quick Documentation", hint: "⌥Space" },
+      { id: "open", label: "Open Data", hint: shortcutLabel("openData") },
+      {
+        id: "docs",
+        label: "Quick Documentation",
+        hint: shortcutLabel("documentation"),
+      },
       { id: "reveal", label: "Show in tree" },
     ],
     view.contentDOM,
@@ -433,7 +438,7 @@ defineExpose({ keydown, contextmenu, close });
       >
       <footer v-if="target">
         <button class="primary-button" @click="openData">
-          Open Data <kbd>⌘B</kbd></button
+          Open Data <kbd>{{ shortcutLabel("openData") }}</kbd></button
         ><button class="secondary-button" @click="showInTree">
           Show in tree
         </button>

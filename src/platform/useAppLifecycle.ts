@@ -6,6 +6,7 @@ import {
   markEditorReady,
   registerCloseGuard,
   registerSqlFileActions,
+  registerWorkbenchActions,
 } from "./desktop";
 import {
   useWorkbenchShortcuts,
@@ -54,6 +55,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   let draining = false;
   const nativeCloseReady = ref(false);
   let stopClose: (() => void) | undefined;
+  let stopWorkbenchActions: (() => void) | undefined;
   let stopFileActions: (() => void) | undefined;
   let alive = true;
   let editorMounted = false;
@@ -274,7 +276,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
       else closeQueue = [];
     } else await finishAppClose();
   }
-  const { runFileAction } = useWorkbenchShortcuts({
+  const { runFileAction, runNativeCommand } = useWorkbenchShortcuts({
     ...options.shortcuts,
     closeTab: () => requestTabClose(options.activeId.value),
     closing: () => pendingClose.value !== null,
@@ -320,7 +322,18 @@ export function useAppLifecycle(options: LifecycleOptions) {
         return;
       }
       stopClose = stop;
-      stopFileActions = await registerSqlFileActions(runFileAction);
+      const stopFiles = await registerSqlFileActions(runFileAction);
+      if (!alive) {
+        stopFiles();
+        return;
+      }
+      stopFileActions = stopFiles;
+      const stopWorkbench = await registerWorkbenchActions(runNativeCommand);
+      if (!alive) {
+        stopWorkbench();
+        return;
+      }
+      stopWorkbenchActions = stopWorkbench;
       nativeCloseReady.value = true;
       void sendReady();
     } catch (error) {
@@ -330,6 +343,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
   onBeforeUnmount(() => {
     alive = false;
     stopClose?.();
+    stopWorkbenchActions?.();
     stopFileActions?.();
     window.removeEventListener("beforeunload", beforeUnload);
   });

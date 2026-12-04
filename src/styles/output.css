@@ -98,7 +98,7 @@
 }
 .analysis-plan pre {
   overflow: auto;
-  max-height: 300px;
+
   margin: 10px 0 0;
   font-size: 12px;
   line-height: 1.45;
@@ -112,7 +112,7 @@
   margin-top: 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  overflow: hidden;
+  overflow: auto;
 }
 .postgres-plan-node {
   padding-block: 8px;
@@ -177,10 +177,22 @@
 }
 .unloaded-table .output-empty {
   gap: 8px;
-  padding-bottom: 48px;
 }
 .message-icon {
   font-size: 30px;
   color: var(--muted);
   margin-bottom: 8px;
+}
+
+.postgres-plan-node {
+  min-width: max-content;
+}
+.postgres-plan-node-stats progress {
+  width: 4em;
+  height: 0.6em;
+  margin-right: 5px;
+  accent-color: var(--accent);
+}
+.plan-skew {
+  color: var(--syntax-number);
 }

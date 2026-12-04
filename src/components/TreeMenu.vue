@@ -1,17 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { useMenu } from "./useMenu";
+import { contextPosition, menuOpener, useMenu } from "./useMenu";
 
-/**
- * The tree's right-click menu, for a connection, a database or an object:
- * what DataGrip's Database Explorer offers on the same rows. Everything a row
- * can do lives here rather than in buttons that appear on hover, where Delete
- * sat a few pixels from Edit and was one slip away.
- *
- * One level of submenu, for a connection's colour. Positioned at the pointer
- * and fixed to the viewport, like the folder menu, so no scrolling ancestor
- * can clip it.
- */
+/** A shared context menu for row actions, with one nested level for optional choices. */
 export interface TreeMenuItem {
   id: string;
   label: string;
@@ -45,14 +36,14 @@ const {
   openMenu,
   closeMenu,
   openSub,
+  positionSubmenu,
   closeSub,
   onEscape,
   onFocusOut,
 } = useMenu(() => opener.value);
 void root;
-const children = computed(
-  () => items.value.find((item) => item.children)?.children ?? [],
-);
+const activeParent = ref<TreeMenuItem>();
+const children = computed(() => activeParent.value?.children ?? []);
 
 /**
  * Opened at the pointer — or, from the keyboard, under the row — then pulled
@@ -65,7 +56,7 @@ async function openAt(
   entries: TreeMenuItem[],
   focusTarget?: HTMLElement,
 ) {
-  opener.value = focusTarget ?? (event.currentTarget as HTMLElement);
+  opener.value = focusTarget ?? menuOpener(event);
   label.value = name;
   items.value = entries;
   if (event instanceof MouseEvent && (event.clientX || event.clientY))
@@ -76,16 +67,16 @@ async function openAt(
   }
   await openMenu();
   await nextTick();
-  const box = menu.value?.getBoundingClientRect();
-  if (!box) return;
-  at.value = {
-    x: Math.max(4, Math.min(at.value.x, window.innerWidth - box.width - 4)),
-    y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
-  };
+  if (menu.value) at.value = contextPosition(menu.value, at.value);
 }
 
-function setParent(element: unknown) {
-  parentItem.value = element as HTMLButtonElement | null;
+async function showChildren(item: TreeMenuItem, event: Event, focus = false) {
+  parentItem.value = event.currentTarget as HTMLButtonElement;
+  activeParent.value = item;
+  if (focus) await openSub();
+  else sub.value = true;
+  await nextTick();
+  positionSubmenu();
 }
 
 function choose(item: TreeMenuItem) {
@@ -117,14 +108,13 @@ defineExpose({ openAt, close: () => closeMenu(false) });
         <div v-if="item.separated" class="menu-separator" role="separator" />
         <button
           v-if="item.children"
-          :ref="setParent"
           role="menuitem"
           class="menu-item"
           aria-haspopup="menu"
-          :aria-expanded="sub"
-          @click="openSub()"
-          @mouseenter="sub = true"
-          @keydown.right.prevent="openSub()"
+          :aria-expanded="sub && activeParent?.id === item.id"
+          @click="showChildren(item, $event, true)"
+          @mouseenter="showChildren(item, $event)"
+          @keydown.right.prevent="showChildren(item, $event, true)"
         >
           <span class="tree-icon menu-glyph" aria-hidden="true">{{
             item.glyph ?? ""
@@ -153,7 +143,7 @@ defineExpose({ openAt, close: () => closeMenu(false) });
         v-if="sub"
         class="menu submenu"
         role="menu"
-        :aria-label="items.find((item) => item.children)?.label"
+        :aria-label="activeParent?.label"
         :style="{
           top: `${(parentItem?.offsetTop ?? 0) - 5}px`,
         }"

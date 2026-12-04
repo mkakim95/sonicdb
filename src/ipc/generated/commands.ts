@@ -52,6 +52,7 @@ export interface CommandContract {
   "analyze_redshift_query": { args: { tabId: string; queryId: string }; result: Array<string> };
   "app_updates_enabled": { args: Record<string, never>; result: boolean };
   "cancel_active_query": { args: { profileId: string; targetKey: string; id: string; startedAt: string; user: string; client: string; clientPort: number }; result: boolean };
+  "cancel_connection_test": { args: { probeId: string }; result: void };
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };
   "cancel_query_export": { args: { exportId: string }; result: void };
   "choose_client_tls_file": { args: Record<string, never>; result: string | null };
@@ -68,7 +69,7 @@ export interface CommandContract {
   "editor_ready": { args: { tabCount: number }; result: DiagnosticSnapshot };
   "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null }; result: QueryOutcome };
   "export_connection_profiles": { args: { colors: Array<ProfileColor> }; result: boolean };
-  "export_query": { args: { exportId: string; profileId: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
+  "export_query": { args: { exportId: string; profileId: string; targetKey: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
   "export_result_csv": { args: { resultId: string; set: number }; result: ExportOutcome };
   "export_result_json": { args: { resultId: string; set: number }; result: ExportOutcome };
   "import_connection_profiles": { args: Record<string, never>; result: Array<ProfileColor> | null };
@@ -92,7 +93,7 @@ export interface CommandContract {
   "prepare_csv_import": { args: Record<string, never>; result: CsvPreview | null };
   "query_export_progress": { args: { exportId: string }; result: ProgressSnapshot | null };
   "query_history_clear": { args: { profileId?: string | null }; result: number };
-  "query_history_page": { args: { profileId?: string | null; filter?: string | null; before?: number | null }; result: HistoryPage };
+  "query_history_page": { args: { profileId?: string | null; filter?: string | null; before?: number | null; status?: string | null }; result: HistoryPage };
   "query_history_sql": { args: { id: number }; result: string };
   "query_safety": { args: { profileId: string; sql: string }; result: Array<Warning> };
   "read_ca_certificate_file": { args: Record<string, never>; result: string | null };
@@ -107,6 +108,7 @@ export interface CommandContract {
   "result_progress": { args: { resultId: string }; result: ResultProgress };
   "result_row_version": { args: { tabId: string; resultId: string; nodeId: string; row: number }; result: RowVersion | null };
   "result_viewport": { args: { resultId: string; setIndex: number; rowStart: number; rowCount: number; columnStart: number; columnCount: number }; result: Viewport };
+  "reveal_query_export": { args: { exportId: string }; result: void };
   "save_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: SaveConnectionResult };
   "save_sql_file": { args: { file: SqlFileBinding; text: string }; result: SaveOutcome };
   "save_sql_file_as": { args: { suggestedName: string; text: string; file?: SqlFileBinding | null; occupiedPaths: Array<string> }; result: SaveOutcome };
@@ -115,8 +117,9 @@ export interface CommandContract {
   "saved_query_save": { args: { draft: SavedQueryDraft }; result: SavedQuerySummary };
   "saved_query_sql": { args: { id: string }; result: string };
   "session_snapshot": { args: { tabId: string }; result: SessionSnapshot | null };
+  "set_connection_folder": { args: { ids: Array<string>; folder: string }; result: void };
   "set_result_active": { args: { resultId: string; active: boolean }; result: void };
   "set_result_limits": { args: { limits: ResultLimits }; result: void };
   "sort_result_rows": { args: { resultId: string; setIndex: number; column?: number | null; descending: boolean }; result: void };
-  "test_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null }; result: ConnectionTestResult };
+  "test_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null; probeId?: string | null }; result: ConnectionTestResult };
 }

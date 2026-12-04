@@ -8,7 +8,8 @@ export const executedStatement = StateEffect.define<{
 export const executedStatementField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
-    if (transaction.docChanged) value = Decoration.none;
+    if (transaction.docChanged || transaction.selection)
+      value = Decoration.none;
     for (const effect of transaction.effects) {
       if (!effect.is(executedStatement)) continue;
       const { from, to } = effect.value;

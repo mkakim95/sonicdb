@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { navigateSqlRow } from "../platform/listNavigation";
+import SqlPreview from "./SqlPreview.vue";
+import ExpandableSql from "./ExpandableSql.vue";
+import { useModalDialog } from "../platform/useModalDialog";
 import { nextTick, onBeforeUnmount, ref } from "vue";
 import {
   savedQueriesApi,
@@ -16,11 +20,17 @@ const props = defineProps<{
   targetKey: string | null;
   currentSql: string;
 }>();
-const emit = defineEmits<{ open: [sql: string, query: SavedQuerySummary] }>();
+const emit = defineEmits<{
+  insert: [sql: string];
+  open: [sql: string, query: SavedQuerySummary];
+}>();
 const desktop = savedQueriesAvailable();
 const dialog = ref<HTMLDialogElement | null>(null);
+const modal = useModalDialog(dialog);
 const nameInput = ref<HTMLInputElement | null>(null);
 const name = ref("");
+const savingForm = ref(false);
+const updating = ref("");
 const only = ref(false);
 const source = ref({
   sql: "",
@@ -47,7 +57,10 @@ async function openToSave(
   profileId: string,
   database: string,
   targetKey: string | null,
+  showForm = true,
 ) {
+  savingForm.value = showForm;
+  updating.value = "";
   clearTimeout(debounce);
   lifecycle++;
   generation++;
@@ -63,7 +76,7 @@ async function openToSave(
   renaming.value = "";
   confirming.value = "";
   await nextTick();
-  dialog.value?.showModal();
+  modal.open();
   if (desktop) {
     nameInput.value?.focus();
     void reload();
@@ -75,6 +88,7 @@ function open() {
     props.profileId,
     props.database,
     props.targetKey,
+    false,
   );
 }
 async function reload() {
@@ -108,6 +122,10 @@ function onFilter(event: Event) {
   debounce = setTimeout(() => void reload(), 180);
 }
 function escape() {
+  if (updating.value) {
+    updating.value = "";
+    return;
+  }
   if (renaming.value) renaming.value = "";
   else if (confirming.value) confirming.value = "";
   else close();
@@ -117,7 +135,7 @@ function close() {
   generation++;
   lifecycle++;
   busy.value = false;
-  dialog.value?.close();
+  modal.close();
 }
 async function act(action: (current: () => boolean) => Promise<void>) {
   const token = lifecycle;
@@ -144,16 +162,18 @@ function save() {
       database: only.value ? captured.database : "",
     });
     if (!current()) return;
+    name.value = "";
     notice.value = "Saved.";
     await reload();
   });
 }
-function openQuery(query: SavedQuerySummary) {
+function openQuery(query: SavedQuerySummary, insert = false) {
   return act(async (current) => {
     const sql = await savedQueriesApi.sql(query.id);
     if (!current()) return;
     close();
-    emit("open", sql, query);
+    if (insert) emit("insert", sql);
+    else emit("open", sql, query);
   });
 }
 function copy(query: SavedQuerySummary) {
@@ -161,6 +181,26 @@ function copy(query: SavedQuerySummary) {
     await writeClipboardText(savedQueriesApi.sql(query.id));
     if (current()) notice.value = "Statement copied.";
   });
+}
+function updateSql(query: SavedQuerySummary) {
+  return act(async (current) => {
+    await savedQueriesApi.save({
+      id: query.id,
+      name: query.name,
+      sql: source.value.sql,
+      profileId: query.profileId,
+      targetKey: query.targetKey,
+      database: query.database,
+    });
+    if (!current()) return;
+    updating.value = "";
+    notice.value = "SQL updated.";
+    await reload();
+  });
+}
+function showForm() {
+  savingForm.value = true;
+  void nextTick(() => nameInput.value?.focus());
 }
 function startRename(query: SavedQuerySummary) {
   renaming.value = query.id;
@@ -214,15 +254,31 @@ defineExpose({ open, openToSave });
     ref="dialog"
     class="history-dialog saved-queries-dialog"
     aria-labelledby="saved-queries-title"
+    @click.self="modal.onBackdrop($event, escape)"
     @cancel.prevent="escape"
   >
     <h2 id="saved-queries-title">Saved queries</h2>
+    <button
+      type="button"
+      class="icon-button utility-close"
+      aria-label="Dismiss dialog"
+      @click="escape"
+    >
+      ×
+    </button>
     <p v-if="!desktop" class="connection-desktop-note">
       Saved queries are available in the desktop app.
     </p>
     <template v-else>
-      <form class="saved-query-form" @submit.prevent="save">
+      <button v-if="!savingForm" class="secondary-button" @click="showForm">
+        Save current query…
+      </button>
+      <form v-else class="saved-query-form" @submit.prevent="save">
         <h3>Save current query</h3>
+        <SqlPreview
+          class="history-sql clamped saved-source"
+          :sql="source.sql"
+        />
         <label class="saved-query-name"
           >Name<input
             ref="nameInput"
@@ -250,8 +306,8 @@ defineExpose({ open, openToSave });
             @change="changeScope"
           >
             <option value="">All connections</option>
-            <option v-if="source.profileId" :value="source.profileId">
-              This connection
+            <option v-for="p in profiles" :key="p.id" :value="p.id">
+              {{ p.name }}
             </option>
           </select></label
         >
@@ -273,17 +329,37 @@ defineExpose({ open, openToSave });
       </p>
       <div class="history-scroll">
         <ol v-if="entries.length" class="history-list">
-          <li v-for="query in entries" :key="query.id" class="history-entry">
+          <li
+            v-for="query in entries"
+            :key="query.id"
+            class="history-entry"
+            tabindex="0"
+            @keydown="
+              navigateSqlRow(
+                $event,
+                () => openQuery(query),
+                () => copy(query),
+              )
+            "
+          >
             <h3 class="saved-query-title">{{ query.name }}</h3>
             <div class="history-meta">
-              <span>{{ profileName(query.profileId) }}</span
+              <span
+                >Updated
+                {{ new Date(query.updatedAtMs).toLocaleString() }}</span
+              ><span>{{ profileName(query.profileId) }}</span
               ><span v-if="query.database">{{ query.database }}</span>
             </div>
-            <pre class="history-sql">{{ query.sqlPreview }}</pre>
-            <small v-if="query.sqlTruncated"
-              >Statement shortened for this list. Open or copy it for the whole
-              text.</small
-            >
+            <ExpandableSql
+              :key="query.updatedAtMs"
+              :sql="query.sqlPreview"
+              :engine="profiles.find((p) => p.id === query.profileId)?.engine"
+              :full="
+                query.sqlTruncated
+                  ? () => savedQueriesApi.sql(query.id)
+                  : undefined
+              "
+            />
             <form
               v-if="renaming === query.id"
               class="history-actions"
@@ -329,13 +405,42 @@ defineExpose({ open, openToSave });
                 Confirm delete
               </button>
             </p>
+            <p v-if="updating === query.id" class="history-confirm">
+              <span>Replace the saved SQL with the current SQL?</span
+              ><button class="secondary-button" @click="updating = ''">
+                Keep saved SQL</button
+              ><button
+                class="primary-button"
+                :disabled="busy"
+                @click="updateSql(query)"
+              >
+                Replace SQL
+              </button>
+            </p>
             <div class="history-actions">
+              <button
+                class="secondary-button"
+                :disabled="busy"
+                @click="openQuery(query, true)"
+              >
+                Insert in current tab</button
+              ><button
+                class="secondary-button"
+                :disabled="busy || !source.sql.trim()"
+                @click="
+                  updating = query.id;
+                  renaming = '';
+                  confirming = '';
+                "
+              >
+                Update SQL
+              </button>
               <button
                 class="secondary-button"
                 :disabled="busy"
                 @click="openQuery(query)"
               >
-                Open
+                Open in new tab
               </button>
               <button
                 class="secondary-button"
@@ -387,6 +492,9 @@ defineExpose({ open, openToSave });
   gap: 10px;
   flex-wrap: wrap;
   padding: 0 0 12px;
+}
+.saved-source {
+  flex-basis: 100%;
 }
 .saved-query-form h3 {
   flex: 0 0 100%;

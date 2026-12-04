@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcutLabel } from "../platform/shortcutLabels";
 import { useTemplateRef } from "vue";
 import type { PendingClose } from "../platform/useAppLifecycle";
 
@@ -105,7 +106,7 @@ defineExpose({ dialog, keepButton });
       <p>
         {{
           pendingClose?.kind === "tab"
-            ? `Active work will be cancelled and open transactions rolled back.${hasPendingEdits ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ⌘⇧T.`
+            ? `Active work will be cancelled and open transactions rolled back.${hasPendingEdits ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ${shortcutLabel("restoreTab")}.`
             : saveError
               ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
               : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."

@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { Warning } from "../../src/ipc/generated/Warning";
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
 import { installNativeMock } from "./nativeMock";
@@ -89,7 +90,7 @@ async function workbench(
     { dangerousSql, warnings },
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("pg");
+  await chooseConnection(page, "pg");
 }
 
 async function executed(page: Page) {

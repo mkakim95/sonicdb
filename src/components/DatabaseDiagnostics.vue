@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
 import {
+  cancelActiveQuery,
   databaseDiagnostics,
   type DatabaseDiagnostics,
   type DiagnosticSection,
 } from "../queries/monitor";
+import { formatByteCount } from "../queries/analysis";
 import { formatCount } from "../formatCount";
 import MonitorTabs from "./MonitorTabs.vue";
 
@@ -31,6 +33,65 @@ const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
 const section = ref<DiagnosticSection>(options.value[0]!.id);
 const snapshot = ref<DatabaseDiagnostics | null>(null);
 const loading = ref(false);
+type SessionTarget = {
+  pid: string;
+  state: string;
+  user: string;
+  startedAt: string | null;
+};
+const pending = ref<SessionTarget | null>(null),
+  cancelling = ref(false),
+  notice = ref("");
+function eligible(s: SessionTarget) {
+  return (
+    s.state === "active" &&
+    !!s.user &&
+    !!s.startedAt &&
+    /^[1-9]\d*$/.test(s.pid)
+  );
+}
+function request(s: SessionTarget) {
+  if (!eligible(s)) return;
+  generation++;
+  loading.value = false;
+  pending.value = s;
+  notice.value = "";
+}
+function escape() {
+  if (!pending.value) return false;
+  if (!cancelling.value) pending.value = null;
+  return true;
+}
+defineExpose({ escape });
+async function confirm() {
+  const s = pending.value;
+  if (!s?.startedAt || cancelling.value) return;
+  const token = generation;
+  cancelling.value = true;
+  try {
+    const sent = await cancelActiveQuery(
+      props.profile.id,
+      props.profile.targetKey ?? "",
+      {
+        id: s.pid,
+        user: s.user,
+        startedAt: s.startedAt,
+        client: "",
+        clientPort: 0,
+      },
+    );
+    if (token !== generation) return;
+    pending.value = null;
+    notice.value = sent
+      ? "Cancellation requested."
+      : "That query is no longer active.";
+    void refresh();
+  } catch (cause) {
+    if (token === generation) notice.value = errorText(cause);
+  } finally {
+    cancelling.value = false;
+  }
+}
 const error = ref("");
 const automatic = ref(true);
 const refreshedAt = ref("");
@@ -56,7 +117,7 @@ const emptyText = computed(
 );
 
 async function refresh() {
-  if (loading.value) return;
+  if (loading.value || pending.value) return;
   const version = ++generation;
   loading.value = true;
   error.value = "";
@@ -86,7 +147,11 @@ watch(section, () => {
   void refresh();
 });
 function select(id: string) {
-  section.value = id as DiagnosticSection;
+  if (!cancelling.value) {
+    pending.value = null;
+    notice.value = "";
+    section.value = id as DiagnosticSection;
+  }
 }
 function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
@@ -130,10 +195,24 @@ onBeforeUnmount(() => {
       <span v-if="refreshedAt && !loading"
         >Last refreshed: {{ refreshedAt }}</span
       >
-      <button class="secondary-button" :disabled="loading" @click="refresh">
+      <button
+        class="secondary-button"
+        :disabled="loading || !!pending"
+        @click="refresh"
+      >
         {{ loading ? "Refreshing…" : "Refresh" }}
       </button>
     </div>
+    <p v-if="pending" class="history-confirm" role="alert">
+      <span
+        >Cancel the query from {{ pending.user }} (PID {{ pending.pid }})?</span
+      ><button class="secondary-button" :disabled="cancelling" @click="escape">
+        Keep running</button
+      ><button class="danger-button" :disabled="cancelling" @click="confirm">
+        {{ cancelling ? "Cancelling…" : "Confirm cancellation" }}
+      </button>
+    </p>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="history-error" role="alert">{{ error }}</p>
     <p
       v-if="snapshot?.limitedVisibility"
@@ -188,6 +267,14 @@ onBeforeUnmount(() => {
             <pre class="session-monitor-sql">{{
               session.query || "Query text unavailable"
             }}</pre>
+            <button
+              v-if="eligible(session)"
+              class="secondary-button"
+              :disabled="!!pending"
+              @click="request(session)"
+            >
+              Cancel query
+            </button>
             <div
               v-for="blocker in session.blockers"
               :key="blocker.pid"
@@ -201,6 +288,14 @@ onBeforeUnmount(() => {
               <pre v-if="blocker.query" class="session-monitor-sql">{{
                 blocker.query
               }}</pre>
+              <button
+                v-if="eligible(blocker)"
+                class="secondary-button"
+                :disabled="!!pending"
+                @click="request(blocker)"
+              >
+                Cancel blocking query
+              </button>
             </div>
             <p
               v-if="session.blockerCount > session.blockers.length"
@@ -227,7 +322,9 @@ onBeforeUnmount(() => {
             class="session-monitor-entry"
           >
             <div class="session-monitor-meta">
-              <strong>{{ lock.granted ? "Granted" : "Waiting" }}</strong>
+              <strong class="lock-status" :class="{ waiting: !lock.granted }">{{
+                lock.granted ? "Granted" : "Waiting"
+              }}</strong>
               <span>PID {{ lock.pid }}</span>
               <span>{{ lock.user || "Unknown user" }}</span>
               <span v-if="lock.database">{{ lock.database }}</span>
@@ -289,8 +386,8 @@ onBeforeUnmount(() => {
             <div class="monitor-metrics">
               <span>Parts: {{ formatCount(merge.parts) }}</span
               ><span
-                >Compressed size: {{ formatCount(merge.sizeBytes) }} bytes</span
-              ><span>Memory: {{ formatCount(merge.memoryBytes) }} bytes</span>
+                >Compressed size: {{ formatByteCount(merge.sizeBytes) }}</span
+              ><span>Memory: {{ formatByteCount(merge.memoryBytes) }}</span>
             </div>
           </li>
         </ul>

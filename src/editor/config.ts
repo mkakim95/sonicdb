@@ -1,3 +1,4 @@
+import { builtinCallHighlight } from "./builtinCallHighlight";
 import { queryErrorField } from "./queryError";
 import { executedStatementField } from "./executedStatement";
 import {
@@ -105,7 +106,19 @@ const theme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
     backgroundColor: "var(--editor-selection)",
   },
+  ".cm-sql-builtin": { color: "var(--accent)" },
   ".cm-searchMatch": { backgroundColor: "var(--selection)" },
+  "&.cm-focused .cm-matchingBracket": {
+    outline: "1px solid var(--accent)",
+    backgroundColor: "var(--selection)",
+  },
+  ".cm-selectionMatch": { boxShadow: "inset 0 -2px var(--accent)" },
+  ".cm-searchMatch.cm-searchMatch-selected": {
+    outline: "2px solid var(--accent)",
+    outlineOffset: "-1px",
+  },
+  ".cm-search button": { cursor: "pointer", padding: "2px 6px" },
+  ".cm-search input[type=checkbox]": { accentColor: "var(--accent)" },
   ".cm-panels": {
     backgroundColor: "var(--surface)",
     color: "var(--text)",
@@ -120,6 +133,7 @@ const theme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-placeholder": { color: "var(--muted)" },
   ".cm-tooltip": {
+    boxShadow: "var(--menu-shadow)",
     backgroundColor: "var(--surface)",
     color: "var(--text)",
     border: "1px solid var(--border)",
@@ -130,7 +144,12 @@ const theme = EditorView.theme({
     fontSize: "12px",
     maxHeight: "16em",
   },
-  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+    padding: "2px 8px",
+    display: "flex",
+    alignItems: "baseline",
+    gap: "4px",
+  },
   ".cm-tooltip-autocomplete ul li[aria-selected]": {
     backgroundColor: "var(--selection)",
     color: "var(--text)",
@@ -138,18 +157,28 @@ const theme = EditorView.theme({
   ".cm-completionDetail": {
     color: "var(--muted)",
     fontStyle: "normal",
-    marginLeft: "1.5em",
+    marginLeft: "auto",
+    paddingLeft: "1em",
   },
   ".cm-completionMatchedText": {
     textDecoration: "none",
     color: "var(--accent)",
   },
+  ".cm-completionIcon-property:after": { content: "'·'" },
+  ".cm-completionIcon-variable:after": { content: "'v'" },
+  ".cm-completionIcon-function:after": { content: "'ƒ'" },
+  ".cm-completionIcon-type:after": { content: "'T'" },
   ".cm-completionIcon-table:after": { content: "'▦'" },
   ".cm-completionIcon-view:after": { content: "'◫'" },
   ".cm-completionIcon-namespace:after": { content: "'▢'" },
   ".cm-completionIcon-keyword:after": { content: "'k'" },
 });
 const highlight = HighlightStyle.define([
+  { tag: tags.typeName, color: "var(--syntax-number)" },
+  {
+    tag: [tags.standard(tags.name), tags.function(tags.variableName)],
+    color: "var(--accent)",
+  },
   { tag: tags.keyword, color: "var(--syntax-keyword)" },
   {
     tag: [tags.string, tags.special(tags.string)],
@@ -477,6 +506,7 @@ function languageOf(engine: Engine): Extension {
     const { language } = dialectFor(engine);
     extension = [
       completionDocumentField,
+      builtinCallHighlight(engine),
       new LanguageSupport(language, [
         language.data.of({ autocomplete: localCompletionSource(engine) }),
       ]),

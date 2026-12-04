@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch, nextTick } from "vue";
 import { useMenu } from "./useMenu";
 
 /**
@@ -44,14 +44,33 @@ const { root, menu, open, move, openMenu, closeMenu, onFocusOut } = useMenu(
   () => trigger.value,
 );
 void root;
-void menu;
 
 function toggle() {
   if (open.value) return closeMenu();
   emit("load");
-  void openMenu();
+  void openMenu(false);
 }
 
+function arrow(step: number) {
+  if (open.value) move(step);
+  else toggle();
+}
+watch(
+  [open, () => props.loading, () => props.databases],
+  async () => {
+    if (!open.value || props.loading) return;
+    await nextTick();
+    if (
+      document.activeElement === trigger.value ||
+      document.activeElement === document.body
+    )
+      (
+        menu.value?.querySelector<HTMLElement>('[aria-current="true"]') ??
+        menu.value?.querySelector<HTMLElement>("[role=menuitem]")
+      )?.focus();
+  },
+  { flush: "post" },
+);
 function choose(name: string) {
   closeMenu();
   if (name !== shown.value || props.confirmed === null) emit("choose", name);
@@ -63,8 +82,8 @@ function choose(name: string) {
     ref="root"
     class="database-menu"
     @keydown.esc.prevent="closeMenu()"
-    @keydown.down.prevent="move(1)"
-    @keydown.up.prevent="move(-1)"
+    @keydown.down.prevent="arrow(1)"
+    @keydown.up.prevent="arrow(-1)"
     @focusout="onFocusOut"
   >
     <button

@@ -520,12 +520,14 @@ pub async fn export_result_json(
 /// Re-executes the selected statement on a separate read-only connection and
 /// writes its complete formatted response to a sibling temporary file. It never
 /// reads or changes the retained grid result.
+#[allow(clippy::too_many_arguments)] // The IPC boundary also receives the native app and session manager.
 #[tauri::command]
 pub async fn export_query(
     app: tauri::AppHandle,
     state: tauri::State<'_, SessionManager>,
     export_id: String,
     profile_id: String,
+    target_key: String,
     database: Option<String>,
     sql: String,
     options: ExportOptions,
@@ -555,6 +557,7 @@ pub async fn export_query(
             rows_exported: 0,
         });
     };
+    let destination = (export_id.clone(), path.clone());
     let cancellation = progress.clone();
     let worker = tauri::async_runtime::spawn(async move {
         let _guard = guard;
@@ -575,6 +578,9 @@ pub async fn export_query(
             _ = progress.cancelled() => return Ok(full_export::FullExportOutcome { status: export::ExportStatus::Cancelled, rows_exported: 0 }),
             result = credentials => result?,
         };
+        if draft.target_key() != target_key {
+            return Err("The connection route changed. Choose the intended connection and run the query again before exporting.".into());
+        }
         if !database.is_empty() {
             draft.database = database;
         }
@@ -659,12 +665,53 @@ pub async fn export_query(
     let result = worker
         .await
         .map_err(|_| "Full query export task could not finish.".to_string())?;
+    if result
+        .as_ref()
+        .is_ok_and(|r| matches!(r.status, export::ExportStatus::Saved))
+    {
+        *state.last_export.lock().unwrap() = Some(destination);
+    }
     match result {
         Err(_) if cancellation.is_cancelled() => Ok(full_export::FullExportOutcome {
             status: export::ExportStatus::Cancelled,
             rows_exported: 0,
         }),
         result => result,
+    }
+}
+
+/// Only the native Save panel can authorize the path revealed by this command.
+#[tauri::command]
+pub async fn reveal_query_export(
+    state: tauri::State<'_, SessionManager>,
+    export_id: String,
+) -> Result<(), String> {
+    let path = state
+        .last_export
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(id, _)| id == &export_id)
+        .map(|(_, p)| p.clone())
+        .ok_or("This export is no longer available.")?;
+    #[cfg(target_os = "macos")]
+    {
+        let status = tokio::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&path)
+            .status()
+            .await
+            .map_err(|_| "Could not reveal the exported file in Finder.")?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Could not reveal the exported file in Finder.".into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("Reveal in Finder is available on macOS.".into())
     }
 }
 

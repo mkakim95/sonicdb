@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { useModalDialog } from "../platform/useModalDialog";
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
+import ConnectionMenu from "./ConnectionMenu.vue";
+import { shortcutLabel } from "../platform/shortcutLabels";
 import DatabaseMenu from "./DatabaseMenu.vue";
 import { useMenu } from "./useMenu";
 import type { ConnectionProfile } from "../connections/types";
@@ -127,12 +130,8 @@ const readOnly = computed(() =>
   ),
 );
 const now = ref(Date.now());
-// WebKit can cache missing inherited theme variables when a native select
-// is created in a detached subtree. Insert it once the workbench is mounted.
-const mounted = ref(false);
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
-  mounted.value = true;
   // Only a transaction has a clock to advance. Reading `now` during render
   // makes it a dependency of this component, so ticking it with no block open
   // re-renders the toolbar once a second to draw the same text.
@@ -216,13 +215,9 @@ function chooseConnection(profileId: string) {
     current: currentProfile?.name ?? "this connection",
   });
 }
-function changeConnection(event: Event) {
-  const select = event.target as HTMLSelectElement;
-  chooseConnection(select.value);
-  // Keep the current profile selected while a transaction confirmation or
-  // the asynchronous session close is in progress.
-  select.value = props.session.profileId;
-}
+
+const switchModal = useModalDialog(switchDialog);
+const disconnectModal = useModalDialog(disconnectDialog);
 function requestSwitch(target: NonNullable<typeof pendingSwitch.value>) {
   const openTransaction =
     props.session.bound &&
@@ -230,20 +225,20 @@ function requestSwitch(target: NonNullable<typeof pendingSwitch.value>) {
     (props.session.snapshot?.transaction ?? "none") !== "none";
   if (!openTransaction) return applySwitch(target);
   pendingSwitch.value = target;
-  switchDialog.value?.showModal();
+  switchModal.open();
 }
 function applySwitch(target: NonNullable<typeof pendingSwitch.value>) {
   if (target.kind === "database") emit("database", target.value);
   else emit("select", target.value);
 }
 function confirmSwitch() {
-  switchDialog.value?.close();
+  switchModal.close();
   const target = pendingSwitch.value;
   pendingSwitch.value = null;
   if (target) applySwitch(target);
 }
 function cancelSwitch() {
-  switchDialog.value?.close();
+  switchModal.close();
   pendingSwitch.value = null;
 }
 const manualTransactions = computed(() =>
@@ -268,15 +263,27 @@ defineExpose({ chooseConnection });
       @focusout="runFocusOut"
     >
       <button
+        v-if="session.busy"
+        class="run-button stop-button"
+        aria-label="Cancel query"
+        :title="shortcutLabel('cancel', 'Stop query')"
+        :disabled="session.cancelling || session.closing"
+        @click="emit('cancel')"
+      >
+        ■ Stop
+      </button>
+      <button
+        v-else
         class="run-button"
         aria-label="Run query"
-        title="Run selection or current query (⌘/Ctrl+Enter)"
+        :title="shortcutLabel('run', 'Run selection or current query')"
         :disabled="!canRun"
         @click="emit('run')"
       >
         ▶ Run
       </button>
       <button
+        v-if="!session.busy"
         ref="runTrigger"
         class="run-options-button"
         aria-label="Run options"
@@ -300,7 +307,9 @@ defineExpose({ chooseConnection });
           @click="chooseRunMode('current')"
         >
           Current query
-          <span class="menu-hint">⌘/Ctrl+Enter · no selection</span>
+          <span class="menu-hint"
+            >{{ shortcutLabel("run") }} · no selection</span
+          >
         </button>
         <button
           class="menu-item"
@@ -309,34 +318,23 @@ defineExpose({ chooseConnection });
           @click="chooseRunMode('selection')"
         >
           Selection
-          <span class="menu-hint">⌘/Ctrl+Enter · with selection</span>
+          <span class="menu-hint"
+            >{{ shortcutLabel("run") }} · with selection</span
+          >
         </button>
         <button class="menu-item" role="menuitem" @click="chooseRunMode('all')">
-          Entire script <span class="menu-hint">⇧⌘/Ctrl+Enter</span>
+          Entire script
+          <span class="menu-hint">{{ shortcutLabel("runAll") }}</span>
         </button>
       </div>
     </div>
     <span class="toolbar-separator" aria-hidden="true"></span>
-    <select
-      v-if="mounted"
-      aria-label="Query connection"
-      :value="session.profileId"
+    <ConnectionMenu
+      :profiles="profiles"
+      :current="session.profileId"
       :disabled="!desktop || session.closing || session.checking"
-      @change="changeConnection"
-    >
-      <option value="">Select connection</option>
-      <option
-        v-if="
-          session.profileId && !profiles.some((p) => p.id === session.profileId)
-        "
-        :value="session.profileId"
-      >
-        Removed profile
-      </option>
-      <option v-for="profile in profiles" :key="profile.id" :value="profile.id">
-        {{ profile.name }}
-      </option>
-    </select>
+      @choose="chooseConnection"
+    />
     <!-- The database is chosen beside the connection, as DataGrip's console
          toolbar does: a tab can run in any database of its server, and this
          is also what says which one it is in. -->
@@ -449,7 +447,7 @@ defineExpose({ chooseConnection });
         "
         @click="emit('transaction', 'commit')"
       >
-        ✓
+        ✓ <span>Commit</span>
       </button>
       <button
         class="transaction-action"
@@ -464,7 +462,7 @@ defineExpose({ chooseConnection });
         "
         @click="emit('transaction', 'rollback')"
       >
-        ↶
+        ↶ <span>Roll back</span>
       </button>
     </div>
     <span
@@ -539,6 +537,9 @@ defineExpose({ chooseConnection });
             Loaded rows as JSON…
           </button>
           <hr class="menu-separator" />
+          <span class="export-menu-heading"
+            >Runs again on a separate read-only connection</span
+          >
           <button
             class="menu-item"
             role="menuitem"
@@ -547,9 +548,6 @@ defineExpose({ chooseConnection });
           >
             Execute query and export all rows…
           </button>
-          <span class="export-menu-heading"
-            >Runs again on a separate read-only connection</span
-          >
         </div>
       </div>
       <span v-if="!desktop" class="connection-hint"
@@ -558,11 +556,16 @@ defineExpose({ chooseConnection });
       <button
         v-if="QUERY_HISTORY_VISIBLE"
         class="secondary-button"
+        :title="shortcutLabel('queryHistory', 'Query history')"
         @click="emit('history')"
       >
         History
       </button>
-      <button class="secondary-button" @click="emit('savedQueries')">
+      <button
+        class="secondary-button"
+        :title="shortcutLabel('savedQueries', 'Saved queries')"
+        @click="emit('savedQueries')"
+      >
         Saved
       </button>
       <button
@@ -577,19 +580,11 @@ defineExpose({ chooseConnection });
         v-if="session.bound"
         class="secondary-button"
         :disabled="session.closing || session.checking"
-        @click="disconnectDialog?.showModal()"
+        @click="disconnectModal.open()"
       >
         Disconnect
       </button>
-      <button
-        v-if="session.busy"
-        class="secondary-button"
-        title="Cancel query (⌘.)"
-        :disabled="session.cancelling || session.closing"
-        @click="emit('cancel')"
-      >
-        Cancel query
-      </button>
+
       <button
         class="panel-action"
         :aria-pressed="editorExpanded"
@@ -619,9 +614,10 @@ defineExpose({ chooseConnection });
   <dialog
     ref="switchDialog"
     class="discard-dialog"
-    :aria-label="`Switch to ${pendingSwitch?.label}?`"
+    aria-labelledby="switch-connection-title"
+    @cancel.prevent="cancelSwitch"
   >
-    <h2>Switch to {{ pendingSwitch?.label }}?</h2>
+    <h2 id="switch-connection-title">Switch to {{ pendingSwitch?.label }}?</h2>
     <p>
       This tab has an open transaction. Switching connections or databases
       closes the current session and rolls back the transaction.
@@ -635,19 +631,24 @@ defineExpose({ chooseConnection });
       </button>
     </div>
   </dialog>
-  <dialog ref="disconnectDialog" class="discard-dialog">
-    <h2>Disconnect this tab?</h2>
+  <dialog
+    ref="disconnectDialog"
+    class="discard-dialog"
+    aria-labelledby="disconnect-title"
+    @cancel.prevent="disconnectModal.close()"
+  >
+    <h2 id="disconnect-title">Disconnect this tab?</h2>
     <p>
       Cancellation will be requested, open transactions rolled back, and session
       state lost.
     </p>
     <div class="dialog-actions">
-      <button class="secondary-button" @click="disconnectDialog?.close()">
+      <button class="secondary-button" @click="disconnectModal.close()">
         Keep connection</button
       ><button
         class="danger-button"
         @click="
-          disconnectDialog?.close();
+          disconnectModal.close();
           emit('disconnect');
         "
       >

@@ -16,7 +16,8 @@ export interface FullExportOutcome {
 /** The route and SQL that produced a retained result. */
 export interface QueryExportSource {
   profileId: string;
-  database: string;
+  targetKey: string | null;
+  database: string | null;
   sql: string;
 }
 
@@ -24,6 +25,7 @@ export const fullExportApi = {
   start: (
     exportId: string,
     profileId: string,
+    targetKey: string,
     database: string,
     sql: string,
     options: ExportOptions,
@@ -31,6 +33,7 @@ export const fullExportApi = {
     invoke("export_query", {
       exportId,
       profileId,
+      targetKey,
       database,
       sql,
       options,

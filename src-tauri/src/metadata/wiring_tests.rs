@@ -315,6 +315,7 @@ async fn ssh_wiring(engine: Engine) {
         saved.draft.clone(),
         PasswordChange::Keep,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -334,6 +335,7 @@ async fn ssh_wiring(engine: Engine) {
         Some(PasswordChange::Replace {
             value: "wrong-passphrase".into(),
         }),
+        None,
     )
     .await
     .unwrap_err();

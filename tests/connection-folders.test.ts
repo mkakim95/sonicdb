@@ -37,10 +37,7 @@ function profile(
 }
 
 describe("sidebar folders", () => {
-  it("interleaves folders and unfiled connections in one name order", () => {
-    // The order DataGrip's Database Explorer draws: `@172.17.10.31` sits
-    // above `localhost` and `mock-server` because `@` sorts above a letter,
-    // not because loose connections come first.
+  it("lists folders first, with names sorted within each group", () => {
     const entries = groupProfiles([
       profile("mock-server pg", "mock-server"),
       profile("@172.17.10.31"),
@@ -51,7 +48,7 @@ describe("sidebar folders", () => {
       entries.map((entry) =>
         entry.kind === "folder" ? `[${entry.name}]` : entry.profile.name,
       ),
-    ).toEqual(["@172.17.10.31", "[localhost]", "[mock-server]"]);
+    ).toEqual(["[localhost]", "[mock-server]", "@172.17.10.31"]);
     const held = entries.find(
       (entry) => entry.kind === "folder" && entry.name === "mock-server",
     );
@@ -88,7 +85,7 @@ describe("sidebar folders", () => {
       profile("a-loose"),
     ]);
     expect(visibleProfiles(entries, new Set()).map(({ name }) => name)).toEqual(
-      ["a-loose", "filed", "z-loose"],
+      ["filed", "a-loose", "z-loose"],
     );
     expect(
       visibleProfiles(entries, new Set(["mock-server"])).map(
@@ -133,7 +130,7 @@ describe("sidebar folders", () => {
       entries.map((entry) =>
         entry.kind === "folder" ? `[${entry.name}]` : entry.profile.name,
       ),
-    ).toEqual(["@172.17.10.31", "[staging]"]);
+    ).toEqual(["[staging]", "@172.17.10.31"]);
     const empty = entries.find((entry) => entry.kind === "folder");
     expect(empty?.kind === "folder" && empty.profiles).toEqual([]);
     // It sorts among the others rather than at the end, and it holds nothing,

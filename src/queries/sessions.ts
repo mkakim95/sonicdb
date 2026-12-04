@@ -182,6 +182,7 @@ export class QuerySessions {
       id: string,
       sql: string,
     ) => Promise<"safe" | "confirmed" | false>,
+    private routeFor?: (tabId: string, profileId: string) => string | null,
   ) {}
   activate(id: string): Promise<void> {
     this.activeId = id;
@@ -463,6 +464,7 @@ export class QuerySessions {
         selectedElsewhere: false,
       });
     let accepted = false;
+    const targetKey = this.routeFor?.(id, s.profileId) ?? null;
     const execution = origin?.parameters
       ? this.api.execute(
           id,
@@ -506,10 +508,11 @@ export class QuerySessions {
             outcome.status === "completed" || outcome.status === "truncated";
           if (display) {
             outcome.exportSource = {
+              targetKey,
               profileId: s.profileId,
               database:
                 outcome.session.engine === "clickhouse"
-                  ? outcome.session.currentDatabase || s.database
+                  ? (outcome.session.currentDatabase ?? null)
                   : s.database,
               sql,
             };

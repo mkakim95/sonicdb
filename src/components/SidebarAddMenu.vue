@@ -39,12 +39,12 @@ function toggle() {
 }
 
 function choose(engine: ConnectionPreset) {
-  closeMenu(false);
+  closeMenu();
   emit("dataSource", engine);
 }
 
 function chooseFolder() {
-  closeMenu(false);
+  closeMenu();
   emit("folder");
 }
 function transfer(action: "import" | "export") {
@@ -122,7 +122,8 @@ function transfer(action: "import" | "export") {
         @pointermove="sub = false"
         @click="transfer('import')"
       >
-        Import Connection Profiles…
+        <span class="tree-icon menu-glyph" aria-hidden="true">↓</span
+        ><span class="menu-label">Import Connection Profiles…</span>
       </button>
       <button
         v-if="canExport"
@@ -131,7 +132,8 @@ function transfer(action: "import" | "export") {
         @pointermove="sub = false"
         @click="transfer('export')"
       >
-        Export Connection Profiles…
+        <span class="tree-icon menu-glyph" aria-hidden="true">↑</span
+        ><span class="menu-label">Export Connection Profiles…</span>
       </button>
     </div>
   </div>

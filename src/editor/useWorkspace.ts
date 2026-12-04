@@ -34,6 +34,7 @@ export interface TabSummary {
   auto: boolean;
   file?: SqlFileBinding;
   fileDirty: boolean;
+  table?: boolean;
 }
 
 /** The model and CodeMirror states stay raw; every model edit notifies Vue here. */
@@ -87,6 +88,7 @@ export function useWorkspace(
       hasText: tab.state.doc.length > 0,
       auto: !!tab.auto,
       file: tab.file,
+      ...(tab.table ? { table: true } : {}),
       fileDirty: model.value.fileDirty(tab.id),
     })),
   );

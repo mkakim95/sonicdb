@@ -125,6 +125,24 @@ describe("opening what the active tab is bound to", () => {
     ]);
   });
 
+  it("selects one object across connections containing the same object IDs", async () => {
+    const a = profile("alpha"),
+      b = profile("beta");
+    const e = explorer({ profiles: [a, b] });
+    e.toggleConnection(a);
+    e.toggleConnection(b);
+    await settle();
+    for (const row of e.rows.value)
+      if (row.kind === "object" && row.row.kind === "node")
+        e.activate(row.profileId, row.row, false);
+    expect(
+      e.rows.value
+        .filter(e.selected)
+        .map((row) => row.kind !== "folder" && row.profileId),
+    ).toEqual([b.id]);
+    e.stop();
+  });
+
   it("keeps a collapsed connection's tree, and reopens it without another load", async () => {
     const it0 = explorer({ profiles: [profile("alpha")] });
     it0.toggleConnection(profile("alpha"));
@@ -242,6 +260,25 @@ describe("searching", () => {
     });
   });
 
+  it("keeps the search text when the selected connection changes and searches the new scope", async () => {
+    vi.useFakeTimers();
+    const e = explorer({ profiles: [profile("alpha"), profile("beta")] });
+    e.toggleConnection(profile("alpha"));
+    await settle();
+    e.searchFor("orders");
+    e.toggleConnection(profile("beta"));
+    await settle();
+    vi.advanceTimersByTime(200);
+    expect(e.term.value).toBe("orders");
+    expect(e.api.search).toHaveBeenCalledWith("id-beta", "orders", {
+      databases: [],
+    });
+    expect(e.api.search).not.toHaveBeenCalledWith(
+      "id-alpha",
+      "orders",
+      expect.anything(),
+    );
+  });
   it("puts a revealed hit in view, once the tree has drawn it", async () => {
     const it0 = explorer({ profiles: [profile("alpha")] });
     it0.toggleConnection(profile("alpha"));

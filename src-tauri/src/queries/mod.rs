@@ -95,6 +95,7 @@ fn prune_analysis_targets(targets: &mut VecDeque<AnalysisTarget>, results: &resu
 pub struct SessionManager {
     export_busy: Arc<AtomicBool>,
     active_export: full_export::ActiveExport,
+    last_export: Arc<Mutex<Option<(String, std::path::PathBuf)>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionSlot>>>>,
     results: Arc<Mutex<results::ResultStore>>,
     result_search: Arc<results::ResultSearch>,

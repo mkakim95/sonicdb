@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { expect, test } from "@playwright/test";
 import { installNativeMock, type NativeMockHandlers } from "./nativeMock";
 import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
@@ -105,7 +106,7 @@ test("Redshift requests EXPLAIN on demand and highlights redistribution", async 
     redshift,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("warehouse");
+  await chooseConnection(page, "warehouse");
   await page.locator(".cm-content").fill("SELECT * FROM orders");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("tab", { name: "Analysis" }).click();

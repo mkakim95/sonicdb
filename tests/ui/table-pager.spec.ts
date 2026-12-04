@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { expect, test, type Page } from "@playwright/test";
 import type { CommandResult } from "../../src/ipc/commands";
 import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
@@ -285,7 +286,7 @@ async function native(page: Page, rows: number) {
     [profile, rows] as const,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
 }
 
 const pager = (page: Page) => page.getByRole("group", { name: "Result pages" });
@@ -586,42 +587,22 @@ test("the WHERE and ORDER BY boxes over the grid run the relation again", async 
   await expect(pager(page)).toContainText("1-500 of 500+");
 });
 
-test("applying ORDER BY preserves an unapplied WHERE draft", async ({
-  page,
-}) => {
-  await native(page, ROWS);
-  await openOrders(page);
-  const where = page.getByLabel("WHERE clause");
-  const order = page.getByLabel("ORDER BY clause");
-  await where.fill("id > 700");
-  await order.fill("id desc");
-  await order.press("Enter");
-  await expect(page.getByLabel("SQL editor")).toContainText("ORDER BY id desc");
-  await expect(where).toHaveValue("id > 700");
-  await expect(where).toHaveClass(/clause-pending/);
-  await expect(page.getByLabel("SQL editor")).not.toContainText("WHERE");
-  await where.press("Enter");
-  await expect(page.getByLabel("SQL editor")).toContainText(
-    "WHERE id > 700 ORDER BY id desc",
-  );
-});
-
-test("applying WHERE preserves an unapplied ORDER BY draft", async ({
-  page,
-}) => {
-  await native(page, ROWS);
-  await openOrders(page);
-  const where = page.getByLabel("WHERE clause");
-  const order = page.getByLabel("ORDER BY clause");
-  await order.fill("id desc");
-  await where.fill("id > 700");
-  await where.press("Enter");
-  await expect(page.getByLabel("SQL editor")).toContainText("WHERE id > 700");
-  await expect(order).toHaveValue("id desc");
-  await expect(order).toHaveClass(/clause-pending/);
-  await order.press("Escape");
-  await expect(order).toHaveValue("");
-});
+for (const trigger of ["WHERE", "ORDER BY"] as const)
+  test(`Enter in ${trigger} applies both drafts in one query`, async ({
+    page,
+  }) => {
+    await native(page, ROWS);
+    await openOrders(page);
+    await page.getByLabel("WHERE clause").fill("id > 700");
+    await page.getByLabel("ORDER BY clause").fill("id desc");
+    const before = (await statements(page)).length;
+    await page.getByLabel(trigger + " clause").press("Enter");
+    await expect(page.getByLabel("SQL editor")).toContainText(
+      "WHERE id > 700 ORDER BY id desc",
+    );
+    await expect(page.getByText("Not applied", { exact: true })).toHaveCount(0);
+    expect(await statements(page)).toHaveLength(before + 1);
+  });
 
 test("switching tabs resets unapplied clause drafts to their owning page", async ({
   page,

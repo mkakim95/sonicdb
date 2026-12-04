@@ -82,7 +82,7 @@
   min-width: 0;
   background: transparent;
   color: var(--text);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: 4px;
   padding: 3px 6px;
   font-family: "SFMono-Regular", Consolas, monospace;
@@ -119,22 +119,17 @@
   align-items: center;
   gap: 7px;
 }
-/* Floating over the grid, where DataGrip keeps its own pager. It sits above
-   the horizontal scrollbar so it never covers the control under it. */
+/* Keep paging controls outside the scrollable result area. */
 .pager {
-  position: absolute;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 3;
+  flex: none;
+  overflow-x: auto;
+  justify-content: safe center;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  padding: 2px 6px;
+  border-top: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: var(--shadow);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -184,7 +179,7 @@
   flex: 1;
   display: flex;
   overflow: hidden;
-  /* The pager floats against this box, not against the scrolling grid. */
+  flex-direction: column;
   position: relative;
 }
 .result-content {
@@ -248,7 +243,7 @@
   overflow: hidden;
   text-align: left;
 }
-button.grid-column-label {
+.grid-select-column + button.grid-column-label {
   padding-right: 18px;
   padding-left: 24px;
 }
@@ -495,6 +490,9 @@ button.grid-column-label {
   display: block;
   color: var(--muted);
 }
+.row-view-value.null-value {
+  color: var(--muted);
+}
 .row-view-value {
   width: 100%;
   color: var(--text);
@@ -506,6 +504,77 @@ button.grid-column-label {
 .row-view-dialog .value-inspector {
   margin-top: 8px;
   max-width: 100%;
-  max-height: 200px;
+  max-height: none;
+  min-height: 0;
   border: 1px solid var(--border);
+}
+
+.grid-column-label > span {
+  font-size: 10px;
+}
+.grid-cell.cell-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.grid-cell.cell-hex {
+  padding-right: 32px;
+}
+.cell-hex .cell-binary {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px;
+  background: var(--surface);
+  border-radius: 3px;
+}
+.result-find .icon-button {
+  font-size: 14px;
+}
+.menu hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 3px 0;
+}
+.result-content > .value-inspector {
+  min-width: min(180px, 45%);
+  max-width: 65%;
+}
+.json-commands {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.json-node-actions {
+  width: 16px;
+  align-self: center;
+  flex: none;
+}
+.json-node-actions::before {
+  content: "⋯";
+}
+.json-node-actions:not(:focus-visible):not([aria-pressed="true"]) {
+  opacity: 0;
+}
+.json-row:hover .json-node-actions,
+.json-row:focus-within .json-node-actions {
+  opacity: 1;
+}
+.sql-preview-dialog {
+  width: min(680px, 90vw);
+}
+.sql-preview-dialog pre {
+  max-height: 52vh;
+  overflow: auto;
+  background: var(--editor);
+  border: 1px solid var(--border);
+  padding: 10px;
+}
+
+.result-region:has(.grid-panel) {
+  overflow-y: auto;
+}
+.result-region .grid-panel {
+  min-height: 96px;
 }

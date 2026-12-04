@@ -1,3 +1,4 @@
+import { readGridCopy } from "./gridCopyRead";
 import {
   computed,
   onBeforeUnmount,
@@ -11,15 +12,12 @@ import { writeClipboardText } from "../platform/clipboard";
 import {
   formatGridCopy,
   selectionBounds,
+  type DisplayCopyCell,
   type CopyFormat,
   type GridSelection,
 } from "./gridCopy";
 import { copyErrorText } from "./resultError";
-import {
-  resultApi,
-  type ColumnDescriptor,
-  type ResultDescriptor,
-} from "./results";
+import { type ColumnDescriptor, type ResultDescriptor } from "./results";
 import { parseSpreadsheetPaste } from "./spreadsheetPaste";
 import type { GridEdits } from "./useTableEdits";
 
@@ -132,19 +130,17 @@ export function useResultGridSelection(
     copying.value = true;
     copyError.value = "";
     copied.value = "";
-    const headers = columns.value
-      .slice(b.columnStart, b.columnEnd)
-      .map((column) => column.name);
-    let exact: ReturnType<typeof resultApi.copyRange> | undefined;
+    const descriptors = columns.value.slice(b.columnStart, b.columnEnd);
+    const headers = descriptors.map((column) => column.name);
+    let exact: Promise<DisplayCopyCell[][]> | undefined;
     try {
-      // Copy always reads the retained original result; pending edits are not submitted data.
-      exact = resultApi.copyRange(
+      exact = readGridCopy(
         props.result.resultId,
         props.setIndex,
-        b.rowStart,
-        b.rowEnd,
-        b.columnStart,
-        b.columnEnd,
+        rowCount.value,
+        columns.value,
+        b,
+        props.edits,
       );
       const content = exact.then((rows) =>
         formatGridCopy(
@@ -153,7 +149,7 @@ export function useResultGridSelection(
           rows,
           props.engine,
           props.tableName,
-          columns.value[b.columnStart]?.nativeType,
+          descriptors.map((c) => c.nativeType),
         ),
       );
       await writeClipboardText(content);

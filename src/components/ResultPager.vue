@@ -12,7 +12,11 @@ import {
   type PageState,
 } from "../queries/paging";
 
-const props = defineProps<{ page: PageState; busy: boolean }>();
+const props = defineProps<{
+  page: PageState;
+  busy: boolean;
+  unloaded?: boolean;
+}>();
 const emit = defineEmits<{
   goto: [offset: number];
   resize: [size: number];
@@ -27,23 +31,29 @@ const total = computed(() => knownTotal(props.page));
     <button
       aria-label="First page"
       title="First page"
-      :disabled="busy || !canPrevious(page)"
+      :disabled="busy || (unloaded ? !page.offset : !canPrevious(page))"
       @click="emit('goto', 0)"
     >
       |‹</button
     ><button
       aria-label="Previous page"
       title="Previous page"
-      :disabled="busy || !canPrevious(page)"
+      :disabled="busy || (unloaded ? !page.offset : !canPrevious(page))"
       @click="emit('goto', Math.max(0, page.offset - page.size))"
     >
       ‹
     </button>
-    <span class="pager-range">{{ pageLabel(page) }}</span>
+    <span class="pager-range">{{
+      unloaded
+        ? formatCount(page.offset + 1) +
+          "–" +
+          formatCount(page.offset + page.size)
+        : pageLabel(page)
+    }}</span>
     <!-- Said only where it can bite: with one page there is no other
          page for a row to move to. -->
     <span
-      v-if="pagesMayShift(page)"
+      v-if="!unloaded && pagesMayShift(page)"
       class="pager-unsorted"
       role="status"
       :title="
@@ -54,7 +64,9 @@ const total = computed(() => knownTotal(props.page));
       >{{ page.order ? "order not verified" : "unsorted" }}</span
     >
     <button
-      v-if="page.source.engine === 'postgresql' && pagesMayShift(page)"
+      v-if="
+        !unloaded && page.source.engine === 'postgresql' && pagesMayShift(page)
+      "
       aria-label="Add row key to order"
       title="Add the row key to ORDER BY. Rows can still move when data changes."
       :disabled="busy"
@@ -66,7 +78,7 @@ const total = computed(() => knownTotal(props.page));
          exact costs a count over the whole relation, so it is asked
          for rather than run behind the user's back. -->
     <button
-      v-if="total && !total.exact"
+      v-if="!unloaded && total && !total.exact"
       class="pager-count"
       aria-label="Count rows"
       title="Count every row"
@@ -78,11 +90,12 @@ const total = computed(() => knownTotal(props.page));
     <button
       aria-label="Next page"
       title="Next page"
-      :disabled="busy || !canNext(page)"
+      :disabled="busy || (!unloaded && !canNext(page))"
       @click="emit('goto', page.offset + page.size)"
     >
       ›</button
     ><button
+      v-if="!unloaded"
       aria-label="Last page"
       title="Last page"
       :disabled="

@@ -123,8 +123,10 @@ export function useSchemaExplorer(
     }),
   );
 
+  const selectedFolder = ref("");
   function selected(row: SidebarRow): boolean {
-    if (row.kind === "folder") return false;
+    if (row.kind === "folder") return selectedFolder.value === row.name;
+    if (selectedFolder.value || focused.value !== row.profileId) return false;
     const id = tree.profiles[row.profileId]?.selectedId;
     return row.kind === "object"
       ? id === row.row.id
@@ -138,6 +140,7 @@ export function useSchemaExplorer(
     () => input.sessionProfileId,
     (profileId) => {
       if (!profileId) return;
+      selectedFolder.value = "";
       focused.value = profileId;
       if (!desktop || paused(profileId)) return;
       const already = opened(profileId);
@@ -148,13 +151,14 @@ export function useSchemaExplorer(
     { immediate: true },
   );
 
-  watch(target, (profileId) => {
-    term.value = "";
-    clearTimeout(debounce);
-    // Clears hits left from a previous term without reaching the server.
-    if (desktop && profileId && !paused(profileId))
-      void tree.search(profileId, "");
-  });
+  watch(
+    target,
+    (profileId) => {
+      clearTimeout(debounce);
+      if (desktop && profileId && !paused(profileId)) searchFor(term.value);
+    },
+    { flush: "sync" },
+  );
 
   watch(
     () => input.sessionActive,
@@ -255,12 +259,14 @@ export function useSchemaExplorer(
 
   /** Open or close a folder. Nothing under it is forgotten by closing it. */
   function toggleFolder(name: string) {
+    selectedFolder.value = name;
     if (closedFolders.value.has(name)) closedFolders.value.delete(name);
     else closedFolders.value.add(name);
   }
 
   /** Open or close a connection. Its tree survives a collapse. */
   function toggleConnection(profile: ConnectionProfile) {
+    selectedFolder.value = "";
     focused.value = profile.id;
     tree.select(profile.id, ROOT);
     if (opened(profile.id)) return void open.value.delete(profile.id);
@@ -271,10 +277,12 @@ export function useSchemaExplorer(
   function activate(
     profileId: string,
     row: Extract<TreeRow, { kind: "node" }>,
+    expand = true,
   ) {
+    selectedFolder.value = "";
     focused.value = profileId;
     tree.select(profileId, row.id);
-    if (row.node.expandable) void tree.toggle(profileId, row.id);
+    if (expand && row.node.expandable) void tree.toggle(profileId, row.id);
   }
 
   function retry(profileId: string, id: string) {
@@ -282,6 +290,7 @@ export function useSchemaExplorer(
   }
 
   function refresh(profile: ConnectionProfile) {
+    selectedFolder.value = "";
     focused.value = profile.id;
     pausedProfiles.value.delete(profile.id);
     open.value.add(profile.id);
@@ -301,13 +310,10 @@ export function useSchemaExplorer(
   async function reveal(hit: MetadataSearchHit, requestedProfileId?: string) {
     const profileId = requestedProfileId ?? target.value;
     if (!profileId || paused(profileId)) return;
-    if (requestedProfileId) {
-      focused.value = profileId;
-      term.value = "";
-      clearTimeout(debounce);
-      const profile = input.profiles.find((p) => p.id === profileId);
-      if (profile?.folder) closedFolders.value.delete(profile.folder);
-    }
+    selectedFolder.value = "";
+    focused.value = profileId;
+    const profile = input.profiles.find((p) => p.id === profileId);
+    if (profile?.folder) closedFolders.value.delete(profile.folder);
     open.value.add(profileId);
     const id = await tree.reveal(profileId, hit);
     await nextTick();
@@ -321,7 +327,20 @@ export function useSchemaExplorer(
     scrollToSelected();
   }
 
+  function collapseAll() {
+    for (const [profileId, profile] of Object.entries(tree.profiles)) {
+      for (const id of Object.keys(profile.nodes))
+        if (id !== ROOT) tree.collapse(profileId, id);
+    }
+    open.value.clear();
+    closedFolders.value = new Set(
+      entries.value.flatMap((entry) =>
+        entry.kind === "folder" ? [entry.name] : [],
+      ),
+    );
+  }
   return {
+    collapseAll,
     desktop,
     tree,
     term,

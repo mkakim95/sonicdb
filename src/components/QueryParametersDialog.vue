@@ -34,7 +34,9 @@ function open(
   render = () =>
     bindSqlParameters(origin.sql, parameters, values.value, engine);
   dialog.value.showModal();
-  void nextTick(() => dialog.value?.querySelector("input")?.focus());
+  void nextTick(() =>
+    dialog.value?.querySelector<HTMLElement>("input, select")?.focus(),
+  );
   return new Promise((resolve) => {
     pending = resolve;
   });
@@ -101,11 +103,20 @@ defineExpose({ open });
           :id="`query-param-${index}`"
           v-model="values[name]!.text"
           :required="values[name]!.kind === 'number'"
+          :placeholder="
+            values[name]!.kind === 'text' ? '(empty string)' : undefined
+          "
           autocomplete="off"
+        />
+        <input
+          v-else
+          :id="`query-param-${index}`"
+          disabled
+          placeholder="NULL"
         />
       </div>
       <p v-if="error" class="query-error" role="alert">{{ error }}</p>
-      <div class="dialog-actions settings-actions">
+      <div class="dialog-actions">
         <button type="button" class="secondary-button" @click="finish(null)">
           Cancel
         </button>

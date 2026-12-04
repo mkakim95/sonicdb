@@ -99,12 +99,22 @@ export function useResultGridEditing(
       };
     return cell(row, column);
   }
-  async function startEdit(row: number, column: number, typed?: string) {
+  async function startEdit(
+    row: number,
+    column: number,
+    typed?: string,
+    forceInspector = false,
+  ) {
     if (isSorting()) return;
     const edits = props.edits;
     const name = columnName(column);
     if (!edits || !edits.editable(name)) return;
     select(row, column);
+    if (
+      selection.value?.focus.row !== row ||
+      selection.value?.focus.column !== column
+    )
+      return;
     const token = ++opening;
     let text = typed ?? "";
     const existing = row < rowCount.value;
@@ -119,12 +129,16 @@ export function useResultGridEditing(
         }
         const pending = edits.value(row, name);
         text = pending === undefined ? (original ?? "") : (pending?.text ?? "");
-        if (text.includes("\n") || text.length > 1000) {
+        if (forceInspector || text.includes("\n") || text.length > 1000) {
           inspectorCell.value = { row, column };
           return;
         }
       } else {
         text = newRows.value[row - rowCount.value]?.values[name]?.text ?? "";
+        if (forceInspector) {
+          inspectorCell.value = { row, column };
+          return;
+        }
       }
     }
     inspectorCell.value = null;
@@ -144,7 +158,10 @@ export function useResultGridEditing(
   function applyInspector(value: CellValue) {
     const target = inspectorCell.value;
     if (!target) return;
-    props.edits?.set(target.row, columnName(target.column), value);
+    const insert = newRows.value[target.row - rowCount.value];
+    if (insert)
+      props.edits?.setNew(insert.id, columnName(target.column), value);
+    else props.edits?.set(target.row, columnName(target.column), value);
     inspectorCell.value = null;
   }
   function commitEdit() {
@@ -275,6 +292,10 @@ export function useResultGridEditing(
     changed,
     shown,
     startEdit,
+    cancelInspector: () => {
+      if (inspectorCell.value) releaseRow(inspectorCell.value.row);
+      inspectorCell.value = null;
+    },
     applyInspector,
     commitEdit,
     cancelEdit,

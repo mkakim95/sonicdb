@@ -48,3 +48,15 @@
 .cm-query-error-line {
   background: color-mix(in srgb, var(--error-mark) 12%, transparent);
 }
+
+.message-error strong {
+  color: var(--error-text);
+}
+.message-error-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--error-text);
+  margin: 0 4px;
+}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { computed, ref, toRef } from "vue";
+import { nextTick, computed, ref, toRef } from "vue";
 import {
   CONNECTION_COLORS,
   useConnectionColors,
@@ -33,6 +33,7 @@ const props = defineProps<{
     draft: ConnectionDraft,
     password: PasswordChange,
     sshPassphrase?: PasswordChange,
+    probeId?: string,
   ) => Promise<ConnectionTestResult | undefined>;
   listDatabases: (
     draft: ConnectionDraft,
@@ -69,6 +70,9 @@ const {
   open,
   closeForm,
   save,
+  cancelTest,
+  cancellingTest,
+  testNotice,
   runTest,
 } = form;
 void formDialog;
@@ -103,17 +107,26 @@ async function openDialog(
   await open(profile, engine, folder);
 }
 
-defineExpose({ open: openDialog });
+defineExpose({
+  open: openDialog,
+  async openUrl() {
+    await openDialog();
+    form.urlExpanded.value = true;
+    await nextTick();
+    formDialog.value?.querySelector("textarea")?.focus();
+  },
+});
 </script>
 
 <template>
   <dialog
     ref="formDialog"
     class="connection-dialog"
+    aria-labelledby="connection-form-title"
     @cancel.prevent="closeForm"
   >
     <form novalidate @submit.prevent="submit(save)">
-      <h2 class="connection-form-heading">
+      <h2 id="connection-form-title" class="connection-form-heading">
         {{
           original ? `Edit ${original.name}` : `Add ${engineLabel} connection`
         }}
@@ -225,6 +238,7 @@ defineExpose({ open: openDialog });
         <p v-if="formError" class="connection-form-error" role="alert">
           {{ formError }}
         </p>
+        <p v-if="testNotice" role="status">{{ testNotice }}</p>
         <p v-if="tested" class="connection-test-result" role="status">
           {{ tested }}
         </p>
@@ -238,6 +252,15 @@ defineExpose({ open: openDialog });
             @click="submit(runTest)"
           >
             {{ testing ? "Testing…" : "Test connection" }}
+          </button>
+          <button
+            v-if="testing"
+            type="button"
+            class="secondary-button"
+            :disabled="cancellingTest"
+            @click="cancelTest"
+          >
+            {{ cancellingTest ? "Cancelling…" : "Cancel test" }}
           </button>
           <span class="connection-actions-gap"></span>
           <button

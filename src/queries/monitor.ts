@@ -38,7 +38,10 @@ export function listActiveQueries(
 export function cancelActiveQuery(
   profileId: string,
   targetKey: string,
-  query: ActiveQuery,
+  query: Pick<
+    ActiveQuery,
+    "id" | "startedAt" | "user" | "client" | "clientPort"
+  >,
 ): Promise<boolean> {
   if (!isTauri())
     throw new Error("Active queries are available in the desktop app.");

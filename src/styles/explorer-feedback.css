@@ -1,14 +1,18 @@
 .explorer-spinner {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
   flex-shrink: 0;
-  animation: explorer-pulse 1s ease-in-out infinite;
+  animation: explorer-spin 1s linear infinite;
 }
-@keyframes explorer-pulse {
-  50% {
-    opacity: 0.2;
+@keyframes explorer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .explorer-spinner {
+    animation: none;
   }
 }
 .explorer-marker {

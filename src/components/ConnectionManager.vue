@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcutLabel } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import ConnectionForm from "./ConnectionForm.vue";
 import SchemaExplorer, { type ConsoleRequest } from "./SchemaExplorer.vue";
@@ -35,6 +36,7 @@ const {
   test,
   databases,
   duplicate,
+  moveToFolder,
   remove,
   transfer,
 } = useConnections();
@@ -83,17 +85,20 @@ const folders = computed(() => folderNames(profiles.value, madeFolders.value));
 const folderDialog = ref<HTMLDialogElement | null>(null);
 const folderName = ref("");
 const folderError = ref("");
-async function openFolderDialog() {
-  folderName.value = "";
+const renaming = ref("");
+async function openFolderDialog(existing = "") {
+  renaming.value = existing;
+  folderName.value = existing;
   folderError.value = "";
   await nextTick();
   folderDialog.value?.showModal();
   folderDialog.value?.querySelector("input")?.focus();
 }
 function cancelFolder() {
-  folderDialog.value?.close();
+  if (!busy.value) folderDialog.value?.close();
 }
-function createFolder() {
+async function createFolder() {
+  if (busy.value) return;
   const name = folderName.value.trim();
   if (!name) {
     folderError.value = "Name the folder.";
@@ -101,9 +106,20 @@ function createFolder() {
   }
   // The name is the folder, so a second one by the same name is the first:
   // saying so beats silently doing nothing.
+  if (renaming.value === name) return cancelFolder();
   if (folders.value.includes(name)) {
     folderError.value = `${name} already exists.`;
     return;
+  }
+  if (renaming.value) {
+    const ids = profiles.value
+      .filter((profile) => profile.folder === renaming.value)
+      .map((profile) => profile.id);
+    if (ids.length && !(await moveToFolder(ids, name))) {
+      folderError.value = listError.value || "Could not rename this folder.";
+      return;
+    }
+    madeFolders.value = withoutFolder(madeFolders.value, renaming.value);
   }
   madeFolders.value = withFolder(madeFolders.value, name);
   writeMadeFolders(localStorage, madeFolders.value);
@@ -150,21 +166,67 @@ onMounted(load);
   <div class="connection-manager">
     <div class="sidebar-heading">
       <span>Connections</span>
-      <SidebarAddMenu
-        @data-source="openForm(undefined, $event)"
-        @folder="openFolderDialog"
-        :can-import="desktop && !busy"
-        :can-export="desktop && !busy && profiles.length > 0"
-        @transfer="transfer"
-      />
+      <div class="explorer-tools">
+        <button
+          class="icon-button"
+          aria-label="Refresh objects"
+          title="Refresh objects"
+          :disabled="!explorer?.canRefresh"
+          @click="explorer?.refreshCurrent()"
+        >
+          ↻
+        </button>
+        <button
+          class="icon-button"
+          aria-label="Collapse all"
+          title="Collapse all"
+          :disabled="!folders.length && !profiles.length"
+          @click="explorer?.collapseAll()"
+        >
+          ⊟
+        </button>
+        <button
+          class="icon-button"
+          aria-label="Go to Table"
+          :title="shortcutLabel('goToTable', 'Go to Table')"
+          :disabled="!desktop"
+          @click="explorer?.goToTable()"
+        >
+          ⌕
+        </button>
+        <SidebarAddMenu
+          @data-source="openForm(undefined, $event)"
+          @folder="openFolderDialog()"
+          :can-import="desktop && !busy"
+          :can-export="desktop && !busy && profiles.length > 0"
+          @transfer="transfer"
+        />
+      </div>
     </div>
     <div v-if="listError" class="connection-sidebar-error" role="alert">
       {{ listError }}
+      <button
+        class="notice-dismiss"
+        aria-label="Dismiss error"
+        @click="listError = ''"
+      >
+        ×
+      </button>
     </div>
     <div v-if="notice" class="connection-notice" role="status">
       {{ notice }}
+      <button
+        class="notice-dismiss"
+        aria-label="Dismiss notice"
+        @click="notice = ''"
+      >
+        ×
+      </button>
     </div>
-    <div v-if="!profiles.length" class="connection-empty">
+    <div
+      v-if="!profiles.length && !madeFolders.length"
+      class="connection-empty"
+    >
       <svg
         class="database-icon"
         width="36"
@@ -182,6 +244,26 @@ onMounted(load);
       <button class="primary-button" :disabled="busy" @click="openForm()">
         Add connection
       </button>
+      <div class="empty-actions">
+        <button :disabled="busy" @click="openForm(undefined, 'postgresql')">
+          PostgreSQL
+        </button>
+        <button :disabled="busy" @click="openForm(undefined, 'clickhouse')">
+          ClickHouse
+        </button>
+        <button
+          :disabled="busy"
+          @click="openForm(undefined, 'redshiftProvisioned')"
+        >
+          Redshift
+        </button>
+        <button :disabled="busy" @click="form?.openUrl()">
+          Import from URL
+        </button>
+        <button v-if="desktop" :disabled="busy" @click="transfer('import')">
+          Import profiles…
+        </button>
+      </div>
     </div>
     <SchemaExplorer
       ref="explorer"
@@ -194,6 +276,8 @@ onMounted(load);
       @remove="askDelete"
       @duplicate="duplicateProfile"
       @remove-folder="removeFolder"
+      @rename-folder="openFolderDialog"
+      @move-to-folder="(id, folder) => moveToFolder([id], folder)"
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
       @console="emit('console', $event)"
@@ -211,16 +295,20 @@ onMounted(load);
   />
   <dialog
     ref="folderDialog"
+    aria-labelledby="folder-dialog-title"
     class="connection-delete-dialog"
     @cancel.prevent="cancelFolder"
   >
     <form novalidate @submit.prevent="createFolder">
-      <h2>New folder</h2>
+      <h2 id="folder-dialog-title">
+        {{ renaming ? "Rename folder" : "New folder" }}
+      </h2>
       <fieldset class="connection-fields">
         <label class="connection-wide"
           >Name<input
             v-model="folderName"
             name="folder-name"
+            maxlength="128"
             placeholder="localhost"
             autocomplete="off"
             autocapitalize="off"
@@ -238,7 +326,9 @@ onMounted(load);
       <div class="dialog-actions">
         <button type="button" class="secondary-button" @click="cancelFolder">
           Cancel</button
-        ><button type="submit" class="primary-button">Create folder</button>
+        ><button type="submit" class="primary-button" :disabled="busy">
+          {{ renaming ? "Rename folder" : "Create folder" }}
+        </button>
       </div>
     </form>
   </dialog>

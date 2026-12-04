@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
 import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
@@ -86,7 +87,11 @@ async function native(page: Page) {
         ),
       });
     },
-    [postgres, clickhouse],
+    [
+      postgres,
+      clickhouse,
+      { ...postgres, id: "rs", name: "Redshift", engine: "redshift" as const },
+    ],
   );
   await page.goto("/");
 }
@@ -100,8 +105,11 @@ const catalogReads = (page: Page) =>
   );
 
 async function useConnection(page: Page, id: string) {
-  await page.getByLabel("Query connection").selectOption(id);
-  await expect(page.getByLabel("Query connection")).toHaveValue(id);
+  await chooseConnection(page, id);
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    id,
+  );
 }
 
 test("a ClickHouse tab completes ClickHouse words while the catalog is silent", async ({
@@ -377,3 +385,48 @@ test("the database menu returns a ClickHouse session to its original database af
   expect(offered).toContain("hits");
   expect(offered).not.toContain("Events");
 });
+
+for (const [profile, fn, type] of [
+  ["pg", "now", "integer"],
+  ["ch", "uniqExact", "UInt64"],
+  ["rs", "json_parse", "super"],
+]) {
+  test(`the editor colors ${profile} built-in calls and types`, async ({
+    page,
+  }) => {
+    await native(page);
+    await useConnection(page, profile);
+    const sql = editor(page);
+    await sql.fill(`SELECT ${fn}(x), CAST(x AS ${type})`);
+    const colors = await sql.evaluate(
+      (el, [fn, type]) => {
+        const root = el.querySelector(".cm-line")!;
+        const node = (name: string) =>
+          [...root.querySelectorAll("span")].find(
+            (s) => s.textContent === name && !s.childElementCount,
+          );
+        const probe = document.createElement("span");
+        el.append(probe);
+        const expected = (token: string) => {
+          probe.style.color = `var(--${token})`;
+          return getComputedStyle(probe).color;
+        };
+        const get = (name: string) => {
+          const span = node(name);
+          return span ? getComputedStyle(span).color : "";
+        };
+        const result = [
+          get(fn),
+          expected("accent"),
+          get(type),
+          expected("syntax-number"),
+        ];
+        probe.remove();
+        return result;
+      },
+      [fn, type],
+    );
+    expect(colors[0]).toBe(colors[1]);
+    expect(colors[2]).toBe(colors[3]);
+  });
+}

@@ -14,10 +14,13 @@ const states = new WeakMap<object, Map<number, ShallowRef<SortState>>>();
 
 const pins = new WeakMap<object, Map<number, ShallowRef<number[]>>>();
 
-export function resultPins(result: object, set: number) {
+const hidden = new WeakMap<object, Map<number, ShallowRef<number[]>>>();
+export const resultHidden = (result: object, set: number) =>
+  resultPins(result, set, hidden);
+export function resultPins(result: object, set: number, store = pins) {
   result = toRaw(result);
-  let bySet = pins.get(result);
-  if (!bySet) pins.set(result, (bySet = new Map()));
+  let bySet = store.get(result);
+  if (!bySet) store.set(result, (bySet = new Map()));
   let pinned = bySet.get(set);
   if (!pinned) bySet.set(set, (pinned = shallowRef([])));
   return pinned;

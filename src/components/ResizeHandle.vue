@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount } from "vue";
+import { onBeforeUnmount, ref } from "vue";
 const props = defineProps<{
   label: string;
   axis: "x" | "y";
@@ -7,8 +7,10 @@ const props = defineProps<{
   min: number;
   max: number;
   reverse?: boolean;
+  defaultValue?: number;
 }>();
 const emit = defineEmits<{ change: [number] }>();
+const dragging = ref(false);
 let cleanup: (() => void) | undefined;
 function update(value: number) {
   emit("change", Math.max(props.min, Math.min(props.max, value)));
@@ -18,14 +20,21 @@ function start(event: PointerEvent) {
   event.preventDefault();
   const origin = props.axis === "x" ? event.clientX : event.clientY;
   const initial = props.value;
+  const el = event.currentTarget as HTMLElement;
+  const scale =
+    (props.axis === "x"
+      ? el.getBoundingClientRect().height / el.offsetHeight
+      : el.getBoundingClientRect().width / el.offsetWidth) || 1;
   const move = (e: PointerEvent) =>
     update(
       initial +
-        ((props.axis === "x" ? e.clientX : e.clientY) - origin) *
+        (((props.axis === "x" ? e.clientX : e.clientY) - origin) / scale) *
           (props.reverse ? -1 : 1),
     );
   cleanup?.();
+  dragging.value = true;
   cleanup = () => {
+    dragging.value = false;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
@@ -61,8 +70,9 @@ onBeforeUnmount(() => cleanup?.());
     :aria-valuenow="Math.round(value)"
     :aria-valuemin="min"
     :aria-valuemax="max"
-    :class="['resize-handle', axis]"
+    :class="['resize-handle', axis, { dragging }]"
     @pointerdown="start"
     @keydown="key"
+    @dblclick="defaultValue !== undefined && update(defaultValue)"
   />
 </template>

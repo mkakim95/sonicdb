@@ -20,6 +20,7 @@ export function useQueryExecution(options: {
   activeTab: Ref<{ state: EditorState }>;
   getState: (id: string) => EditorState | undefined;
   engineOf?: (id: string) => Engine | undefined;
+  routeFor?: (tabId: string, profileId: string) => string | null;
   revealActiveError?: (error: EditorError) => void;
   confirmDangerous?: (
     id: string,
@@ -28,23 +29,28 @@ export function useQueryExecution(options: {
   ) => Promise<boolean>;
 }) {
   const { activeId, activeTab } = options;
-  const sessions = new QuerySessions(queryApi, undefined, async (id, sql) => {
-    const tab = sessions.get(id);
-    const profileId = tab.profileId;
-    const database = tab.database;
-    const warnings = await checkQuerySafety(profileId, sql);
-    if (
-      sessions.states[id] !== tab ||
-      tab.closing ||
-      tab.profileId !== profileId ||
-      tab.database !== database
-    )
-      return false;
-    if (!warnings.length) return "safe";
-    return (await options.confirmDangerous?.(id, sql, warnings))
-      ? "confirmed"
-      : false;
-  });
+  const sessions = new QuerySessions(
+    queryApi,
+    undefined,
+    async (id, sql) => {
+      const tab = sessions.get(id);
+      const profileId = tab.profileId;
+      const database = tab.database;
+      const warnings = await checkQuerySafety(profileId, sql);
+      if (
+        sessions.states[id] !== tab ||
+        tab.closing ||
+        tab.profileId !== profileId ||
+        tab.database !== database
+      )
+        return false;
+      if (!warnings.length) return "safe";
+      return (await options.confirmDangerous?.(id, sql, warnings))
+        ? "confirmed"
+        : false;
+    },
+    options.routeFor,
+  );
   const desktop = queriesAvailable();
   const revealActiveError = options.revealActiveError ?? (() => {});
 

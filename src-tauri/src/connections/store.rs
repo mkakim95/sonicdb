@@ -205,6 +205,28 @@ impl ProfileStore {
         Ok((draft.read_only, draft.engine))
     }
 
+    /// File profiles together without changing credentials or invalidating live sessions.
+    pub fn set_folder(&self, ids: &[String], folder: &str) -> Result<(), String> {
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|_| STORAGE_ERROR)?;
+        for id in ids {
+            let mut draft = self.draft(id)?;
+            draft.folder = folder.to_owned();
+            draft.validate()?;
+            let config = serde_json::to_string(&draft).map_err(|_| STORAGE_ERROR)?;
+            transaction
+                .execute(
+                    "UPDATE connection_profiles SET config = ?1 WHERE id = ?2",
+                    params![config, id],
+                )
+                .map_err(|_| STORAGE_ERROR)?;
+        }
+        transaction.commit().map_err(|_| STORAGE_ERROR.into())
+    }
+
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db
@@ -999,6 +1021,31 @@ mod tests {
         assert_eq!(
             store
                 .resolve_password(&saved, PasswordChange::Keep)
+                .unwrap(),
+            "saved-secret"
+        );
+    }
+
+    #[test]
+    fn folder_changes_are_atomic_and_preserve_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(directory.path(), Arc::new(TestVault::default())).unwrap();
+        let saved = store
+            .save(example(), replace("saved-secret"))
+            .unwrap()
+            .profile
+            .draft;
+        let id = saved.id.clone().unwrap();
+        assert!(store
+            .set_folder(&[id.clone(), uuid::Uuid::new_v4().to_string()], "Team")
+            .is_err());
+        assert_eq!(store.draft(&id).unwrap().folder, saved.folder);
+        store.set_folder(std::slice::from_ref(&id), "Team").unwrap();
+        let draft = store.draft(&id).unwrap();
+        assert_eq!(draft.folder, "Team");
+        assert_eq!(
+            store
+                .resolve_password(&draft, PasswordChange::Keep)
                 .unwrap(),
             "saved-secret"
         );

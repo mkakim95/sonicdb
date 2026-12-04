@@ -89,3 +89,21 @@
   font-size: 12px;
   margin-top: 9px;
 }
+
+.status-bar > div:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.status-bar > div:last-child {
+  flex: none;
+}
+.status-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-cursor {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

@@ -6,6 +6,12 @@ export interface PostgresPlanNode {
   label: string;
   totalMs: number;
   ownMs: number;
+  percent: number | null;
+  estimatedRows: number | null;
+  skewed: boolean;
+  conditions: [string, string][];
+  tempReadBlocks: number | null;
+  tempWrittenBlocks: number | null;
   rows: number | null;
   loops: number | null;
   sharedHitBlocks: number | null;
@@ -13,6 +19,7 @@ export interface PostgresPlanNode {
 }
 
 export interface PostgresPlan {
+  raw: unknown;
   nodes: PostgresPlanNode[];
   slowestPath: string | null;
   planningMs: number | null;
@@ -61,13 +68,35 @@ export function buildPostgresPlan(value: unknown): PostgresPlan {
     const loops = number(source["Actual Loops"]);
     const duration = number(source["Actual Total Time"]);
     const totalMs = (duration ?? 0) * (loops ?? 1);
+    const rows = number(source["Actual Rows"]);
+    const estimatedRows = number(source["Plan Rows"]);
     const node: PostgresPlanNode = {
       path,
       depth,
       label,
       totalMs,
       ownMs: 0,
-      rows: number(source["Actual Rows"]),
+      rows,
+      estimatedRows,
+      skewed:
+        loops !== 0 &&
+        rows !== null &&
+        estimatedRows !== null &&
+        Math.max(rows, estimatedRows) > 10 * Math.min(rows, estimatedRows),
+      conditions: [
+        "Filter",
+        "Index Cond",
+        "Join Cond",
+        "Hash Cond",
+        "Merge Cond",
+        "Join Filter",
+        "Recheck Cond",
+      ].flatMap((key) =>
+        typeof source[key] === "string" ? [[key, source[key]]] : [],
+      ),
+      tempReadBlocks: number(source["Temp Read Blocks"]),
+      tempWrittenBlocks: number(source["Temp Written Blocks"]),
+      percent: null,
       loops,
       sharedHitBlocks: number(source["Shared Hit Blocks"]),
       sharedReadBlocks: number(source["Shared Read Blocks"]),
@@ -82,6 +111,9 @@ export function buildPostgresPlan(value: unknown): PostgresPlan {
     // PostgreSQL reports time per loop and includes child work in parent time.
     // Parallel and asynchronous nodes make subtraction an approximation.
     node.ownMs = Math.max(0, totalMs - childMs);
+    const execution = number(root?.["Execution Time"]);
+    if (execution && duration !== null)
+      node.percent = (100 * node.ownMs) / execution;
     if (duration !== null && node.ownMs > slowestMs) {
       slowestMs = node.ownMs;
       slowestPath = path;
@@ -91,6 +123,7 @@ export function buildPostgresPlan(value: unknown): PostgresPlan {
 
   visit(root.Plan, "0", 0);
   return {
+    raw: value,
     nodes,
     slowestPath,
     planningMs: number(root["Planning Time"]),

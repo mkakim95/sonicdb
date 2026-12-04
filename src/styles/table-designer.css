@@ -494,3 +494,13 @@ ul.designer-warnings {
   font-size: 13px;
   font-weight: 600;
 }
+.preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.designer-preview.stale,
+.csv-import-sample.skipped {
+  color: var(--muted);
+}

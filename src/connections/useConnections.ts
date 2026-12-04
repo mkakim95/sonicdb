@@ -72,8 +72,9 @@ export function useConnections() {
     draft: ConnectionDraft,
     password: PasswordChange,
     sshPassphrase?: PasswordChange,
+    probeId?: string,
   ) {
-    return run(() => testConnection(draft, password, sshPassphrase));
+    return run(() => testConnection(draft, password, sshPassphrase, probeId));
   }
 
   // On the same guard as save and test: listing databases opens a connection
@@ -101,6 +102,21 @@ export function useConnections() {
       });
     } catch (error) {
       listError.value = errorText(error);
+    }
+  }
+
+  async function moveToFolder(ids: string[], folder: string) {
+    try {
+      return await run(async () => {
+        await invoke("set_connection_folder", { ids, folder });
+        profiles.value = profiles.value.map((profile) =>
+          ids.includes(profile.id) ? { ...profile, folder } : profile,
+        );
+        return true;
+      });
+    } catch (error) {
+      listError.value = errorText(error);
+      return false;
     }
   }
 
@@ -156,6 +172,7 @@ export function useConnections() {
     databases,
     duplicate,
     remove,
+    moveToFolder,
     transfer,
   };
 }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { keys, shortcutLabel } from "../platform/shortcutLabels";
+import { writeClipboardText } from "../platform/clipboard";
 import { computed, ref, toRaw, useTemplateRef, watch } from "vue";
 import type {
   QueryMessage,
@@ -8,7 +10,7 @@ import type {
 import { resultTabPresentation } from "../queries/resultTabPresentation";
 import { resultApi } from "../queries/results";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
-import { orderSort, PAGE_SIZES, type PageState } from "../queries/paging";
+import { orderSort, type PageState } from "../queries/paging";
 import ClauseBar from "./ClauseBar.vue";
 import EditBar from "./EditBar.vue";
 import type { GridEdits } from "../queries/useTableEdits";
@@ -59,6 +61,7 @@ const emit = defineEmits<{
   /** Cycle the sort on this column: ascending, descending, none. */
   sort: [column: string];
   /** Run the relation again with this `WHERE`, or this `ORDER BY`. */
+  clauses: [{ filter: string; order: string }];
   filter: [clause: string];
   order: [clause: string];
   stabilizeOrder: [];
@@ -159,6 +162,7 @@ const {
   chooseExport,
   resetLoadedExport,
 } = useLoadedResultExport({
+  edits: () => (setIndex.value === 0 ? props.edits : null),
   result,
   outcome: computed(() => props.outcome),
   previewing,
@@ -275,6 +279,15 @@ watch(
   },
   { immediate: true },
 );
+const copyMessageStatus = ref("");
+async function copyMessage(text: string) {
+  try {
+    await writeClipboardText(Promise.resolve(text));
+    copyMessageStatus.value = "Message copied.";
+  } catch {
+    copyMessageStatus.value = "Could not copy message.";
+  }
+}
 const messageOutcome = computed(() => props.latestExecution ?? props.outcome);
 const selectedTab = computed(() =>
   props.tabs.find(
@@ -337,15 +350,24 @@ const outputStatus = computed(() => {
           :aria-selected="panel === 'messages'"
           @click="panel = 'messages'"
         >
-          Messages<span v-if="messageOutcome?.messages?.length">
+          Messages<span
+            v-if="messageOutcome?.messages?.some((m) => m.kind === 'error')"
+            class="message-error-dot"
+            aria-label="Errors present"
+          ></span
+          ><span v-if="messageOutcome?.messages?.length">
             ({{ messageOutcome.messages.length }})</span
           >
         </button>
         <button
-          v-if="analysisOutcome"
           role="tab"
+          :title="
+            !analysisOutcome
+              ? 'Analysis is unavailable for this result'
+              : undefined
+          "
           :aria-selected="panel === 'analysis'"
-          :disabled="busy"
+          :disabled="busy || !analysisOutcome"
           @click="openAnalysis"
         >
           Analysis
@@ -487,6 +509,9 @@ const outputStatus = computed(() => {
         <ClauseBar
           :key="`${tabId}:${page.source.nodeId}`"
           v-model:draft="clauseDraft"
+          :columns="result?.sets[setIndex]?.columns ?? edits?.info?.columns"
+          :engine="page.source.engine"
+          @clauses="emit('clauses', $event)"
           :filter="page.filter"
           :order="page.order"
           :busy="busy"
@@ -505,52 +530,13 @@ const outputStatus = computed(() => {
             Load data
           </button>
         </div>
-        <div class="pager" role="group" aria-label="Result pages">
-          <button
-            aria-label="First page"
-            :disabled="busy || page.offset === 0"
-            @click="emit('goto', 0)"
-          >
-            |‹
-          </button>
-          <button
-            aria-label="Previous page"
-            :disabled="busy || page.offset === 0"
-            @click="emit('goto', Math.max(0, page.offset - page.size))"
-          >
-            ‹
-          </button>
-          <span class="pager-range"
-            >{{ formatCount(page.offset + 1) }}–{{
-              formatCount(page.offset + page.size)
-            }}</span
-          >
-          <button
-            aria-label="Next page"
-            :disabled="busy"
-            @click="emit('goto', page.offset + page.size)"
-          >
-            ›
-          </button>
-          <label class="pager-size"
-            >Rows
-            <select
-              aria-label="Rows per page"
-              :value="page.size"
-              :disabled="busy"
-              @change="
-                emit(
-                  'resize',
-                  Number(($event.target as HTMLSelectElement).value),
-                )
-              "
-            >
-              <option v-for="size in PAGE_SIZES" :key="size" :value="size">
-                {{ formatCount(size) }}
-              </option>
-            </select>
-          </label>
-        </div>
+        <ResultPager
+          unloaded
+          :page="page"
+          :busy="busy"
+          @goto="emit('goto', $event)"
+          @resize="emit('resize', $event)"
+        />
       </div>
       <template v-else-if="hasData && result">
         <div class="result-actions">
@@ -562,7 +548,7 @@ const outputStatus = computed(() => {
           <span v-if="importMessage" role="status">{{ importMessage }}</span>
           <button
             class="secondary-button result-find-toggle"
-            title="Find in results (⌘F)"
+            :title="shortcutLabel('find', 'Find in loaded rows')"
             :aria-pressed="findOpen"
             :disabled="previewing"
             @click="findOpen ? closeFind() : openFind()"
@@ -578,10 +564,24 @@ const outputStatus = computed(() => {
           </button>
           <button
             class="secondary-button"
-            :disabled="previewing || !result.sets[setIndex]?.rowCount"
+            :disabled="
+              previewing ||
+              (!result.sets[setIndex]?.rowCount && !edits?.inserts.length)
+            "
             @click="grid?.openRowView()"
           >
             Row View
+          </button>
+          <button
+            class="secondary-button"
+            :aria-pressed="!!grid?.inspectorOpen"
+            :disabled="
+              previewing ||
+              (!result.sets[setIndex]?.rowCount && !edits?.inserts.length)
+            "
+            @click="grid?.toggleInspector()"
+          >
+            Inspector
           </button>
           <button
             v-if="importable"
@@ -666,6 +666,9 @@ const outputStatus = computed(() => {
           v-if="page"
           :key="`${tabId}:${page.source.nodeId}`"
           v-model:draft="clauseDraft"
+          :columns="result?.sets[setIndex]?.columns ?? edits?.info?.columns"
+          :engine="page.source.engine"
+          @clauses="emit('clauses', $event)"
           :filter="page.filter"
           :order="page.order"
           :busy="busy"
@@ -680,13 +683,13 @@ const outputStatus = computed(() => {
           v-if="findOpen"
           class="result-find"
           role="search"
-          aria-label="Find in results"
+          aria-label="Find in loaded rows"
         >
           <input
             ref="findInput"
             type="search"
-            aria-label="Find in results"
-            placeholder="Find in results"
+            aria-label="Find in loaded rows"
+            placeholder="Find in loaded rows"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
@@ -699,7 +702,7 @@ const outputStatus = computed(() => {
           <button
             class="icon-button"
             aria-label="Previous match"
-            title="Previous match (⇧Enter)"
+            :title="keys('Previous match (Shift+Enter)')"
             :disabled="!findTerm"
             @click="findNext(-1)"
           >
@@ -740,6 +743,10 @@ const outputStatus = computed(() => {
             :table-name="page && setIndex === 0 ? page.source.from : undefined"
             :edits="setIndex === 0 ? edits : null"
             :find-term="findOpen ? findTerm : ''"
+            @filter-value="
+              clauseDraft.filter = $event;
+              emit('filter', $event);
+            "
             @selection="selectedRange"
             @sort="emit('sort', $event)"
             @local-sorted="onLocalSorted"
@@ -797,6 +804,7 @@ const outputStatus = computed(() => {
       @refresh-analysis="refreshAnalysis"
     />
     <div v-else class="messages-panel" role="tabpanel" aria-label="Messages">
+      <p v-if="copyMessageStatus" role="status">{{ copyMessageStatus }}</p>
       <template v-if="messageOutcome">
         <p v-if="!messageOutcome.messages?.length">
           {{
@@ -823,6 +831,9 @@ const outputStatus = computed(() => {
               Go to error
             </button>
           </div>
+          <button class="secondary-button" @click="copyMessage(message.text)">
+            Copy message
+          </button>
           <pre>{{ message.text }}</pre>
           <small v-if="message.truncated">Message shortened.</small>
         </article>

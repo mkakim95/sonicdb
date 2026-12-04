@@ -1,3 +1,4 @@
+import { shortcutRegistry } from "../platform/shortcutLabels";
 import type { PaletteCommand } from "../components/CommandPalette.vue";
 import type { ConnectionProfile } from "../connections/types";
 import { QUERY_HISTORY_VISIBLE } from "../features";
@@ -9,6 +10,7 @@ interface WorkbenchCommandContext {
   session: Pick<QueryTab, "busy" | "profileId" | "checking" | "closing">;
   profiles: readonly ConnectionProfile[];
   desktop: boolean;
+  theme: ThemePreference;
   sidebarHidden: boolean;
   verticalMode: VerticalMode;
   actions: {
@@ -47,114 +49,170 @@ export function workbenchCommands({
   profiles,
   desktop,
   sidebarHidden,
+  theme: selectedTheme,
   verticalMode,
   actions,
 }: WorkbenchCommandContext): PaletteCommand[] {
+  const inGroup = (group: string, commands: PaletteCommand[]) =>
+    commands.map((command) => ({ ...command, group }));
   return [
-    { label: "Saved Queries", run: actions.savedQueries },
-    ...(QUERY_HISTORY_VISIBLE
-      ? [{ label: "Query History", run: actions.queryHistory }]
-      : []),
-    {
-      label: "Go to Table",
-      keywords: "schema explorer",
-      keys: "Mod+O",
-      run: actions.goToTable,
-    },
-    { label: "Recent Tabs", keys: "Mod+E", run: actions.recentTabs },
-    { label: "New SQL Tab", keys: "Mod+T", run: actions.addTab },
-    {
-      label: "Reopen Closed Tab",
-      keys: "Shift+Mod+T",
-      run: actions.restoreTab,
-    },
-    {
-      label: "Close Tab",
-      keys: "Mod+W",
-      run: actions.closeTab,
-    },
-    {
-      label: "Open SQL File",
-      keys: "Shift+Mod+O",
-      run: actions.openSqlFile,
-    },
-    { label: "Save SQL File", keys: "Mod+S", run: actions.saveSqlFile },
-    {
-      label: "Save SQL File As",
-      keys: "Shift+Mod+S",
-      run: actions.saveSqlFileAs,
-    },
-    {
-      label: "Run Query or Selection",
-      keys: "Mod+Enter",
-      run: () => actions.runQuery(false),
-    },
-    {
-      label: "Run Entire Script",
-      keys: "Shift+Mod+Enter",
-      run: () => actions.runQuery(true),
-    },
-    ...(session.busy
-      ? [{ label: "Cancel Query", keys: "Mod+.", run: actions.cancelQuery }]
-      : []),
-    { label: "Format SQL", keys: "Alt+Mod+L", run: actions.formatSql },
-    { label: "Find in Results", run: actions.findInResults },
-    {
-      label: sidebarHidden ? "Show Connection Tree" : "Hide Connection Tree",
-      run: actions.toggleTree,
-    },
-    {
-      label:
-        verticalMode === "editor"
-          ? "Restore Editor Panel"
-          : "Expand Editor Panel",
-      run: () => actions.toggleVertical("editor"),
-    },
-    {
-      label:
-        verticalMode === "results"
-          ? "Restore Results Panel"
-          : "Expand Results Panel",
-      run: () => actions.toggleVertical("results"),
-    },
-    ...(desktop
-      ? [
-          {
-            label: "Import Connection Profiles",
-            run: () => actions.transferProfiles("import"),
-          },
-        ]
-      : []),
-    ...(profiles.length
-      ? [
-          {
-            label: "Export Connection Profiles",
-            run: () => actions.transferProfiles("export"),
-          },
-        ]
-      : []),
-    { label: "Settings", run: actions.settings },
-    ...THEMES.map((theme) => ({
-      label: `Theme · ${themeNames[theme]}`,
-      run: () => actions.setTheme(theme),
-    })),
-    ...profiles.flatMap((profile) => [
-      ...(session.profileId !== profile.id &&
-      !session.checking &&
-      !session.closing
+    ...inGroup("Navigate", [
+      {
+        label: "Saved Queries",
+        keys: shortcutRegistry.savedQueries.binding,
+        run: actions.savedQueries,
+      },
+      ...(QUERY_HISTORY_VISIBLE
         ? [
             {
-              label: `Switch Connection · ${profile.name}`,
-              detail: profile.host,
-              run: () => actions.chooseConnection(profile.id),
+              label: "Query History",
+              keys: shortcutRegistry.queryHistory.binding,
+              run: actions.queryHistory,
             },
           ]
         : []),
       {
-        label: `Session Monitor · ${profile.name}`,
-        detail: profile.host,
-        run: () => actions.openMonitor(profile),
+        label: "Go to Table",
+        keywords: "schema explorer",
+        keys: shortcutRegistry.goToTable.binding,
+        run: actions.goToTable,
+      },
+      {
+        label: "Recent Tabs",
+        keys: shortcutRegistry.recentTabs.binding,
+        run: actions.recentTabs,
       },
     ]),
+    ...inGroup("Tabs and files", [
+      {
+        label: "New SQL Tab",
+        keys: shortcutRegistry.newTab.binding,
+        run: actions.addTab,
+      },
+      {
+        label: "Reopen Closed Tab",
+        keys: shortcutRegistry.restoreTab.binding,
+        run: actions.restoreTab,
+      },
+      {
+        label: "Close Tab",
+        keys: shortcutRegistry.closeTab.binding,
+        run: actions.closeTab,
+      },
+      {
+        label: "Open SQL File",
+        keys: shortcutRegistry.openFile.binding,
+        run: actions.openSqlFile,
+      },
+      {
+        label: "Save SQL File",
+        keys: shortcutRegistry.saveFile.binding,
+        run: actions.saveSqlFile,
+      },
+      {
+        label: "Save SQL File As",
+        keys: shortcutRegistry.saveFileAs.binding,
+        run: actions.saveSqlFileAs,
+      },
+    ]),
+    ...inGroup("Query", [
+      {
+        label: "Run Query or Selection",
+        keys: shortcutRegistry.run.binding,
+        run: () => actions.runQuery(false),
+      },
+      {
+        label: "Run Entire Script",
+        keys: shortcutRegistry.runAll.binding,
+        run: () => actions.runQuery(true),
+      },
+      ...(session.busy
+        ? [
+            {
+              label: "Cancel Query",
+              keys: shortcutRegistry.cancel.binding,
+              run: actions.cancelQuery,
+            },
+          ]
+        : []),
+      {
+        label: "Format SQL",
+        keys: shortcutRegistry.format.binding,
+        run: actions.formatSql,
+      },
+      { label: "Find in Results", run: actions.findInResults },
+    ]),
+    ...inGroup("View", [
+      {
+        keys: shortcutRegistry.toggleTree.binding,
+        label: sidebarHidden ? "Show Connection Tree" : "Hide Connection Tree",
+        run: actions.toggleTree,
+      },
+      {
+        label:
+          verticalMode === "editor"
+            ? "Restore Editor Panel"
+            : "Expand Editor Panel",
+        run: () => actions.toggleVertical("editor"),
+      },
+      {
+        label:
+          verticalMode === "results"
+            ? "Restore Results Panel"
+            : "Expand Results Panel",
+        run: () => actions.toggleVertical("results"),
+      },
+    ]),
+    ...inGroup("Connections", [
+      ...(desktop
+        ? [
+            {
+              label: "Import Connection Profiles",
+              run: () => actions.transferProfiles("import"),
+            },
+          ]
+        : []),
+      ...(profiles.length
+        ? [
+            {
+              label: "Export Connection Profiles",
+              run: () => actions.transferProfiles("export"),
+            },
+          ]
+        : []),
+    ]),
+    ...inGroup("Appearance", [
+      {
+        label: "Settings",
+        keys: shortcutRegistry.settings.binding,
+        run: actions.settings,
+      },
+      ...THEMES.map((theme) => ({
+        label: `Theme · ${themeNames[theme]}`,
+        current: theme === selectedTheme,
+        run: () => actions.setTheme(theme),
+      })),
+    ]),
+    ...inGroup(
+      "Profiles",
+      profiles.flatMap((profile) => [
+        ...(session.profileId !== profile.id &&
+        !session.checking &&
+        !session.closing
+          ? [
+              {
+                label: `Switch Connection · ${profile.name}`,
+                detail: profile.host,
+                run: () => actions.chooseConnection(profile.id),
+              },
+            ]
+          : []),
+        {
+          label: `Session Monitor · ${profile.name}`,
+          detail: profile.host,
+          run: () => actions.openMonitor(profile),
+        },
+      ]),
+    ),
   ];
 }

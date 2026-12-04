@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { installNativeMock } from "./nativeMock";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -230,7 +231,7 @@ test("the Tx menu opens the same dialog, and Escape hands focus back to Tx", asy
 }) => {
   await desktop(page);
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("p1");
+  await chooseConnection(page, "p1");
   await page.getByRole("button", { name: /^Tx:/ }).click();
   await page.getByRole("menuitem", { name: "Transaction settings…" }).click();
   await expect(settings(page)).toBeVisible();
@@ -351,8 +352,7 @@ test("System follows the OS, and an explicit theme ignores it", async ({
       () => getComputedStyle(document.documentElement).colorScheme,
     ),
   ).toBe("light");
-  // The toolbar's native select is inserted late to dodge a WebKit cache of
-  // theme variables; a theme changed at runtime must still reach it.
+  // The connection menu trigger follows a theme changed at runtime.
   const select = page.getByLabel("Query connection");
   await expect(select).toHaveCSS("background-color", "rgb(236, 239, 240)");
   await settings(page).getByLabel("Theme").selectOption("dark");

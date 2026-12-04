@@ -5,7 +5,7 @@ import type {
   DesignerMode,
   DesignerHandoff,
 } from "../designer/useTableDesigner";
-import { nextTick, ref, useTemplateRef } from "vue";
+import { computed, nextTick, ref, useTemplateRef } from "vue";
 import { ROOT } from "../metadata/tree";
 import {
   containerMenu,
@@ -19,10 +19,12 @@ import {
 } from "../metadata/objectActions";
 import {
   MAX_CHILDREN,
+  MIN_SEARCH_CHARS,
   type MetadataNode,
   type MetadataSearchHit,
 } from "../metadata/types";
 import { useSchemaExplorer } from "../metadata/useSchemaExplorer";
+import { useTreeKeyboard } from "../metadata/useTreeKeyboard";
 import { useVirtualRows } from "../metadata/useVirtualRows";
 import type { SidebarRow } from "../metadata/sidebar";
 import { DEFAULT_PAGE_SIZE } from "../queries/paging";
@@ -71,6 +73,8 @@ const emit = defineEmits<{
   monitor: [profile: ConnectionProfile];
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
+  renameFolder: [name: string];
+  moveToFolder: [id: string, folder: string];
   /** A new data source, filed into the folder its menu was opened on. */
   newInFolder: [request: { folder: string; engine: ConnectionPreset }];
   /** A table or view was double-clicked: open its rows. */
@@ -110,6 +114,7 @@ const {
   folderOpen,
   rootOf,
   selected,
+  collapseAll,
   toggleFolder,
   toggleConnection,
   activate,
@@ -158,6 +163,8 @@ const stateOf = (id: string): ConnectionState => props.states[id] ?? "none";
 function indent(depth: number) {
   return { paddingLeft: `${10 + depth * 13}px` };
 }
+const kindDescription = (kind: MetadataNode["kind"]) =>
+  kind.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 function hitLabel(hit: MetadataSearchHit) {
   const name = [hit.database, hit.namespace, hit.object, hit.column]
     .filter(Boolean)
@@ -179,11 +186,7 @@ function openFolderMenu(
 ) {
   void folderMenu.value?.openAt(event, name, held);
 }
-/**
- * Every row's own menu, on right-click or the keyboard's menu key: the
- * reference's Database Explorer puts what a row can do there, and nothing
- * but the twisty and the name is drawn on the row itself.
- */
+/** The same menu opens from the row action button, context click, or keyboard. */
 const treeMenu = useTemplateRef<InstanceType<typeof TreeMenu>>("treeMenu");
 const { colors, setColor, colorOf } = useConnectionColors();
 type MenuTarget =
@@ -209,6 +212,26 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
     ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
     { id: "edit", label: "Edit…", glyph: "✎", separated: true },
     { id: "duplicate", label: "Duplicate", glyph: "⧉" },
+    {
+      id: "folder",
+      label: "Move to folder",
+      glyph: "▱",
+      children: [
+        { id: "folder:", label: "No folder", current: !profile.folder },
+        ...[
+          ...new Set([
+            ...props.madeFolders,
+            ...props.profiles.map((p) => p.folder).filter(Boolean),
+          ]),
+        ]
+          .sort((a, b) => a.localeCompare(b))
+          .map((name) => ({
+            id: "folder:" + name,
+            label: name,
+            current: profile.folder === name,
+          })),
+      ],
+    },
     {
       id: "color",
       label: "Color",
@@ -421,6 +444,10 @@ function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
   const { profile } = target;
+  if (id.startsWith("folder:") && target.kind === "connection") {
+    emit("moveToFolder", profile.id, id.slice(7));
+    return;
+  }
   if (id.startsWith("color:")) {
     setColor(profile.id, (id.slice(6) as ConnectionColor) || null);
     return;
@@ -482,7 +509,15 @@ function goToSources(): GoToSource[] {
 function searchSource(source: GoToSource, text: string) {
   return tree.searchObjects(source.profile.id, text, source.databases);
 }
+const refreshProfile = computed(
+  () => profileOf(target.value) ?? props.profiles[0],
+);
 defineExpose({
+  collapseAll,
+  canRefresh: computed(() => desktop && !!refreshProfile.value),
+  refreshCurrent: () => {
+    if (refreshProfile.value) refresh(refreshProfile.value);
+  },
   goToTable: () => goTo.value?.open(),
   revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
     reveal(request.hit, request.profileId),
@@ -491,12 +526,88 @@ defineExpose({
 function onSearch(event: Event) {
   searchFor((event.target as HTMLInputElement).value);
 }
-/**
- * Double-clicking a table or view opens its rows, as DataGrip's own explorer
- * does; any other object opens its definition. The two clicks underneath have
- * already toggled this node twice, which leaves it exactly as it was found,
- * so opening never also moves the tree.
- */
+const searchInput = ref<HTMLInputElement | null>(null);
+const hitList = ref<HTMLElement | null>(null);
+const searchable = computed(
+  () =>
+    term.value.trim().length >= MIN_SEARCH_CHARS &&
+    !!target.value &&
+    !paused(target.value),
+);
+const searching = computed(
+  () =>
+    searchable.value &&
+    (state.value?.term !== term.value.trim() || state.value?.searching),
+);
+const hits = computed(() =>
+  searchable.value && !searching.value ? (state.value?.hits ?? []) : [],
+);
+function searchKey(event: KeyboardEvent) {
+  const buttons = [
+    ...(hitList.value?.querySelectorAll<HTMLButtonElement>(".explorer-hit") ??
+      []),
+  ];
+  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  if (event.key === "Escape") {
+    searchFor("");
+    searchInput.value?.focus();
+  } else if (!buttons.length) return;
+  else if (event.key === "ArrowDown")
+    buttons[(at + 1) % buttons.length]?.focus();
+  else if (event.key === "ArrowUp")
+    buttons[at <= 0 ? buttons.length - 1 : at - 1]?.focus();
+  else if (event.key === "Enter" && at === -1) buttons[0]?.click();
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+function toggleRow(row: SidebarRow) {
+  if (row.kind === "folder") toggleFolder(row.name);
+  else if (row.kind === "connection") toggleConnection(row.profile);
+  else if (row.row.kind === "node") activate(row.profileId, row.row);
+}
+const { focusKey, tabStop, treeKey } = useTreeKeyboard({
+  rows,
+  drawn,
+  host: treeElement,
+  scrollToIndex,
+  toggleRow,
+  openRow(row) {
+    if (
+      row.kind === "object" &&
+      row.row.kind === "node" &&
+      nodeActivation(row.row.node)
+    ) {
+      activate(row.profileId, row.row, false);
+      openNode(row.profileId, row.row.node);
+    } else toggleRow(row);
+  },
+});
+function rowActions(event: MouseEvent, row: SidebarRow) {
+  if (row.kind === "folder") openFolderMenu(event, row.name, row.held);
+  else if (row.kind === "connection") openConnectionMenu(event, row.profileId);
+  else if (row.row.kind === "node")
+    openNodeMenu(event, row.profileId, row.row.node);
+}
+function hasActions(row: SidebarRow) {
+  if (row.kind !== "object") return true;
+  const profile = profileOf(row.profileId);
+  return (
+    !!profile &&
+    row.row.kind === "node" &&
+    (row.row.node.kind === "database" ||
+      objectItems(profile, row.row.node).length > 0)
+  );
+}
+function rowName(row: SidebarRow) {
+  return row.kind === "folder"
+    ? row.name
+    : row.kind === "connection"
+      ? row.profile.name
+      : row.row.kind === "node"
+        ? row.row.node.name
+        : "";
+}
 function openNode(profileId: string, node: MetadataNode) {
   const profile = props.profiles.find(({ id }) => id === profileId);
   if (!profile) return;
@@ -512,8 +623,17 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
     <p v-if="!desktop" class="explorer-message">
       Object browsing is available in the desktop app.
     </p>
+    <p
+      v-else-if="profiles.length && targetName"
+      class="explorer-scope"
+      :title="targetName"
+    >
+      Search in {{ targetName }}
+    </p>
     <input
-      v-else-if="profiles.length"
+      v-if="desktop && profiles.length"
+      ref="searchInput"
+      @keydown="searchKey"
       class="explorer-search"
       type="search"
       aria-label="Search objects"
@@ -527,21 +647,63 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       :value="term"
       @input="onSearch"
     />
-    <p v-if="searchScope" class="explorer-message" role="status">
+    <p v-if="term.trim().length === 1" class="explorer-message" role="status">
+      Type at least {{ MIN_SEARCH_CHARS }} characters to search.
+    </p>
+    <p v-else-if="searching" class="explorer-message" role="status">
+      Searching…
+    </p>
+    <p
+      v-else-if="
+        searchable &&
+        !hits.length &&
+        !state?.searchError &&
+        !state?.searchFailures.length
+      "
+      class="explorer-message"
+      role="status"
+    >
+      No objects match “{{ term.trim() }}”.
+    </p>
+    <p
+      v-if="searchScope && searchable && !searching"
+      class="explorer-message"
+      role="status"
+    >
       Search covers {{ searchScope }}. Expand another database in the tree to
       search it too.
     </p>
     <p v-if="listenerError" class="explorer-message" role="status">
       {{ listenerError }}
+      <button
+        class="notice-dismiss"
+        aria-label="Dismiss automatic update notice"
+        @click="listenerError = ''"
+      >
+        ×
+      </button>
     </p>
     <p v-if="notice" class="explorer-message" role="alert">
       {{ notice }}
+      <button
+        class="notice-dismiss"
+        aria-label="Dismiss explorer notice"
+        @click="notice = ''"
+      >
+        ×
+      </button>
     </p>
-    <p v-if="state?.searchError" class="explorer-message" role="status">
+    <p
+      v-if="searchable && !searching && state?.searchError"
+      class="explorer-message"
+      role="status"
+    >
       {{ state.searchError }}
     </p>
     <p
-      v-for="failure in state?.searchFailures ?? []"
+      v-for="failure in searchable && !searching
+        ? (state?.searchFailures ?? [])
+        : []"
       :key="`${failure.database ?? ''}/${failure.group}`"
       class="explorer-message"
       role="status"
@@ -550,16 +712,36 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       }}{{ failure.database ? ` in ${failure.database}` : "" }}:
       {{ failure.message }}
     </p>
-    <div v-if="state?.hits.length" class="explorer-hits">
+    <div
+      v-if="hits.length"
+      ref="hitList"
+      class="explorer-hits"
+      @keydown="searchKey"
+    >
       <button
-        v-for="hit in state.hits"
+        v-for="hit in hits"
         :key="hit.path[hit.path.length - 1] ?? hitLabel(hit)"
         class="explorer-hit"
+        :title="hitLabel(hit)"
+        :aria-label="hitLabel(hit)"
+        :aria-description="kindDescription(hit.kind)"
         @click="reveal(hit)"
       >
-        {{ hitLabel(hit) }}
+        <MetadataIcon :kind="hit.kind" /><span class="explorer-name">{{
+          hit.column || hit.object || hit.namespace || hit.database
+        }}</span
+        ><small class="explorer-detail">{{
+          [
+            hit.database,
+            hit.namespace,
+            hit.column ? hit.object : null,
+            hit.detail,
+          ]
+            .filter(Boolean)
+            .join(".")
+        }}</small>
       </button>
-      <p v-if="state.hitsTruncated" class="explorer-marker">
+      <p v-if="state?.hitsTruncated" class="explorer-marker">
         More matches exist. Narrow the search.
       </p>
     </div>
@@ -569,6 +751,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       role="tree"
       aria-label="Connections and objects"
       @scroll="onScroll"
+      @keydown="treeKey"
     >
       <div
         class="tree-spacer"
@@ -576,7 +759,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
         :style="{ height: `${before}px` }"
       />
       <div
-        v-for="{ row } in drawn"
+        v-for="{ row, index } in drawn"
+        :data-tree-index="index"
         :key="row.key"
         :ref="measure(row)"
         class="tree-slot"
@@ -594,8 +778,13 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
         <div v-if="row.kind === 'folder'" class="connection-item" role="none">
           <button
             role="treeitem"
+            :tabindex="row.key === tabStop ? 0 : -1"
+            @focus="focusKey = row.key"
             class="explorer-node folder-node"
             :style="indent(0)"
+            :aria-selected="selected(row)"
+            :class="{ selected: selected(row) }"
+            :title="row.name"
             :aria-level="1"
             :aria-expanded="folderOpen(row.name)"
             @click="toggleFolder(row.name)"
@@ -619,12 +808,15 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
           <div class="connection-item" data-status-row role="none">
             <button
               role="treeitem"
+              :tabindex="row.key === tabStop ? 0 : -1"
+              @focus="focusKey = row.key"
               class="explorer-node connection-node"
               :class="{
                 selected: selected(row),
                 colored: !!colorOf(row.profileId),
               }"
               :style="indent(row.depth)"
+              :title="`${row.profile.name} · ${row.profile.host} · ${engineLabel(row.profile)} · ${connectionLabel(stateOf(row.profileId))}`"
               :aria-level="row.depth + 1"
               :aria-expanded="desktop ? opened(row.profileId) : undefined"
               :aria-selected="selected(row)"
@@ -648,19 +840,30 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                   ><span
                     class="status-dot"
                     :data-state="stateOf(row.profileId)"
-                  />{{ connectionLabel(stateOf(row.profileId)) }} ·
-                  {{ engineLabel(row.profile) }} · {{ row.profile.host }}</small
+                  />{{ row.profile.host }} · {{ engineLabel(row.profile) }} ·
+                  {{ connectionLabel(stateOf(row.profileId)) }}</small
                 ></span
               ><abbr
                 v-if="row.profile.readOnly"
                 class="read-only-badge"
                 title="Read-only connection"
                 >RO</abbr
-              ><span
+              ><svg
                 v-if="rootOf(row.profileId)?.loading"
                 class="explorer-spinner"
                 aria-hidden="true"
-              />
+                viewBox="0 0 16 16"
+              >
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-dasharray="27 11"
+                />
+              </svg>
             </button>
           </div>
           <p
@@ -668,7 +871,10 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             class="explorer-message"
             role="status"
           >
-            Objects disconnected. Refresh to reconnect.
+            Objects disconnected.
+            <button class="explorer-reconnect" @click="refresh(row.profile)">
+              Reconnect
+            </button>
           </p>
           <p
             v-if="tree.profiles[row.profileId]?.warning"
@@ -676,6 +882,13 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             role="status"
           >
             {{ tree.profiles[row.profileId]?.warning }}
+            <button
+              class="notice-dismiss"
+              aria-label="Dismiss connection warning"
+              @click="tree.profiles[row.profileId]!.warning = ''"
+            >
+              ×
+            </button>
           </p>
           <div
             v-if="opened(row.profileId) && rootOf(row.profileId)?.error"
@@ -691,6 +904,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
           <button
             v-if="row.row.kind === 'node'"
             role="treeitem"
+            :tabindex="row.key === tabStop ? 0 : -1"
+            @focus="focusKey = row.key"
             class="explorer-node"
             :class="{
               selected: selected(row),
@@ -704,11 +919,20 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             :aria-selected="selected(row)"
             :aria-busy="row.row.state.loading || undefined"
             :title="
-              opensRows(row.row.node)
-                ? `Double-click to open the first ${DEFAULT_PAGE_SIZE} rows`
-                : undefined
+              [
+                row.row.node.name,
+                row.row.node.detail,
+                opensRows(row.row.node)
+                  ? `Double-click to open the first ${DEFAULT_PAGE_SIZE} rows`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
             "
-            @click="activate(row.profileId, row.row)"
+            :aria-description="kindDescription(row.row.node.kind)"
+            @click="
+              activate(row.profileId, row.row, !nodeActivation(row.row.node))
+            "
             @dblclick="openNode(row.profileId, row.row.node)"
             @contextmenu.prevent="
               openNodeMenu($event, row.profileId, row.row.node)
@@ -720,13 +944,19 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               openNodeMenu($event, row.profileId, row.row.node)
             "
           >
-            <span class="explorer-twisty" aria-hidden="true">{{
-              row.row.node.expandable
-                ? row.row.state.expanded
-                  ? "▼"
-                  : "▶"
-                : ""
-            }}</span>
+            <span
+              class="explorer-twisty"
+              aria-hidden="true"
+              @click.stop="activate(row.profileId, row.row)"
+              @dblclick.stop
+              >{{
+                row.row.node.expandable
+                  ? row.row.state.expanded
+                    ? "▼"
+                    : "▶"
+                  : ""
+              }}</span
+            >
             <MetadataIcon
               :kind="
                 row.row.node.kind === 'column' && row.row.node.primaryKey
@@ -738,11 +968,22 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             <span v-if="row.row.node.detail" class="explorer-detail">{{
               row.row.node.detail
             }}</span>
-            <span
+            <svg
               v-if="row.row.state.loading"
               class="explorer-spinner"
               aria-hidden="true"
-            />
+              viewBox="0 0 16 16"
+            >
+              <circle
+                cx="8"
+                cy="8"
+                r="6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-dasharray="27 11"
+              />
+            </svg>
           </button>
           <p
             v-else-if="row.row.kind === 'truncated'"
@@ -774,6 +1015,16 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             ><button @click="retry(row.profileId, row.row.id)">Retry</button>
           </div>
         </template>
+        <button
+          v-if="hasActions(row)"
+          class="explorer-actions"
+          tabindex="-1"
+          :aria-label="`Actions for ${rowName(row)}`"
+          :title="`Actions for ${rowName(row)}`"
+          @click="rowActions($event, row)"
+        >
+          ⋯
+        </button>
       </div>
       <div
         class="tree-spacer"
@@ -785,6 +1036,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       ref="folderMenu"
       @data-source="(folder, engine) => emit('newInFolder', { folder, engine })"
       @remove-folder="emit('removeFolder', $event)"
+      @rename-folder="emit('renameFolder', $event)"
     />
     <TableDesigner
       v-if="designer"

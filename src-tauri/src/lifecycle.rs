@@ -128,7 +128,7 @@ fn sql_file_action_for_menu_id(id: &str) -> Option<&'static str> {
 pub fn create_protected_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, Submenu};
 
     let quit_spec = protected_quit_menu_spec();
     let menu = Menu::default(app)?;
@@ -185,7 +185,56 @@ pub fn create_protected_menu<R: tauri::Runtime>(
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
-    file_menu.insert_items(&[&open, &save, &save_as], 0)?;
+    let command = |id: &str, label: &str, key: Option<&str>| {
+        MenuItem::with_id(app, format!("sonicdb.workbench.{id}"), label, true, key)
+    };
+    app_menu.insert(
+        &command("settings", "Settings…", Some("CmdOrCtrl+Comma"))?,
+        2,
+    )?;
+    let new_tab = command("newTab", "New SQL Tab", Some("CmdOrCtrl+T"))?;
+    file_menu.insert_items(&[&new_tab, &open, &save, &save_as], 0)?;
+    let view = menu
+        .items()?
+        .into_iter()
+        .nth(3)
+        .and_then(|item| item.as_submenu().cloned())
+        .ok_or_else(|| std::io::Error::other("default macOS View menu is missing"))?;
+    view.insert(
+        &command(
+            "toggleTree",
+            "Toggle Connection Tree",
+            Some("CmdOrCtrl+Shift+B"),
+        )?,
+        0,
+    )?;
+    view.insert(&command("palette", "Command Palette…", None)?, 1)?;
+    let query = Submenu::new(app, "Query", true)?;
+    // Keep Enter with the webview, where it can also apply edits and submit fields.
+    for (id, label, key) in [
+        ("run", "Run Current Query or Selection", None),
+        ("runAll", "Run Entire Script", None),
+        ("cancel", "Stop Query", None),
+        ("format", "Format SQL", Some("Alt+CmdOrCtrl+L")),
+        ("queryHistory", "Query History…", Some("Alt+CmdOrCtrl+Y")),
+        ("savedQueries", "Saved Queries…", Some("Alt+CmdOrCtrl+S")),
+    ] {
+        query.append(&command(id, label, key)?)?;
+    }
+    let go = Submenu::new(app, "Go", true)?;
+    for (id, label, key) in [
+        (
+            "previousTab",
+            "Previous Tab",
+            Some("Shift+CmdOrCtrl+BracketLeft"),
+        ),
+        ("nextTab", "Next Tab", Some("Shift+CmdOrCtrl+BracketRight")),
+        ("recentTabs", "Recent Tabs…", None),
+        ("goToTable", "Go to Table…", Some("CmdOrCtrl+O")),
+    ] {
+        go.append(&command(id, label, key)?)?;
+    }
+    menu.insert_items(&[&query, &go], 4)?;
     Ok(menu)
 }
 
@@ -234,6 +283,12 @@ pub fn handle_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
                 "sql-file-action",
                 sql_file_action_for_menu_id(event.id().as_ref()).unwrap(),
             );
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::MenuEvent(event) => {
+            if let Some(action) = event.id().as_ref().strip_prefix("sonicdb.workbench.") {
+                let _ = app_handle.emit("workbench-action", action);
+            }
         }
         tauri::RunEvent::WindowEvent {
             event: tauri::WindowEvent::CloseRequested { api, .. },

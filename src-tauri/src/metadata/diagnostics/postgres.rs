@@ -22,7 +22,7 @@ SELECT s.pid, COALESCE(s.usename::text,''), COALESCE(s.datname::text,''), COALES
 CASE WHEN s.query_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - s.query_start))*1000)::bigint) END, \
 CASE WHEN s.xact_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - s.xact_start))*1000)::bigint) END, \
 s.wait_event_type, s.wait_event, pg_catalog.cardinality(blocking.pids), \
-COALESCE((SELECT pg_catalog.json_agg(pg_catalog.json_build_object('pid', b.pid::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(pg_catalog.left(a.query,512),''))) FROM (SELECT pg_catalog.unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json) \
+COALESCE((SELECT pg_catalog.json_agg(pg_catalog.json_build_object('pid', b.pid::text, 'startedAt', a.query_start::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(pg_catalog.left(a.query,512),''))) FROM (SELECT pg_catalog.unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json), s.query_start::text \
 FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) AS pids) blocking ORDER BY s.{order}");
     let client = catalog.client(None).await?;
     // PostgreSQL redacts other owners' statistics rather than returning a
@@ -51,6 +51,7 @@ FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) 
         .map(|row| {
             Ok(PostgresDiagnosticSession {
                 pid: row.get::<_, i32>(0).to_string(),
+                started_at: row.get(13),
                 user: row.get(1),
                 database: row.get(2),
                 application: row.get(3),

@@ -20,6 +20,7 @@ async function setup(
       };
       const session = {
         pid: "742",
+        startedAt: "2026-12-01 15:00:00+00",
         user: "reporter",
         database: "analytics",
         application: "billing",
@@ -33,6 +34,7 @@ async function setup(
         blockers: [
           {
             pid: "741",
+            startedAt: null,
             user: "writer",
             state: "idle in transaction",
             query: "UPDATE invoices SET total = 100 WHERE id = 1",
@@ -86,6 +88,10 @@ async function setup(
                   },
                 ]),
               list_active_queries: () => [],
+              cancel_active_query: (args) => {
+                Object.assign(window, { __cancelledDiagnostic: args });
+                return false;
+              },
               database_diagnostics: async (args) => {
                 if (!(
                   (args.profileId === "profile-1" &&
@@ -507,4 +513,34 @@ test("Redshift diagnostics show pending locks and visible holders on the same re
   expect(
     await page.evaluate(() => (window as any).__diagnosticsTest.calls),
   ).toEqual(["redshiftLocks"]);
+});
+
+test("diagnostic cancellation retains the snapshot identity and an idle blocker has no cancel action", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel blocking query" }),
+  ).toHaveCount(0);
+  await dialog
+    .getByRole("button", { name: "Cancel query", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "Cancel query", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(
+    dialog.getByText("That query is no longer active."),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as any).__cancelledDiagnostic),
+  ).toMatchObject({
+    id: "742",
+    user: "reporter",
+    startedAt: "2026-12-01 15:00:00+00",
+    targetKey: "route-1",
+  });
 });

@@ -34,6 +34,7 @@ export interface HistoryApi {
     profileId: string | null,
     filter: string,
     before: number | null,
+    status?: HistoryStatus,
   ): Promise<HistoryPage>;
   sql(id: number): Promise<string>;
   clear(profileId: string | null): Promise<number>;
@@ -46,17 +47,20 @@ function desktopOnly(): never {
 }
 
 export const historyApi: HistoryApi = {
-  page(profileId, filter, before) {
+  page(profileId, filter, before, status) {
     if (!isTauri()) desktopOnly();
-    return invoke("query_history_page", { profileId, filter, before }).then(
-      (page) => ({
-        ...page,
-        entries: page.entries.map((entry) => ({
-          ...entry,
-          status: historyStatus(entry.status),
-        })),
-      }),
-    );
+    return invoke("query_history_page", {
+      profileId,
+      filter,
+      before,
+      ...(status ? { status } : {}),
+    }).then((page) => ({
+      ...page,
+      entries: page.entries.map((entry) => ({
+        ...entry,
+        status: historyStatus(entry.status),
+      })),
+    }));
   },
   sql(id) {
     if (!isTauri()) desktopOnly();
@@ -112,10 +116,16 @@ export class QueryHistory {
   });
   /** Replies from any load but the newest are stale and dropped. */
   private generation = 0;
+  private status?: HistoryStatus;
 
   constructor(private readonly api: HistoryApi) {}
 
-  async load(profileId: string | null, filter: string): Promise<void> {
+  async load(
+    profileId: string | null,
+    filter: string,
+    status?: HistoryStatus,
+  ): Promise<void> {
+    this.status = status;
     this.state.scope = { profileId, filter };
     await this.read(profileId, filter, null, false);
   }
@@ -155,7 +165,9 @@ export class QueryHistory {
     const token = ++this.generation;
     this.state.loading = true;
     try {
-      const page = await this.api.page(profileId, filter, before);
+      const page = await (this.status
+        ? this.api.page(profileId, filter, before, this.status)
+        : this.api.page(profileId, filter, before));
       if (token !== this.generation) return;
       this.state.entries = append
         ? [...this.state.entries, ...page.entries]

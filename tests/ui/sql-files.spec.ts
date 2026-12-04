@@ -36,6 +36,11 @@ async function native(page: Page) {
           const callback = callbacks[eventHandlers["request-app-close"]];
           callback?.({ event: "request-app-close", payload: null });
         },
+        emitWorkbenchAction: (action: string) =>
+          callbacks[eventHandlers["workbench-action"]]?.({
+            event: "workbench-action",
+            payload: action,
+          }),
         emitFileAction: (action: string) => {
           const callback = callbacks[eventHandlers["sql-file-action"]];
           callback?.({ event: "sql-file-action", payload: action });
@@ -513,7 +518,68 @@ test("beforeunload flushes a draft and warns if storage refuses it", async ({
     return event.defaultPrevented;
   });
   expect(blocked).toBe(true);
-  await expect(page.locator(".platform-error")).toContainText(
+  await expect(page.locator(".workbench-notice.error")).toContainText(
     "SQL text could not be saved",
   );
+  await page
+    .locator(".workbench-notice.error")
+    .getByRole("button", { name: "Dismiss notification" })
+    .click();
+  await expect(page.locator(".workbench-notice.error")).toHaveCount(0);
+});
+
+test("native workbench menu events use the active workspace and respect modal focus", async ({
+  page,
+}) => {
+  await native(page);
+  await expect(page.getByRole("tab", { name: "Query 1" })).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).__fileMock.emitWorkbenchAction("newTab"),
+  );
+  await expect(page.getByRole("tab", { name: "Query 2" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.evaluate(() =>
+    (window as any).__fileMock.emitWorkbenchAction("settings"),
+  );
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await page.evaluate(() =>
+    (window as any).__fileMock.emitWorkbenchAction("newTab"),
+  );
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("tablist", { name: "SQL tabs" }).getByRole("tab"),
+  ).toHaveCount(2);
+  await page.evaluate(() =>
+    (window as any).__fileMock.emitWorkbenchAction("previousTab"),
+  );
+  await expect(page).toHaveTitle("Query 1 — No connection — SonicDB");
+});
+
+test("an informational toast expires independently of a concurrent save error", async ({
+  page,
+}) => {
+  await native(page);
+  await page.clock.install();
+  await page.evaluate((file) => {
+    (window as any).__fileMock.openResults.push({
+      status: "opened",
+      text: "SELECT 1;",
+      file,
+      normalizationNotice: true,
+    });
+    (window as any).__fileMock.emitFileAction("open");
+  }, file);
+  const notices = page.getByRole("complementary", { name: "Notifications" });
+  await expect(notices.getByRole("status")).toContainText("Mixed line endings");
+  await page.locator(".cm-content").fill("SELECT 2;");
+  await page.evaluate(() => {
+    (window as any).__fileMock.saveResult = "error";
+    (window as any).__fileMock.emitFileAction("save");
+  });
+  await expect(notices.getByRole("alert")).toContainText(/could not be saved/i);
+  await page.clock.fastForward(7100);
+  await expect(notices.getByRole("status")).toHaveCount(0);
+  await expect(notices.getByRole("alert")).toBeVisible();
 });

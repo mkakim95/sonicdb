@@ -31,6 +31,7 @@ export function useResultViewport(
     rowCount,
     offsets,
     pinned,
+    scrolledOrder,
     pinnedWidth,
     onReset,
   }: {
@@ -39,6 +40,7 @@ export function useResultViewport(
     rowCount: Readonly<Ref<number>>;
     offsets: Readonly<Ref<readonly number[]>>;
     pinned: Readonly<Ref<readonly number[]>>;
+    scrolledOrder: Readonly<Ref<readonly number[]>>;
     pinnedWidth: Readonly<Ref<number>>;
     onReset: () => void;
   },
@@ -49,12 +51,29 @@ export function useResultViewport(
     height = ref(250);
   const data = shallowRef<ResultViewport | null>(null),
     error = ref("");
+  const visibleColumns = computed(() => {
+    const from = columnAt(offsets.value, left.value);
+    const through = columnAt(
+      offsets.value,
+      left.value +
+        Math.max(0, width.value - ROW_LABEL_WIDTH - pinnedWidth.value),
+    );
+    const order = scrolledOrder.value;
+    let lo = 0,
+      hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (order[mid]! < from) lo = mid + 1;
+      else hi = mid;
+    }
+    return order.slice(lo, lo + 32).filter((c) => c <= through);
+  });
   const visible = computed(() => {
     const rowStart = Math.max(
       0,
       Math.min(rowCount.value, Math.floor(top.value / ROW_HEIGHT)),
     );
-    const columnStart = columnAt(offsets.value, left.value);
+    const columnStart = visibleColumns.value[0] ?? 0;
     return {
       rowStart,
       rowEnd: Math.min(
@@ -70,11 +89,8 @@ export function useResultViewport(
       columnEnd: Math.min(
         columns.value.length,
         columnStart + 32,
-        columnAt(
-          offsets.value,
-          left.value +
-            Math.max(0, width.value - ROW_LABEL_WIDTH - pinnedWidth.value),
-        ) + 1,
+        (visibleColumns.value[visibleColumns.value.length - 1] ?? columnStart) +
+          1,
       ),
     };
   });
@@ -82,17 +98,6 @@ export function useResultViewport(
     Array.from(
       { length: Math.max(0, visible.value.rowEnd - visible.value.rowStart) },
       (_, i) => visible.value.rowStart + i,
-    ),
-  );
-  const visibleColumns = computed(() =>
-    Array.from(
-      {
-        length: Math.max(
-          0,
-          visible.value.columnEnd - visible.value.columnStart,
-        ),
-      },
-      (_, i) => visible.value.columnStart + i,
     ),
   );
   const fetchWindow: ConstructorParameters<typeof WindowCache>[0] = (r) =>
@@ -112,13 +117,17 @@ export function useResultViewport(
   const pinnedRevision = ref(0);
 
   function refreshPinned() {
+    const extraColumns = [
+      ...pinned.value,
+      ...visibleColumns.value.filter((c) => c >= visible.value.columnEnd),
+    ];
     for (const [column, window] of pinnedCaches) {
-      if (pinned.value.includes(column)) continue;
+      if (extraColumns.includes(column)) continue;
       window.reset();
       pinnedCaches.delete(column);
     }
     const v = visible.value;
-    for (const column of pinned.value) {
+    for (const column of extraColumns) {
       if (column >= v.columnStart && column < v.columnEnd) continue;
       let window = pinnedCaches.get(column);
       if (!window) {
@@ -183,7 +192,7 @@ export function useResultViewport(
       top.value = host.value.scrollTop;
     }
   }
-  watch([visible, pinned], refresh);
+  watch([visible, pinned, visibleColumns], refresh);
   watch(
     [() => props.result.resultId, () => props.setIndex],
     () => {

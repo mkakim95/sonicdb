@@ -1,9 +1,11 @@
+import { chooseConnection } from "./chooseConnection";
 import { test, expect, type Page } from "@playwright/test";
 import type { CommandArgs, CommandResult } from "../../src/ipc/commands";
 import { installNativeMock } from "./nativeMock";
 
 type TrackedCommand =
   | "execute_query"
+  | "reveal_query_export"
   | "export_query"
   | "export_result_csv"
   | "export_result_json"
@@ -314,6 +316,9 @@ async function fixture(page: Page) {
               renamedKeys: 2,
             };
           },
+          reveal_query_export: (args) => {
+            state.calls.push({ command: "reveal_query_export", ...args });
+          },
           export_query: (args) => {
             state.calls.push({ command: "export_query", ...args });
             return new Promise((resolve) => {
@@ -350,7 +355,7 @@ async function fixture(page: Page) {
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("p");
+  await chooseConnection(page, "p");
 }
 test("keyboard runs and highlights the cursor statement, while Shift+Cmd+Enter runs all", async ({
   page,
@@ -360,7 +365,7 @@ test("keyboard runs and highlights the cursor statement, while Shift+Cmd+Enter r
   await editor.fill("SELECT 1;\nDELETE FROM important;");
   await editor.press("Meta+Home");
   await editor.press("Meta+Enter");
-  await expect(page.locator(".cm-query-executed")).toHaveText("SELECT 1;");
+  await expect(page.locator(".cm-query-executed")).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(
@@ -389,7 +394,10 @@ test("restored console keeps its original connection route", async ({
   await fixture(page);
   await page.locator(".cm-content").fill("SELECT 1;");
   await page.reload();
-  await expect(page.getByLabel("Query connection")).toHaveValue("p");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "p",
+  );
   await expect(page.locator(".cm-content")).toHaveText("SELECT 1;");
 });
 test("result cells, rows and columns can be selected and copied in multiple formats", async ({
@@ -413,7 +421,7 @@ test("result cells, rows and columns can be selected and copied in multiple form
   await page.getByRole("menuitem", { name: "Copy as CSV" }).click();
   await expect
     .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
-    .toBe('"exact_id","column_1"\n"exact-r0c0",\\N\n"exact-r1c0","exact-r1c1"');
+    .toBe('"exact_id","column_1"\n"exact-r0c0",\n"exact-r1c0","exact-r1c1"');
   await grid
     .getByRole("gridcell", { name: "Row 2, column_1" })
     .click({ button: "right" });
@@ -731,6 +739,10 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
   await expect(grid.getByRole("gridcell").nth(1)).toHaveText("NULL");
   expect(await grid.getByRole("gridcell").count()).toBeLessThan(600);
   await grid.getByRole("gridcell").nth(2).click();
+  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   await expect(page.getByLabel("Exact cell value")).toHaveText(
     "First exact page 🙂",
   );
@@ -743,6 +755,7 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
   await grid.getByRole("gridcell").first().click();
   for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowDown");
   await expect(grid).toBeFocused();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   await expect(
     page.getByLabel("Value inspector", { exact: true }),
   ).toContainText("Row 21");
@@ -820,6 +833,7 @@ test("formats JSON, folds nested values, and finds text inside collapsed branche
   }, json);
   await run(page);
   await page.getByRole("gridcell").nth(2).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   const inspector = page.getByLabel("Value inspector", { exact: true });
   await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
   await expect(inspector).not.toContainText("ada@example.com");
@@ -829,12 +843,12 @@ test("formats JSON, folds nested values, and finds text inside collapsed branche
   await inspector
     .getByRole("searchbox", { name: "Search in value" })
     .fill("needle");
-  await expect(inspector.getByText("1 match", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("1 of 1", { exact: true })).toBeVisible();
   await expect(inspector.locator("mark")).toHaveText("needle");
   await inspector
     .getByRole("searchbox", { name: "Search in value" })
     .fill("code");
-  await expect(inspector.getByText("2 matches", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("1 of 2", { exact: true })).toBeVisible();
   await inspector.getByRole("button", { name: "Next match" }).click();
   await expect(
     inspector.locator('.json-row[data-active="true"]'),
@@ -863,6 +877,7 @@ test("loads a JSON cell beyond the first 64 KiB before searching it", async ({
   }, json);
   await run(page);
   await page.getByRole("gridcell").nth(2).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   const inspector = page.getByLabel("Value inspector", { exact: true });
   await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
   await inspector
@@ -892,6 +907,7 @@ test("JSON view keeps large numeric tokens, duplicate keys, and source order", a
   }, json);
   await run(page);
   await page.getByRole("gridcell").nth(2).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   const lines = page.getByLabel("Formatted JSON").locator(".json-row");
   await expect(lines).toContainText([
     "{",
@@ -938,6 +954,7 @@ for (const colorScheme of ["light", "dark"] as const)
     await fixture(page);
     await run(page);
     await page.getByRole("gridcell").nth(2).click();
+    await page.getByRole("button", { name: "Inspector", exact: true }).click();
     await expect(page.getByLabel("Exact cell value")).toBeVisible();
     await page.screenshot({
       path: `test-results/result-inspector-${colorScheme}.png`,
@@ -953,6 +970,7 @@ test("discards late inspector responses across cell changes and query replacemen
     window.__resultFixture.holdCells = true;
   });
   await page.getByRole("gridcell").nth(0).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.__resultFixture.heldCells.length))
     .toBe(1);
@@ -1087,13 +1105,13 @@ test("⌘F in the results finds a cell, and ⌘F in the editor still searches th
   await expect(page.locator(".cm-search")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(
-    page.getByRole("search", { name: "Find in results" }),
+    page.getByRole("search", { name: "Find in loaded rows" }),
   ).toHaveCount(0);
 
   await grid.getByRole("gridcell").first().click();
   await expect(page.locator(".status-bar")).toContainText("Count 1");
   await page.keyboard.press("Meta+f");
-  const input = page.getByRole("searchbox", { name: "Find in results" });
+  const input = page.getByRole("searchbox", { name: "Find in loaded rows" });
   await expect(input).toBeFocused();
   await input.fill("needle");
   const found = page.locator(".result-find-status");
@@ -1188,6 +1206,7 @@ for (const [format, label] of [
     const dialog = page.getByRole("dialog", {
       name: "Execute query and export all rows",
     });
+    await expect(dialog.locator(".history-sql")).toHaveText("select 1;");
     await dialog.getByLabel("Format", { exact: true }).selectOption(format);
     if (format === "sql") {
       await expect(
@@ -1208,6 +1227,7 @@ for (const [format, label] of [
         ),
       )
       .toMatchObject({
+        targetKey: "result-fixture-route",
         options: {
           format,
           ...(format === "sql"
@@ -1224,6 +1244,35 @@ for (const [format, label] of [
     await expect(
       page.getByRole("status").filter({ hasText: `to ${label}.` }),
     ).toBeVisible();
+    if (format === "sql") {
+      if (await page.evaluate(() => navigator.platform.includes("Mac"))) {
+        await page.getByRole("button", { name: "Reveal in Finder" }).click();
+        const ids = await page.evaluate(() =>
+          window.__resultFixture.calls
+            .filter(
+              (c) =>
+                c.command === "export_query" ||
+                c.command === "reveal_query_export",
+            )
+            .map((c) => c.exportId),
+        );
+        expect(ids).toHaveLength(2);
+        expect(ids[0]).toBe(ids[1]);
+      }
+      await page.getByRole("button", { name: "Export", exact: true }).click();
+      await page
+        .getByRole("menuitem", {
+          name: "Execute query and export all rows…",
+          exact: true,
+        })
+        .click();
+      await expect(dialog.getByLabel("Format", { exact: true })).toHaveValue(
+        "sql",
+      );
+      await expect(
+        dialog.getByLabel("Target table", { exact: true }),
+      ).toHaveValue('a"b');
+    }
   });
 }
 
@@ -1479,4 +1528,70 @@ test("closes individual result tabs and keeps the latest query messages", async 
   ).toBeVisible();
   await page.getByRole("tab", { name: /Messages/ }).click();
   await expect(page.getByText("NOTICE: synthetic result")).toBeVisible();
+});
+
+test("column visibility and fitting preserve selection and keep the result usable", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  await page.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Result columns" });
+  await dialog
+    .getByRole("button", { name: "Hide exact_id", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "Auto-fit All" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(
+    page.getByRole("gridcell", { name: "Row 1, exact_id" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("gridcell", { name: "Row 1, column_1" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Show exact_id", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(
+    page.getByRole("gridcell", { name: "Row 1, exact_id" }),
+  ).toHaveCSS("text-align", "right");
+});
+
+test("JSON node actions copy exact values and paths and highlight repeated text", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    window.__resultFixture.jsonCell = {
+      text: '{"a.b":[{"inside":"hit hit","wide":18446744073709551615}]}',
+    };
+  });
+  await run(page);
+  await page.getByRole("gridcell").nth(2).click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await inspector
+    .getByRole("button", { name: "Expand All", exact: true })
+    .click();
+  await inspector
+    .getByRole("button", { name: "Actions for wide", exact: true })
+    .click();
+  await inspector.getByRole("button", { name: "Copy JSON path" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
+    .toBe('$["a.b"][0]["wide"]');
+  await inspector
+    .getByRole("button", { name: "Copy value", exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
+    .toBe("18446744073709551615");
+  await inspector.getByRole("button", { name: "Collapse All" }).click();
+  await expect(
+    inspector.getByRole("button", { name: "Actions for wide", exact: true }),
+  ).toHaveCount(0);
+  await inspector.getByRole("searchbox").fill("hit");
+  await expect(inspector.locator("mark")).toHaveText(["hit", "hit"]);
 });

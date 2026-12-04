@@ -1,7 +1,7 @@
 import type { ConnectionProfile } from "./types";
 
 /**
- * The sidebar's top level: folders and unfiled connections in one name order,
+ * The sidebar's top level: folders and unfiled connections in separate alphabetical groups,
  * the way DataGrip's Database Explorer groups data sources.
  *
  * A folder is still only a field on a profile as far as the store is
@@ -22,12 +22,11 @@ export type SidebarEntry =
   | { kind: "folder"; name: string; profiles: ConnectionProfile[] }
   | { kind: "connection"; profile: ConnectionProfile };
 
-/** Folders and connections share one order, so `localhost` sorts among them. */
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, {});
 
 /**
  * Group profiles into the rows the sidebar draws. Folders and unfiled
- * connections are interleaved by name at the top level, and a folder holds
+ * connections are sorted in separate groups at the top level, and a folder holds
  * its own connections in name order.
  *
  * `made` are the folders created from the New menu. One that no connection
@@ -61,11 +60,13 @@ export function groupProfiles(
     }),
     ...loose.map((profile): SidebarEntry => ({ kind: "connection", profile })),
   ];
-  return entries.sort((a, b) =>
-    byName(
-      a.kind === "folder" ? a.name : a.profile.name,
-      b.kind === "folder" ? b.name : b.profile.name,
-    ),
+  return entries.sort(
+    (a, b) =>
+      Number(a.kind === "connection") - Number(b.kind === "connection") ||
+      byName(
+        a.kind === "folder" ? a.name : a.profile.name,
+        b.kind === "folder" ? b.name : b.profile.name,
+      ),
   );
 }
 

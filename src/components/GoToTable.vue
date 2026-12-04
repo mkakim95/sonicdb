@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useModalDialog } from "../platform/useModalDialog";
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
@@ -36,6 +37,7 @@ interface Found {
   hit: MetadataSearchHit;
 }
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const modal = useModalDialog(dialog);
 const input = useTemplateRef<HTMLInputElement>("input");
 const list = useTemplateRef<HTMLElement>("list");
 const term = ref("");
@@ -60,20 +62,23 @@ const scope = computed(() =>
 );
 
 async function open() {
+  clearTimeout(debounce);
+  token++;
+  searching.value = false;
   covered.value = props.sources();
   term.value = "";
   found.value = [];
   failures.value = [];
   truncated.value = false;
   active.value = 0;
-  if (!dialog.value?.open) dialog.value?.showModal();
+  if (!dialog.value?.open) modal.open();
   await nextTick();
   input.value?.focus();
 }
 function close() {
   clearTimeout(debounce);
   token++;
-  dialog.value?.close();
+  modal.close();
 }
 
 /**
@@ -97,6 +102,10 @@ function onInput(event: Event) {
     searching.value = false;
     return;
   }
+  found.value = [];
+  failures.value = [];
+  truncated.value = false;
+  active.value = 0;
   searching.value = true;
   debounce = setTimeout(() => void run(text, mine), 150);
 }
@@ -175,10 +184,11 @@ defineExpose({ open });
   <dialog
     ref="dialog"
     class="discard-dialog goto-dialog"
-    aria-label="Go to table"
+    aria-labelledby="GoToTable-title"
     @cancel.prevent="close"
     @click.self="close"
   >
+    <h2 hidden id="GoToTable-title">Go to table</h2>
     <input
       ref="input"
       class="goto-input"
@@ -235,8 +245,18 @@ defineExpose({ open });
         >
       </li>
     </ul>
+    <p v-else-if="searching" role="status" class="goto-note">Searching…</p>
     <p
-      v-else-if="term.trim().length >= MIN_SEARCH_CHARS && !searching"
+      v-else-if="covered.length && term.trim().length === 1"
+      class="goto-note"
+      role="status"
+    >
+      Type at least {{ MIN_SEARCH_CHARS }} characters to search.
+    </p>
+    <p
+      v-else-if="
+        covered.length && term.trim().length >= MIN_SEARCH_CHARS && !searching
+      "
       class="goto-note"
       role="status"
     >

@@ -12,26 +12,74 @@ import {
   type QueryExportSource,
 } from "./fullExport";
 import { resultErrorText } from "./resultError";
-import { formatCount, formatRows } from "../formatCount";
+import { formatByteCount } from "./analysis";
+import { invokeCommand } from "../ipc/commands";
+import { formatRows } from "../formatCount";
 
 /** A full export owns its captured query and progress independently of tab switches. */
 export function useQueryExport(options: {
   session: Ref<QueryTab>;
   state: () => EditorState;
   engine: () => Engine | undefined;
+  targetKey: () => string | null;
+  currentKey: (id: string) => string | null;
   desktop: boolean;
 }) {
   type QueryExportState = FullExportProgress & {
     id: string;
     formatLabel: string;
     busy: boolean;
+    saved: boolean;
     message: string;
   };
   const queryExport = ref<QueryExportState | null>(null);
   const exportDialogOpen = ref(false);
   const resultSource = ref<QueryExportSource | null>(null);
+  function editorSource(): QueryExportSource {
+    const s = options.session.value;
+    return {
+      profileId: s.profileId,
+      targetKey: options.targetKey(),
+      database:
+        s.snapshot?.connected && s.snapshot.engine === "clickhouse"
+          ? (s.snapshot.currentDatabase ?? null)
+          : s.database,
+      sql: captureExecution(options.state(), options.engine()).sql,
+    };
+  }
+  const exportPreview = ref<QueryExportSource>({
+    profileId: "",
+    targetKey: null,
+    database: "",
+    sql: "",
+  });
+  const exportProblem = computed(() => {
+    const source = exportPreview.value;
+    if (source.database === null)
+      return "The current database is unknown. Reconnect or select a database before exporting.";
+    if (
+      !source.targetKey ||
+      source.targetKey !== options.currentKey(source.profileId)
+    )
+      return "The connection route changed or is unavailable. Run the query on the intended connection before exporting.";
+    return "";
+  });
+  async function revealExport() {
+    const current = queryExport.value;
+    if (!current?.saved) return;
+    try {
+      await invokeCommand("reveal_query_export", { exportId: current.id });
+    } catch (error) {
+      if (queryExport.value === current)
+        current.message = resultErrorText(
+          error,
+          "Could not reveal the export.",
+        );
+    }
+  }
   function openQueryExport(source?: QueryExportSource) {
     resultSource.value = source ?? null;
+    exportPreview.value = source ?? editorSource();
     exportDialogOpen.value = true;
   }
   function closeQueryExport() {
@@ -50,33 +98,30 @@ export function useQueryExport(options: {
     if (current.stage === "connecting") return "Connecting for full export…";
     if (current.stage === "finishing")
       return `Finishing ${current.formatLabel}… ${formatRows(current.rows)} written.`;
-    return `${formatRows(current.rows)} written · ${formatCount(current.bytes)} bytes`;
+    return `${formatRows(current.rows)} written · ${formatByteCount(String(current.bytes))}`;
   });
   async function startQueryExport(exportOptions: ExportOptions) {
+    if (exportProblem.value) return;
     const retainedSource = resultSource.value;
     closeQueryExport();
     if (queryExport.value?.busy) return;
     const current = options.session.value;
-    const sql =
-      retainedSource?.sql ??
-      captureExecution(options.state(), options.engine()).sql;
+    const { sql, profileId, targetKey, database } = exportPreview.value;
+    if (!targetKey || database === null) return;
     if (retainedSource) {
       if (!retainedSource.profileId || !sql.trim() || !options.desktop) return;
     } else if (
+      profileId !== current.profileId ||
+      database !== editorSource().database ||
       !current.profileId ||
       !canRunQuery(current, options.desktop, !!sql.trim())
     )
       return;
-    const profileId = retainedSource?.profileId ?? current.profileId;
-    const database =
-      retainedSource?.database ??
-      (current.snapshot?.connected && current.snapshot.engine === "clickhouse"
-        ? current.snapshot.currentDatabase || current.database
-        : current.database);
     const id = crypto.randomUUID();
     queryExport.value = {
       id,
       busy: true,
+      saved: false,
       formatLabel: exportFormatLabels[exportOptions.format],
       stage: "choosing",
       rows: 0,
@@ -98,15 +143,18 @@ export function useQueryExport(options: {
       const outcome = await fullExportApi.start(
         id,
         profileId,
+        targetKey,
         database,
         sql,
         exportOptions,
       );
-      if (queryExport.value?.id === id)
+      if (queryExport.value?.id === id) {
+        queryExport.value.saved = outcome.status === "saved";
         queryExport.value.message =
           outcome.status === "saved"
             ? `Exported ${formatRows(outcome.rowsExported)} to ${exportFormatLabels[exportOptions.format]}.`
             : "Export cancelled.";
+      }
     } catch (error) {
       if (queryExport.value?.id === id)
         queryExport.value.message = resultErrorText(
@@ -142,6 +190,9 @@ export function useQueryExport(options: {
     openQueryExport,
     closeQueryExport,
     queryExportLabel,
+    exportPreview,
+    exportProblem,
+    revealExport,
     startQueryExport,
     cancelQueryExport,
   };

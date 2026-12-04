@@ -244,11 +244,21 @@ impl HistoryStore {
     /// One page of entries, newest first. `profile` narrows to one connection,
     /// `filter` is a case-insensitive substring of the SQL, and `before` is the
     /// cursor a previous page returned.
+    #[cfg(test)]
     pub fn page(
         &self,
         profile: Option<&str>,
         filter: &str,
         before: Option<i64>,
+    ) -> Result<HistoryPage, String> {
+        self.filtered_page(profile, filter, before, None)
+    }
+    pub fn filtered_page(
+        &self,
+        profile: Option<&str>,
+        filter: &str,
+        before: Option<i64>,
+        status: Option<&str>,
     ) -> Result<HistoryPage, String> {
         if filter.len() > MAX_FILTER {
             return Err(format!("Search for at most {MAX_FILTER} characters."));
@@ -261,7 +271,7 @@ impl HistoryStore {
             // is how truncation is detected without reading the whole text.
             let sql = format!(
                 "SELECT {} FROM query_history WHERE (?1 IS NULL OR profile = ?1) \
-                 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ?3",
+                 AND (?2 IS NULL OR id < ?2) AND (?5 IS NULL OR status = ?5) ORDER BY id DESC LIMIT ?3",
                 COLUMNS.replace("%TEXT%", "substr(sql, 1, ?4)")
             );
             let mut statement = self.db.prepare(&sql).map_err(|_| STORAGE_ERROR)?;
@@ -271,7 +281,8 @@ impl HistoryStore {
                         profile,
                         before,
                         (PAGE + 1) as i64,
-                        (PREVIEW_BYTES + 1) as i64
+                        (PREVIEW_BYTES + 1) as i64,
+                        status
                     ],
                     read,
                 )
@@ -287,12 +298,12 @@ impl HistoryStore {
             let needle = filter.to_lowercase();
             let sql = format!(
                 "SELECT {} FROM query_history WHERE (?1 IS NULL OR profile = ?1) \
-                 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC",
+                 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR status = ?3) ORDER BY id DESC",
                 COLUMNS.replace("%TEXT%", "sql")
             );
             let mut statement = self.db.prepare(&sql).map_err(|_| STORAGE_ERROR)?;
             let rows = statement
-                .query_map(params![profile, before], read)
+                .query_map(params![profile, before, status], read)
                 .map_err(|_| STORAGE_ERROR)?;
             let mut matched = Vec::new();
             for row in rows {
@@ -692,6 +703,28 @@ mod tests {
         assert_eq!(kept[0].sql_preview, "SELECT 'fresh'");
     }
 
+    #[test]
+    fn status_filter_searches_older_pages_and_combines_with_text_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        store
+            .append(NewEntry {
+                status: "failed",
+                ..entry(PROFILE, "SELECT older_failure")
+            })
+            .unwrap();
+        for _ in 0..=PAGE {
+            store.append(entry(PROFILE, "SELECT recent")).unwrap();
+        }
+        for text in ["", "OLDER"] {
+            let page = store
+                .filtered_page(Some(PROFILE), text, None, Some("failed"))
+                .unwrap();
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(page.entries[0].sql_preview, "SELECT older_failure");
+            assert!(page.next_cursor.is_none());
+        }
+    }
     #[test]
     fn paging_is_stable_when_an_entry_arrives_between_two_pages() {
         let directory = tempfile::tempdir().unwrap();

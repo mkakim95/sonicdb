@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
 import { installNativeMock } from "./nativeMock";
 import { expect, test } from "@playwright/test";
@@ -131,7 +132,7 @@ test("shows growing rows before completion and retains the viewport after a late
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("p");
+  await chooseConnection(page, "p");
   await page.locator(".cm-content").fill("select value from slow_table");
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.locator(".output-status")).toContainText("Running");

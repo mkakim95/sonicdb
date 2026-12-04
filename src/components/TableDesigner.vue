@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  watch,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -15,6 +16,9 @@ import {
   type DesignerHandoff,
   type DesignerMode,
 } from "../designer/useTableDesigner";
+import SqlPreview from "./SqlPreview.vue";
+import { writeClipboardText } from "../platform/clipboard";
+import { errorText } from "../connections/errors";
 import DesignerColumns from "./DesignerColumns.vue";
 import DesignerConstraints from "./DesignerConstraints.vue";
 import DesignerIndexes from "./DesignerIndexes.vue";
@@ -112,6 +116,47 @@ const preview = computed(() => {
   const sql = designer.script.value?.sql ?? "";
   return sql || "-- No changes.";
 });
+const lastValid = ref(""),
+  previewOpen = ref(true),
+  copyNotice = ref("");
+watch(
+  preview,
+  (sql) => {
+    copyNotice.value = "";
+    if (!designer.problems.value.length)
+      lastValid.value = designer.script.value?.sql ? sql : "";
+  },
+  { immediate: true },
+);
+const stalePreview = computed(
+  () => !!lastValid.value && !!designer.problems.value.length,
+);
+async function copyPreview() {
+  try {
+    await writeClipboardText(Promise.resolve(preview.value));
+    copyNotice.value = "SQL copied.";
+  } catch (cause) {
+    copyNotice.value = errorText(cause);
+  }
+}
+function tabKey(event: KeyboardEvent) {
+  const i = sections.value.findIndex(([id]) => section.value === id),
+    n = sections.value.length;
+  const target = (
+    {
+      Home: 0,
+      End: n - 1,
+      ArrowRight: (i + 1) % n,
+      ArrowLeft: (i + n - 1) % n,
+    } as Record<string, number>
+  )[event.key];
+  if (target === undefined) return;
+  event.preventDefault();
+  section.value = sections.value[target]![0];
+  (event.currentTarget as HTMLElement)
+    .querySelectorAll<HTMLButtonElement>("[role=tab]")
+    [target]?.focus();
+}
 onMounted(async () => {
   dialog.value?.showModal();
   await designer.load();
@@ -254,12 +299,18 @@ function closed() {
             {{ designer.draft.value.fixed }}
           </p>
         </fieldset>
-        <div role="tablist" aria-label="Table parts" class="designer-tabs">
+        <div
+          role="tablist"
+          aria-label="Table parts"
+          class="designer-tabs"
+          @keydown="tabKey"
+        >
           <button
             v-for="[id, label] in sections"
             :key="id"
             role="tab"
             :aria-selected="section === id"
+            :tabindex="section === id ? 0 : -1"
             @click="section = id"
           >
             {{ label }}
@@ -329,10 +380,35 @@ function closed() {
             {{ warning.message }}
           </li>
         </ul>
-        <h3 class="add-column-preview-title">SQL preview</h3>
-        <pre aria-label="SQL preview" class="designer-preview">{{
-          preview
-        }}</pre>
+        <div class="preview-controls">
+          <h3 class="add-column-preview-title">SQL preview</h3>
+          <button
+            class="secondary-button"
+            :aria-expanded="previewOpen"
+            @click="previewOpen = !previewOpen"
+          >
+            {{ previewOpen ? "Collapse" : "Expand" }}</button
+          ><button
+            class="secondary-button"
+            :disabled="
+              !!designer.problems.value.length || !designer.script.value?.sql
+            "
+            @click="copyPreview"
+          >
+            Copy SQL</button
+          ><span role="status">{{ copyNotice }}</span>
+        </div>
+        <p v-if="previewOpen && stalePreview">
+          Showing the last valid SQL. Resolve the problems above to update it.
+        </p>
+        <SqlPreview
+          v-if="previewOpen"
+          :engine="profile.engine"
+          aria-label="SQL preview"
+          class="designer-preview"
+          :class="{ stale: stalePreview }"
+          :sql="stalePreview ? lastValid : preview"
+        />
       </section>
       <p v-if="designer.applyError.value" role="alert">
         {{ designer.applyError.value }}

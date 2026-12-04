@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { CommandArgs } from "../../src/ipc/commands";
 import type { ExactCell } from "../../src/ipc/generated/ExactCell";
 import type { RelationInfo } from "../../src/ipc/generated/RelationInfo";
@@ -497,7 +498,7 @@ async function native(page: Page, connection = profile) {
     connection,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
 }
 
 async function openTable(page: Page, name: string, clickhouse = false) {
@@ -1086,7 +1087,10 @@ test("a relation shows key groups before columns and marks its primary key", asy
   const tree = page.getByRole("tree", { name: "Connections and objects" });
   await tree.getByRole("treeitem", { name: "analytics" }).click();
   await tree.getByRole("treeitem", { name: "public" }).click();
-  await tree.getByRole("treeitem", { name: "orders" }).click();
+  await tree
+    .getByRole("treeitem", { name: "orders" })
+    .locator(".explorer-twisty")
+    .click();
   const labels = await tree.getByRole("treeitem").allInnerTexts();
   const at = (text: string) =>
     labels.findIndex((label) => label.includes(text));
@@ -1195,6 +1199,8 @@ test("editable JSON opens a searchable view and keeps exact text for Apply", asy
   await openTable(page, "accounts");
   await cell(page, 1, "name").dblclick();
   const inspector = page.getByLabel("Value inspector", { exact: true });
+  await expect(inspector.getByLabel("Edit value")).toHaveValue(json);
+  await inspector.getByRole("button", { name: "JSON", exact: true }).click();
   await expect(inspector.getByLabel("Formatted JSON")).toBeVisible();
   await expect(
     inspector.getByRole("textbox", { name: "Edit value" }),
@@ -1226,7 +1232,6 @@ test("a huge value blocks only its own cell, and says so", async ({ page }) => {
   await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
   await expect(cell(page, 1, "name")).toHaveClass(/cell-changed/);
   // The huge cell itself cannot be read exactly, and the bar says why.
-  // By keyboard: the floating pager covers this cell at the test's width.
   const grid = page.getByRole("grid", { name: "Query results" });
   await grid.press("ArrowRight");
   await grid.press("Enter");
@@ -1635,4 +1640,122 @@ test("closing a result commits an active editor to the pending-changes guard", a
   await expect(guard).toBeVisible();
   await guard.getByRole("button", { name: "Cancel" }).click();
   await expect(cell(page, 1, "name")).toHaveText("Retain this text");
+});
+
+test("protects inspector drafts and stages the displayed value with the keyboard", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit in Inspector" }).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true }),
+    editor = inspector.getByLabel("Edit value");
+  await expect(editor).toHaveValue("a");
+  await editor.fill("kept");
+  await cell(page, 2, "name").click();
+  const guard = page.getByRole("dialog", { name: "Discard value changes" });
+  await guard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(editor).toHaveValue("kept");
+  await expect(cell(page, 1, "name")).toHaveAttribute("aria-selected", "true");
+  await editor.press("Control+Enter");
+  await expect(cell(page, 1, "name")).toHaveText("kept");
+  await expect(cell(page, 1, "name")).toHaveAttribute("title", "a → kept");
+  await inspector
+    .getByRole("button", { name: "Close value inspector" })
+    .click();
+  await expect(cell(page, 1, "name")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Row View", exact: true }).click();
+  const rowView = page.getByRole("dialog", { name: "Row View" });
+  await expect(
+    rowView.getByRole("button", { name: "Inspect name" }),
+  ).toHaveText("kept");
+  await expect(
+    rowView.getByRole("button", { name: "Inspect note" }),
+  ).toHaveClass(/null-value/);
+  await rowView.getByRole("button", { name: "Inspect name" }).click();
+  await expect(rowView.getByLabel("Exact cell value")).toHaveText("kept");
+});
+
+test("copies staged and inserted values with exact types and confirms a bulk revert", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async write(items: ClipboardItem[]) {
+          (window as any).__copied = await (
+            await items[0]!.getType("text/plain")
+          ).text();
+        },
+        async writeText(value: string) {
+          (window as any).__copied = value;
+        },
+      },
+    });
+  });
+  await cell(page, 2, "name").dblclick();
+  await page.getByLabel("Edit name", { exact: true }).fill("staged");
+  await page.getByLabel("Edit name", { exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Add row", exact: true }).click();
+  const newEditor = page.locator(".cell-editor");
+  await newEditor.fill("3");
+  await newEditor.press("Enter");
+  const last = page.getByRole("gridcell", { name: "New row 1, name" });
+  await last.dblclick();
+  await newEditor.fill("new");
+  await newEditor.press("Enter");
+  await cell(page, 2, "id").click();
+  await last.click({ modifiers: ["Shift"] });
+  await last.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as JSON" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => JSON.parse((window as any).__copied || "null")),
+    )
+    .toEqual([
+      { id: 2, name: "staged" },
+      { id: 3, name: "new" },
+    ]);
+  await page
+    .getByRole("button", { name: "Export loaded rows", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copied))
+    .toBe("1\ta\tNULL\n2\tstaged\tx\n3\tnew\tDEFAULT");
+  await page.getByRole("button", { name: "Revert", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Revert pending changes" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Keep changes" }).click();
+  await expect(last).toHaveText("new");
+  await page.getByRole("button", { name: "Revert", exact: true }).click();
+  await dialog.getByRole("button", { name: "Revert changes" }).click();
+  await expect(last).toHaveCount(0);
+  await expect(cell(page, 2, "name")).toHaveText("b");
+});
+
+test("filters table rows by exact values and NULL from the cell menu", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "id").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Filter by value" }).click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue('"id" = 1');
+  await cell(page, 1, "note").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Filter IS NULL" }).click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue('"note" IS NULL');
+  await page.getByLabel("ORDER BY clause").fill('"note" DESC, na');
+  const options = await page
+    .getByLabel("ORDER BY clause")
+    .evaluate((el) =>
+      Array.from((el as HTMLInputElement).list?.options ?? []).map(
+        (o) => o.value,
+      ),
+    );
+  expect(options).toContain('"note" DESC, "name"');
 });

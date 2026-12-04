@@ -69,6 +69,9 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         transferred: [] as string[],
         testFailure: "",
         pendingTest: false,
+        holdProbe: false,
+        probeIds: [] as string[],
+        cancelledProbes: [] as string[],
         pendingSave: false,
         chosenKeyPath: null as string | null,
         keyPickerFailure: "",
@@ -79,8 +82,13 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
       };
       Object.assign(window, { __connectionTest: state });
       Object.assign(window, { isTauri: true });
+      const held = new Map<string, () => void>();
       const handlers: NativeMockHandlers = {
         list_connections: () => state.profiles,
+        set_connection_folder: ({ ids, folder }) => {
+          for (const p of state.profiles)
+            if (ids.includes(p.id)) p.folder = folder;
+        },
         import_connection_profiles: () => {
           state.transferred.push("import");
           state.profiles = [
@@ -154,7 +162,15 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
           if (state.databasesFailure) throw state.databasesFailure;
           return state.databases;
         },
-        test_connection: async ({ draft, password }) => {
+        cancel_connection_test: ({ probeId }) => {
+          state.cancelledProbes.push(probeId);
+          held.get(probeId)?.();
+          held.delete(probeId);
+        },
+        test_connection: async ({ draft, password, probeId }) => {
+          if (probeId) state.probeIds.push(probeId);
+          if (state.holdProbe && probeId)
+            await new Promise<void>((resolve) => held.set(probeId, resolve));
           state.calls.push({ command: "test_connection", draft, password });
           if (state.pendingTest)
             await new Promise((resolve) => setTimeout(resolve, 500));
@@ -882,7 +898,7 @@ test("saved password can be kept only for the unchanged target or explicitly for
   );
 });
 
-test("test result becomes stale on edit and failed tests show an error", async ({
+test("the tested badge survives presentation edits and expires when the route changes", async ({
   page,
 }) => {
   await native(page, [profile]);
@@ -892,7 +908,13 @@ test("test result becomes stale on edit and failed tests show an error", async (
   await page
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("Warehouse 2");
+  await page.getByText("Additional settings", { exact: true }).click();
+  await page.getByLabel("Folder", { exact: true }).fill("A folder");
+  await page.getByLabel(/read.only/i).check();
+  await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
+  await page.getByLabel("Database", { exact: true }).fill("different");
   await expect(page.getByText(/SELECT 1 completed/)).toHaveCount(0);
+  await page.getByLabel("Database", { exact: true }).fill(profile.database);
   await page.evaluate(() => {
     (window as any).__connectionTest.testFailure = "Connection timed out";
   });
@@ -922,7 +944,9 @@ test("test and save cannot be duplicated while a request is pending", async ({
   await expect(
     page.getByRole("button", { name: "Save connection" }),
   ).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "Test connection" }),
   ).toBeEnabled();
@@ -1226,7 +1250,7 @@ test("the New menu offers creation and profile import in an empty sidebar", asyn
   await expect(menu.getByRole("menuitem")).toHaveText([
     /^Data Source/,
     "Folder",
-    "Import Connection Profiles…",
+    /Import Connection Profiles…$/,
   ]);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
 
@@ -1397,7 +1421,10 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   const menu = page.getByRole("menu", { name: "Folder mock-server" });
   // A folder holding connections is those connections: there is nothing to
   // delete, so the menu does not offer it.
-  await expect(menu.getByRole("menuitem")).toHaveText([/^New Data Source/]);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    /^New Data Source/,
+    /Rename folder$/,
+  ]);
   await page.getByRole("menuitem", { name: "New Data Source" }).click();
   await expect(
     page.getByRole("menu", { name: "New Data Source" }).getByRole("menuitem"),
@@ -1446,7 +1473,7 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   await empty.click({ button: "right" });
   await expect(
     page.getByRole("menu", { name: "Folder staging" }).getByRole("menuitem"),
-  ).toHaveText([/^New Data Source/, /Delete folder$/]);
+  ).toHaveText([/^New Data Source/, /Rename folder$/, /Delete folder$/]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu", { name: "Folder staging" })).toHaveCount(
     0,
@@ -1690,4 +1717,112 @@ test("imports profiles from the connection menu and reports a successful export"
   expect(
     await page.evaluate(() => (window as any).__connectionTest.exportedColors),
   ).toEqual([{ id: "imported-1", color: "red" }]);
+});
+
+test("moves a connection from a keyboard submenu and renames the populated folder", async ({
+  page,
+}) => {
+  await native(page, [
+    { ...profile, id: "loose", name: "Warehouse" },
+    { ...profile, id: "filed", name: "Development", folder: "Team" },
+  ]);
+  const conn = page.getByRole("treeitem", { name: /^Warehouse/ });
+  await conn.press("Shift+F10");
+  const move = page.getByRole("menuitem", { name: "Move to folder" });
+  await move.press("ArrowRight");
+  const menu = page.getByRole("menu", { name: "Move to folder" });
+  await expect(
+    menu.getByRole("menuitemradio", { name: "No folder" }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(menu.getByRole("menuitemradio", { name: "Team" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(conn).toHaveAttribute("aria-level", "2");
+  await page.getByRole("treeitem", { name: /Folder Team/ }).press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Rename folder" }).click();
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Production");
+  await page.getByRole("button", { name: "Rename folder" }).click();
+  await expect(
+    page.getByRole("treeitem", { name: /Folder Production/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("treeitem", { name: /Folder Team/ })).toHaveCount(
+    0,
+  );
+  await expect(conn).toHaveAttribute("aria-level", "2");
+});
+
+test("an empty folder replaces the quick-create choices and URL import focuses the URL", async ({
+  page,
+}) => {
+  await native(page);
+  const empty = page.locator(".connection-empty");
+  await empty.getByRole("button", { name: "Import from URL" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Connection URL" }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Folder" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Empty");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await expect(empty).toHaveCount(0);
+  await expect(
+    page.getByRole("treeitem", { name: /Folder Empty/ }),
+  ).toBeVisible();
+});
+
+test("a nested context menu stays on screen at the zoomed bottom-right corner", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "150%";
+  });
+  const row = page.locator(".connection-node").first();
+  await row.dispatchEvent("contextmenu", {
+    button: 2,
+    clientX: 1196,
+    clientY: 795,
+  });
+  const color = page.getByRole("menuitem", { name: "Color", exact: true });
+  await color.press("ArrowRight");
+  const popup = page.getByRole("menu", { name: "Color", exact: true });
+  await expect(popup).toBeVisible();
+  const box = await popup.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1200);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(800);
+});
+
+test("cancels only the active connection probe and discards its late success", async ({
+  page,
+}) => {
+  await native(page, [profile]);
+  await connectionAction(page, "Warehouse", "Edit…");
+  await page.evaluate(() => {
+    (window as any).__connectionTest.holdProbe = true;
+  });
+  const testButton = page.getByRole("button", {
+    name: "Test connection",
+    exact: true,
+  });
+  await testButton.click();
+  await page.getByRole("button", { name: "Cancel test", exact: true }).click();
+  await expect(page.getByText("Connection test cancelled.")).toBeVisible();
+  await expect(page.getByText(/SELECT 1 completed/)).toHaveCount(0);
+  expect(
+    await page.evaluate(() => {
+      const s = (window as any).__connectionTest;
+      return s.probeIds.length === 1 && s.cancelledProbes[0] === s.probeIds[0];
+    }),
+  ).toBe(true);
+  await page.evaluate(() => {
+    (window as any).__connectionTest.holdProbe = false;
+  });
+  await testButton.click();
+  await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
+  await expect(page.getByText("Connection test cancelled.")).toHaveCount(0);
 });

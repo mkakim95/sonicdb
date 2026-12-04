@@ -1,11 +1,3 @@
-.query-controls select {
-  max-width: 220px;
-  background: var(--panel);
-  color: inherit;
-  border: 1px solid var(--control-border);
-  border-radius: 5px;
-  padding: 5px;
-}
 .transaction-warning {
   color: var(--syntax-number);
 }

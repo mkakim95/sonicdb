@@ -57,3 +57,37 @@ describe("PostgreSQL plan tree", () => {
     );
   });
 });
+
+it("preserves plan estimates, predicates and temporary I/O", () => {
+  const raw = [
+    {
+      "Execution Time": 100,
+      Plan: {
+        "Node Type": "Index Scan",
+        "Plan Rows": 1,
+        "Actual Rows": 25,
+        "Actual Loops": 1,
+        "Actual Total Time": 80,
+        Filter: "active",
+        "Index Cond": "id > 1",
+        "Join Cond": "a=b",
+        "Temp Read Blocks": 3,
+        "Temp Written Blocks": 4,
+      },
+    },
+  ];
+  const plan = buildPostgresPlan(raw);
+  expect(plan.nodes[0]).toMatchObject({
+    estimatedRows: 1,
+    skewed: true,
+    percent: 80,
+    tempReadBlocks: 3,
+    tempWrittenBlocks: 4,
+    conditions: [
+      ["Filter", "active"],
+      ["Index Cond", "id > 1"],
+      ["Join Cond", "a=b"],
+    ],
+  });
+  expect(plan.raw).toEqual(raw);
+});

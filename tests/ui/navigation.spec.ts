@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { Engine } from "../../src/ipc/generated/Engine";
 import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
@@ -379,7 +380,7 @@ test("schema tree shows object icons without changing row labels", async ({
     item("order_totals").locator('[data-tree-icon="view"]'),
   ).toBeVisible();
 
-  await item("orders").click();
+  await item("orders").locator(".explorer-twisty").click();
   await expect(
     tree(page)
       .getByRole("treeitem", { name: "Primary key id" })
@@ -392,7 +393,7 @@ test("schema tree shows object icons without changing row labels", async ({
   ).toBeVisible();
 });
 
-test("a connection's actions are in its menu, not on the row", async ({
+test("a connection exposes its actions through one hover menu", async ({
   page,
 }) => {
   await native(page);
@@ -403,7 +404,7 @@ test("a connection's actions are in its menu, not on the row", async ({
     page.getByRole("button", { name: /^(Edit|Delete|Refresh) Warehouse$/ }),
   ).toHaveCount(0);
 
-  await row.click({ button: "right" });
+  await page.getByRole("button", { name: "Actions for Warehouse" }).click();
   const menu = page.getByRole("menu", { name: "Connection Warehouse" });
   await expect(menu.getByRole("menuitem")).toHaveText([
     /New Query Console/,
@@ -411,6 +412,7 @@ test("a connection's actions are in its menu, not on the row", async ({
     /Refresh/,
     /Edit…/,
     /Duplicate/,
+    /Move to folder/,
     /Color/,
     /Delete…/,
   ]);
@@ -554,7 +556,12 @@ test("⌘O goes to a table in any database open in the tree", async ({
   await expect(dialog.locator(".goto-note").first()).toHaveText(
     "Searching Warehouse: analytics, reporting · Staging: app",
   );
+  await input.fill("r");
+  await expect(dialog.getByRole("status")).toHaveText(
+    "Type at least 2 characters to search.",
+  );
   await input.fill("revenue");
+  await expect(dialog.getByText("Searching…", { exact: true })).toBeVisible();
   const options = dialog.getByRole("option");
   await expect(options).toHaveCount(3);
   // The exact name first, then the longer ones, each saying where it is.
@@ -602,7 +609,7 @@ test("a tab is named for where it runs until it is renamed", async ({
 }) => {
   await native(page);
   await expect(activeTab(page)).toHaveAccessibleName("Query 1");
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");
   await page.getByRole("button", { name: "Query database" }).click();
   await page
@@ -651,9 +658,9 @@ test("a tab is named for where it runs until it is renamed", async ({
 
 test("⌘E goes back to the tab that was in front before", async ({ page }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await page.getByRole("button", { name: "New SQL tab" }).click();
-  await page.getByLabel("Query connection").selectOption("profile-2");
+  await chooseConnection(page, "profile-2");
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("Query 3");
 
@@ -679,12 +686,16 @@ test("⌘E goes back to the tab that was in front before", async ({ page }) => {
 
 test("⌘. cancels the statement the tab is running", async ({ page }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT pg_sleep(60)");
   await editor(page).press("Meta+Enter");
   await expect(
     page.getByRole("button", { name: "Cancel query" }),
   ).toBeVisible();
+  await expect(activeTab(page)).toHaveAccessibleDescription(/Running query/);
+  await expect(page.getByRole("button", { name: "Cancel query" })).toHaveText(
+    "■ Stop",
+  );
   await editor(page).press("Meta+.");
   await expect(page.locator(".output-status")).toContainText("Cancelled");
   expect(await calls(page, "cancel_query")).toHaveLength(1);
@@ -694,7 +705,7 @@ test("SQL quick documentation shows keys without executing SQL and reveals the t
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM public.orders");
   await editor(page).press("Alt+Space");
   const docs = page.getByRole("dialog", { name: "Quick Documentation" });
@@ -715,7 +726,7 @@ test("Cmd+B opens table data from SQL using its connection and database", async 
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await editor(page).press("Meta+b");
   await expect(activeTab(page)).toHaveAccessibleName("public.orders");
@@ -731,7 +742,7 @@ test("SQL documentation closes on editing and the context menu opens it", async 
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await editor(page).press("Alt+Space");
   const docs = page.getByRole("dialog", { name: "Quick Documentation" });
@@ -749,7 +760,7 @@ test("navigation ignores a catalog response after switching consoles", async ({
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await page.evaluate(() => {
     (window as any).__nav.holdMetadata = true;
@@ -773,7 +784,7 @@ test("SQL navigation uses the console database and offers a retry after an unres
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await page.getByRole("button", { name: "Query database" }).click();
   await page
     .getByRole("menu", { name: "Databases" })
@@ -797,7 +808,7 @@ test("ClickHouse SQL documentation reads columns and opens the qualified table",
   page,
 }) => {
   await native(page, "clickhouse");
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM analytics.orders");
   await editor(page).press("Alt+Space");
   const docs = page.getByRole("dialog", { name: "Quick Documentation" });
@@ -815,7 +826,7 @@ test("right-clicking a SQL table exposes navigation actions", async ({
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   const point = await editor(page)
     .locator(".cm-line")
@@ -844,7 +855,7 @@ test("right-click preserves selected SQL for the native copy menu", async ({
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await editor(page).press("Meta+a");
   const selected = await page.evaluate(() => window.getSelection()?.toString());
@@ -860,10 +871,33 @@ test("Escape from the SQL table menu returns keyboard focus to the editor", asyn
   page,
 }) => {
   await native(page);
-  await page.getByLabel("Query connection").selectOption("profile-1");
+  await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await editor(page).press("Shift+F10");
   await expect(page.getByRole("menu", { name: "SQL table" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(editor(page)).toBeFocused();
+});
+
+test("window titles follow the selected connection without updating on each edit", async ({
+  page,
+}) => {
+  await native(page);
+  await chooseConnection(page, "profile-1");
+  const title = "Warehouse — console — Warehouse — SonicDB";
+  await expect(page).toHaveTitle(title);
+  await expect
+    .poll(
+      async () => (await calls(page, "plugin:window|set_title")).at(-1)?.value,
+    )
+    .toBe(title);
+  const count = (await calls(page, "plugin:window|set_title")).length;
+  await editor(page).fill("select 1");
+  expect((await calls(page, "plugin:window|set_title")).length).toBe(count);
+  await editor(page).press("Meta+Shift+b");
+  await expect(tree(page)).toBeHidden();
+  await editor(page).press("Meta+Shift+b");
+  await expect(tree(page)).toBeVisible();
+  await editor(page).press("Meta+,");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 });

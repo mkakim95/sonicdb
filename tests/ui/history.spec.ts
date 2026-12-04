@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
@@ -131,7 +132,7 @@ async function native(
     ] as const,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
 }
 
 const dialog = (page: Page) => page.getByRole("dialog");
@@ -149,7 +150,9 @@ test("lists what was recorded for the active connection and pages older entries"
     { profileId: "profile-1", filter: "", before: null },
   ]);
   await expect(dialog(page).getByText("SELECT * FROM ÄPFEL")).toBeVisible();
-  await expect(dialog(page).getByText("failed")).toBeVisible();
+  await expect(
+    dialog(page).getByRole("list").getByText("Failed"),
+  ).toBeVisible();
   await expect(
     dialog(page).getByText('relation "äpfel" does not exist'),
   ).toBeVisible();
@@ -212,7 +215,10 @@ test("recalls a statement into a new tab without touching the open document", as
   );
   // The statement's own connection comes with it, so running it again does
   // not need the user to remember which database it belongs to.
-  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "profile-1",
+  );
   await sqlTabs.getByRole("tab").first().click();
   await expect(page.locator(".cm-content")).toHaveText("half-written query");
 });
@@ -232,7 +238,10 @@ test("restores the recorded database even when the profile names another", async
   await expect(page.locator(".cm-content")).toHaveText(
     "SELECT * FROM the whole statement 30",
   );
-  await expect(page.getByLabel("Query connection")).toHaveValue("profile-1");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "profile-1",
+  );
   await expect(
     page.getByRole("button", { name: "Query database" }),
   ).toContainText("analytics");
@@ -346,7 +355,10 @@ for (const legacy of [false, true]) {
       .getByRole("button", { name: "Open in new tab" })
       .first()
       .click();
-    await expect(page.getByLabel("Query connection")).toHaveValue("");
+    await expect(page.getByLabel("Query connection")).toHaveAttribute(
+      "value",
+      "",
+    );
     await expect(
       page.getByRole("button", { name: "Run query" }),
     ).toBeDisabled();
@@ -379,4 +391,32 @@ test("saving history focuses a name and keeps the full recorded statement", asyn
         database: "analytics",
       },
     ]);
+});
+
+test("history status filters and keyboard navigation insert full SQL without running it", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const d = dialog(page),
+    rows = d.getByRole("listitem");
+  await rows.first().focus();
+  await rows.first().press("ArrowDown");
+  await expect(rows.nth(1)).toBeFocused();
+  await d.getByRole("button", { name: "Failed", exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator(".tok-keyword").first()).toHaveText(
+    "SELECT",
+  );
+  await rows
+    .first()
+    .getByRole("button", { name: "Insert in current tab" })
+    .click();
+  await expect(d).toBeHidden();
+  await expect(page.locator(".cm-content")).toHaveText(
+    "SELECT * FROM the whole statement 30",
+  );
+  await expect(
+    page.getByRole("tablist", { name: "SQL tabs" }).getByRole("tab"),
+  ).toHaveCount(1);
 });

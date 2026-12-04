@@ -1,3 +1,5 @@
+import type { GridEdits } from "../queries/useTableEdits";
+import { readGridCopy } from "../queries/gridCopyRead";
 import { ref, type Ref } from "vue";
 import { formatCount, formatRows } from "../formatCount";
 import { writeClipboardText } from "../platform/clipboard";
@@ -15,11 +17,13 @@ export function useLoadedResultExport({
   previewing,
   setIndex,
   exportTrigger,
+  edits,
 }: {
   result: Readonly<Ref<ResultDescriptor | undefined>>;
   outcome: Readonly<Ref<QueryOutcome | null>>;
   previewing: Readonly<Ref<boolean>>;
   setIndex: Readonly<Ref<number>>;
+  edits: () => GridEdits | undefined | null;
   exportTrigger: Readonly<Ref<HTMLButtonElement | null>>;
 }) {
   const busyAction = ref<LoadedExportAction | null>(null);
@@ -92,13 +96,20 @@ export function useLoadedResultExport({
     exportMessage.value = "";
     let exact: ReturnType<typeof resultApi.copyRange> | undefined;
     try {
-      exact = resultApi.copyRange(
+      const changes = edits(),
+        count = selected.rowCount + (changes?.inserts.length ?? 0);
+      exact = readGridCopy(
         result.value.resultId,
         setIndex.value,
-        0,
         selected.rowCount,
-        0,
-        selected.columns.length,
+        selected.columns,
+        {
+          rowStart: 0,
+          rowEnd: count,
+          columnStart: 0,
+          columnEnd: selected.columns.length,
+        },
+        changes,
       );
       const content = exact.then((rows) =>
         formatGridCopy(
@@ -110,7 +121,7 @@ export function useLoadedResultExport({
       );
       await writeClipboardText(content);
       if (token === generation)
-        exportMessage.value = `Copied ${formatRows(selected.rowCount)}.`;
+        exportMessage.value = `Copied ${formatRows(count)}.`;
     } catch (error) {
       if (exact) {
         try {

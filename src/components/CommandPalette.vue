@@ -1,6 +1,8 @@
 <script lang="ts">
 export interface PaletteCommand {
   label: string;
+  group?: string;
+  current?: boolean;
   keywords?: string;
   detail?: string;
   keys?: string;
@@ -9,6 +11,7 @@ export interface PaletteCommand {
 </script>
 
 <script setup lang="ts">
+import { shortcuts, keys, macKeyboard } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 
 const props = defineProps<{ commands: PaletteCommand[] }>();
@@ -18,40 +21,7 @@ const query = ref("");
 const index = ref(0);
 const help = ref(false);
 let opener: HTMLElement | null = null;
-const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-const shortcuts = [
-  ["Open command palette", "Mod+K / Shift+Mod+P"],
-  ["New tab", "Mod+T"],
-  ["Close tab", "Mod+W"],
-  ["Reopen closed tab", "Shift+Mod+T"],
-  ["Recent tabs", "Mod+E"],
-  ["Go to Table", "Mod+O"],
-  ["Run query or selection", "Mod+Enter"],
-  ["Run entire script", "Shift+Mod+Enter"],
-  ["Cancel query", "Mod+. / Mod+F2"],
-  ["Format SQL", "Alt+Mod+L"],
-  ["Find in editor or results", "Mod+F"],
-  ["Open SQL file", "Shift+Mod+O"],
-  ["Save SQL file", "Mod+S"],
-  ["Save SQL file as", "Shift+Mod+S"],
-  ["Open table data or referenced row", "Mod+B"],
-  ["Quick Documentation", "Alt+Space"],
-  ["Tree row menu", "Shift+F10"],
-  ["Apply table edits from the grid", "Mod+Enter"],
-  ["Toggle SQL comment", "Mod+/"],
-  ["Show SQL completions", "Ctrl+Space"],
-  ["Copy selected cells", "Mod+C"],
-];
-
-function keys(text: string) {
-  return mac
-    ? text
-        .replace(/Mod\+/g, "⌘")
-        .replace(/Shift\+/g, "⇧")
-        .replace(/Alt\+/g, "⌥")
-    : text.replace(/Mod\+/g, "Ctrl+");
-}
-
+const mac = macKeyboard();
 const filtered = computed(() => {
   const terms = query.value.toLocaleLowerCase().trim().split(/\s+/);
   return props.commands.filter((command) => {
@@ -138,6 +108,7 @@ defineExpose({ open });
     class="discard-dialog palette-dialog"
     aria-label="Command palette"
     @cancel.prevent="close"
+    @click.self="close"
     @keydown="move"
   >
     <div class="palette-heading">
@@ -167,22 +138,30 @@ defineExpose({ open });
         role="listbox"
         aria-label="Commands"
       >
-        <li
-          v-for="(command, i) in filtered"
-          :id="`palette-command-${i}`"
-          :key="i"
-          role="option"
-          :aria-selected="i === index"
-          @pointermove="index = i"
-          @mousedown.prevent
-          @click="choose(command)"
-        >
-          <span
-            >{{ command.label
-            }}<small v-if="command.detail">{{ command.detail }}</small></span
+        <template v-for="(command, i) in filtered" :key="command.label">
+          <li
+            v-if="i === 0 || command.group !== filtered[i - 1]?.group"
+            role="presentation"
+            class="palette-group"
           >
-          <kbd v-if="command.keys">{{ keys(command.keys) }}</kbd>
-        </li>
+            {{ command.group }}
+          </li>
+          <li
+            :aria-current="command.current || undefined"
+            :id="`palette-command-${i}`"
+            role="option"
+            :aria-selected="i === index"
+            @pointermove="index = i"
+            @mousedown.prevent
+            @click="choose(command)"
+          >
+            <span
+              >{{ command.current ? "✓ " : "" }}{{ command.label
+              }}<small v-if="command.detail">{{ command.detail }}</small></span
+            >
+            <kbd v-if="command.keys">{{ keys(command.keys) }}</kbd>
+          </li>
+        </template>
       </ul>
       <p v-if="!filtered.length" class="settings-note" role="status">
         No matching commands.

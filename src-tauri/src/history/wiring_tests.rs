@@ -65,7 +65,7 @@ async fn a_submission_that_never_connected_is_recorded_with_its_profile_and_data
     let outcome = run(&app, &profile, "SELECT 'recorded'").await;
     assert_eq!(outcome.status, QueryStatus::Failed);
 
-    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     let [entry] = &page.entries[..] else {
@@ -104,7 +104,7 @@ async fn recorded_passwords_are_removed_from_preview_and_full_text() {
     let profile = saved.profile.draft.id.unwrap();
     let outcome = run(&app, &profile, "ALTER ROLE probe PASSWORD E'wiring-secret'").await;
     assert_eq!(outcome.status, QueryStatus::Failed);
-    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     let [entry] = &page.entries[..] else {
@@ -163,7 +163,7 @@ async fn history_redaction_uses_the_submission_engine_after_a_profile_edit() {
     )
     .await
     .unwrap();
-    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     let entry = &page.entries[0];
@@ -215,10 +215,16 @@ async fn a_profile_with_history_off_records_nothing_and_deleting_a_profile_takes
     .unwrap();
     run(&app, &profile, "SELECT 'must not be kept'").await;
 
-    let page =
-        super::query_history_page(app.clone(), app.state(), Some(profile.clone()), None, None)
-            .await
-            .unwrap();
+    let page = super::query_history_page(
+        app.clone(),
+        app.state(),
+        Some(profile.clone()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let previews: Vec<&str> = page
         .entries
         .iter()
@@ -229,7 +235,7 @@ async fn a_profile_with_history_off_records_nothing_and_deleting_a_profile_takes
     crate::connections::delete_connection(app.clone(), app.state(), profile.clone())
         .await
         .unwrap();
-    let after = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let after = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     assert!(
@@ -261,7 +267,7 @@ async fn a_history_store_that_cannot_be_written_loses_the_entry_and_not_the_resu
     let outcome = run(&app, &profile, "SELECT 'survives'").await;
     assert_eq!(outcome.status, QueryStatus::Failed);
     assert!(
-        super::query_history_page(app.clone(), app.state(), None, None, None)
+        super::query_history_page(app.clone(), app.state(), None, None, None, None)
             .await
             .is_err(),
         "an unusable store is reported when history is opened, not when a query runs"
@@ -272,7 +278,7 @@ async fn a_history_store_that_cannot_be_written_loses_the_entry_and_not_the_resu
         .await
         .unwrap();
     run(&app, &profile, "SELECT 'recorded now'").await;
-    let page = super::query_history_page(app.clone(), app.state(), None, None, None)
+    let page = super::query_history_page(app.clone(), app.state(), None, None, None, None)
         .await
         .unwrap();
     let previews: Vec<&str> = page

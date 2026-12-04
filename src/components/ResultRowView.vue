@@ -14,12 +14,15 @@ import {
   type ViewCell,
 } from "../queries/results";
 import { resultErrorText } from "../queries/resultError";
+import type { GridEdits } from "../queries/useTableEdits";
 import ValueInspector from "./ValueInspector.vue";
 
 const props = defineProps<{
   resultId: string;
   setIndex: number;
   rowCount: number;
+  storedCount: number;
+  edits?: GridEdits | null;
   rowOffset: number;
   columns: ColumnDescriptor[];
 }>();
@@ -49,6 +52,22 @@ const last = computed(() =>
   Math.min((page.value + 1) * pageSize, matches.value.length),
 );
 
+function pending(index: number, column: number) {
+  const name = props.columns[column]!.name;
+  return index >= props.storedCount
+    ? props.edits?.inserts[index - props.storedCount]?.values[name]
+    : props.edits?.value(index, name);
+}
+function shown(index: number, column: number) {
+  const v = pending(index, column);
+  if (v !== undefined || index >= props.storedCount)
+    return {
+      isNull: v === null,
+      text: v?.text ?? (v === undefined ? "<default>" : ""),
+      truncated: false,
+    };
+  return data.value.get(column);
+}
 function open(index: number) {
   if (!dialog.value || index < 0 || index >= props.rowCount) return;
   opener = document.activeElement as HTMLElement | null;
@@ -78,8 +97,9 @@ watch([row, visible], async ([index, columns]) => {
   const version = ++generation;
   data.value = new Map();
   error.value = "";
-  loading.value = index !== null && columns.length > 0;
-  if (index === null || !columns.length) return;
+  loading.value =
+    index !== null && index < props.storedCount && columns.length > 0;
+  if (index === null || index >= props.storedCount || !columns.length) return;
   // Read only this page's fields and combine adjacent columns into one IPC.
   const ranges: { start: number; end: number }[] = [];
   for (const column of columns) {
@@ -175,15 +195,16 @@ defineExpose({ open });
               <td>
                 <button
                   class="row-view-value"
+                  :class="{ 'null-value': shown(row, column)?.isNull }"
                   :aria-label="`Inspect ${columns[column]!.name}`"
                   @click="field = column"
                 >
-                  <template v-if="data.get(column)"
+                  <template v-if="shown(row, column)"
                     >{{
-                      data.get(column)!.isNull
+                      shown(row, column)!.isNull
                         ? "NULL"
-                        : data.get(column)!.text
-                    }}{{ data.get(column)!.truncated ? "…" : "" }}</template
+                        : shown(row, column)!.text
+                    }}{{ shown(row, column)!.truncated ? "…" : "" }}</template
                   >
                   <span v-else>…</span>
                 </button>
@@ -214,6 +235,8 @@ defineExpose({ open });
         :column="field"
         :name="columns[field]!.name"
         :native-type="columns[field]!.nativeType"
+        :pending="pending(row, field)"
+        :local="row >= storedCount"
         @close="field = null"
       />
     </template>

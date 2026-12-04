@@ -114,11 +114,11 @@ describe("objects under their connection", () => {
         row.kind === "object" ? row.row.depth : 0,
       ]),
     ).toEqual([
-      ["connection", "id-alpha", 0],
-      ["object", `id-alpha${SEPARATOR}public`, 1],
       ["folder", `#folder${SEPARATOR}prod`, 0],
       ["connection", "id-beta", 0],
       ["object", `id-beta${SEPARATOR}public`, 2],
+      ["connection", "id-alpha", 0],
+      ["object", `id-alpha${SEPARATOR}public`, 1],
     ]);
   });
 

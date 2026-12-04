@@ -1,29 +1,16 @@
 <script setup lang="ts">
 import { nextTick, ref } from "vue";
 import TreeIcon from "./TreeIcon.vue";
-import { useMenu } from "./useMenu";
+import { contextPosition, menuOpener, useMenu } from "./useMenu";
 import { connectionPresets } from "../connections/aws";
 import type { ConnectionPreset } from "../connections/types";
 
-/**
- * A folder's own menu, on right-click, the way the reference's Database
- * Explorer opens `New ▸ Data Source ▸ PostgreSQL` on a folder row: the data
- * source it makes is filed into that folder, which is the only way to put a
- * connection in one without typing the folder's name into the form.
- *
- * It holds what a folder here can hold. DataGrip's `New` on a folder also
- * offers a folder — folders nest there and not here — and `Rename`, `Move`,
- * `Set Color` and `Drop`, which this app has no equivalent for yet; deleting
- * is offered only while the folder is empty, because a folder holding
- * connections *is* those connections.
- *
- * It is positioned at the pointer and fixed to the viewport, so no scrolling
- * ancestor can clip it.
- */
+/** A folder can be renamed or used for a new data source. Empty folders can also be deleted. */
 const emit = defineEmits<{
   /** A new data source on this engine, filed into the open folder. */
   dataSource: [folder: string, engine: ConnectionPreset];
   removeFolder: [name: string];
+  renameFolder: [name: string];
 }>();
 
 /** The row the menu was opened from, which takes its focus back. */
@@ -57,7 +44,7 @@ async function openAt(
   name: string,
   holds: number,
 ) {
-  opener.value = event.currentTarget as HTMLElement;
+  opener.value = menuOpener(event);
   folder.value = name;
   held.value = holds;
   if (event instanceof MouseEvent && (event.clientX || event.clientY))
@@ -68,23 +55,18 @@ async function openAt(
   }
   await openMenu();
   await nextTick();
-  const box = menu.value?.getBoundingClientRect();
-  if (!box) return;
-  at.value = {
-    x: Math.max(4, Math.min(at.value.x, window.innerWidth - box.width - 4)),
-    y: Math.max(4, Math.min(at.value.y, window.innerHeight - box.height - 4)),
-  };
+  if (menu.value) at.value = contextPosition(menu.value, at.value);
 }
 
 function choose(engine: ConnectionPreset) {
   const name = folder.value;
-  closeMenu(false);
+  closeMenu();
   emit("dataSource", name, engine);
 }
 
 function remove() {
   const name = folder.value;
-  closeMenu(false);
+  closeMenu();
   emit("removeFolder", name);
 }
 
@@ -139,6 +121,18 @@ defineExpose({ openAt });
           <span class="menu-label">{{ label }}</span>
         </button>
       </div>
+      <button
+        role="menuitem"
+        class="menu-item"
+        @click="
+          closeMenu();
+          emit('renameFolder', folder);
+        "
+        @pointermove="sub = false"
+      >
+        <span class="tree-icon menu-glyph" aria-hidden="true">✎</span
+        ><span class="menu-label">Rename folder</span>
+      </button>
       <button
         v-if="!held"
         role="menuitem"

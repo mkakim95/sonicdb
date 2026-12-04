@@ -7,6 +7,7 @@ import {
   shallowRef,
   watch,
 } from "vue";
+import { writeClipboardText } from "../platform/clipboard";
 import { createJsonTreeLayout } from "../queries/jsonTreeLayout";
 import {
   expandJsonAncestors,
@@ -43,6 +44,8 @@ watch(
   () => props.nodes,
   () => {
     cancelSearch();
+    selectedNode.value = null;
+    copyStatus.value = "";
     expanded.value = new Set([0]);
     query.value = "";
     matches.value = [];
@@ -147,13 +150,61 @@ function highlighted(
   lower: string,
 ): { text: string; hit: boolean }[] {
   if (!term.value) return [{ text, hit: false }];
-  const found = lower.indexOf(term.value);
-  if (found < 0) return [{ text, hit: false }];
-  return [
-    { text: text.slice(0, found), hit: false },
-    { text: text.slice(found, found + term.value.length), hit: true },
-    { text: text.slice(found + term.value.length), hit: false },
-  ];
+  const parts = [];
+  let from = 0,
+    at = lower.indexOf(term.value);
+  while (at >= 0) {
+    if (at > from) parts.push({ text: text.slice(from, at), hit: false });
+    from = at + term.value.length;
+    parts.push({ text: text.slice(at, from), hit: true });
+    at = lower.indexOf(term.value, from);
+  }
+  if (from < text.length) parts.push({ text: text.slice(from), hit: false });
+  return parts;
+}
+const selectedNode = ref<JsonNode | null>(null),
+  copyStatus = ref("");
+function expandAll() {
+  expanded.value = new Set(
+    nodes.value.filter((n) => n.children.length).map((n) => n.id),
+  );
+}
+function nodeValue(n: JsonNode): string {
+  if (n.kind !== "object" && n.kind !== "array") return n.literal;
+  const obj = n.kind === "object";
+  return (
+    (obj ? "{" : "[") +
+    n.children
+      .map((i) => {
+        const child = nodes.value[i]!;
+        return (obj ? child.keyText + ":" : "") + nodeValue(child);
+      })
+      .join(",") +
+    (obj ? "}" : "]")
+  );
+}
+function nodePath(n: JsonNode) {
+  const parts = [];
+  while (n.parent !== null) {
+    const parent = nodes.value[n.parent]!;
+    parts.unshift(
+      parent.kind === "array" ? n.keyText : "[" + JSON.stringify(n.key) + "]",
+    );
+    n = parent;
+  }
+  return "$" + parts.join("");
+}
+async function copyNode(path: boolean) {
+  const node = selectedNode.value;
+  if (!node) return;
+  try {
+    await writeClipboardText(
+      Promise.resolve(path ? nodePath(node) : nodeValue(node)),
+    );
+    copyStatus.value = path ? "JSON path copied." : "Value copied.";
+  } catch {
+    copyStatus.value = "Could not copy to the clipboard.";
+  }
 }
 function opening(node: JsonNode): string {
   const [open, close] = node.kind === "array" ? ["[", "]"] : ["{", "}"];
@@ -173,7 +224,11 @@ function opening(node: JsonNode): string {
     />
     <span v-if="searching" class="inspector-meta">Searching…</span>
     <span v-else-if="query" class="inspector-meta">
-      {{ matches.length }} {{ matches.length === 1 ? "match" : "matches" }}
+      {{
+        matches.length
+          ? activeIndex + 1 + " of " + matches.length
+          : "No matches"
+      }}
     </span>
     <button
       aria-label="Previous match"
@@ -189,6 +244,20 @@ function opening(node: JsonNode): string {
     >
       ↓
     </button>
+  </div>
+  <div class="json-commands">
+    <button @click="expandAll">Expand All</button
+    ><button
+      @click="
+        expanded = new Set();
+        windowStart = 0;
+      "
+    >
+      Collapse All</button
+    ><template v-if="selectedNode"
+      ><button @click="copyNode(false)">Copy value</button
+      ><button @click="copyNode(true)">Copy JSON path</button></template
+    ><span role="status">{{ copyStatus }}</span>
   </div>
   <div
     ref="tree"
@@ -213,6 +282,16 @@ function opening(node: JsonNode): string {
         <span v-if="!row.node.last" class="json-punctuation">,</span>
       </template>
       <template v-else>
+        <button
+          class="json-node-actions"
+          :aria-label="`Actions for ${row.node.path}`"
+          title="Select node for copying"
+          :aria-pressed="selectedNode?.id === row.node.id"
+          @click="
+            selectedNode = row.node;
+            copyStatus = '';
+          "
+        ></button>
         <button
           v-if="row.node.kind === 'object' || row.node.kind === 'array'"
           class="json-toggle"

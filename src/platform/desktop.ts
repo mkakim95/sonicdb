@@ -1,3 +1,4 @@
+import type { Shortcut } from "./useWorkbenchShortcuts";
 import { isTauri } from "@tauri-apps/api/core";
 import { invokeCommand as invoke } from "../ipc/commands";
 import { listen } from "@tauri-apps/api/event";
@@ -61,6 +62,24 @@ export async function registerSqlFileActions(
   return listen<SqlFileAction>("sql-file-action", (event) =>
     action(event.payload),
   );
+}
+export async function registerWorkbenchActions(
+  action: (command: Shortcut) => void,
+) {
+  if (!isTauri()) return () => {};
+  return listen<Shortcut>("workbench-action", (event) => action(event.payload));
+}
+async function updateNativeTitle(title: string) {
+  try {
+    await getCurrentWindow().setTitle(title);
+  } catch {
+    // Window metadata can be unavailable while the native bridge initializes.
+    // Keep the document title and allow the workbench to start.
+  }
+}
+export function setWorkbenchTitle(title: string) {
+  document.title = title;
+  if (isTauri()) void updateNativeTitle(title);
 }
 export async function confirmAppClose(): Promise<void> {
   if (isTauri()) await invoke("confirm_app_close");

@@ -67,7 +67,7 @@ describe("result grid copy", () => {
         "postgresql",
         '"books"',
       ),
-    ).toBe('"name","payload"\n"O\'Reilly\tbook",\\N\n"","\\x00ff"');
+    ).toBe('"name","payload"\n"O\'Reilly\tbook",\n"","\\x00ff"');
     expect(
       formatGridCopy(
         "json",
@@ -118,7 +118,7 @@ describe("result grid copy", () => {
         ],
         "postgresql",
       ),
-    ).toBe('"v"\n"\\N"\n\\N');
+    ).toBe('"v"\n"\\N"\n');
   });
 });
 
@@ -155,4 +155,20 @@ it("preserves exact numeric IDs in an IN clause", () => {
       "Nullable(UInt64)",
     ),
   ).toBe("IN (18446744073709551615)");
+});
+
+it("retains exact numeric and boolean literals without coercing text columns", () => {
+  const row = ["18446744073709551615", "t", "0012"].map((data) => ({
+    data,
+    encoding: "utf8" as const,
+    isNull: false,
+  }));
+  const types = ["UInt64", "bool", "String"];
+  const names = ["id", "active", "code"];
+  expect(
+    formatGridCopy("json", names, [row], "postgresql", undefined, types),
+  ).toContain('"id": 18446744073709551615');
+  expect(
+    formatGridCopy("insert", names, [row], "postgresql", undefined, types),
+  ).toContain("(18446744073709551615, TRUE, E'0012')");
 });

@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { nextTick, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import type { TabSummary } from "../editor/useWorkspace";
+import { shortcutLabel } from "../platform/shortcutLabels";
 import { useMenu } from "./useMenu";
 
 const props = defineProps<{
@@ -9,6 +18,11 @@ const props = defineProps<{
   tabReadOnly: (id: string) => boolean;
   tabColor: (id: string) => string | undefined;
   tabDetail: (id: string) => string;
+  tabState: (id: string) => {
+    running: boolean;
+    transaction: boolean;
+    edits: boolean;
+  };
   tabContext: (id: string) => string;
   windowWidth: number;
   sidebarWidth: number;
@@ -19,6 +33,7 @@ const emit = defineEmits<{
   close: [id: string];
   closeMany: [ids: string[]];
   move: [id: string, target: string, after: boolean];
+  duplicate: [id: string];
   rename: [id: string, title: string];
   focusEditor: [];
   openFile: [];
@@ -62,19 +77,163 @@ const {
 );
 void tabMenuRoot;
 void tabMenuItems;
-function openTabMenu(event: MouseEvent, id: string) {
-  tabMenuId.value = id;
-  const tab = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  tabMenuPoint.value = {
-    x: Math.max(0, Math.min(tab.left, window.innerWidth - 180)),
-    y: Math.max(0, Math.min(tab.bottom, window.innerHeight - 245)),
-  };
-  void showTabMenu();
+function viewportScale() {
+  const width = parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue(
+      "--ui-viewport-width",
+    ),
+  );
+  return width > 0 ? window.innerWidth / width : 1;
 }
+async function openTabMenu(event: MouseEvent | KeyboardEvent, id: string) {
+  tabMenuId.value = id;
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const scale = viewportScale();
+  tabMenuPoint.value = { x: rect.left / scale, y: rect.bottom / scale };
+  await showTabMenu();
+  const box = tabMenuRoot.value?.getBoundingClientRect();
+  if (box)
+    tabMenuPoint.value = {
+      x: Math.max(
+        0,
+        Math.min(rect.left, window.innerWidth - box.width) / scale,
+      ),
+      y: Math.max(
+        0,
+        Math.min(rect.bottom, window.innerHeight - box.height) / scale,
+      ),
+    };
+}
+function editTab(action: "duplicate" | "rename") {
+  const id = tabMenuId.value;
+  hideTabMenu(false);
+  if (action === "rename") void startRename(id);
+  else emit("duplicate", id);
+}
+async function tabKey(event: KeyboardEvent, id: string) {
+  const at = props.tabs.findIndex((tab) => tab.id === id);
+  if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
+    event.preventDefault();
+    void openTabMenu(event, id);
+    return;
+  }
+  if (event.key === "Delete") {
+    event.preventDefault();
+    emit("close", id);
+    return;
+  }
+  const target =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? props.tabs.length - 1
+        : event.key === "ArrowRight"
+          ? (at + 1) % props.tabs.length
+          : event.key === "ArrowLeft"
+            ? (at + props.tabs.length - 1) % props.tabs.length
+            : -1;
+  const next = props.tabs[target];
+  if (!next) return;
+  event.preventDefault();
+  emit("activate", next.id);
+  await nextTick();
+  tabStrip.value
+    ?.querySelector<HTMLElement>(".tab-item.active [role=tab]")
+    ?.focus();
+}
+const listTrigger = ref<HTMLElement | null>(null);
+const {
+  root: listRoot,
+  menu: listMenu,
+  open: listOpen,
+  openMenu: showList,
+  closeMenu: hideList,
+  move: moveList,
+  onFocusOut: listFocusOut,
+} = useMenu(() => listTrigger.value);
+void listRoot;
+void listMenu;
+function chooseListed(id: string) {
+  hideList();
+  emit("activate", id);
+}
+const displayTabs = computed(() =>
+  props.tabs.map((tab) => {
+    const state = props.tabState(tab.id);
+    const readOnly = props.tabReadOnly(tab.id);
+    const context = props.tabContext(tab.id);
+    const description = [
+      context,
+      tab.table ? "Table data" : tab.file ? "SQL file" : "SQL console",
+      readOnly && "Read-only connection",
+      state.running && "Running query",
+      state.transaction && "Open transaction",
+      state.edits && "Pending grid edits",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      ...tab,
+      state,
+      readOnly,
+      context,
+      description,
+      color: props.tabColor(tab.id),
+    };
+  }),
+);
+const hiddenLeft = ref(false),
+  hiddenRight = ref(false);
+function updateEdges() {
+  const strip = tabStrip.value;
+  if (strip) {
+    hiddenLeft.value = strip.scrollLeft > 1;
+    hiddenRight.value =
+      strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1;
+  }
+}
+function wheel(event: WheelEvent) {
+  const strip = tabStrip.value;
+  if (!strip || !event.deltaY || event.deltaX || event.ctrlKey) return;
+  const previous = strip.scrollLeft;
+  strip.scrollLeft +=
+    event.deltaY *
+    (event.deltaMode === 1
+      ? 16
+      : event.deltaMode === 2
+        ? strip.clientWidth
+        : 1);
+  if (strip.scrollLeft !== previous) event.preventDefault();
+}
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  if (tabStrip.value) {
+    observer = new ResizeObserver(() => {
+      revealActiveTab();
+      updateEdges();
+    });
+    observer.observe(tabStrip.value);
+    updateEdges();
+  }
+});
+onBeforeUnmount(() => observer?.disconnect());
 function closeOnAuxClick(event: MouseEvent, id: string) {
   if (event.button === 1) emit("close", id);
 }
 let draggedTab = "";
+const insertion = ref({ id: "", after: false });
+function dragOver(event: DragEvent, id: string) {
+  if (!draggedTab || draggedTab === id) {
+    insertion.value.id = "";
+    return;
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  insertion.value = { id, after: event.clientX > (rect.left + rect.right) / 2 };
+}
+function endDrag() {
+  draggedTab = "";
+  insertion.value.id = "";
+}
 function startTabDrag(event: DragEvent, id: string) {
   draggedTab = id;
   event.dataTransfer?.setData("text/plain", id);
@@ -84,7 +243,7 @@ function dropTab(event: DragEvent, target: string) {
   if (!draggedTab || draggedTab === target) return;
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
   emit("move", draggedTab, target, event.clientX > (box.left + box.right) / 2);
-  draggedTab = "";
+  endDrag();
 }
 function fileTabMenu(action: "open" | "save" | "saveAs") {
   const id = tabMenuId.value;
@@ -121,9 +280,9 @@ function revealActiveTab() {
   const stripBox = strip.getBoundingClientRect();
   const tabBox = active.getBoundingClientRect();
   if (tabBox.left < stripBox.left)
-    strip.scrollLeft -= stripBox.left - tabBox.left;
+    strip.scrollLeft -= (stripBox.left - tabBox.left) / viewportScale();
   else if (tabBox.right > stripBox.right)
-    strip.scrollLeft += tabBox.right - stripBox.right;
+    strip.scrollLeft += (tabBox.right - stripBox.right) / viewportScale();
 }
 
 // Opening, switching and closing all move the active tab, and the strip also
@@ -131,39 +290,50 @@ function revealActiveTab() {
 watch(
   () => [
     props.activeId,
-    props.tabs.length,
+    props.tabs.map((tab) => tab.title),
     props.windowWidth,
     props.sidebarWidth,
   ],
   async () => {
     await nextTick();
     revealActiveTab();
+    updateEdges();
   },
 );
 </script>
 
 <template>
   <div class="tab-bar">
-    <div ref="tabStrip" class="sql-tabs" role="tablist" aria-label="SQL tabs">
+    <div
+      ref="tabStrip"
+      class="sql-tabs"
+      :class="{ 'fade-left': hiddenLeft, 'fade-right': hiddenRight }"
+      @wheel="wheel"
+      @scroll="updateEdges"
+      role="tablist"
+      aria-label="SQL tabs"
+    >
       <div
-        v-for="tab in tabs"
+        v-for="tab in displayTabs"
         :key="tab.id"
         :data-tab-id="tab.id"
         draggable="true"
         :class="[
           'tab-item',
-          { active: tab.id === activeId, colored: !!tabColor(tab.id) },
+          {
+            active: tab.id === activeId,
+            colored: !!tab.color,
+            'insert-before': insertion.id === tab.id && !insertion.after,
+            'insert-after': insertion.id === tab.id && insertion.after,
+          },
         ]"
-        :style="
-          tabColor(tab.id)
-            ? { '--connection-color': tabColor(tab.id) }
-            : undefined
-        "
+        :style="tab.color ? { '--connection-color': tab.color } : undefined"
         @contextmenu.prevent="openTabMenu($event, tab.id)"
         @auxclick="closeOnAuxClick($event, tab.id)"
         @dragstart="startTabDrag($event, tab.id)"
-        @dragend="draggedTab = ''"
-        @dragover.prevent
+        @dragend="endDrag"
+        @dragover.prevent="dragOver($event, tab.id)"
+        @dragleave="insertion.id = ''"
         @drop.prevent="dropTab($event, tab.id)"
       >
         <input
@@ -181,23 +351,45 @@ watch(
         <button
           v-else
           role="tab"
+          :tabindex="tab.id === activeId ? 0 : -1"
+          @keydown="tabKey($event, tab.id)"
           :aria-selected="tab.id === activeId"
           :aria-label="tab.title"
-          :aria-description="
-            [tabContext(tab.id), tabReadOnly(tab.id) && 'Read-only connection']
-              .filter(Boolean)
-              .join(' · ')
-          "
+          :aria-description="tab.description"
           :title="`${tabDetail(tab.id)} — double-click to rename`"
           @click="emit('activate', tab.id)"
           @dblclick="startRename(tab.id)"
         >
-          <span class="sql-glyph" aria-hidden="true">SQL</span
+          <span
+            class="sql-glyph"
+            aria-hidden="true"
+            :title="
+              tab.table ? 'Table data' : tab.file ? 'SQL file' : 'SQL console'
+            "
+            >{{ tab.table ? "▦" : tab.file ? "FILE" : "SQL" }}</span
           ><span class="tab-label"
             ><span class="tab-title">{{ tab.title }}</span
-            ><span class="tab-context">{{ tabContext(tab.id) }}</span></span
+            ><span class="tab-context">{{ tab.context }}</span></span
+          ><span
+            v-if="tab.state.running"
+            class="tab-state"
+            title="Running query"
+            aria-hidden="true"
+            >▶</span
+          ><span
+            v-if="tab.state.transaction"
+            class="tab-state"
+            title="Open transaction"
+            aria-hidden="true"
+            >Tx</span
+          ><span
+            v-if="tab.state.edits"
+            class="tab-state"
+            title="Pending grid edits"
+            aria-hidden="true"
+            >✎</span
           ><abbr
-            v-if="tabReadOnly(tab.id)"
+            v-if="tab.readOnly"
             class="read-only-badge"
             title="Read-only connection"
             >RO</abbr
@@ -211,6 +403,7 @@ watch(
         </button>
         <button
           class="tab-close"
+          tabindex="-1"
           :aria-label="`Close ${tab.title}`"
           @click="emit('close', tab.id)"
         >
@@ -221,11 +414,50 @@ watch(
     <button
       class="new-tab icon-button"
       aria-label="New SQL tab"
-      title="New SQL tab (⌘/Ctrl+T)"
+      :title="shortcutLabel('newTab', 'New SQL tab')"
       @click="emit('add')"
     >
       +
     </button>
+    <div
+      ref="listRoot"
+      class="workspace-tab-list"
+      @keydown.down.stop.prevent="listOpen ? moveList(1) : showList()"
+      @keydown.up.stop.prevent="listOpen ? moveList(-1) : showList()"
+      @keydown.esc.stop.prevent="hideList()"
+      @focusout="listFocusOut"
+    >
+      <button
+        ref="listTrigger"
+        class="icon-button"
+        aria-label="List workspace tabs"
+        title="List workspace tabs"
+        aria-haspopup="menu"
+        :aria-expanded="listOpen"
+        @click="listOpen ? hideList() : showList()"
+      >
+        ▾
+      </button>
+      <div
+        v-if="listOpen"
+        ref="listMenu"
+        class="menu"
+        role="menu"
+        aria-label="Workspace tabs"
+      >
+        <button
+          v-for="tab in displayTabs"
+          :key="tab.id"
+          class="menu-item"
+          role="menuitemradio"
+          :aria-checked="tab.id === activeId"
+          @click="chooseListed(tab.id)"
+        >
+          <span>{{ tab.title }}</span
+          ><small>{{ tab.context }}</small>
+        </button>
+      </div>
+    </div>
     <div v-if="$slots.actions" class="tab-bar-actions">
       <slot name="actions" />
     </div>
@@ -252,11 +484,24 @@ watch(
           Save SQL File As…
         </button>
         <hr />
+        <button role="menuitem" @click="editTab('rename')">Rename Tab</button>
+        <button role="menuitem" @click="editTab('duplicate')">
+          Duplicate Tab
+        </button>
+        <hr />
         <button role="menuitem" @click="closeTabMenu('one')">Close</button>
-        <button role="menuitem" @click="closeTabMenu('others')">
+        <button
+          role="menuitem"
+          :disabled="tabs.length < 2"
+          @click="closeTabMenu('others')"
+        >
           Close Others
         </button>
-        <button role="menuitem" @click="closeTabMenu('right')">
+        <button
+          role="menuitem"
+          :disabled="tabs[tabs.length - 1]?.id === tabMenuId"
+          @click="closeTabMenu('right')"
+        >
           Close to the Right
         </button>
         <button role="menuitem" @click="closeTabMenu('all')">Close All</button>

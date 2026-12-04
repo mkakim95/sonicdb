@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
 import { installNativeMock } from "./nativeMock";
 import { test, expect } from "@playwright/test";
@@ -144,7 +145,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
     });
   });
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption("p");
+  await chooseConnection(page, "p");
   const editor = page.locator(".cm-content");
   await editor.fill("select 1; select 2");
   await editor.press("Home");
@@ -167,7 +168,10 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
   await expect(page.getByLabel("Query connection")).toBeEnabled();
   await page.getByRole("button", { name: "New SQL tab" }).click();
-  await expect(page.getByLabel("Query connection")).toHaveValue("");
+  await expect(page.getByLabel("Query connection")).toHaveAttribute(
+    "value",
+    "",
+  );
   await page.getByRole("tab", { name: "Local — console", exact: true }).click();
   await expect(
     page.getByText("Results were cleared. Run the query again."),
@@ -381,7 +385,7 @@ async function runOn(
   profileId: string,
   sql: string,
 ) {
-  await page.getByLabel("Query connection").selectOption(profileId);
+  await chooseConnection(page, profileId);
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
 }
@@ -447,7 +451,7 @@ test("Manual can be switched back to Auto before the first query", async ({
   page,
 }) => {
   await workbench(page);
-  await page.getByLabel("Query connection").selectOption("p1");
+  await chooseConnection(page, "p1");
   await page.getByRole("button", { name: /Tx: Auto/ }).click();
   await page.getByRole("menuitemradio", { name: "Manual" }).click();
   await page.getByRole("button", { name: /Tx: Manual/ }).click();
@@ -567,12 +571,18 @@ test("no status indicator carries its state in colour alone", async ({
     busy: "Busy",
     lost: "Lost",
   };
-  const dots = await page.locator(".status-dot").evaluateAll((nodes) =>
-    nodes.map((node) => ({
-      state: node.getAttribute("data-state"),
-      text: node.closest("[data-status-row]")?.textContent?.trim() ?? "",
-    })),
+  await expect(page.locator(".status-bar .status-dot")).toHaveAttribute(
+    "data-state",
+    "connected",
   );
+  const dots = await page
+    .locator("[data-status-row] .status-dot")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        state: node.getAttribute("data-state"),
+        text: node.closest("[data-status-row]")?.textContent?.trim() ?? "",
+      })),
+    );
   expect(dots.length).toBe(2);
   for (const dot of dots) {
     // Every dot names the state it colours, in the row it belongs to.

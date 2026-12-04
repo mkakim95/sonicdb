@@ -143,8 +143,7 @@ test("editing JSON keeps typing local until JSON preview is requested", async ({
   page,
 }) => {
   await mountInspector(page, true);
-  await expect(page.getByLabel("Formatted JSON")).toBeVisible();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByLabel("Formatted JSON")).toHaveCount(0);
   const editor = page.getByRole("textbox", { name: "Edit value" });
   await editor.fill('{"updated":9007199254740993,"updated":1e400}');
   await expect(editor).toHaveValue(
@@ -191,6 +190,7 @@ test("typing during initial preparation cancels preview until requested", async 
 }) => {
   const release = await holdWorker(page);
   await mountInspector(page, true);
+  await page.getByRole("button", { name: "JSON", exact: true }).click();
   await expect(
     page.getByRole("status", { name: "JSON preparation" }),
   ).toBeVisible();

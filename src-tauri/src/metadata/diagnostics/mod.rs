@@ -30,6 +30,7 @@ pub enum DiagnosticSection {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PostgresBlocker {
+    pub started_at: Option<String>,
     pub pid: String,
     pub user: String,
     pub state: String,
@@ -40,6 +41,7 @@ pub struct PostgresBlocker {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PostgresDiagnosticSession {
+    pub started_at: Option<String>,
     pub pid: String,
     pub user: String,
     pub database: String,

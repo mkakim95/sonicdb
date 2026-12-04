@@ -54,7 +54,7 @@ test("large searches yield to input and only publish the latest query", async ({
   expect(result).toBe("true");
   await search.fill("149999");
   await expect(tree).toHaveAttribute("aria-busy", "false");
-  await expect(page.getByText("1 match", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
   await expect(tree.locator('.json-row[data-active="true"]')).toContainText(
     "149999",
   );
@@ -78,7 +78,7 @@ test("search preserves exact tokens, duplicate keys, folding and match navigatio
   const search = page.getByRole("searchbox", { name: "Search in value" });
   await expect(tree).not.toContainText("Needle");
   await search.fill(" needle ");
-  await expect(page.getByText("2 matches", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
   await expect(tree.locator('.json-row[data-active="true"] mark')).toHaveText(
     "Needle",
   );

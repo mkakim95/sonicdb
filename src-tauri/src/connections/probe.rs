@@ -235,6 +235,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_stalled_clickhouse_test_closes_its_http_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut draft = example();
+        draft.engine = Engine::ClickHouse;
+        draft.host = "127.0.0.1".into();
+        draft.port = listener.local_addr().unwrap().port();
+        draft.tls_mode = TlsMode::Disable;
+        let probes = crate::connections::probe_cancellation::ProbeCancellation::default();
+        let id = uuid::Uuid::new_v4();
+        let probe = probes.run(id, test(draft, String::new()));
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut chunk = [0; 1024];
+            assert!(socket.read(&mut chunk).await.unwrap() > 0);
+            probes.cancel(id);
+            while socket.read(&mut chunk).await.unwrap() > 0 {}
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(probe, server)
+        })
+        .await
+        .expect("cancelled HTTP test kept its transport open");
+        assert_eq!(result.unwrap_err(), "Connection test cancelled.");
+    }
+
+    #[tokio::test]
     async fn clickhouse_probe_authenticates_without_putting_password_in_url() {
         let (mut draft, server) = fixture("200 OK", "1\n", "", 0).await;
         draft.database = "data & query=DROP TABLE x".into();

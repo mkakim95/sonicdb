@@ -4,10 +4,16 @@ import type { ColumnDescriptor } from "../queries/results";
 
 const props = defineProps<{
   columns: ColumnDescriptor[];
+  hidden: readonly number[];
   pinned: readonly number[];
   canPin: (column: number) => boolean;
 }>();
-const emit = defineEmits<{ jump: [column: number]; pin: [column: number] }>();
+const emit = defineEmits<{
+  jump: [column: number];
+  visibility: [column: number];
+  fitAll: [];
+  pin: [column: number];
+}>();
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
 const input = useTemplateRef<HTMLInputElement>("search");
 const query = ref("");
@@ -51,6 +57,9 @@ defineExpose({ open });
   >
     <div class="palette-heading">
       <h2>Result columns</h2>
+      <button class="secondary-button" @click="emit('fitAll')">
+        Auto-fit All
+      </button>
       <button class="secondary-button" @click="close">Done</button>
     </div>
     <input
@@ -72,12 +81,24 @@ defineExpose({ open });
         </button>
         <button
           class="secondary-button"
+          :aria-label="`${hidden.includes(column) ? 'Show' : 'Hide'} ${columns[column]!.name}`"
+          :disabled="
+            !hidden.includes(column) && hidden.length >= columns.length - 1
+          "
+          @click="emit('visibility', column)"
+        >
+          {{ hidden.includes(column) ? "Show" : "Hide" }}
+        </button>
+        <button
+          class="secondary-button"
           :aria-label="`${pinned.includes(column) ? 'Unpin' : 'Pin'} ${columns[column]!.name}`"
-          :disabled="!canPin(column)"
+          :disabled="hidden.includes(column) || !canPin(column)"
           :title="
-            canPin(column)
-              ? ''
-              : 'Unpin another column to make room for this one.'
+            hidden.includes(column)
+              ? 'Show the column before pinning it.'
+              : canPin(column)
+                ? ''
+                : 'Unpin another column to make room for this one.'
           "
           @click="emit('pin', column)"
         >

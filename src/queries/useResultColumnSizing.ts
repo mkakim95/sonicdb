@@ -8,7 +8,6 @@ import {
   type ColumnShape,
   type ColumnWidths,
 } from "./columnSizing";
-import { ROW_LABEL_WIDTH } from "./window";
 
 /** Persistent column widths and fitting against the cells already in memory. */
 export function useResultColumnSizing(
@@ -28,14 +27,6 @@ export function useResultColumnSizing(
   function resize(column: number, px: number) {
     sized.value = columnWidths.write(shape.value, column, px);
   }
-  const offsets = computed(() => {
-    const out = [0];
-    for (const size of widths.value) out.push(out[out.length - 1]! + size);
-    return out;
-  });
-  const totalWidth = computed(
-    () => ROW_LABEL_WIDTH + offsets.value[offsets.value.length - 1]!,
-  );
   /** Text is measured in a canvas rather than by drawing it: a fit must not
    *  cost a layout pass per value, and the grid already holds every value it
    *  could show. */
@@ -60,23 +51,26 @@ export function useResultColumnSizing(
   /** Fits a column to the widest value the grid is holding for it. The window
    *  is a window: a wider value further down the relation is not measured,
    *  because it has not been read. */
-  function fit(column: number, block: ResultViewport | null) {
+  function fonts() {
     const head = host.value?.querySelector(".grid-column");
-    const info = columns.value[column];
-    if (!info) return;
-    const header = Math.max(
-      measure(
-        info.name,
-        fontOf(head?.querySelector("strong"), "600 11px sans-serif"),
-      ) + (sortable() ? 18 : 0),
-      measure(
-        info.nativeType,
-        fontOf(head?.querySelector("span"), "9px sans-serif"),
+    return {
+      name: fontOf(head?.querySelector("strong"), "600 11px sans-serif"),
+      type: fontOf(
+        head?.querySelector(".grid-column-label > span"),
+        "10px sans-serif",
       ),
-    );
-    const font = fontOf(
-      host.value?.querySelector(".grid-cell"),
-      "11px monospace",
+      value: fontOf(host.value?.querySelector(".grid-cell"), "12px monospace"),
+    };
+  }
+  function fitted(
+    column: number,
+    block: ResultViewport | null,
+    font: ReturnType<typeof fonts>,
+  ) {
+    const info = columns.value[column]!;
+    const header = Math.max(
+      measure(info.name, font.name) + (sortable() ? 18 : 0),
+      measure(info.nativeType, font.type),
     );
     const index = block ? column - block.columnStart : -1;
     const values: number[] = [];
@@ -85,15 +79,24 @@ export function useResultColumnSizing(
         const value = row[index];
         if (!value) continue;
         values.push(
-          measure(value.isNull ? "NULL" : value.text, font) +
+          measure(value.isNull ? "NULL" : value.text || "(empty)", font.value) +
             // Room for the markers drawn beside a value, so fitting a column
             // does not clip the very sign that the value continues.
             (value.truncated ? 12 : 0) +
             (value.encoding === "hex" ? 28 : 0),
         );
       }
-    resize(column, fitWidth(header, values));
+    return fitWidth(header, values);
   }
 
-  return { widths, offsets, totalWidth, resize, fit };
+  function fit(column: number, block: ResultViewport | null) {
+    resize(column, fitted(column, block, fonts()));
+  }
+  function fitAll(block: ResultViewport | null) {
+    const measured: Record<number, number> = {},
+      font = fonts();
+    columns.value.forEach((_, i) => (measured[i] = fitted(i, block, font)));
+    sized.value = columnWidths.writeMany(shape.value, measured);
+  }
+  return { widths, resize, fit, fitAll };
 }

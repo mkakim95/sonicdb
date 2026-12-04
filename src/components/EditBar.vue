@@ -1,15 +1,29 @@
 <script setup lang="ts">
+import { shortcutLabel } from "../platform/shortcutLabels";
 import { ref, useTemplateRef } from "vue";
 import type { GridEdits } from "../queries/useTableEdits";
-defineProps<{ edits: GridEdits }>();
+const props = defineProps<{ edits: GridEdits }>();
 const preview = useTemplateRef<HTMLDialogElement>("preview");
-const sql = ref("");
+const sql = ref(""),
+  feedback = ref("");
+const confirmRevert = useTemplateRef<HTMLDialogElement>("confirmRevert");
+function revert() {
+  if (props.edits.count > 1) confirmRevert.value?.showModal();
+  else props.edits.revertAll();
+}
+
 function open(edits: GridEdits) {
   sql.value = edits.script();
+  feedback.value = "";
   preview.value?.showModal();
 }
 async function copy() {
-  await navigator.clipboard.writeText(sql.value);
+  try {
+    await navigator.clipboard.writeText(sql.value);
+    feedback.value = "Copied";
+  } catch {
+    feedback.value = "Could not copy SQL.";
+  }
 }
 </script>
 <template>
@@ -29,7 +43,7 @@ async function copy() {
         <button
           class="secondary-button"
           :disabled="edits.submitting"
-          @click="edits.revertAll()"
+          @click="revert"
         >
           Revert
         </button>
@@ -52,7 +66,7 @@ async function copy() {
       <button
         class="primary-button"
         :disabled="!edits.count || edits.submitting"
-        title="Apply changes (⌘Enter)"
+        :title="shortcutLabel('applyEdits', 'Apply changes')"
         @click="edits.submit()"
       >
         Apply
@@ -60,7 +74,7 @@ async function copy() {
       <button
         class="secondary-button"
         :disabled="!edits.count || edits.submitting"
-        @click="edits.revertAll()"
+        @click="revert"
       >
         Revert
       </button>
@@ -75,15 +89,45 @@ async function copy() {
     </div>
     <dialog
       ref="preview"
-      class="discard-dialog"
+      class="discard-dialog sql-preview-dialog"
       aria-label="Pending changes as SQL"
     >
       <h2>Pending changes as SQL</h2>
       <pre>{{ sql }}</pre>
       <div class="dialog-actions">
+        <span role="status">{{ feedback }}</span
+        ><button
+          class="primary-button"
+          :disabled="edits.state !== 'editable' || edits.submitting"
+          @click="
+            preview?.close();
+            edits.submit();
+          "
+        >
+          Apply
+        </button>
         <button class="secondary-button" @click="copy">Copy</button
         ><button class="secondary-button" @click="preview?.close()">
           Close
+        </button>
+      </div>
+    </dialog>
+    <dialog
+      ref="confirmRevert"
+      class="discard-dialog"
+      aria-label="Revert pending changes"
+    >
+      <h2>Revert all pending changes?</h2>
+      <p>This discards all staged edits in this result.</p>
+      <div class="dialog-actions">
+        <button @click="confirmRevert?.close()">Keep changes</button
+        ><button
+          @click="
+            confirmRevert?.close();
+            edits.revertAll();
+          "
+        >
+          Revert changes
         </button>
       </div>
     </dialog>

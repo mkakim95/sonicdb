@@ -9,6 +9,7 @@ pub mod model;
 pub(crate) mod postgres_tls;
 pub(crate) mod postgres_wire;
 mod probe;
+mod probe_cancellation;
 mod redshift_password;
 mod store;
 
@@ -24,7 +25,7 @@ use tauri::Manager;
 // Opening the app initializes only a lock. SQLite/Keychain run lazily on
 // blocking workers; every credential operation is serialized in this process.
 #[derive(Default)]
-pub struct ConnectionsState(Arc<Mutex<()>>);
+pub struct ConnectionsState(Arc<Mutex<()>>, probe_cancellation::ProbeCancellation);
 
 async fn with_store<R: tauri::Runtime, T: Send + 'static>(
     app: tauri::AppHandle<R>,
@@ -53,6 +54,19 @@ pub async fn list_connections<R: tauri::Runtime>(
     state: tauri::State<'_, ConnectionsState>,
 ) -> Result<Vec<ConnectionProfile>, String> {
     with_store(app, state.0.clone(), |store| store.list()).await
+}
+
+#[tauri::command]
+pub async fn set_connection_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, ConnectionsState>,
+    ids: Vec<String>,
+    folder: String,
+) -> Result<(), String> {
+    with_store(app, state.0.clone(), move |store| {
+        store.set_folder(&ids, &folder)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -243,33 +257,58 @@ pub async fn test_connection<R: tauri::Runtime>(
     draft: ConnectionDraft,
     password: PasswordChange,
     ssh_passphrase: Option<PasswordChange>,
+    probe_id: Option<String>,
 ) -> Result<ConnectionTestResult, String> {
-    let manager = app.state::<crate::ssh::SshManager>().inner().clone();
-    let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
-    // Replacing/forgetting a passphrase must prove that credential, not borrow
-    // an already authenticated session from an editor.
-    let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
-    let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
-        let secret = store.resolve_password(&draft, password)?;
-        let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
-        Ok((draft, secret, passphrase))
-    })
-    .await?;
-    let test_id = if fresh {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        draft.id.clone().unwrap()
+    let id = match probe_id {
+        Some(id) => uuid::Uuid::parse_str(&id).map_err(|_| "Invalid connection test ID.")?,
+        None => uuid::Uuid::new_v4(),
     };
-    let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
-    let mut draft = draft;
-    if draft.ssm.is_some() || draft.uses_iam_auth() {
-        draft.id = None;
+    state
+        .1
+        .run(id, async {
+            let manager = app.state::<crate::ssh::SshManager>().inner().clone();
+            let change = ssh_passphrase.unwrap_or(PasswordChange::Keep);
+            // Replacing/forgetting a passphrase must prove that credential, not borrow
+            // an already authenticated session from an editor.
+            let fresh = !matches!(&change, PasswordChange::Keep) || draft.id.is_none();
+            let (draft, secret, passphrase) = with_store(app, state.0.clone(), move |store| {
+                let secret = store.resolve_password(&draft, password)?;
+                let passphrase = store.resolve_ssh_passphrase(&draft, change)?;
+                Ok((draft, secret, passphrase))
+            })
+            .await?;
+            let test_id = if fresh {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                draft.id.clone().unwrap()
+            };
+            let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
+            let mut draft = draft;
+            if draft.ssm.is_some() || draft.uses_iam_auth() {
+                draft.id = None;
+            }
+            let _cleanup = fresh.then(|| TemporaryTestTunnel(manager, test_id));
+            probe::test_with_tunnel(draft, secret, request).await
+        })
+        .await
+}
+
+struct TemporaryTestTunnel(crate::ssh::SshManager, String);
+impl Drop for TemporaryTestTunnel {
+    fn drop(&mut self) {
+        self.0.forget(&self.1);
     }
-    let result = probe::test_with_tunnel(draft, secret, request).await;
-    if fresh {
-        manager.forget(&test_id);
-    }
-    result
+}
+
+#[tauri::command]
+pub fn cancel_connection_test(
+    state: tauri::State<'_, ConnectionsState>,
+    probe_id: String,
+) -> Result<(), String> {
+    state
+        .1
+        .cancel(uuid::Uuid::parse_str(&probe_id).map_err(|_| "Invalid connection test ID.")?);
+    Ok(())
 }
 
 /// The databases a draft's server offers, for the connection form's picker.

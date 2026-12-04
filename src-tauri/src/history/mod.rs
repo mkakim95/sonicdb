@@ -146,15 +146,17 @@ pub async fn query_history_page<R: tauri::Runtime>(
     profile_id: Option<String>,
     filter: Option<String>,
     before: Option<i64>,
+    status: Option<String>,
 ) -> Result<HistoryPage, String> {
     if let Some(id) = &profile_id {
         crate::connections::model::validate_id(id)?;
     }
     with_history(app, state.0.clone(), move |store| {
-        store.page(
+        store.filtered_page(
             profile_id.as_deref(),
             filter.as_deref().unwrap_or(""),
             before,
+            status.as_deref(),
         )
     })
     .await

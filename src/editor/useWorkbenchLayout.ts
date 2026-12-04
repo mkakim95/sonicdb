@@ -41,19 +41,21 @@ function readSavedLayout(): Partial<SavedLayout> {
   }
 }
 
-export function useWorkbenchLayout() {
+export function useWorkbenchLayout(scale = () => 1) {
   const windowWidth = ref(window.innerWidth);
   const windowHeight = ref(window.innerHeight);
   const sidebarMax = computed(() =>
-    Math.max(220, Math.min(440, windowWidth.value - 580)),
+    Math.max(220, Math.min(440, windowWidth.value / scale() - 580)),
   );
-  const resultsMax = computed(() => Math.max(130, windowHeight.value - 330));
+  const resultsMax = computed(() =>
+    Math.max(130, windowHeight.value / scale() - 330),
+  );
   const saved = readSavedLayout();
   const sidebarWidth = ref(
     Math.max(180, Math.min(saved.sidebarWidth ?? 280, sidebarMax.value)),
   );
   const resultsHeight = ref(
-    Math.max(130, Math.min(saved.resultsHeight ?? 232, resultsMax.value)),
+    Math.max(130, Math.min(saved.resultsHeight ?? 320, resultsMax.value)),
   );
   const sidebarHidden = ref(saved.sidebarHidden ?? false);
   const verticalMode = ref<VerticalMode>(saved.verticalMode ?? "split");
@@ -84,6 +86,7 @@ export function useWorkbenchLayout() {
     resultsHeight.value = Math.min(resultsHeight.value, resultsMax.value);
   }
 
+  watch(scale, resize);
   onMounted(() => window.addEventListener("resize", resize));
   onBeforeUnmount(() => window.removeEventListener("resize", resize));
   function toggleTree() {

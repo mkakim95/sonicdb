@@ -1,3 +1,4 @@
+import { chooseConnection } from "./chooseConnection";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
@@ -274,7 +275,7 @@ async function native(page: Page) {
     profile,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
 }
 
 const tree = (page: Page) =>
@@ -320,7 +321,9 @@ test("double-clicking a table opens its first 500 rows in a tab of its own", asy
   await expect
     .poll(() => executed(page))
     .toEqual([`|SELECT * FROM "public"."orders" LIMIT 500`]);
-  // The two clicks toggled the node twice, so the tree is where it was.
+  expect(
+    (await calls(page)).map((call: { parentId: string }) => call.parentId),
+  ).not.toContain(ORDERS);
   await expect(tree(page).getByRole("treeitem", { name: "id" })).toBeHidden();
 });
 
@@ -355,7 +358,10 @@ test("double-clicking a column or a schema opens nothing", async ({ page }) => {
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   // A schema's two clicks toggle it twice, so it is still open afterwards.
   await tree(page).getByRole("treeitem", { name: "public" }).dblclick();
-  await tree(page).getByRole("treeitem", { name: "orders" }).click();
+  await tree(page)
+    .getByRole("treeitem", { name: "orders" })
+    .locator(".explorer-twisty")
+    .click();
   await tree(page).getByRole("treeitem", { name: "id" }).dblclick();
   const sqlTabs = page.getByRole("tablist", { name: "SQL tabs" });
   await expect(
@@ -585,7 +591,7 @@ async function huge(page: Page, tables = 10, columns = 1000) {
     [profile, tables, columns] as const,
   );
   await page.goto("/");
-  await page.getByLabel("Query connection").selectOption(profile.id);
+  await chooseConnection(page, profile.id);
 }
 
 /** Every element the tree puts in the document, the review's own measure. */
@@ -601,7 +607,10 @@ test("the tree draws only the rows in view, however much is expanded", async ({
 
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
-  await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await objects
+    .getByRole("treeitem", { name: "table_0" })
+    .locator(".explorer-twisty")
+    .click();
   await expect(
     objects.getByRole("treeitem", { name: "column_0" }).first(),
   ).toBeVisible();
@@ -609,7 +618,10 @@ test("the tree draws only the rows in view, however much is expanded", async ({
   await objects.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await objects.getByRole("treeitem", { name: "table_1" }).click();
+  await objects
+    .getByRole("treeitem", { name: "table_1" })
+    .locator(".explorer-twisty")
+    .click();
   await expect(
     objects.getByRole("treeitem", { name: "column_0" }).last(),
   ).toBeVisible();
@@ -639,7 +651,10 @@ test("a revealed search hit is drawn and scrolled to wherever it lies", async ({
   const objects = tree(page);
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public" }).click();
-  await objects.getByRole("treeitem", { name: "table_0" }).click();
+  await objects
+    .getByRole("treeitem", { name: "table_0" })
+    .locator(".explorer-twisty")
+    .click();
   await expect(
     objects.getByRole("treeitem", { name: "column_0" }).first(),
   ).toBeVisible();
@@ -647,7 +662,10 @@ test("a revealed search hit is drawn and scrolled to wherever it lies", async ({
   await objects.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await objects.getByRole("treeitem", { name: "table_1" }).click();
+  await objects
+    .getByRole("treeitem", { name: "table_1" })
+    .locator(".explorer-twisty")
+    .click();
   await expect(
     objects.getByRole("treeitem", { name: "column_0" }).last(),
   ).toBeVisible();
@@ -820,7 +838,10 @@ test("leaves the column level lazy until its table is opened", async ({
     (await calls(page)).map((call: { parentId: string }) => call.parentId),
   ).not.toContain(ORDERS);
 
-  await objects.getByRole("treeitem", { name: "orders" }).click();
+  await objects
+    .getByRole("treeitem", { name: "orders" })
+    .locator(".explorer-twisty")
+    .click();
   await expect(objects.getByRole("treeitem", { name: "int4" })).toBeVisible();
   expect(
     (await calls(page)).map((call: { parentId: string }) => call.parentId),
@@ -834,7 +855,10 @@ test("a wide table keeps connection controls inside the tree they share", async 
   const objects = tree(page);
   await openDatabase(page);
   await objects.getByRole("treeitem", { name: "public", exact: true }).click();
-  await objects.getByRole("treeitem", { name: "table_0", exact: true }).click();
+  await objects
+    .getByRole("treeitem", { name: "table_0", exact: true })
+    .locator(".explorer-twisty")
+    .click();
   await expect(
     objects.getByRole("treeitem", { name: "column_0" }),
   ).toBeVisible();
@@ -867,20 +891,16 @@ test("disconnect pauses metadata until an explicit reconnect, even past its TTL"
   await page
     .getByRole("button", { name: "Disconnect session", exact: true })
     .click();
-  await expect(
-    page.getByText("Objects disconnected. Refresh to reconnect."),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
   const disconnectedCalls = await calls(page);
   await page.clock.fastForward(16 * 60 * 1000);
   expect(await calls(page)).toEqual(disconnectedCalls);
-  await connectionAction(page, "Warehouse", "Refresh");
+  await page.getByRole("button", { name: "Reconnect" }).click();
   await openDatabase(page);
   await expect(
     tree(page).getByRole("treeitem", { name: "public" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Objects disconnected. Refresh to reconnect."),
-  ).toBeHidden();
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeHidden();
 });
 
 test("narrowing a profile's databases reloads the tree without asking for the password", async ({
@@ -1038,4 +1058,68 @@ test("each connection holds its own databases and is read only once opened", asy
   expect(await calls(page)).toEqual([
     { profileId: "secondary", parentId: null },
   ]);
+});
+
+test("search explains short and empty terms, navigates hits, and clears with Escape", async ({
+  page,
+}) => {
+  await native(page);
+  const search = page.getByRole("searchbox", { name: "Search objects" });
+  await search.fill("o");
+  await expect(page.getByText(/Type at least 2 characters/)).toBeVisible();
+  await search.fill("nonexistent");
+  await expect(page.getByText(/No objects match/)).toBeVisible();
+  await search.fill("orders");
+  const hit = page.getByRole("button", { name: "analytics.public.orders.id" });
+  await expect(hit).toBeVisible();
+  await search.press("ArrowDown");
+  await expect(hit).toBeFocused();
+  await hit.press("Enter");
+  await expect(
+    tree(page).getByRole("treeitem", { name: "id" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await hit.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+});
+test("tree navigation reaches virtual rows with a single tab stop", async ({
+  page,
+}) => {
+  await huge(page);
+  await openDatabase(page);
+  const objects = tree(page);
+  await objects
+    .getByRole("treeitem", { name: "public", exact: true })
+    .press("ArrowRight");
+  const first = objects.getByRole("treeitem", { name: "table_0", exact: true });
+  await first.press("ArrowRight");
+  const column = objects.getByRole("treeitem", { name: /^column_0 / });
+  await expect(column).toBeVisible();
+  await first.press("ArrowRight");
+  await expect(column).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(objects.locator("[role=treeitem]:focus")).toHaveText(/table_9/);
+  await page.keyboard.press("Home");
+  await expect(objects.locator("[role=treeitem]:focus")).toHaveClass(
+    /connection-node/,
+  );
+  await expect(objects.locator('[role=treeitem][tabindex="0"]')).toHaveCount(1);
+});
+
+test("arrowing into the database menu focuses its current database when the list arrives", async ({
+  page,
+}) => {
+  await native(page);
+  const trigger = page.getByRole("button", {
+    name: "Query database",
+    exact: true,
+  });
+  await trigger.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "Databases", exact: true });
+  await expect(menu.getByRole("menuitem", { name: "analytics" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "reporting" })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "reporting" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
 });

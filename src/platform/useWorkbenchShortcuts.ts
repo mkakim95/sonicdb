@@ -1,8 +1,15 @@
 import { onBeforeUnmount, onMounted } from "vue";
+import { macKeyboard } from "./shortcutLabels";
 import type { SqlFileAction } from "./desktop";
 
 export interface WorkbenchShortcutActions {
   addTab: () => void;
+  settings?: () => void;
+  toggleTree?: () => void;
+  queryHistory?: () => void;
+  savedQueries?: () => void;
+  stepTab?: (step: number) => void;
+  selectTab?: (index: number) => void;
   restoreTab?: () => void;
   closeTab: () => void;
   closing: () => boolean;
@@ -35,6 +42,13 @@ export interface WorkbenchShortcutActions {
  * layout too, and ⌥ does not turn ⌥⌘L into ⌘¬.
  */
 export type Shortcut =
+  | "settings"
+  | "toggleTree"
+  | "queryHistory"
+  | "savedQueries"
+  | "nextTab"
+  | "previousTab"
+  | `tab${number}`
   | "newTab"
   | "closeTab"
   | "restoreTab"
@@ -56,21 +70,43 @@ export function shortcutOf(
   >,
   mac: boolean,
 ): Shortcut | null {
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    (event.code === "Tab" || event.key === "Tab")
+  )
+    return event.shiftKey ? "previousTab" : "nextTab";
   if (!(mac ? event.metaKey : event.ctrlKey)) return null;
   const code = event.code || "";
   const key = event.key.toLowerCase();
   const is = (letter: string) =>
     code === `Key${letter.toUpperCase()}` || (!code && key === letter);
-  if (event.altKey) return is("l") && !event.shiftKey ? "format" : null;
+  if (event.altKey) {
+    if (event.shiftKey) return null;
+    return is("l")
+      ? "format"
+      : is("y")
+        ? "queryHistory"
+        : is("s")
+          ? "savedQueries"
+          : null;
+  }
   if (code === "Enter" || code === "NumpadEnter" || key === "enter")
     return event.shiftKey ? "runAll" : "run";
   if (event.shiftKey) {
+    if (code === "BracketRight" || (!code && key === "]")) return "nextTab";
+    if (code === "BracketLeft" || (!code && key === "[")) return "previousTab";
+    if (is("b")) return "toggleTree";
     if (is("p")) return "palette";
     if (is("t")) return "restoreTab";
     if (is("o")) return "openSqlFile";
     if (is("s")) return "saveSqlFileAs";
     return null;
   }
+  if (code === "Comma" || key === ",") return "settings";
+  const digit = (code || key).match(/^(?:Digit)?([1-9])$/);
+  if (digit) return `tab${Number(digit[1])}`;
   if (is("k")) return "palette";
   if (is("t")) return "newTab";
   if (is("w")) return "closeTab";
@@ -86,7 +122,7 @@ export function useWorkbenchShortcuts(options: WorkbenchShortcutActions) {
   function shortcuts(event: KeyboardEvent) {
     if (event.isComposing) return;
     if ((event.target as HTMLElement | null)?.closest("dialog[open]")) return;
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const mac = macKeyboard();
     const shortcut = shortcutOf(event, mac);
     if (!shortcut) return;
     const target = event.target as HTMLElement | null;
@@ -121,7 +157,30 @@ export function useWorkbenchShortcuts(options: WorkbenchShortcutActions) {
     if (shortcut === "openSqlFile") return runFileAction("open");
     if (shortcut === "saveSqlFile") return runFileAction("save");
     if (shortcut === "saveSqlFileAs") return runFileAction("saveAs");
-    if (shortcut === "newTab") options.addTab();
+    dispatchCommand(shortcut, "keyboard");
+  }
+  let last: { action: Shortcut; source: string; time: number } | undefined;
+  function dispatchCommand(shortcut: Shortcut, source: "native" | "keyboard") {
+    if (options.closing() || document.querySelector("dialog[open]")) return;
+    const time = performance.now();
+    if (
+      last?.action === shortcut &&
+      last.source !== source &&
+      time - last.time < 200
+    ) {
+      last = undefined;
+      return;
+    }
+    last = { action: shortcut, source, time };
+    if (shortcut === "settings") options.settings?.();
+    else if (shortcut === "queryHistory") options.queryHistory?.();
+    else if (shortcut === "savedQueries") options.savedQueries?.();
+    else if (shortcut === "toggleTree") options.toggleTree?.();
+    else if (shortcut === "nextTab" || shortcut === "previousTab")
+      options.stepTab?.(shortcut === "nextTab" ? 1 : -1);
+    else if (/^tab[1-9]$/.test(shortcut))
+      options.selectTab?.(Number(shortcut.slice(3)) - 1);
+    else if (shortcut === "newTab") options.addTab();
     else if (shortcut === "restoreTab") options.restoreTab?.();
     else if (shortcut === "run" || shortcut === "runAll")
       options.runQuery?.(shortcut === "runAll");
@@ -153,5 +212,8 @@ export function useWorkbenchShortcuts(options: WorkbenchShortcutActions) {
 
   onMounted(() => window.addEventListener("keydown", shortcuts, true));
   onBeforeUnmount(() => window.removeEventListener("keydown", shortcuts, true));
-  return { runFileAction };
+  return {
+    runFileAction,
+    runNativeCommand: (command: Shortcut) => dispatchCommand(command, "native"),
+  };
 }
