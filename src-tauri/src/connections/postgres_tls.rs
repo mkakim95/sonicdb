@@ -29,8 +29,9 @@ pub(crate) fn connector_for(
     )
 }
 
-const MAX_CA_BUNDLE_BYTES: usize = 512 * 1024;
-const INVALID_CA_BUNDLE: &str = "Enter a valid PEM CA certificate or bundle (up to 512 KiB).";
+pub(super) const MAX_CA_BUNDLE_BYTES: usize = 512 * 1024;
+pub(super) const INVALID_CA_BUNDLE: &str =
+    "Enter a valid PEM CA certificate or bundle (up to 512 KiB).";
 
 /// RDS bundles contain several region/algorithm roots. Parse every certificate
 /// consistently for profile validation and connections, and reject partial input.

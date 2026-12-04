@@ -74,16 +74,25 @@ async fn acceptance_read_only_connection_reads_but_cannot_write() {
     }
 }
 fn release(manager: &SessionManager, result: &results::ResultDescriptor, baseline: usize) -> f64 {
+    // Time the synchronous retirement. The command reclaims packed rows separately.
     let started = Instant::now();
-    let mut store = manager.results.lock().unwrap();
-    store.release(&result.result_id).unwrap();
+    let retired = manager
+        .results
+        .lock()
+        .unwrap()
+        .release(&result.result_id)
+        .unwrap();
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let store = manager.results.lock().unwrap();
     assert_eq!(
         store.total_bytes(),
         baseline,
         "released buffers leaked retained accounting"
     );
     assert!(store.descriptor(&result.result_id).is_err());
-    started.elapsed().as_secs_f64() * 1000.0
+    drop(store);
+    drop(retired);
+    elapsed
 }
 
 async fn full_csv(engine: Engine, sql: &str) -> (u64, tempfile::NamedTempFile) {

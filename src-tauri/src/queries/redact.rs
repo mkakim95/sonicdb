@@ -64,10 +64,14 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
         }
         merged.push(range);
     }
-    let mut result = sql.to_string();
-    for range in merged.into_iter().rev() {
-        result.replace_range(range, REMOVED);
+    let mut result = String::with_capacity(sql.len());
+    let mut start = 0;
+    for range in merged {
+        result.push_str(&sql[start..range.start]);
+        result.push_str(REMOVED);
+        start = range.end;
     }
+    result.push_str(&sql[start..]);
     result
 }
 
@@ -455,6 +459,16 @@ mod tests {
         UNREADABLE,
         "url-secret"
     );
+
+    #[test]
+    fn many_replacements_preserve_the_order_and_unicode_between_secrets() {
+        let source = "ALTER ROLE app PASSWORD 'temporary-secret';\nSELECT 'résumé';\n";
+        let expected = format!("ALTER ROLE app PASSWORD {REMOVED};\nSELECT 'résumé';\n");
+        assert_eq!(
+            for_history(&source.repeat(2048), &Engine::PostgreSql),
+            expected.repeat(2048)
+        );
+    }
 
     #[test]
     fn ordinary_sql_stays_byte_identical() {

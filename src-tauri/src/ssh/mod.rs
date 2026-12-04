@@ -110,8 +110,8 @@ impl SshManager {
     ) -> Result<SshLease, String> {
         crate::connections::model::validate_id(profile)?;
         let now = Instant::now();
-        let slot = {
-            let mut retired = Vec::new();
+        let mut retired = Vec::new();
+        let slot = crate::metadata::with_active_request(|| {
             let mut slots = self.slots.lock().unwrap();
             retire_idle(&mut slots, now, &mut retired);
             let slot = slots
@@ -119,11 +119,9 @@ impl SshManager {
                 .or_insert_with(|| Arc::new(Slot::new(now)))
                 .clone();
             *slot.last_used.lock().unwrap() = now;
-            drop(slots);
-            // Released only now that the registry lock is gone.
-            drop(retired);
             slot
-        };
+        })?;
+        drop(retired);
         let mut held = slot.session.clone().lock_owned().await;
         if let Some(session) = held.as_ref() {
             // A bastion that dropped the session, or one the keepalive gave up

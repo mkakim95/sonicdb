@@ -1,7 +1,28 @@
 use super::{
-    catalog_error, query, tree::relation_kind, PostgresCatalog, MAX_SEARCH_DATABASES,
-    OBJECT_SEARCH_SQL, SEARCH_SQL,
+    catalog_error, query, tree::relation_kind, Connected, PostgresCatalog, MAX_OPEN_DATABASES,
+    MAX_SEARCH_DATABASES, OBJECT_SEARCH_SQL, SEARCH_SQL,
 };
+use tokio_postgres::Client;
+
+enum SearchConnection<'a> {
+    Pooled(&'a Client),
+    Temporary(Connected),
+}
+
+impl SearchConnection<'_> {
+    fn client(&self) -> &Client {
+        match self {
+            Self::Pooled(client) => client,
+            Self::Temporary(connection) => &connection.client,
+        }
+    }
+
+    async fn close_temporary(self) {
+        if let Self::Temporary(connection) = self {
+            connection.close().await;
+        }
+    }
+}
 use crate::{
     connections::model::Engine,
     metadata::{
@@ -79,15 +100,15 @@ impl PostgresCatalog {
         // Roles belong to the server, so they are searched with the first
         // database that can be read and not again for the others.
         let mut roles_searched = false;
-        for database in wanted {
+        for database in &wanted {
             if hits.len() >= MAX_SEARCH_HITS {
                 truncated = true;
                 break;
             }
             // One row past what is left is how truncation is observed.
             let limit = (MAX_SEARCH_HITS - hits.len()) as i64 + 1;
-            let client = match self.client(Some(&database)).await {
-                Ok(client) => client,
+            let connection = match self.search_connection(database, &wanted).await {
+                Ok(connection) => connection,
                 Err(error) => {
                     database_failures.push(MetadataSearchFailure {
                         database: Some(database.clone()),
@@ -97,6 +118,7 @@ impl PostgresCatalog {
                     continue;
                 }
             };
+            let client = connection.client();
             let rows = match query(client, sql, &[&pattern, &limit]).await {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -138,7 +160,7 @@ impl PostgresCatalog {
             if !relations {
                 let found = search::postgres_objects(
                     client,
-                    &database,
+                    database,
                     &pattern,
                     MAX_SEARCH_HITS.saturating_sub(hits.len()),
                     !roles_searched,
@@ -149,8 +171,48 @@ impl PostgresCatalog {
                 hits.extend(found.hits);
                 failures.extend(found.failures);
             }
+            connection.close_temporary().await;
         }
         search_result(hits, truncated, scope, failures, database_failures)
+    }
+
+    async fn search_connection<'a>(
+        &'a mut self,
+        database: &str,
+        wanted: &[String],
+    ) -> Result<SearchConnection<'a>, String> {
+        self.open.retain(|open| !open.client.is_closed());
+        if wanted.len() <= MAX_OPEN_DATABASES
+            || self.open.len() < MAX_OPEN_DATABASES - 1
+            || self.open.iter().any(|open| open.database == database)
+        {
+            return self
+                .client(Some(database))
+                .await
+                .map(SearchConnection::Pooled);
+        }
+
+        identifier(database)?;
+        // A sequential scan larger than the pool would evict every warm
+        // connection on each search. Use one slot for uncached databases and
+        // keep the rest available for browsing and the next search.
+        if let Some(outside_scope) = self
+            .open
+            .iter()
+            .position(|open| !wanted.contains(&open.database))
+        {
+            self.open.remove(outside_scope).close().await;
+            return self
+                .client(Some(database))
+                .await
+                .map(SearchConnection::Pooled);
+        }
+        if self.open.len() >= MAX_OPEN_DATABASES {
+            self.open.remove(0).close().await;
+        }
+        self.connect_database(database)
+            .await
+            .map(SearchConnection::Temporary)
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{Arc, Mutex};
 
-fn fixture(rows: usize) -> Arc<Mutex<ResultStore>> {
+fn empty_result() -> ResultStore {
     let mut store = ResultStore::default();
     store.begin("tab", "q").unwrap();
     store.columns(
@@ -15,6 +15,11 @@ fn fixture(rows: usize) -> Arc<Mutex<ResultStore>> {
             representation: "textOrBinary".into(),
         }],
     );
+    store
+}
+
+fn fixture(rows: usize) -> Arc<Mutex<ResultStore>> {
+    let mut store = empty_result();
     for i in 0..rows {
         assert!(store.row("q", vec![Cell::Text(format!("Жёлтый {i}"))]));
     }
@@ -263,6 +268,88 @@ fn a_new_search_supersedes_work_between_chunks() {
         },
     );
     assert!(result.is_err());
+}
+
+fn store_with_cell(cell: Cell) -> Arc<Mutex<ResultStore>> {
+    let mut store = empty_result();
+    assert!(store.row("q", vec![cell]));
+    store.finish("q", "completed");
+    Arc::new(Mutex::new(store))
+}
+
+#[test]
+fn one_large_result_cell_can_be_superseded_while_it_is_scanned() {
+    for (cell, term) in [
+        (Cell::Text("Σ\u{301}".repeat(32_768)), "Ж"),
+        (Cell::Binary(vec![0xaa; 131_072]), "ab"),
+    ] {
+        let store = store_with_cell(cell);
+        let service = ResultSearch::default();
+        let mut checkpoints = 0;
+        let result =
+            service.find_observed(&store, service.request(), "q", 0, term, 0, false, || {
+                checkpoints += 1;
+                if checkpoints == 5 {
+                    service.request();
+                }
+            });
+        assert!(result.unwrap_err().contains("superseded"));
+    }
+}
+
+#[test]
+fn binary_matches_at_either_nibble_offset() {
+    let mut bytes = vec![0xfa; 8_191];
+    bytes.extend([0xbc, 0xde, 0xe0]);
+    let store = store_with_cell(Cell::Binary(bytes));
+    let service = ResultSearch::default();
+
+    for (term, expected) in [
+        ("FaBcD", true),
+        ("aBcDe", true),
+        ("e0", true),
+        ("BCD0", false),
+        ("0ab", false),
+        ("cdé", false),
+    ] {
+        assert_eq!(
+            service
+                .find(&store, service.request(), "q", 0, term, 0, false)
+                .unwrap()
+                .is_some(),
+            expected,
+            "term {term}"
+        );
+    }
+}
+
+#[test]
+fn unicode_search_preserves_final_sigma_and_expansions_across_chunks() {
+    // The first sigma is followed by a cased letter beyond a long run of
+    // case-ignorable characters. The second instead ends its word.
+    let accents = "\u{301}".repeat(16_384);
+    let text = format!(
+        "{}Жİ🦀 AΣ{accents}B A{accents}Σ{accents}!",
+        "x".repeat(8_191)
+    );
+    let store = store_with_cell(Cell::Text(text));
+    let service = ResultSearch::default();
+    for (term, expected) in [
+        ("Aσ\u{301}", true),
+        ("Aς\u{301}", false),
+        ("\u{301}ς\u{301}", true),
+        ("\u{301}σ\u{301}", false),
+        ("xжi\u{307}🦀", true),
+    ] {
+        assert_eq!(
+            service
+                .find(&store, service.request(), "q", 0, term, 0, false)
+                .unwrap()
+                .is_some(),
+            expected,
+            "term {term}"
+        );
+    }
 }
 
 #[test]

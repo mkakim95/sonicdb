@@ -406,7 +406,11 @@ pub fn release_result(
     state: tauri::State<'_, SessionManager>,
     result_id: String,
 ) -> Result<(), String> {
-    state.results.lock().unwrap().release(&result_id)
+    let retired = state.results.lock().unwrap().release(&result_id)?;
+    if let Some(retired) = retired {
+        tauri::async_runtime::spawn_blocking(move || drop(retired));
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn set_result_limits(

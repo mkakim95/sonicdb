@@ -1,4 +1,55 @@
 use super::*;
+
+#[test]
+fn streaming_keeps_the_last_permitted_row_and_publishes_its_limit() {
+    let mut store = ResultStore {
+        max_rows: 1,
+        ..Default::default()
+    };
+    store.begin("tab", "query").unwrap();
+    assert!(store.columns_versioned("query", vec![column()], "table"));
+    let mut row = RowBuilder::default();
+    row.text("last retained row");
+    let version = RowVersion {
+        table_oid: "16384".into(),
+        xmin: "9".into(),
+        ctid: "(0,1)".into(),
+    };
+    assert!(!store.retain_stream_row("query", &row, Some(Some(version.clone())), "row limit"));
+    let progress = store.progress("query").unwrap();
+    assert_eq!(progress.status, ResultStatus::Running);
+    assert_eq!(progress.row_counts, vec![1]);
+    assert_eq!(progress.limit_reason.as_deref(), Some("row limit"));
+    assert_eq!(store.entries["query"].sets[0].version_at(0), Some(&version));
+}
+
+#[test]
+fn detaching_a_result_retires_readers_before_the_packed_rows_are_dropped() {
+    let mut store = ResultStore::default();
+    store.begin("tab", "query").unwrap();
+    assert!(store.columns("query", vec![column()]));
+    assert!(store.row("query", vec![Cell::Text("retained".into())]));
+    assert!(store.release("query").is_err());
+    store.finish("query", "completed");
+    let generation = store.export_generation("query").unwrap();
+    let rows = store.export_rows("query", generation, 0).unwrap();
+    let allocation = Arc::downgrade(&rows.rows);
+
+    let detached = store.release("query").unwrap().unwrap();
+    assert!(!store.contains("query"));
+    assert_eq!(store.total_bytes(), 0);
+    assert!(rows.check_live().is_err());
+    drop(rows);
+    assert!(allocation.upgrade().is_some());
+    drop(detached);
+    assert!(allocation.upgrade().is_none());
+    assert!(store.release("query").unwrap().is_none());
+
+    store.begin("tab", "query").unwrap();
+    store.finish("query", "completed");
+    assert_ne!(store.export_generation("query").unwrap(), generation);
+}
+
 #[test]
 fn progress_during_streaming_has_counts_without_column_metadata_or_cells() {
     let mut store = ResultStore::default();

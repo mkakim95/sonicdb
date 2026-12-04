@@ -1968,6 +1968,60 @@ async fn live_postgres_search_path_follows_set_reset_and_local_rollback() {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_plain_select_uses_one_catalog_probe_and_keeps_the_recent_path() {
+    let mut session = session().await;
+    succeeds(
+        &mut session,
+        "CREATE TEMP TABLE sonicdb_plain_select (id integer); INSERT INTO sonicdb_plain_select VALUES (1)",
+    )
+    .await;
+    let sampled = control();
+    assert_eq!(
+        session.execute("SELECT 1", sampled.clone()).await.status,
+        QueryStatus::Completed,
+    );
+    let path = sampled.state.lock().unwrap().search_path.clone().unwrap();
+    let ctl = control();
+    ctl.state.lock().unwrap().search_path = Some(path.clone());
+    let before = session.observer.lock().unwrap().sequence;
+    let result = session
+        .execute("SELECT * FROM pg_temp.sonicdb_plain_select", ctl.clone())
+        .await;
+    assert_eq!(result.status, QueryStatus::Completed, "{result:?}");
+    assert!(result.reusable);
+    let after = session.observer.lock().unwrap().sequence;
+    // One typed catalog probe and one simple query.
+    assert_eq!(after - before, 2);
+    assert!(ctl.results.lock().unwrap().descriptor("test").unwrap().sets[0].row_versions);
+    assert_eq!(ctl.state.lock().unwrap().search_path.as_ref(), Some(&path));
+
+    let constant = control();
+    constant.state.lock().unwrap().search_path = Some(path);
+    assert_eq!(
+        session.execute("SELECT 42", constant).await.status,
+        QueryStatus::Completed
+    );
+    assert_eq!(session.observer.lock().unwrap().sequence - after, 1);
+
+    let changed = control();
+    assert_eq!(
+        session
+            .execute(
+                "SELECT pg_catalog.set_config('search_path', 'pg_catalog', false)",
+                changed.clone()
+            )
+            .await
+            .status,
+        QueryStatus::Completed
+    );
+    assert_eq!(
+        changed.state.lock().unwrap().search_path,
+        Some(vec!["pg_catalog".into()])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
 async fn live_csv_import_options_postgres() {
     use crate::queries::csv_import::{fingerprint, stage_postgres_csv};
     let schema = conflict_schema();

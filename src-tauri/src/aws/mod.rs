@@ -66,13 +66,11 @@ impl<T> Default for Cache<T> {
 }
 
 impl<T> Cache<T> {
-    fn slot(&self, profile: &str, key: String) -> Entry<T> {
-        self.0
-            .lock()
-            .unwrap()
-            .entry((profile.to_owned(), key))
-            .or_default()
-            .clone()
+    fn slot(&self, profile: &str, key: String) -> Result<Entry<T>, String> {
+        let key = (profile.to_owned(), key);
+        crate::metadata::with_active_request(|| {
+            self.0.lock().unwrap().entry(key).or_default().clone()
+        })
     }
 
     fn forget(&self, profile: &str) {
@@ -119,7 +117,9 @@ async fn credentials(
         }
     }
     let profile = config::selected_profile(profile);
-    let slot = profile_id.map(|id| state().aws.slot(id, format!("{region}|{profile}")));
+    let slot = profile_id
+        .map(|id| state().aws.slot(id, format!("{region}|{profile}")))
+        .transpose()?;
     let mut cached = match &slot {
         Some(slot) => Some(slot.lock().await),
         None => None,
@@ -161,7 +161,8 @@ async fn db_auth(draft: &ConnectionDraft, password: &str) -> Result<DbAuth, Stri
     let slot = draft
         .id
         .as_deref()
-        .map(|id| state().database.slot(id, draft.target_key()));
+        .map(|id| state().database.slot(id, draft.target_key()))
+        .transpose()?;
     let mut cached = match &slot {
         Some(slot) => Some(slot.lock().await),
         None => None,
@@ -229,7 +230,7 @@ where
                 ) =>
         {
             if let Some(id) = &draft.id {
-                forget(id);
+                crate::metadata::with_active_request(|| forget(id))?;
             }
             connect(db_auth(draft, password).await?)
                 .await

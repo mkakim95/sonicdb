@@ -7,6 +7,7 @@ pub(super) struct SimpleSelect {
     pub relation: String,
     pub from: usize,
     pub columns: Option<Vec<String>>,
+    pub(crate) plain_projection: bool,
     order_positions: Vec<usize>,
 }
 
@@ -63,6 +64,11 @@ impl SimpleSelect {
             .unwrap_or(tokens.len());
         let relation = path(&tokens[from + 1..suffix], 2, false)?.join(".");
         let order_positions = clauses(&tokens[suffix..])?;
+        // LIMIT and OFFSET accept only integers in this parser. WHERE and
+        // ORDER BY may evaluate user-defined functions or operators.
+        let plain_projection = !tokens[suffix..]
+            .iter()
+            .any(|token| token.is_word("WHERE") || token.is_word("ORDER"));
         let Token::Word(word) = tokens[from] else {
             return None;
         };
@@ -70,6 +76,7 @@ impl SimpleSelect {
             relation,
             from: word.as_ptr() as usize - sql.as_ptr() as usize,
             columns: (!wildcard).then_some(columns),
+            plain_projection,
             order_positions,
         })
     }

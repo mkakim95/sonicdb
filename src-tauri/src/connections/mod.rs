@@ -305,7 +305,7 @@ pub async fn test_connection<R: tauri::Runtime>(
                 app,
                 state.0.clone(),
                 move |store| store.prepare_credentials(draft, password, change),
-                |resolve| resolve(),
+                store::PreparedCredentials::resolve,
             )
             .await?;
             let test_id = if fresh {
@@ -362,7 +362,7 @@ pub async fn list_databases<R: tauri::Runtime>(
         app,
         state.0.clone(),
         move |store| store.prepare_credentials(draft, password, change),
-        |resolve| resolve(),
+        store::PreparedCredentials::resolve,
     )
     .await?;
     let listing_id = if fresh {
@@ -422,11 +422,8 @@ pub(crate) async fn session_credentials<R: tauri::Runtime>(
     let (draft, password, passphrase) = with_store_then(
         app,
         state.0.clone(),
-        move |store| {
-            let draft = store.draft(&profile)?;
-            store.prepare_credentials(draft, PasswordChange::Keep, PasswordChange::Keep)
-        },
-        |resolve| resolve(),
+        move |store| store.prepare_session_credentials(&profile),
+        store::PreparedCredentials::resolve,
     )
     .await?;
     let tunnel = tunnel_request(manager, &draft, passphrase, id);

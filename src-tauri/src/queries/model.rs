@@ -177,21 +177,17 @@ impl QueryControl {
             .unwrap()
             .columns_versioned(&self.result_id, columns, node_id)
     }
-    pub fn row(&self, row: &super::results::RowBuilder) -> bool {
-        self.results.lock().unwrap().push_row(&self.result_id, row)
-    }
-    pub fn table_row(
+    /// Returns whether the engine should continue decoding after this row.
+    pub fn retain_row(
         &self,
         row: &super::results::RowBuilder,
-        version: Option<super::results::RowVersion>,
+        version: Option<Option<super::results::RowVersion>>,
+        stop_reason: &str,
     ) -> bool {
         self.results
             .lock()
             .unwrap()
-            .push_row_versioned(&self.result_id, row, version)
-    }
-    pub fn row_limit(&self) -> bool {
-        self.results.lock().unwrap().at_row_limit(&self.result_id)
+            .retain_stream_row(&self.result_id, row, version, stop_reason)
     }
     pub fn limit(&self, reason: &str) {
         self.results.lock().unwrap().limit(&self.result_id, reason)

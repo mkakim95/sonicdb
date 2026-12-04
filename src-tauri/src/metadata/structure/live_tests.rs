@@ -29,13 +29,14 @@ pub(crate) async fn postgres_fixture() -> PostgresCatalog {
     let mut catalog = PostgresCatalog::connect(&postgres_draft(), PASSWORD)
         .await
         .unwrap();
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute(POSTGRES_FIXTURE)
+    let fixture = catalog.client(None).await.unwrap();
+    // Fixture setup needs DDL on this connection. Designer reads still open
+    // their own read-only snapshot.
+    fixture
+        .batch_execute("SET default_transaction_read_only TO off")
         .await
         .unwrap();
+    fixture.batch_execute(POSTGRES_FIXTURE).await.unwrap();
     catalog
 }
 
@@ -340,4 +341,28 @@ async fn live_designer_postgres_reads_advanced_index_options_and_schema_names() 
             && names.contains(&"orders_advanced_idx".into())
             && names.contains(&"customers_pkey".into())
     );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_designer_limits_schema_names_and_keeps_the_table_and_foreign_key_target() {
+    let mut catalog = postgres_fixture().await;
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(
+            "DO $fixture$ BEGIN
+          FOR i IN 1..1010 LOOP
+            EXECUTE 'CREATE SEQUENCE designer_fixture.aa_designer_name_' || i;
+          END LOOP;
+        END $fixture$;",
+        )
+        .await
+        .unwrap();
+    let structure = catalog.table_structure(&relation("orders")).await.unwrap();
+    let names = structure.relation_names.unwrap();
+    assert_eq!(names.len(), 1000);
+    assert!(names.iter().any(|name| name == "orders"));
+    assert!(names.iter().any(|name| name == "customers"));
 }

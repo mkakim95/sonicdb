@@ -29,7 +29,7 @@ pub async fn test_with_tunnel(
     password: String,
     request: Option<crate::ssh::TunnelRequest>,
 ) -> Result<ConnectionTestResult, String> {
-    draft.validate()?;
+    draft.validate_config()?;
     if draft.ssh.is_some() && request.is_none() {
         return Err("The SSH tunnel was not opened.".into());
     }

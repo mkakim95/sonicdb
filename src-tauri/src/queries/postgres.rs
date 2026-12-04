@@ -12,9 +12,9 @@ use std::path::Path;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio_postgres::{Client, SimpleQueryMessage};
+use tokio_postgres::{types::Type, Client, SimpleQueryMessage};
 mod transaction;
 mod transport;
 use transport::{CancelStream, CancelTls, Observed, ObservedTls, Observer};
@@ -23,6 +23,58 @@ const MAX_ROWS: u64 = 100_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 const RECOVERY: Duration = Duration::from_secs(5);
+
+// Bound completion-path staleness when another session changes schema access.
+const PATH_SAMPLE_MAX_AGE: Duration = Duration::from_secs(10);
+
+// Resolve editability and the projection in one typed catalog round trip.
+// For an uncomplicated heap read, the metadata also establishes that the
+// statement can reuse a fresh path. The built-in heap access method has OID 2;
+// PostgreSQL reserves OIDs below 16384 for built-in catalog objects.
+const TABLE_READ_SQL: &str =
+    "SELECT pg_catalog.current_database(), n.nspname::text, c.relname::text, \
+    ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a \
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), \
+    ($3::boolean AND c.relkind = 'r' AND c.relam = 2 AND NOT c.relrowsecurity \
+      AND NOT c.relhasrules AND NOT c.relhassubclass \
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+            AND a.atttypid >= 16384)) \
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p') \
+      AND ($2::boolean OR pg_catalog.has_table_privilege(c.oid, 'SELECT'))";
+
+fn constant_select(sql: &str) -> bool {
+    use super::sql_scan::Token;
+    let Some(tokens) = unambiguous_setup_tokens(sql) else {
+        return false;
+    };
+    let statement = if matches!(tokens.last(), Some(Token::Symbol(b';'))) {
+        &tokens[..tokens.len() - 1]
+    } else {
+        &tokens
+    };
+    let Some((first, rest)) = statement.split_first() else {
+        return false;
+    };
+    first.is_word("SELECT")
+        && match rest {
+            [Token::Value(_)] => true,
+            [token]
+                if ["NULL", "TRUE", "FALSE"]
+                    .iter()
+                    .any(|word| token.is_word(word)) =>
+            {
+                true
+            }
+            digits => {
+                !digits.is_empty()
+                    && digits
+                        .iter()
+                        .all(|token| matches!(token, Token::Symbol(b'0'..=b'9')))
+            }
+        }
+}
 
 fn unambiguous_setup_tokens(sql: &str) -> Option<Vec<super::sql_scan::Token<'_>>> {
     use super::sql_scan::{scan, scan_with_string_mode, Token};
@@ -439,6 +491,7 @@ pub struct PostgresSession {
     host: String,
     tls: Option<native_tls::TlsConnector>,
     timeout: Duration,
+    path_observed_at: Option<Instant>,
 }
 impl Drop for PostgresSession {
     fn drop(&mut self) {
@@ -728,7 +781,8 @@ impl PostgresSession {
             );
             // The driver may still receive this result after the timeout.
             // Suppress it through its ReadyForQuery, even across submissions.
-            observer.suppress_catalog_responses = observer.suppress_catalog_responses.saturating_add(1);
+            observer.suppress_catalog_responses =
+                observer.suppress_catalog_responses.saturating_add(1);
         }
         let query = self.client.simple_query("SELECT oid::int4, typname FROM pg_catalog.pg_type WHERE oid >= 1000 ORDER BY oid LIMIT 512");
         if let Ok(Ok(rows)) = tokio::time::timeout(Duration::from_secs(2), query).await {
@@ -754,7 +808,7 @@ impl PostgresSession {
             postgres_wire::redshift_search_path(&self.client).await
         } else {
             self.client
-                .query_one("SELECT pg_catalog.current_schemas(false)", &[])
+                .query_typed_one("SELECT pg_catalog.current_schemas(false)", &[])
                 .await
                 .map(|row| row.get(0))
         };
@@ -928,7 +982,7 @@ impl PostgresSession {
         password: &str,
         tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
-        draft.validate()?;
+        draft.validate_config()?;
         let tls = crate::connections::postgres_tls::build_connector(draft).await?;
         let timeout = Duration::from_secs(draft.query_timeout_seconds);
         let template =
@@ -998,6 +1052,7 @@ impl PostgresSession {
                     host: draft.host.clone(),
                     tls,
                     timeout,
+                    path_observed_at: None,
                 };
                 postgres_wire::setup(&session.client, &draft.engine, timeout, draft.read_only)
                     .await?;
@@ -1048,7 +1103,14 @@ impl PostgresSession {
         };
         let select = super::simple_select::SimpleSelect::parse(sql);
         let transaction_setup = final_transaction_setup_only(sql);
+        let fresh_path = self
+            .path_observed_at
+            .is_some_and(|at| at.elapsed() < PATH_SAMPLE_MAX_AGE)
+            && control.state.lock().unwrap().search_path.is_some();
+        let mut sampled_before_setup = false;
+        let mut projection_keeps_path = false;
         let refresh_before_setup = transaction_setup
+            && !(fresh_path && self.engine == Engine::PostgreSql)
             && self
                 .observer
                 .lock()
@@ -1076,45 +1138,52 @@ impl PostgresSession {
             if refresh_before_setup {
                 if let Ok(path) = self.search_path().await {
                     control.state.lock().unwrap().search_path = Some(path);
+                    sampled_before_setup = true;
                 }
             }
-            if self.engine == Engine::PostgreSql && table_read.is_none() {
-                if let Some(select) = &select {
-                    // Resolve unqualified names through this exact session's
-                    // search_path. Column-only SELECT grants must still work
-                    // when the role cannot read PostgreSQL's system columns.
-                    if let Ok(Some(row)) = self.client.query_opt(
-                        "SELECT current_database(), n.nspname::text, c.relname::text, ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')",
-                        &[&select.relation],
-                    ).await {
-                        let columns: Vec<String> = row.get(3);
-                        if select.columns.as_ref().is_none_or(|selected| selected.iter().all(|name| columns.contains(name))) {
-                            table_read = Some(super::table_read::TableRead::from_select(
-                                sql, select.from, row.get(0), row.get(1), row.get(2),
-                            ));
-                        }
+            // The probe shares the user's timeout and cancellation window.
+            // The explicit Open Data route keeps its previous privilege rule.
+            let mut versioned = false;
+            if let Some(select) = select
+                .as_ref()
+                .filter(|_| self.engine == Engine::PostgreSql)
+            {
+                let explicit = table_read.is_some();
+                if let Ok(Some(row)) = self
+                    .client
+                    .query_typed_opt(
+                        TABLE_READ_SQL,
+                        &[
+                            (&select.relation, Type::TEXT),
+                            (&explicit, Type::BOOL),
+                            (&select.plain_projection, Type::BOOL),
+                        ],
+                    )
+                    .await
+                {
+                    let columns: Vec<String> = row.get(3);
+                    projection_keeps_path = row.get(4);
+                    let projection = select.columns.as_ref();
+                    let namespace: String = row.get(1);
+                    let relation: String = row.get(2);
+                    versioned = select.order_fits(projection.map_or(columns.len(), Vec::len))
+                        && match &table_read {
+                            Some(read) => read.namespace == namespace && read.relation == relation,
+                            None => projection.is_none_or(|selected| {
+                                selected.iter().all(|name| columns.contains(name))
+                            }),
+                        };
+                    if versioned && !explicit {
+                        table_read = Some(super::table_read::TableRead::from_select(
+                            sql,
+                            select.from,
+                            row.get(0),
+                            namespace,
+                            relation,
+                        ));
                     }
                 }
             }
-            // The catalog check is part of this query's timeout and
-            // cancellation window. A view or foreign table stays readable,
-            // but cannot publish a heap version for editing.
-            let versioned = if let Some(read) = &table_read {
-                self.client.query_opt(
-                    "SELECT c.relkind::text, (SELECT count(*)::integer FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
-                    &[&read.namespace, &read.relation],
-                ).await.ok().flatten().is_some_and(|row| {
-                    let kind: String = row.get(0);
-                    let columns: i32 = row.get(1);
-                    // Validate both Open Data and hand-written SELECTs against
-                    // their visible projection before adding system columns.
-                    (kind == "r" || kind == "p") && select.as_ref().is_some_and(|select| {
-                        select.order_fits(select.columns.as_ref().map_or(columns as usize, Vec::len))
-                    })
-                })
-            } else {
-                false
-            };
             {
                 let mut observer = self.observer.lock().unwrap();
                 observer.descriptions.clear();
@@ -1214,15 +1283,11 @@ impl PostgresSession {
                         } else {
                             None
                         };
-                        if !(if versioned_set {
-                            control.table_row(&built, version)
-                        } else {
-                            control.row(&built)
-                        }) {
-                            return Ok(QueryStatus::Truncated);
-                        }
-                        if control.row_limit() {
-                            control.limit("Automatic row limit reached.");
+                        if !control.retain_row(
+                            &built,
+                            versioned_set.then_some(version),
+                            "Automatic row limit reached.",
+                        ) {
                             return Ok(QueryStatus::Truncated);
                         }
                     }
@@ -1289,21 +1354,35 @@ impl PostgresSession {
         *control.messages.lock().unwrap() =
             std::mem::take(&mut self.observer.lock().unwrap().messages);
         let transaction = control.state.lock().unwrap().transaction;
+        if sampled_before_setup {
+            self.path_observed_at = Some(Instant::now());
+        }
         if reusable && transaction == Transaction::Active && transaction_setup {
             if setup_changes_search_path(sql) {
                 control.state.lock().unwrap().search_path = None;
+                self.path_observed_at = None;
             }
         } else if reusable && transaction != Transaction::Failed {
-            match tokio::time::timeout(Duration::from_secs(3), self.search_path()).await {
-                Ok(Ok(path)) => {
-                    control.state.lock().unwrap().search_path = Some(path);
-                }
-                Ok(Err(_)) => {}
-                Err(_) => {
-                    // An unfenced search_path query may still be in flight on
-                    // the wire; do not reuse this connection for the next query.
-                    reusable = false;
-                    self.task.abort();
+            let keep_fresh_path = status == QueryStatus::Completed
+                && self.engine == Engine::PostgreSql
+                && fresh_path
+                && self
+                    .path_observed_at
+                    .is_some_and(|at| at.elapsed() < PATH_SAMPLE_MAX_AGE)
+                && (projection_keeps_path || constant_select(sql));
+            if !keep_fresh_path {
+                match tokio::time::timeout(Duration::from_secs(3), self.search_path()).await {
+                    Ok(Ok(path)) => {
+                        control.state.lock().unwrap().search_path = Some(path);
+                        self.path_observed_at = Some(Instant::now());
+                    }
+                    Ok(Err(_)) => self.path_observed_at = None,
+                    Err(_) => {
+                        // An unfenced search_path query may still be in flight on
+                        // the wire; do not reuse this connection for the next query.
+                        reusable = false;
+                        self.task.abort();
+                    }
                 }
             }
         }

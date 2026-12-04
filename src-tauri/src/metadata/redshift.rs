@@ -10,6 +10,7 @@ use super::{
     relation::{ForeignKey, Key, RedshiftTableInfo, RelationColumn, RelationInfo, RowKeyKind},
 };
 use crate::connections::model::Engine;
+use std::collections::{BTreeSet, HashMap};
 use tokio_postgres::{types::ToSql, Client, Row, SimpleQueryMessage, SimpleQueryRow};
 
 const TABLES: &str = "SELECT table_name::varchar, COALESCE(table_type::varchar, 'TABLE')
@@ -774,90 +775,156 @@ async fn read_relation(
     })
 }
 
-async fn constraints(
+pub(super) async fn constraints(
     client: &Client,
     namespace: &str,
     relation: &str,
 ) -> Result<(Vec<Key>, Vec<ForeignKey>), String> {
     let rows = query(client, "SELECT k.conname::varchar, k.contype::varchar, k.conkey::varchar,
-        fn.nspname::varchar, fc.relname::varchar, k.confkey::varchar
+        fn.nspname::varchar, fc.relname::varchar, k.confkey::varchar, c.oid::varchar, fc.oid::varchar
         FROM pg_catalog.pg_constraint k
         JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_catalog.pg_class fc ON fc.oid = k.confrelid LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
         WHERE n.nspname = $1 AND c.relname = $2 AND k.contype IN ('p','u','f') ORDER BY k.conname LIMIT 200",
         &[&namespace, &relation]).await?;
-    if rows.is_empty() {
+    let Some(row) = rows.first() else {
         return Ok((Vec::new(), Vec::new()));
-    }
-    let local = attribute_names(client, namespace, relation).await?;
+    };
+    let local_table = relation_oid(row, 6).ok_or("Redshift did not return a relation ID.")?;
+    let rows: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let name = row.try_get::<_, &str>(0).ok()?;
+            let kind = row.try_get::<_, &str>(1).ok()?;
+            let ids = constraint_ids(row.try_get::<_, &str>(2).ok()?)?;
+            Some((row, name, kind, ids))
+        })
+        .collect();
+    let local_ids = rows
+        .iter()
+        .flat_map(|(_, _, _, ids)| ids.iter().map(|&number| (local_table, number)))
+        .collect();
+    let local = attribute_names(client, local_ids).await?;
     let mut keys = Vec::new();
     let mut foreign = Vec::new();
-    for row in &rows {
-        let Some(name) = row.try_get::<_, Option<String>>(0).ok().flatten() else {
+    for (row, name, kind, ids) in rows {
+        let Some(columns) = constraint_columns(local_table, &ids, &local) else {
             continue;
         };
-        let Some(contype) = row.try_get::<_, Option<&str>>(1).ok().flatten() else {
-            continue;
-        };
-        let Some(attrs) = row.try_get::<_, Option<&str>>(2).ok().flatten() else {
-            continue;
-        };
-        let columns = constraint_columns(attrs, &local);
-        match contype {
-            "p" | "u" if !columns.is_empty() => keys.push(Key {
-                name,
+        match kind {
+            "p" | "u" => keys.push(Key {
+                name: name.to_owned(),
                 columns,
-                kind: if contype == "p" {
+                kind: if kind == "p" {
                     RowKeyKind::Primary
                 } else {
                     RowKeyKind::Unique
                 },
             }),
-            "f" if !columns.is_empty() => {
-                let (Some(target_namespace), Some(target_relation), Some(confkey)) = (
-                    row.try_get::<_, Option<String>>(3).ok().flatten(),
-                    row.try_get::<_, Option<String>>(4).ok().flatten(),
-                    row.try_get::<_, Option<&str>>(5).ok().flatten(),
+            "f" => {
+                let (Ok(target_namespace), Ok(target_relation), Ok(confkey), Some(target)) = (
+                    row.try_get::<_, String>(3),
+                    row.try_get::<_, String>(4),
+                    row.try_get::<_, &str>(5),
+                    relation_oid(row, 7),
                 ) else {
                     continue;
                 };
-                let attributes =
-                    attribute_names(client, &target_namespace, &target_relation).await?;
-                let target_columns = constraint_columns(confkey, &attributes);
-                if !target_columns.is_empty() {
-                    foreign.push(ForeignKey {
-                        name,
+                let Some(ids) = constraint_ids(confkey) else {
+                    continue;
+                };
+                foreign.push((
+                    ForeignKey {
+                        name: name.to_owned(),
                         columns,
                         target_namespace,
                         target_relation,
-                        target_columns,
-                    });
-                }
+                        target_columns: Vec::new(),
+                    },
+                    target,
+                    ids,
+                ));
             }
             _ => {}
         }
     }
+    let target_ids = foreign
+        .iter()
+        .flat_map(|(_, table, ids)| ids.iter().map(move |&number| (*table, number)))
+        .collect();
+    let referenced = attribute_names(client, target_ids).await?;
+    let foreign = foreign
+        .into_iter()
+        .filter_map(|(mut key, table, ids)| {
+            key.target_columns = constraint_columns(table, &ids, &referenced)?;
+            Some(key)
+        })
+        .collect();
     Ok((keys, foreign))
+}
+
+type AttributeNames = HashMap<(u32, i16), String>;
+
+fn relation_oid(row: &Row, index: usize) -> Option<u32> {
+    row.try_get::<_, &str>(index).ok()?.parse().ok()
 }
 
 async fn attribute_names(
     client: &Client,
-    namespace: &str,
-    name: &str,
-) -> Result<std::collections::HashMap<i16, String>, String> {
-    let rows = query(client, "SELECT a.attnum::smallint, a.attname::varchar FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped LIMIT 1600", &[&namespace, &name]).await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    requested: BTreeSet<(u32, i16)>,
+) -> Result<AttributeNames, String> {
+    let requested: Vec<_> = requested.into_iter().collect();
+    let mut names = HashMap::new();
+    // Redshift does not support PostgreSQL array expansion in these queries.
+    // Bind only the distinct key attributes and bound each batch by pair count.
+    for batch in requested.chunks(256) {
+        let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+        let mut predicates = Vec::new();
+        for attributes in batch.chunk_by(|first, second| first.0 == second.0) {
+            params.push(&attributes[0].0);
+            let relation = params.len();
+            let attnums = attributes
+                .iter()
+                .map(|(_, number)| {
+                    params.push(number);
+                    format!("${}", params.len())
+                })
+                .collect::<Vec<_>>();
+            predicates.push(format!(
+                "(a.attrelid = ${relation} AND a.attnum IN ({}))",
+                attnums.join(",")
+            ));
+        }
+        let sql = format!(
+            "SELECT a.attrelid::varchar, a.attnum::smallint, a.attname::varchar
+            FROM pg_catalog.pg_attribute a WHERE a.attnum > 0 AND NOT a.attisdropped AND ({})",
+            predicates.join(" OR ")
+        );
+        for row in query(client, &sql, &params).await? {
+            let table = relation_oid(&row, 0).ok_or("Redshift did not return a relation ID.")?;
+            names.insert(
+                (table, row.try_get(1).map_err(error)?),
+                row.try_get(2).map_err(error)?,
+            );
+        }
+    }
+    Ok(names)
 }
 
-fn constraint_columns(ids: &str, columns: &std::collections::HashMap<i16, String>) -> Vec<String> {
-    ids.trim_matches(['{', '}'])
+fn constraint_ids(raw: &str) -> Option<Vec<i16>> {
+    let ids = raw
+        .trim_matches(['{', '}'])
         .split(|ch: char| ch == ',' || ch.is_whitespace())
         .filter(|s| !s.is_empty())
-        .map(|s| columns.get(&s.parse().ok()?).cloned())
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default()
+        .map(|s| s.parse().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!ids.is_empty()).then_some(ids)
+}
+
+fn constraint_columns(table: u32, ids: &[i16], names: &AttributeNames) -> Option<Vec<String>> {
+    ids.iter()
+        .map(|&number| names.get(&(table, number)).cloned())
+        .collect()
 }
 
 fn file_format(raw: &str) -> Option<&'static str> {
@@ -1247,23 +1314,26 @@ pub(super) async fn active_queries(client: &Client) -> Result<Vec<ActiveQuery>, 
             COALESCE(DATEDIFF(millisecond, starttime, GETDATE())::bigint, 0), LEFT(COALESCE(query, ''),4096)::varchar
             FROM stv_recents WHERE status = 'Running' AND pid <> pg_backend_pid() ORDER BY starttime LIMIT 200", &[]).await?,
     };
-    Ok(rows
-        .iter()
-        .map(|row| ActiveQuery {
-            id: row.try_get::<_, Option<String>>(0).ok().flatten().unwrap_or_default(),
-            started_at: row.try_get::<_, Option<String>>(1).ok().flatten().unwrap_or_default(),
-            user: row.try_get::<_, Option<&str>>(2).ok().flatten().unwrap_or_default().trim().to_owned(),
-            database: row.try_get::<_, Option<&str>>(3).ok().flatten().unwrap_or_default().trim().to_owned(),
-            elapsed_ms: row.try_get::<_, Option<i64>>(4).ok().flatten().unwrap_or(0).max(0) as u64,
-            application: String::new(),
-            client: String::new(),
-            client_port: 0,
-            query: crate::queries::redact::for_history(
-                row.try_get::<_, Option<&str>>(5).ok().flatten().unwrap_or_default(),
-                &Engine::Redshift,
-            ),
-        })
-        .collect())
+    tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .map(|row| {
+                let field = |index: usize| row.try_get::<_, &str>(index).unwrap_or_default();
+                ActiveQuery {
+                    id: field(0).to_owned(),
+                    started_at: field(1).to_owned(),
+                    user: field(2).trim().to_owned(),
+                    database: field(3).trim().to_owned(),
+                    elapsed_ms: row.try_get::<_, i64>(4).unwrap_or_default().max(0) as u64,
+                    application: String::new(),
+                    client: String::new(),
+                    client_port: 0,
+                    query: crate::queries::redact::for_history(field(5), &Engine::Redshift),
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| "Could not prepare the Redshift query monitor results.".into())
 }
 
 pub(super) async fn cancel(
@@ -1347,10 +1417,18 @@ mod tests {
                 "AUTO"
             ]
         );
-        let columns = [(1, "a".to_owned()), (2, "b".to_owned())]
-            .into_iter()
-            .collect();
-        assert_eq!(constraint_columns("{2,1}", &columns), ["b", "a"]);
+        let columns = [
+            ((10, 1), "a".to_owned()),
+            ((10, 3), "b".to_owned()),
+            ((11, 2), "other".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            constraint_columns(10, &constraint_ids("{3,1}").unwrap(), &columns).unwrap(),
+            ["b", "a"]
+        );
+        assert!(constraint_columns(10, &constraint_ids("1 2").unwrap(), &columns).is_none());
         assert_eq!(relation_kind("EXTERNAL TABLE"), MetadataKind::ExternalTable);
     }
 }

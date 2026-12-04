@@ -115,7 +115,7 @@ impl StoredProfile {
     ) -> Result<Self, String> {
         validate_id(id)?;
         let draft: ConnectionDraft = serde_json::from_str(json).map_err(|_| STORAGE_ERROR)?;
-        draft.validate()?;
+        draft.validate_config()?;
         if draft.id.as_deref() != Some(id) {
             return Err(STORAGE_ERROR.into());
         }
@@ -158,6 +158,24 @@ impl PendingSecret {
             Self::Provided(value) => Ok(Some(value)),
             Self::Stored(reference) => vault.get(&reference).map(Some),
         }
+    }
+}
+
+pub(super) struct PreparedCredentials {
+    draft: ConnectionDraft,
+    password: PendingSecret,
+    passphrase: PendingSecret,
+    vault: Arc<dyn CredentialStore>,
+}
+
+impl PreparedCredentials {
+    pub(super) fn resolve(self) -> Result<(ConnectionDraft, String, Option<String>), String> {
+        let password = self
+            .password
+            .resolve(self.vault.as_ref())?
+            .unwrap_or_default();
+        let passphrase = self.passphrase.resolve(self.vault.as_ref())?;
+        Ok((self.draft, password, passphrase))
     }
 }
 
@@ -278,8 +296,9 @@ impl ProfileStore {
             .map_err(|_| STORAGE_ERROR)?;
         rows.map(|row| {
             let (id, json, credential_ref, ssh_credential_ref) = row.map_err(|_| STORAGE_ERROR)?;
-            StoredProfile::decode(&id, &json, credential_ref, ssh_credential_ref)
-                .map(StoredProfile::public)
+            let profile = StoredProfile::decode(&id, &json, credential_ref, ssh_credential_ref)?;
+            profile.draft.validate_ca()?;
+            Ok(profile.public())
         })
         .collect()
     }
@@ -478,31 +497,57 @@ impl ProfileStore {
         }
     }
 
+    pub(super) fn prepare_session_credentials(
+        &self,
+        id: &str,
+    ) -> Result<PreparedCredentials, String> {
+        let StoredProfile {
+            draft,
+            credential_ref,
+            ssh_credential_ref,
+        } = self.get(id)?;
+        let password = if draft.uses_iam_auth() {
+            PendingSecret::Absent
+        } else {
+            credential_ref.map_or(PendingSecret::Absent, PendingSecret::Stored)
+        };
+        Ok(PreparedCredentials {
+            draft,
+            password,
+            passphrase: ssh_credential_ref.map_or(PendingSecret::Absent, PendingSecret::Stored),
+            vault: self.vault.clone(),
+        })
+    }
+
     pub(super) fn prepare_credentials(
         &self,
         draft: ConnectionDraft,
         password: PasswordChange,
         passphrase: PasswordChange,
-    ) -> Result<
-        impl FnOnce() -> Result<(ConnectionDraft, String, Option<String>), String> + Send + 'static,
-        String,
-    > {
-        let password = self.pending_password(&draft, password)?;
-        let passphrase = self.pending_passphrase(&draft, passphrase)?;
-        let vault = self.vault.clone();
-        Ok(move || {
-            let password = password.resolve(vault.as_ref())?.unwrap_or_default();
-            let passphrase = passphrase.resolve(vault.as_ref())?;
-            Ok((draft, password, passphrase))
+    ) -> Result<PreparedCredentials, String> {
+        draft.validate()?;
+        let old = if (!draft.uses_iam_auth() && matches!(password, PasswordChange::Keep))
+            || matches!(passphrase, PasswordChange::Keep)
+        {
+            draft.id.as_deref().map(|id| self.get(id)).transpose()?
+        } else {
+            None
+        };
+        let password = Self::pending_password(&draft, password, old.as_ref())?;
+        let passphrase = Self::pending_passphrase(&draft, passphrase, old.as_ref())?;
+        Ok(PreparedCredentials {
+            draft,
+            password,
+            passphrase,
+            vault: self.vault.clone(),
         })
     }
 
     fn pending_password(
-        &self,
         draft: &ConnectionDraft,
         password: PasswordChange,
+        old: Option<&StoredProfile>,
     ) -> Result<PendingSecret, String> {
-        draft.validate()?;
         let password = if draft.uses_iam_auth() {
             if matches!(password, PasswordChange::Replace { .. }) {
                 return Err(
@@ -521,24 +566,23 @@ impl ProfileStore {
             }
             PasswordChange::Forget => Ok(PendingSecret::Absent),
             PasswordChange::Keep => {
-                let Some(id) = &draft.id else {
+                let Some(old) = old else {
                     return Ok(PendingSecret::Absent);
                 };
-                let old = self.get(id)?;
-                check_same_target(draft, &old)?;
+                check_same_target(draft, old)?;
                 Ok(old
                     .credential_ref
+                    .clone()
                     .map_or(PendingSecret::Absent, PendingSecret::Stored))
             }
         }
     }
 
     fn pending_passphrase(
-        &self,
         draft: &ConnectionDraft,
         passphrase: PasswordChange,
+        old: Option<&StoredProfile>,
     ) -> Result<PendingSecret, String> {
-        draft.validate()?;
         match passphrase {
             PasswordChange::Replace { value } => {
                 if draft.ssh.is_none() {
@@ -549,15 +593,15 @@ impl ProfileStore {
             }
             PasswordChange::Forget => Ok(PendingSecret::Absent),
             PasswordChange::Keep => {
-                let Some(id) = &draft.id else {
+                let Some(old) = old else {
                     return Ok(PendingSecret::Absent);
                 };
-                let old = self.get(id)?;
                 if old.ssh_credential_ref.is_some() {
-                    check_same_ssh_identity(draft, &old)?;
+                    check_same_ssh_identity(draft, old)?;
                 }
                 Ok(old
                     .ssh_credential_ref
+                    .clone()
                     .map_or(PendingSecret::Absent, PendingSecret::Stored))
             }
         }
@@ -569,10 +613,9 @@ impl ProfileStore {
         draft: &ConnectionDraft,
         password: PasswordChange,
     ) -> Result<String, String> {
-        Ok(self
-            .pending_password(draft, password)?
-            .resolve(self.vault.as_ref())?
-            .unwrap_or_default())
+        self.prepare_credentials(draft.clone(), password, PasswordChange::Forget)
+            .and_then(PreparedCredentials::resolve)
+            .map(|(_, password, _)| password)
     }
 
     #[cfg(test)]
@@ -581,8 +624,9 @@ impl ProfileStore {
         draft: &ConnectionDraft,
         passphrase: PasswordChange,
     ) -> Result<Option<String>, String> {
-        self.pending_passphrase(draft, passphrase)?
-            .resolve(self.vault.as_ref())
+        self.prepare_credentials(draft.clone(), PasswordChange::Forget, passphrase)
+            .and_then(PreparedCredentials::resolve)
+            .map(|(_, _, passphrase)| passphrase)
     }
 }
 
@@ -1178,6 +1222,34 @@ mod tests {
         assert!(profiles[0].has_password);
         assert_eq!(profiles[1].draft.id, second.draft.id);
         assert!(!profiles[1].has_password);
+    }
+
+    #[test]
+    fn indexed_target_reads_defer_certificate_parsing_to_the_connector() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(directory.path(), Arc::new(TestVault::default())).unwrap();
+        let mut draft = example();
+        draft.id = Some(uuid::Uuid::new_v4().to_string());
+        draft.ca_certificate_pem = Some("Invalid certificate".into());
+        let id = draft.id.as_deref().unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO connection_profiles (id, config) VALUES (?1, ?2)",
+                params![id, serde_json::to_string(&draft).unwrap()],
+            )
+            .unwrap();
+
+        assert_eq!(store.draft(id).unwrap().target_key(), draft.target_key());
+        let (saved, password, _) = store
+            .prepare_session_credentials(id)
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert_eq!(saved.target_key(), draft.target_key());
+        assert!(password.is_empty());
+        assert!(store.list().is_err());
+        assert!(super::super::postgres_tls::connector_for(&saved).is_err());
     }
 
     #[test]

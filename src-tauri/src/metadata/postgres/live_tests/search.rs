@@ -3,20 +3,19 @@ use crate::{
     connections::model::ConnectionDraft,
     metadata::{
         model::{MetadataKind, NodeId},
-        postgres::PostgresCatalog,
+        postgres::{PostgresCatalog, MAX_OPEN_DATABASES},
     },
 };
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
-    let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
+    let draft = live_draft();
+    let (fixture, _task) = fixture_client(&draft).await;
+    let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute(
             "DROP SCHEMA IF EXISTS meta_search CASCADE; \
                  CREATE SCHEMA meta_search; \
@@ -51,10 +50,7 @@ async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
         .hits
         .is_empty());
 
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute("DROP SCHEMA meta_search CASCADE;")
         .await
         .unwrap();
@@ -62,8 +58,91 @@ async fn live_search_matches_objects_and_columns_and_keeps_wildcards_literal() {
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_wide_search_reuses_pooled_connections_and_preserves_scope_order() {
+    let draft = live_draft();
+    let (fixture, _task) = fixture_client(&draft).await;
+    let databases: Vec<_> = (0..MAX_OPEN_DATABASES + 2)
+        .map(|index| format!("search_pool_{index}"))
+        .collect();
+    for database in &databases {
+        fixture
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+            .await
+            .unwrap();
+        fixture
+            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .await
+            .unwrap();
+        let (client, _task) = fixture_client(&ConnectionDraft {
+            database: database.clone(),
+            ..draft.clone()
+        })
+        .await;
+        client
+            .batch_execute("CREATE TABLE public.wide_search_hit(id int)")
+            .await
+            .unwrap();
+    }
+
+    let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    for database in &databases[..MAX_OPEN_DATABASES] {
+        catalog.client(Some(database)).await.unwrap();
+    }
+    let pids = || async {
+        fixture.query("SELECT pid FROM pg_stat_activity WHERE application_name = 'SonicDB metadata' AND datname LIKE 'search_pool_%'", &[]).await.unwrap().into_iter().map(|row| row.get::<_, i32>(0)).collect::<std::collections::HashSet<_>>()
+    };
+    let warmed = pids().await;
+    for _ in 0..2 {
+        let found = catalog
+            .search("wide_search_hit", &databases, true, false)
+            .await
+            .unwrap();
+        assert_eq!(found.scope, databases);
+        assert_eq!(
+            found
+                .hits
+                .iter()
+                .filter_map(|hit| hit.database.clone())
+                .collect::<Vec<_>>(),
+            databases
+        );
+        assert!(found.failures.is_empty());
+    }
+    assert_eq!(
+        warmed.intersection(&pids().await).count(),
+        MAX_OPEN_DATABASES - 1,
+        "wide searches reconnected browsing databases"
+    );
+    drop(catalog);
+    let mut cold = PostgresCatalog::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    cold.client(Some("postgres")).await.unwrap();
+    cold.client(Some("template1")).await.unwrap();
+    cold.search("wide_search_hit", &databases, true, false)
+        .await
+        .unwrap();
+    assert_eq!(cold.open.len(), MAX_OPEN_DATABASES - 1);
+    assert!(cold
+        .open
+        .iter()
+        .all(|open| databases.contains(&open.database)));
+    drop(cold);
+    for database in &databases {
+        fixture
+            .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_search_covers_every_database_it_is_given_and_ddl_reads_back() {
     let draft = live_draft();
+    let (fixture, _task) = fixture_client(&draft).await;
     let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
@@ -72,18 +151,9 @@ async fn live_search_covers_every_database_it_is_given_and_ddl_reads_back() {
         "CREATE DATABASE meta_goto",
         "DROP SCHEMA IF EXISTS meta_ddl CASCADE",
     ] {
-        catalog
-            .client(None)
-            .await
-            .unwrap()
-            .batch_execute(statement)
-            .await
-            .unwrap();
+        fixture.batch_execute(statement).await.unwrap();
     }
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute(
             "CREATE SCHEMA meta_ddl; \
                  CREATE TABLE meta_ddl.accounts (id bigint PRIMARY KEY); \
@@ -100,7 +170,7 @@ async fn live_search_covers_every_database_it_is_given_and_ddl_reads_back() {
         )
         .await
         .unwrap();
-    let (other, _task) = fixture_client(&ConnectionDraft {
+    let (other, _other_task) = fixture_client(&ConnectionDraft {
         database: "meta_goto".into(),
         ..draft.clone()
     })
@@ -202,11 +272,13 @@ async fn live_search_covers_every_database_it_is_given_and_ddl_reads_back() {
         .is_err());
 
     drop(other);
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    drop(catalog);
+    fixture
         .batch_execute("DROP SCHEMA meta_ddl CASCADE;")
+        .await
+        .unwrap();
+    fixture
+        .batch_execute("DROP DATABASE meta_goto WITH (FORCE)")
         .await
         .unwrap();
 }

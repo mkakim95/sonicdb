@@ -193,7 +193,9 @@ pub(crate) async fn lease(draft: &ConnectionDraft) -> Result<SsmLease, String> {
     ))
     .expect("SSM settings contain only serializable fields");
     let key = (id.clone(), route);
-    let slot = sessions().lock().unwrap().entry(key).or_default().clone();
+    let slot = crate::metadata::with_active_request(|| {
+        sessions().lock().unwrap().entry(key).or_default().clone()
+    })?;
     let mut current = slot.lock().await;
     if let Some(session) = current.as_ref().filter(|s| s.is_running()) {
         return Ok(SsmLease(session.clone()));

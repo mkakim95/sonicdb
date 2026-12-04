@@ -225,17 +225,21 @@ impl ClickHouseSession {
             .and_then(|name| jiff::tz::TimeZone::get(name).ok());
         let mut decoder = binary::Decoder::new(server_zone);
         let mut emit = |event: binary::Event| {
+            const LIMIT: &str = "Automatic row or decoded-memory limit reached.";
             let keep = match event {
-                binary::Event::Columns(columns) => control.columns(columns),
-                binary::Event::Row(row) => control.row(row),
+                binary::Event::Columns(columns) => {
+                    let keep = control.columns(columns);
+                    if !keep {
+                        control.limit(LIMIT);
+                    }
+                    keep
+                }
+                binary::Event::Row(row) => control.retain_row(row, None, LIMIT),
             };
-            if !keep || control.row_limit() {
-                control.limit("Automatic row or decoded-memory limit reached.");
+            if !keep {
                 control.stop_at_limit();
-                false
-            } else {
-                true
             }
+            keep
         };
         while let Some(chunk) = response
             .chunk()

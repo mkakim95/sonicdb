@@ -8,8 +8,11 @@ use super::{
     TableStructure,
 };
 use crate::connections::model::Engine;
+use crate::metadata::model::MAX_CHILDREN;
 use crate::metadata::objects::postgres_catalog::server_version;
-use crate::metadata::postgres::{catalog_error, pipeline, query, query_for_pipeline, QUERY_TIMEOUT};
+use crate::metadata::postgres::{
+    catalog_error, pipeline, query, query_for_pipeline, QUERY_TIMEOUT,
+};
 use tokio_postgres::Client;
 
 /// The relation is found with the tree's visibility rule; the caller decides
@@ -160,9 +163,16 @@ pub fn indexes_sql(version: u32) -> &'static str {
     }
 }
 
-const RELATION_NAMES_SQL: &str = "SELECT c.relname::text FROM pg_catalog.pg_class c \
+// These names are used for index collision checks. An index shares its
+// schema namespace with tables, views, sequences and other relations.
+const RELATION_NAMES_SQL: &str = "SELECT relname::text FROM ( \
+SELECT c.relname FROM pg_catalog.pg_class c \
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-WHERE n.nspname = $1 ORDER BY c.relname";
+WHERE n.nspname = $1 AND c.relkind IN ('r','p','f','v','m','i','I','S','c') \
+ORDER BY (c.oid = $2) DESC, (c.oid IN ( \
+    SELECT k.confrelid FROM pg_catalog.pg_constraint k WHERE k.conrelid = $2 AND k.contype = 'f' \
+)) DESC, c.relname LIMIT $3 \
+) names ORDER BY relname";
 
 const NOT_DESIGNABLE: &str =
     "Only ordinary and partitioned tables can be opened in the table designer.";
@@ -207,6 +217,7 @@ async fn read_in_snapshot(
     if table.try_get::<_, bool>(2).map_err(catalog_error)? {
         return Err("This table is a partition. Modify its partitioned parent instead.".into());
     }
+    let relation_name_limit = MAX_CHILDREN as i64;
     let [columns, keys, foreign_key_rows, checks, constraints, indexes, dependencies, relation_names] =
         pipeline(
             [
@@ -217,7 +228,11 @@ async fn read_in_snapshot(
                 query_for_pipeline(client, CONSTRAINTS_SQL, &[&oid]),
                 query_for_pipeline(client, indexes_sql(version), &[&oid]),
                 query_for_pipeline(client, include_str!("column_dependencies.sql"), &[&oid]),
-                query_for_pipeline(client, RELATION_NAMES_SQL, &[&namespace]),
+                query_for_pipeline(
+                    client,
+                    RELATION_NAMES_SQL,
+                    &[&namespace, &oid, &relation_name_limit],
+                ),
             ],
             "Reading object metadata from PostgreSQL timed out.",
         )

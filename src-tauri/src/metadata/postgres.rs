@@ -40,22 +40,36 @@ pub const MAX_SEARCH_DATABASES: usize = 16;
 struct Connected {
     database: String,
     client: Client,
-    transport: Option<(
-        crate::connections::postgres_wire::Task,
-        crate::connections::postgres_wire::Route,
-    )>,
+    transport: Option<Transport>,
+}
+
+type Transport = (
+    crate::connections::postgres_wire::Task,
+    crate::connections::postgres_wire::Route,
+);
+
+async fn close_transport((mut task, route): Transport) {
+    let _ = tokio::time::timeout(Duration::from_secs(1), &mut task.0).await;
+    drop(task);
+    drop(route);
+}
+
+impl Connected {
+    async fn close(mut self) {
+        let transport = self.transport.take();
+        drop(self);
+        if let Some(transport) = transport {
+            close_transport(transport).await;
+        }
+    }
 }
 
 impl Drop for Connected {
     fn drop(&mut self) {
-        if let Some((mut task, route)) = self.transport.take() {
+        if let Some(transport) = self.transport.take() {
             // The client drops with this entry. Give the wire task a bounded
             // interval to send Terminate before releasing the tunnel.
-            tauri::async_runtime::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(1), &mut task.0).await;
-                drop(task);
-                drop(route);
-            });
+            tauri::async_runtime::spawn(close_transport(transport));
         }
     }
 }
@@ -107,7 +121,7 @@ impl PostgresCatalog {
         password: &str,
         tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
-        draft.validate()?;
+        draft.validate_config()?;
         if draft.ssh.is_some() && tunnel.is_none() {
             return Err("The SSH tunnel was not opened.".into());
         }

@@ -119,7 +119,7 @@ impl ClickHouseSession {
         password: &str,
         tunnel: Option<crate::ssh::SshLease>,
     ) -> Result<Self, String> {
-        draft.validate()?;
+        draft.validate_config()?;
         if draft.ssh.is_some() && tunnel.is_none() {
             return Err("The SSH tunnel was not opened.".into());
         }

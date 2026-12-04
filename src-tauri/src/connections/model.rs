@@ -228,6 +228,13 @@ impl ConnectionDraft {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_config()?;
+        self.validate_ca()
+    }
+
+    /// Validate persisted fields without parsing X.509 objects. A connector
+    /// parses the trust material when it builds the TLS context.
+    pub(crate) fn validate_config(&self) -> Result<(), String> {
         for (name, value, limit) in [("Name", &self.name, 128), ("Database", &self.database, 256)] {
             validate_identity(name, value, limit)?;
         }
@@ -268,11 +275,12 @@ impl ConnectionDraft {
             if matches!(self.tls_mode, TlsMode::Disable | TlsMode::Require) {
                 return Err("A CA certificate requires verified TLS.".into());
             }
-            if self.engine.is_postgres_wire() {
-                super::postgres_tls::ca_certificates(pem)?;
-            } else if pem.len() > 65536
-                || native_tls::Certificate::from_pem(pem.as_bytes()).is_err()
+            if self.engine.is_postgres_wire()
+                && pem.len() > super::postgres_tls::MAX_CA_BUNDLE_BYTES
             {
+                return Err(super::postgres_tls::INVALID_CA_BUNDLE.into());
+            }
+            if self.engine == Engine::ClickHouse && pem.len() > 65536 {
                 return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
             }
         }
@@ -298,6 +306,17 @@ impl ConnectionDraft {
             }
             if !self.tls_mode.encrypts() {
                 return Err("A client certificate requires TLS.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_ca(&self) -> Result<(), String> {
+        if let Some(pem) = &self.ca_certificate_pem {
+            if self.engine.is_postgres_wire() {
+                super::postgres_tls::ca_certificates(pem)?;
+            } else if native_tls::Certificate::from_pem(pem.as_bytes()).is_err() {
+                return Err("Enter a valid PEM CA certificate (up to 64 KiB).".into());
             }
         }
         Ok(())

@@ -75,7 +75,7 @@ impl ResultSet {
         self.versions.as_ref()?.get(self.source_row(row)?)?.as_ref()
     }
 }
-struct StoredResult {
+pub(super) struct StoredResult {
     searchable: Arc<AtomicBool>,
     generation: u64,
     owner: String,
@@ -325,10 +325,26 @@ impl ResultStore {
         e.sets.last_mut().unwrap().versions = Some(Vec::new());
         true
     }
-    /// Retain one decoded row. False once the result stops taking rows.
+    /// Keep a decoded row and report whether the engine should continue.
+    /// Publish the row and its limit reason together for progress readers.
+    pub(super) fn retain_stream_row(
+        &mut self,
+        id: &str,
+        row: &RowBuilder,
+        version: Option<Option<RowVersion>>,
+        stop_reason: &str,
+    ) -> bool {
+        if self.push_row_inner(id, row, version) && !self.at_row_limit(id) {
+            return true;
+        }
+        self.limit(id, stop_reason);
+        false
+    }
+    #[cfg(test)]
     pub fn push_row(&mut self, id: &str, row: &RowBuilder) -> bool {
         self.push_row_inner(id, row, None)
     }
+    #[cfg(test)]
     pub fn push_row_versioned(
         &mut self,
         id: &str,
@@ -456,12 +472,16 @@ impl ResultStore {
     pub fn close(&mut self, owner: &str) {
         self.entries.retain(|_, e| e.owner != owner);
     }
-    pub fn release(&mut self, id: &str) -> Result<(), String> {
+    /// Retire the result now and give the caller ownership of its allocation.
+    pub(super) fn release(&mut self, id: &str) -> Result<Option<StoredResult>, String> {
         if self.entries.get(id).is_some_and(|e| e.status == "running") {
             return Err("A running result cannot be released.".into());
         }
-        self.entries.remove(id);
-        Ok(())
+        let retired = self.entries.remove(id);
+        if let Some(entry) = &retired {
+            entry.searchable.store(false, Ordering::Release);
+        }
+        Ok(retired)
     }
     pub fn set_active(&mut self, id: &str, active: bool) -> Result<(), String> {
         let e = self.entries.get_mut(id).ok_or("Result no longer exists.")?;

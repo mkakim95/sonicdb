@@ -126,9 +126,24 @@ impl std::ops::Deref for SlotLease {
 /// generation it began under, and a write is only kept while that generation
 /// still stands.
 type Generations = Arc<Mutex<HashMap<String, u64>>>;
-/// In-flight reads by key: a token held while the read runs, and the signal
-/// that cancels it.
-type Requests = Arc<Mutex<HashMap<String, (Arc<()>, tokio::sync::watch::Sender<bool>)>>>;
+type Requests = Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>;
+
+const DISCONNECTED: &str = "The metadata connection was disconnected.";
+
+tokio::task_local! {
+    static REQUEST_EPOCH: tokio::sync::watch::Receiver<bool>;
+}
+
+/// Serialize only a shared resource reservation with retirement of its
+/// metadata epoch. Editor connections have no metadata epoch.
+pub(crate) fn with_active_request<T>(reserve: impl FnOnce() -> T) -> Result<T, String> {
+    let epoch = REQUEST_EPOCH.try_with(Clone::clone).ok();
+    let active = epoch.as_ref().map(|epoch| epoch.borrow());
+    if active.as_ref().is_some_and(|active| **active) {
+        return Err(DISCONNECTED.into());
+    }
+    Ok(reserve())
+}
 
 #[derive(Default, Clone)]
 pub struct MetadataManager {
@@ -193,7 +208,7 @@ impl MetadataManager {
     fn slot(&self, profile: &str, now: Instant) -> Result<SlotLease, String> {
         crate::connections::model::validate_id(profile)?;
         let mut retired = Vec::new();
-        let slot = {
+        let slot = with_active_request(|| {
             let mut slots = self.slots.lock().unwrap();
             retire_idle(&mut slots, now, &mut retired);
             let reserved = if let Some(slot) = slots.get(profile) {
@@ -215,8 +230,8 @@ impl MetadataManager {
                 slot
             };
             reserved.leases.fetch_add(1, Ordering::SeqCst);
-            reserved
-        };
+            Ok::<_, String>(reserved)
+        })??;
         drop(retired);
         Ok(SlotLease(slot))
     }
@@ -321,34 +336,25 @@ impl MetadataManager {
         operation: impl std::future::Future<Output = Result<T, String>>,
     ) -> Result<T, String> {
         crate::connections::model::validate_id(profile)?;
-        let (epoch, mut cancelled) = {
+        let mut cancelled = {
             let mut requests = self.requests.lock().unwrap();
-            let (epoch, signal) = requests
+            requests
                 .entry(profile.to_string())
-                .or_insert_with(|| (Arc::new(()), tokio::sync::watch::channel(false).0));
-            (epoch.clone(), signal.subscribe())
+                .or_insert_with(|| tokio::sync::watch::channel(false).0)
+                .subscribe()
         };
-        tokio::pin!(operation);
-        // Serialize each synchronous poll with disconnect. In particular, a
-        // catalog or SSH slot cannot be reserved after forget removes it.
-        // The gate is released on Pending, never held across an await.
-        let guarded = futures_util::future::poll_fn(|cx| {
-            let requests = self.requests.lock().unwrap();
-            if !requests
-                .get(profile)
-                .is_some_and(|(current, _)| Arc::ptr_eq(current, &epoch))
-            {
-                return std::task::Poll::Ready(Err(
-                    "The metadata connection was disconnected.".into()
-                ));
-            }
-            operation.as_mut().poll(cx)
-        });
-        tokio::select! {
+        let operation = REQUEST_EPOCH.scope(cancelled.clone(), operation);
+        let result = tokio::select! {
             biased;
-            _ = cancelled.changed() => Err("The metadata connection was disconnected.".into()),
-            result = guarded => result,
+            _ = cancelled.changed() => return Err(DISCONNECTED.into()),
+            result = operation => result,
+        };
+        // Disconnect can run after select has polled cancellation but before
+        // the operation finishes its current poll.
+        if *cancelled.borrow() {
+            return Err(DISCONNECTED.into());
         }
+        result
     }
 
     pub async fn children<R: tauri::Runtime>(
@@ -570,19 +576,19 @@ impl MetadataManager {
         if action != objects::ObjectAction::Create && create_kind.is_some() {
             return Err("Only a Create request chooses what to create.".into());
         }
-        let connections = app.state::<ConnectionsState>();
-        let draft =
-            crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
-        if draft.read_only {
-            return Err(
-                "This connection is read-only, so SonicDB will not prepare scripts that change objects."
-                    .into(),
-            );
-        }
-        if action == objects::ObjectAction::Create {
-            return objects::create_sql(&draft.engine, &id, create_kind, &draft.database);
-        }
         self.until_disconnected(&profile, async {
+            let connections = app.state::<ConnectionsState>();
+            let draft =
+                crate::connections::profile_target(app.clone(), &connections, profile.clone()).await?;
+            if draft.read_only {
+                return Err(
+                    "This connection is read-only, so SonicDB will not prepare scripts that change objects."
+                        .into(),
+                );
+            }
+            if action == objects::ObjectAction::Create {
+                return objects::create_sql(&draft.engine, &id, create_kind, &draft.database);
+            }
             let slot = self.slot(&profile, Instant::now())?;
             let mut guard = slot.catalog.clone().lock_owned().await;
             self.open(&app, &profile, &mut guard).await?;
@@ -721,10 +727,14 @@ impl MetadataManager {
     ) -> Result<T, String> {
         let cache = self.cache.clone();
         let app = app.clone();
+        let epoch = REQUEST_EPOCH.try_with(Clone::clone).ok();
         tauri::async_runtime::spawn_blocking(move || {
             let mut guard = cache
                 .lock()
                 .map_err(|_| "The metadata cache is unavailable.")?;
+            if epoch.is_some_and(|epoch| *epoch.borrow()) {
+                return Err(DISCONNECTED.into());
+            }
             let now = now_ms();
             if guard.is_none() {
                 let directory = app
@@ -830,17 +840,28 @@ impl MetadataManager {
 
     /// Retire queued and running reads before releasing the catalog.
     pub fn forget(&self, profile: &str) {
-        let mut requests = self.requests.lock().unwrap();
-        requests.remove(profile);
-        retire(&self.generations, profile);
-        let removed = self.slots.lock().unwrap().remove(profile);
+        // A new epoch cannot register until the old slot is removed. A slot
+        // reservation takes only its epoch and the slot registry in that order.
+        let removed = {
+            let mut requests = self.requests.lock().unwrap();
+            if let Some(epoch) = requests.remove(profile) {
+                epoch.send_replace(true);
+            }
+            retire(&self.generations, profile);
+            self.slots.lock().unwrap().remove(profile)
+        };
         drop(removed);
     }
 
     pub fn close_all(&self) {
-        let mut requests = self.requests.lock().unwrap();
-        requests.clear();
-        let removed = std::mem::take(&mut *self.slots.lock().unwrap());
+        let removed = {
+            let mut requests = self.requests.lock().unwrap();
+            for (id, epoch) in requests.drain() {
+                epoch.send_replace(true);
+                retire(&self.generations, &id);
+            }
+            std::mem::take(&mut *self.slots.lock().unwrap())
+        };
         drop(removed);
     }
 }
@@ -857,7 +878,7 @@ pub async fn list_databases(
     password: &str,
     request: Option<crate::ssh::TunnelRequest>,
 ) -> Result<Vec<String>, String> {
-    draft.validate()?;
+    draft.validate_config()?;
     if draft.ssh.is_some() && request.is_none() {
         return Err("The SSH tunnel was not opened.".into());
     }
@@ -1057,18 +1078,29 @@ mod tests {
     async fn disconnect_retires_reads_before_they_reserve_a_catalog() {
         let manager = MetadataManager::default();
         let id = profile(1);
+        let other = profile(2);
         let (ready, waiting) = tokio::sync::oneshot::channel::<()>();
         let read = manager.until_disconnected(&id, async {
             let _ = waiting.await;
             manager.slot(&id, Instant::now())?;
             Ok(())
         });
+        let (ready_other, waiting_other) = tokio::sync::oneshot::channel::<()>();
+        let other_read = manager.until_disconnected(&other, async {
+            waiting_other.await.unwrap();
+            manager.slot(&other, Instant::now())?;
+            Ok(())
+        });
         tokio::pin!(read);
+        tokio::pin!(other_read);
         assert!(futures_util::poll!(&mut read).is_pending());
+        assert!(futures_util::poll!(&mut other_read).is_pending());
         manager.forget(&id);
         ready.send(()).unwrap();
         assert!(read.await.is_err());
         assert!(manager.slots.lock().unwrap().is_empty());
+        ready_other.send(()).unwrap();
+        assert!(other_read.await.is_ok());
         assert!(manager
             .until_disconnected(&id, async {
                 manager.slot(&id, Instant::now())?;
@@ -1076,6 +1108,47 @@ mod tests {
             })
             .await
             .is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnect_does_not_wait_for_an_active_poll_and_discards_its_reply() {
+        let manager = MetadataManager::default();
+        let id = profile(1);
+        let (started, polling) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let read = tokio::spawn({
+            let manager = manager.clone();
+            let id = id.clone();
+            async move {
+                let reserve = manager.clone();
+                let profile = id.clone();
+                manager
+                    .until_disconnected(&id, async move {
+                        started.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        assert!(reserve.slot(&profile, Instant::now()).is_err());
+                        let ssh = crate::ssh::SshManager::default();
+                        let mut settings = crate::ssh::model::example();
+                        settings.port = 0;
+                        let error = ssh
+                            .session(&profile, &settings, None, Duration::from_secs(1))
+                            .await
+                            .err();
+                        assert_eq!(error.as_deref(), Some(DISCONNECTED));
+                        Ok("stale")
+                    })
+                    .await
+            }
+        });
+        polling.await.unwrap();
+        let disconnect = tokio::task::spawn_blocking(move || manager.forget(&id));
+        let disconnected = tokio::time::timeout(Duration::from_secs(1), disconnect).await;
+        release.send(()).unwrap();
+        disconnected
+            .expect("disconnect waited for the metadata poll")
+            .unwrap();
+        let result = read.await.unwrap();
+        assert!(result.is_err(), "a retired request returned {result:?}");
     }
 
     fn profile(index: usize) -> String {
