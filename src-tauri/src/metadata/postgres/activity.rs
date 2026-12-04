@@ -13,9 +13,9 @@ impl PostgresCatalog {
         }
         const SQL: &str = "SELECT pid, query_start::text, \
 COALESCE(usename::text,''), COALESCE(datname::text,''), \
-GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000)::bigint), \
+GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - query_start)) * 1000)::bigint), \
 COALESCE(application_name,''), COALESCE(client_addr::text,''), \
-COALESCE(left(query,4096),''), COALESCE(client_port,0) \
+COALESCE(pg_catalog.left(query,4096),''), COALESCE(client_port,0) \
 FROM pg_catalog.pg_stat_activity \
 WHERE state = 'active' AND backend_type = 'client backend' \
 AND query_start IS NOT NULL AND pid <> pg_catalog.pg_backend_pid() \

@@ -64,6 +64,7 @@ pub(crate) fn connector(
     if *mode == TlsMode::Require {
         builder.danger_accept_invalid_certs(true);
     } else if let Some(pem) = ca {
+        builder.disable_built_in_roots(true);
         for certificate in ca_certificates(pem)? {
             builder.add_root_certificate(certificate);
         }

@@ -118,11 +118,14 @@ const {
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const pendingEditsDialog =
   useTemplateRef<InstanceType<typeof PendingEditsDialog>>("pendingEditsDialog");
-async function guarded(action: () => void | Promise<void>) {
+async function guarded(
+  action: () => void | Promise<void>,
+  closesSession = false,
+) {
   const id = activeId.value;
   const title = tabs.value.find((tab) => tab.id === id)?.title;
   if (pendingEditsDialog.value) {
-    await pendingEditsDialog.value.guarded(id, title, action);
+    await pendingEditsDialog.value.guarded(id, title, action, closesSession);
   } else if (!edits.count(id)) {
     await action();
   }
@@ -253,7 +256,7 @@ async function doSelectConnection(profileId: string) {
   reconcileConnection(id, profileId, previousBinding);
 }
 function selectConnection(profileId: string) {
-  void guarded(() => doSelectConnection(profileId));
+  void guarded(() => doSelectConnection(profileId), true);
 }
 
 // Connection activity belongs beside each connection in the explorer.
@@ -334,8 +337,12 @@ function chooseDatabase(name: string) {
       snapshot.engine === "clickhouse" &&
       snapshot.currentDatabase !== undefined &&
       snapshot.currentDatabase !== name;
-    void guarded(() =>
-      switchDatabase(consoleDatabase(profile, name), reconnect).then(() => {}),
+    void guarded(
+      () =>
+        switchDatabase(consoleDatabase(profile, name), reconnect).then(
+          () => {},
+        ),
+      true,
     );
   }
 }
@@ -762,8 +769,13 @@ const {
   needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
   pendingEdits: (id) => edits.count(id),
   pendingTransaction: (id) => {
-    const transaction = sessions.get(id).snapshot?.transaction;
-    return transaction === "active" || transaction === "failed";
+    const state = sessions.get(id);
+    const transaction = state.snapshot?.transaction;
+    return (
+      state.transactionMode === "manual" ||
+      transaction === "active" ||
+      transaction === "failed"
+    );
   },
   submitPending: (id) => edits.submit(id),
   closeSessions: () => sessions.closeAll(),
@@ -1137,7 +1149,21 @@ const paletteCommands = computed(() =>
       @save-files-and-quit="saveFilesAndQuit"
       @submit-and-close="submitAndClose"
     />
-    <PendingEditsDialog ref="pendingEditsDialog" :edits="edits" />
+    <PendingEditsDialog
+      ref="pendingEditsDialog"
+      :edits="edits"
+      :manual-transaction="
+        (id) => {
+          const state = sessions.get(id);
+          const transaction = state.snapshot?.transaction;
+          return (
+            state.transactionMode === 'manual' ||
+            transaction === 'active' ||
+            transaction === 'failed'
+          );
+        }
+      "
+    />
     <QueryExportDialog
       v-if="exportDialogOpen"
       @close="closeQueryExport()"

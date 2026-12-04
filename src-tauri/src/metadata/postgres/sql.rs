@@ -13,7 +13,7 @@
 pub const DATABASES_SQL: &str = "SELECT d.datname FROM pg_catalog.pg_database d \
 WHERE d.datallowconn AND NOT d.datistemplate \
 AND pg_catalog.has_database_privilege(d.oid,'CONNECT') \
-AND (cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[])) \
+AND (pg_catalog.cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[])) \
 ORDER BY d.datname LIMIT $1";
 pub const NAMESPACES_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') \
@@ -193,10 +193,11 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         // The chosen databases narrow the query rather than its reply, so the
         // cap counts what was chosen; and they are bound, like every other name.
         assert!(
-            DATABASES_SQL.contains("(cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[]))")
+            DATABASES_SQL
+                .contains("(pg_catalog.cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[]))")
         );
         assert!(
-            DATABASES_SQL.find("AND (cardinality").unwrap()
+            DATABASES_SQL.find("AND (pg_catalog.cardinality").unwrap()
                 < DATABASES_SQL.find("LIMIT $1").unwrap()
         );
     }

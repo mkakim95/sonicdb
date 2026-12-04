@@ -249,8 +249,14 @@ export function validateConnectionForm(
     return "Username is required";
   const inferred = awsEndpoint(draft.host);
   if (usesIam(draft) && draft.aws) {
-    if (!["verify-full", "verify-ca"].includes(draft.tlsMode))
-      return "AWS IAM authentication requires verified TLS";
+    const hasExplicitCa =
+      !!draft.caCertificatePem ||
+      (!!draft.awsCaBundle && draft.awsCaBundle !== "none");
+    if (
+      draft.tlsMode !== "verify-full" &&
+      !(draft.tlsMode === "verify-ca" && hasExplicitCa)
+    )
+      return "AWS IAM authentication requires full TLS verification or Verify CA with an explicit CA bundle";
     if (!(draft.aws.region ? awsRegions.test(draft.aws.region) : inferred))
       return "Enter a valid AWS region for IAM authentication";
     if (

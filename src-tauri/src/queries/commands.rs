@@ -46,23 +46,22 @@ pub async fn execute_query<R: tauri::Runtime>(
     dangerous_confirmed: Option<bool>,
     history_sql: Option<String>,
 ) -> Result<QueryOutcome, String> {
-    let (read_only, engine) = connections::connection_query_policy(
+    let current_draft = connections::profile_target(
         app.clone(),
         app.state::<connections::ConnectionsState>().inner(),
         profile_id.clone(),
     )
     .await?;
+    let read_only = current_draft.read_only;
+    let engine = current_draft.engine.clone();
     if read_only && !super::read_only::allows_sql_for_engine(&sql, &engine) {
         return Err(super::read_only::REFUSAL.into());
     }
     if dangerous_confirmed != Some(true) && !super::safety::warnings(&sql, &engine)?.is_empty() {
         return Err(super::safety::REFUSAL.into());
     }
-    if state
-        .session_read_only(&tab_id)
-        .is_some_and(|previous| previous != read_only)
-    {
-        return Err("The connection mode changed. Disconnect this tab and run it again.".into());
+    if let Some(reason) = state.session_policy_mismatch(&tab_id, &current_draft) {
+        return Err(reason.into());
     }
     let wanted = database.unwrap_or_default();
     // A context that cannot be matched to this statement only costs the row
@@ -620,9 +619,7 @@ pub async fn export_query(
                 match result {
                     Some(result) if !progress.is_cancelled() => result?,
                     _ => {
-                        if draft.engine == Engine::Redshift {
-                            session.cancel_export().await;
-                        }
+                        session.cancel_export().await;
                         return Ok(full_export::FullExportOutcome {
                             status: export::ExportStatus::Cancelled,
                             rows_exported: 0,

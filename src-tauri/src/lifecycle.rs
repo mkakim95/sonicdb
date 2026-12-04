@@ -191,12 +191,14 @@ pub fn create_protected_menu<R: tauri::Runtime>(
 
 #[tauri::command]
 pub fn confirm_app_close(app: tauri::AppHandle, state: tauri::State<'_, CloseGuard>) {
+    crate::ssm::kill_all_children();
     state.confirm();
     app.exit(0);
 }
 
 #[tauri::command]
 pub fn confirm_app_restart(app: tauri::AppHandle, state: tauri::State<'_, CloseGuard>) {
+    crate::ssm::kill_all_children();
     state.confirm();
     app.restart();
 }

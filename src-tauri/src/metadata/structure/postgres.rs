@@ -9,7 +9,7 @@ use super::{
 };
 use crate::connections::model::Engine;
 use crate::metadata::objects::postgres_catalog::server_version;
-use crate::metadata::postgres::{pipeline, query, query_for_pipeline};
+use crate::metadata::postgres::{catalog_error, pipeline, query, query_for_pipeline, QUERY_TIMEOUT};
 use tokio_postgres::Client;
 
 /// The relation is found with the tree's visibility rule; the caller decides
@@ -173,18 +173,38 @@ pub async fn read(
     namespace: &str,
     relation: &str,
 ) -> Result<TableStructure, String> {
+    tokio::time::timeout(
+        QUERY_TIMEOUT,
+        client.batch_execute(
+            "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; SET LOCAL search_path = pg_catalog",
+        ),
+    )
+    .await
+    .map_err(|_| "Reading object metadata from PostgreSQL timed out.")?
+    .map_err(catalog_error)?;
+    let result = read_in_snapshot(client, database, namespace, relation).await;
+    let _ = client.batch_execute("ROLLBACK").await;
+    result
+}
+
+async fn read_in_snapshot(
+    client: &Client,
+    database: &str,
+    namespace: &str,
+    relation: &str,
+) -> Result<TableStructure, String> {
     let version = server_version(client).await?;
     let table = query(client, TABLE_SQL, &[&namespace, &relation])
         .await?
         .into_iter()
         .next()
         .ok_or("The table no longer exists, or this account cannot read it.")?;
-    let oid: u32 = table.get(0);
-    let relkind: String = table.get(1);
+    let oid: u32 = table.try_get(0).map_err(catalog_error)?;
+    let relkind: String = table.try_get(1).map_err(catalog_error)?;
     if relkind != "r" && relkind != "p" {
         return Err(NOT_DESIGNABLE.into());
     }
-    if table.get::<_, bool>(2) {
+    if table.try_get::<_, bool>(2).map_err(catalog_error)? {
         return Err("This table is a partition. Modify its partitioned parent instead.".into());
     }
     let [columns, keys, foreign_key_rows, checks, constraints, indexes, dependencies, relation_names] =
@@ -204,78 +224,89 @@ pub async fn read(
         .await;
     let columns = columns?
         .into_iter()
-        .map(|row| StructureColumn {
-            name: row.get(0),
-            data_type: row.get(1),
-            not_null: row.get(2),
-            default_kind: None,
-            default_expression: row.get(3),
-            identity: match row.get::<_, String>(4).as_str() {
-                "a" => Some(IdentityKind::Always),
-                "d" => Some(IdentityKind::ByDefault),
-                _ => None,
-            },
-            generated: row.get(5),
-            collation: row.get(6),
-            comment: row.get(7),
-            codec: None,
-            locked: row
-                .get::<_, bool>(8)
-                .then(|| "This column is inherited from a parent table.".to_string()),
+        .map(|row| -> Result<StructureColumn, String> {
+            let identity_code: String = row.try_get(4).map_err(catalog_error)?;
+            let inherited: bool = row.try_get(8).map_err(catalog_error)?;
+            Ok(StructureColumn {
+                name: row.try_get(0).map_err(catalog_error)?,
+                data_type: row.try_get(1).map_err(catalog_error)?,
+                not_null: row.try_get(2).map_err(catalog_error)?,
+                default_kind: None,
+                default_expression: row.try_get(3).map_err(catalog_error)?,
+                identity: match identity_code.as_str() {
+                    "a" => Some(IdentityKind::Always),
+                    "d" => Some(IdentityKind::ByDefault),
+                    _ => None,
+                },
+                generated: row.try_get(5).map_err(catalog_error)?,
+                collation: row.try_get(6).map_err(catalog_error)?,
+                comment: row.try_get(7).map_err(catalog_error)?,
+                codec: None,
+                locked: inherited
+                    .then(|| "This column is inherited from a parent table.".to_string()),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let keys = keys?
         .into_iter()
-        .map(|row| StructureKey {
-            name: row.get(0),
-            primary: row.get(1),
-            columns: row.get(2),
-            definition: row.get(3),
-            editable: row.get(4),
-            referenced: row.get(5),
+        .map(|row| -> Result<StructureKey, String> {
+            Ok(StructureKey {
+                name: row.try_get(0).map_err(catalog_error)?,
+                primary: row.try_get(1).map_err(catalog_error)?,
+                columns: row.try_get(2).map_err(catalog_error)?,
+                definition: row.try_get(3).map_err(catalog_error)?,
+                editable: row.try_get(4).map_err(catalog_error)?,
+                referenced: row.try_get(5).map_err(catalog_error)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let mut foreign_keys = Vec::new();
     for row in foreign_key_rows? {
+        let on_update: String = row.try_get(5).map_err(catalog_error)?;
+        let on_delete: String = row.try_get(6).map_err(catalog_error)?;
         foreign_keys.push(StructureForeignKey {
-            name: row.get(0),
-            columns: row.get(1),
-            target_namespace: row.get(2),
-            target_table: row.get(3),
-            target_columns: row.get(4),
-            on_update: ForeignKeyAction::from_postgres(&row.get::<_, String>(5))?,
-            on_delete: ForeignKeyAction::from_postgres(&row.get::<_, String>(6))?,
-            deferrable: row.get(7),
-            initially_deferred: row.get(8),
-            definition: row.get(9),
-            editable: row.get(10),
+            name: row.try_get(0).map_err(catalog_error)?,
+            columns: row.try_get(1).map_err(catalog_error)?,
+            target_namespace: row.try_get(2).map_err(catalog_error)?,
+            target_table: row.try_get(3).map_err(catalog_error)?,
+            target_columns: row.try_get(4).map_err(catalog_error)?,
+            on_update: ForeignKeyAction::from_postgres(&on_update)?,
+            on_delete: ForeignKeyAction::from_postgres(&on_delete)?,
+            deferrable: row.try_get(7).map_err(catalog_error)?,
+            initially_deferred: row.try_get(8).map_err(catalog_error)?,
+            definition: row.try_get(9).map_err(catalog_error)?,
+            editable: row.try_get(10).map_err(catalog_error)?,
         });
     }
     let checks = checks?
         .into_iter()
-        .map(|row| StructureCheck {
-            name: row.get(0),
-            expression: row.get(1),
-            definition: row.get(2),
-            editable: row.get(3),
+        .map(|row| -> Result<StructureCheck, String> {
+            Ok(StructureCheck {
+                name: row.try_get(0).map_err(catalog_error)?,
+                expression: row.try_get(1).map_err(catalog_error)?,
+                definition: row.try_get(2).map_err(catalog_error)?,
+                editable: row.try_get(3).map_err(catalog_error)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let constraints = constraints?
         .into_iter()
-        .map(|row| StructureConstraint {
-            name: row.get(0),
-            definition: row.get(1),
+        .map(|row| -> Result<StructureConstraint, String> {
+            Ok(StructureConstraint {
+                name: row.try_get(0).map_err(catalog_error)?,
+                definition: row.try_get(1).map_err(catalog_error)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let indexes = indexes?
         .into_iter()
-        .map(|row| {
-            let names: Vec<String> = row.get(3);
-            let expressions: Vec<String> = row.get(4);
-            let flags: Vec<i16> = row.get(8);
-            let classes: Vec<String> = row.get(9);
-            let included: Vec<String> = row.get(10);
-            let valid: bool = row.get(11);
+        .map(|row| -> Result<StructureIndex, String> {
+            let names: Vec<String> = row.try_get(3).map_err(catalog_error)?;
+            let expressions: Vec<String> = row.try_get(4).map_err(catalog_error)?;
+            let flags: Vec<i16> = row.try_get(8).map_err(catalog_error)?;
+            let classes: Vec<String> = row.try_get(9).map_err(catalog_error)?;
+            let included: Vec<String> = row.try_get(10).map_err(catalog_error)?;
+            let valid: bool = row.try_get(11).map_err(catalog_error)?;
             let options: Vec<IndexKeyOptions> = flags
                 .into_iter()
                 .zip(classes)
@@ -294,13 +325,13 @@ pub async fn read(
             let has_options = options
                 .iter()
                 .any(|o| o.order.is_some() || o.nulls.is_some() || o.operator_class.is_some());
-            StructureIndex {
+            Ok(StructureIndex {
                 options: has_options.then_some(options),
                 include: (!included.is_empty()).then_some(included),
                 valid: (!valid).then_some(false),
-                name: row.get(0),
-                unique: row.get(1),
-                method: row.get(2),
+                name: row.try_get(0).map_err(catalog_error)?,
+                unique: row.try_get(1).map_err(catalog_error)?,
+                method: row.try_get(2).map_err(catalog_error)?,
                 parts: names
                     .into_iter()
                     .zip(expressions)
@@ -312,40 +343,46 @@ pub async fn read(
                         }
                     })
                     .collect(),
-                predicate: row.get(5),
+                predicate: row.try_get(5).map_err(catalog_error)?,
                 granularity: None,
-                definition: row.get(6),
-                editable: row.get(7),
-            }
+                definition: row.try_get(6).map_err(catalog_error)?,
+                editable: row.try_get(7).map_err(catalog_error)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let column_dependencies = dependencies?
         .into_iter()
-        .map(|row| ColumnDependency {
-            column: row.get(0),
-            kind: row.get(1),
-            name: row.get(2),
-            automatic: row.get(3),
-            description: row.get(4),
+        .map(|row| -> Result<ColumnDependency, String> {
+            Ok(ColumnDependency {
+                column: row.try_get(0).map_err(catalog_error)?,
+                kind: row.try_get(1).map_err(catalog_error)?,
+                name: row.try_get(2).map_err(catalog_error)?,
+                automatic: row.try_get(3).map_err(catalog_error)?,
+                description: row.try_get(4).map_err(catalog_error)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
+    let relation_names = relation_names?
+        .into_iter()
+        .map(|row| row.try_get(0).map_err(catalog_error))
+        .collect::<Result<Vec<String>, _>>()?;
     Ok(TableStructure {
         engine: Engine::PostgreSql,
         database: database.to_string(),
         namespace: namespace.to_string(),
         name: relation.to_string(),
-        comment: table.get(3),
-        owned: table.get(4),
+        comment: table.try_get(3).map_err(catalog_error)?,
+        owned: table.try_get(4).map_err(catalog_error)?,
         columns,
         keys,
         foreign_keys,
         checks,
         constraints,
         indexes,
-        partition_key: table.get(5),
+        partition_key: table.try_get(5).map_err(catalog_error)?,
         clickhouse: None,
         column_dependencies: Some(column_dependencies),
-        relation_names: Some(relation_names?.into_iter().map(|r| r.get(0)).collect()),
+        relation_names: Some(relation_names),
     })
 }
 

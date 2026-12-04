@@ -230,6 +230,7 @@ export function objectProfileTarget(profile: ConnectionProfile): string {
     profile.username,
     profile.tlsMode,
     profile.caCertificatePem ?? null,
+    profile.awsCaBundle ?? null,
     profile.clientCertificatePath ?? "",
     profile.clientKeyPath ?? "",
     profile.clientCertificateAuth ?? false,
@@ -243,6 +244,9 @@ export function objectProfileTarget(profile: ConnectionProfile): string {
           profile.ssh.agentSocketPath ?? "",
         ]
       : null,
+    profile.ssm ?? null,
+    profile.aws ?? null,
+    profile.targetKey ?? null,
     profile.readOnly,
   ]);
 }

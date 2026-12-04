@@ -790,7 +790,8 @@ export class QuerySessions {
       latestExecution: s.latestExecution,
       selectedSetIndex: s.selectedSetIndex,
       latestResultId: s.latestResultId,
-      transactionMode: s.transactionMode,
+      transactionMode:
+        s.profileId === profileId ? s.transactionMode : ("auto" as const),
     };
     if (s.bound) await this.close(id, true);
     this.select(id, profileId, database);

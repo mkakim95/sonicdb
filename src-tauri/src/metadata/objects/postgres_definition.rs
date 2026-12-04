@@ -74,6 +74,18 @@ LEFT JOIN pg_catalog.pg_namespace con ON con.oid = co.collnamespace \
 JOIN pg_catalog.pg_type mt ON mt.oid = r.rngmultitypid \
 JOIN pg_catalog.pg_namespace mn ON mn.oid = mt.typnamespace \
 WHERE r.rngtypid = $1::pg_catalog.oid";
+const LEGACY_RANGE_SQL: &str = "SELECT pg_catalog.format_type(r.rngsubtype, NULL), \
+opn.nspname::text, opc.opcname::text, opc.opcdefault, \
+con.nspname::text, co.collname::text, \
+CASE WHEN r.rngcanonical <> 0 THEN r.rngcanonical::pg_catalog.regproc::text END, \
+CASE WHEN r.rngsubdiff <> 0 THEN r.rngsubdiff::pg_catalog.regproc::text END, \
+NULL::text, NULL::text \
+FROM pg_catalog.pg_range r \
+JOIN pg_catalog.pg_opclass opc ON opc.oid = r.rngsubopc \
+JOIN pg_catalog.pg_namespace opn ON opn.oid = opc.opcnamespace \
+LEFT JOIN pg_catalog.pg_collation co ON co.oid = r.rngcollation AND r.rngcollation <> 0 \
+LEFT JOIN pg_catalog.pg_namespace con ON con.oid = co.collnamespace \
+WHERE r.rngtypid = $1::pg_catalog.oid";
 const EXTENSION_SQL: &str = "SELECT e.extversion, n.nspname::text \
 FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace \
 WHERE e.oid = $1::pg_catalog.oid";
@@ -294,7 +306,7 @@ fn constraint_index_definition(base: &PgBase, name: &str, definition: &str, inde
     format!(
         "{}\n{}\n--\n{}\n",
         comment_lines(&format!("This index belongs to constraint {}, which creates it. Run the constraint's\ndefinition rather than the CREATE INDEX statement below.", q(name))),
-        add_constraint(base, definition).trim_end(),
+        add_constraint_named(base, name, definition).trim_end(),
         comment_lines(&format!("{};", index.trim_end())),
     )
 }
@@ -304,6 +316,10 @@ fn identity_sequence_note(column_path: &str) -> String {
 }
 
 fn add_constraint(base: &PgBase, definition: &str) -> String {
+    add_constraint_named(base, &base.identity.name, definition)
+}
+
+fn add_constraint_named(base: &PgBase, constraint_name: &str, definition: &str) -> String {
     let relation = base.scope.relation.as_deref().unwrap_or_default();
     format!(
         "ALTER TABLE {} ADD CONSTRAINT {} {};\n",
@@ -311,7 +327,7 @@ fn add_constraint(base: &PgBase, definition: &str) -> String {
             base.scope.namespace.as_deref().unwrap_or_default(),
             relation
         ),
-        q(&base.identity.name),
+        q(constraint_name),
         definition.trim_end()
     )
 }
@@ -417,7 +433,12 @@ async fn type_definition(client: &Client, base: &PgBase, oid: u32) -> Result<Str
             ))
         }
         _ => {
-            let row = one(client, RANGE_SQL, &[&oid]).await?;
+            let range_sql = if base.version >= 140_000 {
+                RANGE_SQL
+            } else {
+                LEGACY_RANGE_SQL
+            };
+            let row = one(client, range_sql, &[&oid]).await?;
             let subtype: String = row.try_get(0).map_err(catalog_error)?;
             let opclass_schema: String = row.try_get(1).map_err(catalog_error)?;
             let opclass: String = row.try_get(2).map_err(catalog_error)?;
@@ -426,8 +447,8 @@ async fn type_definition(client: &Client, base: &PgBase, oid: u32) -> Result<Str
             let collation: Option<String> = row.try_get(5).map_err(catalog_error)?;
             let canonical: Option<String> = row.try_get(6).map_err(catalog_error)?;
             let subdiff: Option<String> = row.try_get(7).map_err(catalog_error)?;
-            let multirange_schema: String = row.try_get(8).map_err(catalog_error)?;
-            let multirange: String = row.try_get(9).map_err(catalog_error)?;
+            let multirange_schema: Option<String> = row.try_get(8).map_err(catalog_error)?;
+            let multirange: Option<String> = row.try_get(9).map_err(catalog_error)?;
             let mut options = vec![format!("  SUBTYPE = {subtype}")];
             if !default_opclass {
                 options.push(format!(
@@ -444,10 +465,12 @@ async fn type_definition(client: &Client, base: &PgBase, oid: u32) -> Result<Str
             if let Some(subdiff) = subdiff {
                 options.push(format!("  SUBTYPE_DIFF = {subdiff}"));
             }
-            options.push(format!(
-                "  MULTIRANGE_TYPE_NAME = {}",
-                qualified(&multirange_schema, &multirange)
-            ));
+            if let (Some(multirange_schema), Some(multirange)) = (multirange_schema, multirange) {
+                options.push(format!(
+                    "  MULTIRANGE_TYPE_NAME = {}",
+                    qualified(&multirange_schema, &multirange)
+                ));
+            }
             Ok(format!(
                 "CREATE TYPE {name} AS RANGE (\n{}\n);\n",
                 options.join(",\n")

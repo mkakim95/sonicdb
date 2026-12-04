@@ -216,6 +216,7 @@ pub enum CsvPreviewStatus {
     Selected,
 }
 
+#[cfg(test)]
 fn fingerprint(path: &Path) -> Result<String, String> {
     let mut input = File::open(path).map_err(|_| "Could not open the CSV file.".to_string())?;
     let mut hash = Sha256::new();
@@ -335,6 +336,60 @@ fn write_quoted_field(out: &mut Vec<u8>, text: &str) {
         out.push(byte);
     }
     out.push(b'"');
+}
+
+pub(super) struct StagedPostgresCsv {
+    pub file: File,
+    pub rows: u64,
+}
+
+// Stage and hash the mapped PostgreSQL CSV in a single pass before connecting,
+// eliminating TOCTOU file swaps and keeping synchronous disk I/O off async workers.
+pub(super) fn stage_postgres_csv(
+    path: &Path,
+    expected_fingerprint: Option<&str>,
+    mapping: &[Option<String>],
+) -> Result<StagedPostgresCsv, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "The CSV file is no longer available.")?;
+    let input = File::open(&canonical).map_err(|_| "The CSV file is no longer available.")?;
+    let mut hash = Sha256::new();
+    let mut reader = CsvReader::new(HashingReader {
+        input,
+        hash: &mut hash,
+    });
+    let header = reader.record()?.ok_or("The CSV file has no header row.")?;
+    if header.fields.len() != mapping.len() {
+        return Err("The CSV header changed after preview. Choose the file again.".into());
+    }
+    let staging_error = |_| "Could not stage the CSV file for PostgreSQL import.";
+    let mut file = tempfile::tempfile().map_err(staging_error)?;
+    let mut output = BufWriter::new(&mut file);
+    let mut rows = 0u64;
+    while let Some(record) = reader.record()? {
+        rows += 1;
+        if record.fields.len() != mapping.len() {
+            return Err(format!(
+                "CSV data row {rows} (file line {}) has {} columns; expected {}.",
+                record.line,
+                record.fields.len(),
+                mapping.len()
+            ));
+        }
+        output
+            .write_all(&mapped_csv(&record, mapping))
+            .map_err(staging_error)?;
+    }
+    if let Some(expected) = expected_fingerprint {
+        if format!("{:x}", hash.finalize()) != expected {
+            return Err("The CSV file changed after preview. Choose it again.".into());
+        }
+    }
+    output.flush().map_err(staging_error)?;
+    drop(output);
+    file.rewind().map_err(staging_error)?;
+    Ok(StagedPostgresCsv { file, rows })
 }
 
 pub(super) struct ClickHouseCsv {
@@ -548,21 +603,16 @@ pub async fn import_csv(
     };
     let path = PathBuf::from(path);
     let rows_imported = if let Some(database) = database {
-        let checked = tauri::async_runtime::spawn_blocking(move || {
-            let canonical = path
-                .canonicalize()
-                .map_err(|_| "The CSV file is no longer available.")?;
-            if fingerprint(&canonical)? != expected_fingerprint {
-                return Err("The CSV file changed after preview. Choose it again.".into());
-            }
-            Ok::<_, String>(canonical)
+        let staging_mapping = mapping.clone();
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            stage_postgres_csv(&path, Some(&expected_fingerprint), &staging_mapping)
         })
         .await
-        .map_err(|_| "Could not verify the CSV file.".to_string())??;
+        .map_err(|_| "Could not prepare the CSV file.".to_string())??;
         draft.database = database;
         let session = super::postgres::PostgresSession::connect(&draft, &password, tunnel).await?;
         session
-            .import_csv(&checked, &namespace, &relation, &mapping)
+            .import_staged_csv(staged, &namespace, &relation, &mapping)
             .await?
     } else {
         for name in &selected {

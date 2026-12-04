@@ -314,26 +314,40 @@ pub fn drop_sql(object: &PgObject) -> Result<String, String> {
     Ok(format!("{statement}\n"))
 }
 
-/// Split a definition into the lines of its first statement and the rest.
-fn first_statement(definition: &str) -> (Vec<String>, Vec<String>) {
-    let mut statement = Vec::new();
-    let mut rest = Vec::new();
-    let mut done = false;
-    for line in definition.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("--") || trimmed.is_empty() {
-            continue;
-        }
-        if done {
-            rest.push(trimmed.to_string());
-            continue;
-        }
-        statement.push(line.trim_end().to_string());
-        if trimmed.ends_with(';') {
-            done = true;
+/// Split a SQL definition at the end of its first statement without splitting
+/// quoted identifiers or string literals that contain newlines, `--`, or `;`.
+fn split_first_statement(definition: &str) -> Option<(&str, &str)> {
+    let mut statement = definition.trim_start();
+    while statement.starts_with("--") {
+        let (_, rest) = statement.split_once('\n').unwrap_or((statement, ""));
+        statement = rest.trim_start();
+    }
+    let mut quote = None;
+    let mut chars = statement.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(delimiter) = quote {
+            if ch == delimiter {
+                if chars.peek().is_some_and(|(_, next)| *next == delimiter) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            } else if delimiter == '\'' && ch == '\\' {
+                chars.next();
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch == '-' && chars.peek().is_some_and(|(_, next)| *next == '-') {
+            for (_, c) in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+        } else if ch == ';' {
+            return Some((&statement[..index + 1], statement[index + 1..].trim()));
         }
     }
-    (statement, rest)
+    None
 }
 
 /// Replacement DDL for objects the server can replace in place, and an ALTER
@@ -575,17 +589,45 @@ fn trigger_edit(base: &PgBase, definition: &str) -> Result<String, String> {
 
 fn sequence_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     let name = target(base)?;
-    let (statement, rest) = first_statement(definition);
+    let (statement, rest) = split_first_statement(definition)
+        .ok_or("The sequence definition could not be read as a CREATE SEQUENCE statement.")?;
+    let body = statement
+        .strip_prefix("CREATE SEQUENCE ")
+        .ok_or("The sequence definition could not be read as a CREATE SEQUENCE statement.")?;
+    // Advance past the quoted/qualified sequence name so newlines or clauses
+    // inside the identifier itself are never rewritten.
+    let mut quote = false;
+    let mut name_end = 0;
+    let mut chars = body.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if quote {
+            if ch == '"' {
+                if chars.peek().is_some_and(|(_, next)| *next == '"') {
+                    chars.next();
+                } else {
+                    quote = false;
+                }
+            }
+        } else if ch == '"' {
+            quote = true;
+        } else if ch.is_ascii_whitespace() || ch == ';' {
+            name_end = index;
+            break;
+        }
+    }
+    if name_end == 0 {
+        name_end = body.len();
+    }
+    let header_name = &body[..name_end];
+    let clauses = &body[name_end..];
     let mut restart = None;
-    let mut lines = Vec::new();
-    for (index, line) in statement.iter().enumerate() {
+    let mut lines = vec![format!("ALTER SEQUENCE {header_name}")];
+    for line in clauses.lines() {
         let trimmed = line.trim();
-        if index == 0 {
-            lines.push(format!(
-                "ALTER SEQUENCE {}",
-                trimmed.trim_start_matches("CREATE SEQUENCE ").trim()
-            ));
-        } else if let Some(value) = trimmed.strip_prefix("START WITH ") {
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("START WITH ") {
             restart = Some(value.trim_end_matches(';').to_string());
         } else {
             lines.push(format!("  {trimmed}"));
@@ -616,7 +658,7 @@ fn sequence_edit(base: &PgBase, definition: &str) -> Result<String, String> {
     out.push('\n');
     if !rest.is_empty() {
         out.push_str("--\n-- Current ownership:\n");
-        out.push_str(&comment_lines(&rest.join("\n")));
+        out.push_str(&comment_lines(rest));
         out.push('\n');
     }
     Ok(out)
@@ -1057,5 +1099,26 @@ mod postgres_regression_tests {
         assert!(!relation_capabilities("r", true).design_table);
         assert!(!relation_capabilities("p", true).design_table);
         assert!(relation_capabilities("p", false).design_table);
+    }
+
+    #[test]
+    fn sequence_edit_preserves_multiline_quoted_sequence_name() {
+        let seq = base(
+            MetadataKind::Sequence,
+            ObjectScope::schema("db", "public"),
+            "line1;\nSTART WITH 9",
+            160_000,
+        );
+        let sql = sequence_edit(
+            &seq,
+            "CREATE SEQUENCE \"public\".\"line1;\nSTART WITH 9\"\n  START WITH 1\n  INCREMENT BY 1;\nALTER SEQUENCE \"public\".\"line1;\nSTART WITH 9\" OWNED BY \"public\".\"t\".\"id\";\n",
+        )
+        .unwrap();
+        assert!(
+            sql.contains("ALTER SEQUENCE \"public\".\"line1;\nSTART WITH 9\"\n  INCREMENT BY 1;"),
+            "{sql}"
+        );
+        assert!(sql.contains("RESTART WITH 1;"), "{sql}");
+        assert!(!sql.contains("RESTART WITH 9;"), "{sql}");
     }
 }

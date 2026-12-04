@@ -19,7 +19,7 @@ function closing(text: string, start: number, engine: Engine): number {
   const quote = text[start]!;
   const escapes =
     engine === "clickhouse" ||
-    (quote === "'" && /[eE]$/.test(text.slice(0, start)));
+    (quote === "'" && /(?:^|[^A-Za-z0-9_$])[eE]$/.test(text.slice(0, start)));
   for (let i = start + 1; i < text.length; i++) {
     if (escapes && text[i] === "\\") {
       i++;
@@ -63,7 +63,7 @@ export function expressionProblem(text: string, engine: Engine): string | null {
     if (
       (c === "-" && next === "-") ||
       (c === "/" && next === "*") ||
-      (engine === "clickhouse" && c === "#")
+      (engine === "clickhouse" && (c === "#" || (c === "/" && next === "/")))
     )
       return "Comments are not allowed here.";
     if (c === ";") return "A semicolon would end the statement here.";

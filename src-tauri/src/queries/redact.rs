@@ -1,5 +1,5 @@
 //! Remove password literals from the copy kept for history, never from execution.
-use super::sql_scan::{scan, Token};
+use super::sql_scan::{scan, scan_with_string_mode, Token};
 use crate::connections::model::Engine;
 use std::ops::Range;
 
@@ -32,9 +32,46 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
     {
         return sql.to_string();
     }
-    let Ok(tokens) = scan(sql, engine) else {
-        return UNREADABLE.to_string();
+    let standard = scan(sql, engine).map(|tokens| sensitive_ranges(sql, &tokens, engine));
+    let mut ranges = if *engine == Engine::PostgreSql && sql.contains('\\') {
+        let legacy = scan_with_string_mode(sql, engine, true)
+            .map(|tokens| sensitive_ranges(sql, &tokens, engine));
+        match (standard, legacy) {
+            (Ok(mut a), Ok(b)) => {
+                a.extend(b);
+                a
+            }
+            (Ok(a), Err(_)) | (Err(_), Ok(a)) => a,
+            (Err(_), Err(_)) => return UNREADABLE.to_string(),
+        }
+    } else {
+        match standard {
+            Ok(ranges) => ranges,
+            Err(_) => return UNREADABLE.to_string(),
+        }
     };
+    if ranges.is_empty() {
+        return sql.to_string();
+    }
+    ranges.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut() {
+            if range.start <= last.end {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    let mut result = sql.to_string();
+    for range in merged.into_iter().rev() {
+        result.replace_range(range, REMOVED);
+    }
+    result
+}
+
+fn sensitive_ranges(sql: &str, tokens: &[Token<'_>], engine: &Engine) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut identified = false;
     let mut redshift_copy = false;
@@ -69,14 +106,14 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
             value_index += 1;
         }
         let value_index = if sensitive {
-            literal_index(&tokens, value_index)
+            literal_index(tokens, value_index)
         } else if matches!(token, Token::Value(_)) {
             Some(index)
         } else {
             None
         };
         if let Some(value_index) = value_index {
-            let group = literal_group(sql, &tokens, value_index, engine);
+            let group = literal_group(sql, tokens, value_index, engine);
             if sensitive
                 || contains_credentials(&group.value)
                 || (*engine == Engine::Redshift && nested_redshift_credentials(&group.value))
@@ -88,11 +125,7 @@ pub(crate) fn for_history(sql: &str, engine: &Engine) -> String {
             index += 1;
         }
     }
-    let mut result = sql.to_string();
-    for range in ranges.into_iter().rev() {
-        result.replace_range(range, REMOVED);
-    }
-    result
+    ranges
 }
 
 /// Prefixes are separate scanner tokens, not part of the borrowed value.
@@ -493,4 +526,22 @@ fn redshift_history_removes_master_symmetric_keys() {
     assert!(!stored.contains("key-unload"));
     assert!(!stored.contains("key-procedure"));
     assert_eq!(stored.matches(REMOVED).count(), 3);
+}
+
+#[cfg(test)]
+#[test]
+fn postgres_legacy_backslash_escaping_does_not_leak_passwords() {
+    let first = for_history(
+        "ALTER ROLE app PASSWORD 'foo\\'bar\\'baz'",
+        &Engine::PostgreSql,
+    );
+    assert!(!first.contains("foo"), "{first}");
+    assert!(!first.contains("bar"), "{first}");
+    assert!(!first.contains("baz"), "{first}");
+
+    let second = for_history(
+        "SELECT '\\''; ALTER ROLE app PASSWORD 'hunter2'; -- '",
+        &Engine::PostgreSql,
+    );
+    assert!(!second.contains("hunter2"), "{second}");
 }

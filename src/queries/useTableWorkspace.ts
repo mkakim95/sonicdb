@@ -134,9 +134,11 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     id: string,
     draft?: { nodeId: string; resultId: string | null },
   ) {
+    const pageSource =
+      id === activeId.value ? activePage.value?.source : undefined;
     return contextFor(
       id,
-      selectSources[id] ?? getTable(id) ?? undefined,
+      selectSources[id] ?? getTable(id) ?? pageSource ?? undefined,
       selectSources[id]?.binding ?? getBinding(id),
       draft,
     );

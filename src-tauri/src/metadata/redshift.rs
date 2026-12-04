@@ -249,13 +249,13 @@ pub(super) async fn children(
                 .collect()
         }
         Expansion::Namespaces { database } => {
-            let rows = match query(client, "SELECT schema_name::varchar, schema_type::varchar FROM svv_all_schemas
+            let rows = match query(client, "SELECT schema_name::varchar, COALESCE(schema_type::varchar, '') FROM svv_all_schemas
                 WHERE database_name = current_database() AND schema_name NOT IN ('pg_catalog','information_schema','pg_internal','catalog_history')
-                AND schema_name NOT LIKE 'pg_toast%' AND schema_name NOT LIKE 'pg_temp%' ORDER BY 1 LIMIT 1001", &[]).await {
+                AND schema_name NOT LIKE 'pg\\_toast%' AND schema_name NOT LIKE 'pg\\_temp%' ORDER BY 1 LIMIT 1001", &[]).await {
                 Ok(rows) => rows,
                 Err(_) => query(client, "SELECT nspname::varchar, ''::varchar FROM pg_catalog.pg_namespace
                     WHERE nspname NOT IN ('pg_catalog','information_schema','pg_internal','catalog_history')
-                    AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%' ORDER BY 1 LIMIT 1001", &[]).await?,
+                    AND nspname NOT LIKE 'pg\\_toast%' AND nspname NOT LIKE 'pg\\_temp%' ORDER BY 1 LIMIT 1001", &[]).await?,
             };
             rows.iter()
                 .map(|row| {
@@ -483,8 +483,8 @@ async fn objects(
             } else {
                 "p"
             };
-            query(client, "SELECT p.proname::varchar, COALESCE(p.proargtypes::varchar,'') FROM pg_proc_info p
-                JOIN pg_namespace n ON p.pronamespace = n.oid WHERE n.nspname = $1 AND p.prokind = $2
+            query(client, "SELECT p.proname::varchar, COALESCE(pg_catalog.oidvectortypes(p.proargtypes)::varchar,'') FROM pg_catalog.pg_proc_info p
+                JOIN pg_catalog.pg_namespace n ON p.pronamespace = n.oid WHERE n.nspname = $1 AND p.prokind::varchar = $2
                 ORDER BY 1,2 LIMIT 1001", &[&schema, &kind]).await
         }
         _ => return Ok(Vec::new()),
@@ -718,10 +718,23 @@ async fn read_relation(
                     WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
                     ORDER BY ordinal_position LIMIT 1001", &[&namespace, &name]).await?;
                 for row in &rows {
-                    let mut col =
-                        column(row.get(0), row.get(1), row.get(3), row.get(4), row.get(5));
-                    col.not_null = row.get::<_, &str>(2) == "NO";
-                    col.has_default = row.get::<_, Option<&str>>(6).is_some();
+                    let Some(col_name) = row.try_get::<_, Option<&str>>(0).ok().flatten() else {
+                        continue;
+                    };
+                    let data_type = row
+                        .try_get::<_, Option<&str>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or("unknown");
+                    let mut col = column(
+                        col_name,
+                        data_type,
+                        row.try_get::<_, Option<&str>>(3).ok().flatten(),
+                        row.try_get::<_, Option<&str>>(4).ok().flatten(),
+                        row.try_get::<_, Option<&str>>(5).ok().flatten(),
+                    );
+                    col.not_null = row.try_get::<_, Option<&str>>(2).ok().flatten() == Some("NO");
+                    col.has_default = row.try_get::<_, Option<&str>>(6).ok().flatten().is_some();
                     columns.push(col);
                 }
             }
@@ -778,25 +791,37 @@ async fn constraints(
     let mut keys = Vec::new();
     let mut foreign = Vec::new();
     for row in &rows {
-        let name: String = row.get(0);
-        let attrs: &str = row.get(2);
+        let Some(name) = row.try_get::<_, Option<String>>(0).ok().flatten() else {
+            continue;
+        };
+        let Some(contype) = row.try_get::<_, Option<&str>>(1).ok().flatten() else {
+            continue;
+        };
+        let Some(attrs) = row.try_get::<_, Option<&str>>(2).ok().flatten() else {
+            continue;
+        };
         let columns = constraint_columns(attrs, &local);
-        match row.get::<_, &str>(1) {
+        match contype {
             "p" | "u" if !columns.is_empty() => keys.push(Key {
                 name,
                 columns,
-                kind: if row.get::<_, &str>(1) == "p" {
+                kind: if contype == "p" {
                     RowKeyKind::Primary
                 } else {
                     RowKeyKind::Unique
                 },
             }),
             "f" if !columns.is_empty() => {
-                let target_namespace: String = row.get(3);
-                let target_relation: String = row.get(4);
+                let (Some(target_namespace), Some(target_relation), Some(confkey)) = (
+                    row.try_get::<_, Option<String>>(3).ok().flatten(),
+                    row.try_get::<_, Option<String>>(4).ok().flatten(),
+                    row.try_get::<_, Option<&str>>(5).ok().flatten(),
+                ) else {
+                    continue;
+                };
                 let attributes =
                     attribute_names(client, &target_namespace, &target_relation).await?;
-                let target_columns = constraint_columns(row.get(5), &attributes);
+                let target_columns = constraint_columns(confkey, &attributes);
                 if !target_columns.is_empty() {
                     foreign.push(ForeignKey {
                         name,
@@ -881,14 +906,28 @@ pub(super) async fn search(
             }
         };
         let sql = if relations_only {
-            "SELECT schema_name::varchar, table_name::varchar, NULL::varchar, table_type::varchar
-             FROM svv_all_tables WHERE database_name = current_database() AND table_name ILIKE $1 ORDER BY 1,2 LIMIT 201"
+            "SELECT schema_name::varchar, table_name::varchar, NULL::varchar, COALESCE(table_type::varchar, 'TABLE')
+             FROM svv_all_tables
+             WHERE database_name = current_database()
+               AND schema_name NOT IN ('pg_catalog','information_schema','pg_internal','catalog_history')
+               AND schema_name NOT LIKE 'pg\\_toast%' AND schema_name NOT LIKE 'pg\\_temp%'
+               AND table_name ILIKE $1
+             ORDER BY 1,2 LIMIT 201"
         } else {
-            "SELECT schema_name::varchar, table_name::varchar, NULL::varchar, table_type::varchar
-             FROM svv_all_tables WHERE database_name = current_database() AND table_name ILIKE $1
+            "SELECT schema_name::varchar, table_name::varchar, NULL::varchar, COALESCE(table_type::varchar, 'TABLE')
+             FROM svv_all_tables
+             WHERE database_name = current_database()
+               AND schema_name NOT IN ('pg_catalog','information_schema','pg_internal','catalog_history')
+               AND schema_name NOT LIKE 'pg\\_toast%' AND schema_name NOT LIKE 'pg\\_temp%'
+               AND table_name ILIKE $1
              UNION ALL
              SELECT schema_name::varchar, table_name::varchar, column_name::varchar, 'COLUMN'::varchar
-             FROM svv_all_columns WHERE database_name = current_database() AND column_name ILIKE $1 ORDER BY 1,2,3 LIMIT 201"
+             FROM svv_all_columns
+             WHERE database_name = current_database()
+               AND schema_name NOT IN ('pg_catalog','information_schema','pg_internal','catalog_history')
+               AND schema_name NOT LIKE 'pg\\_toast%' AND schema_name NOT LIKE 'pg\\_temp%'
+               AND column_name ILIKE $1
+             ORDER BY 1,2,3 LIMIT 201"
         };
         scope.push(database.clone());
         match query(client, sql, &[&pattern]).await {
@@ -1196,22 +1235,25 @@ pub(super) async fn active_queries(client: &Client) -> Result<Vec<ActiveQuery>, 
         WHERE q.status = 'running' AND q.session_id <> pg_backend_pid() ORDER BY q.start_time LIMIT 200";
     let rows = match query(client, sql, &[]).await {
         Ok(rows) => rows,
-        Err(_) => query(client, "SELECT pid::varchar, starttime::varchar, user_name::varchar, db_name::varchar,
-            DATEDIFF(millisecond, starttime, GETDATE())::bigint, LEFT(query,4096)::varchar
+        Err(_) => query(client, "SELECT COALESCE(pid::varchar, ''), COALESCE(starttime::varchar, ''), COALESCE(user_name::varchar, ''), COALESCE(db_name::varchar, ''),
+            COALESCE(DATEDIFF(millisecond, starttime, GETDATE())::bigint, 0), LEFT(COALESCE(query, ''),4096)::varchar
             FROM stv_recents WHERE status = 'Running' AND pid <> pg_backend_pid() ORDER BY starttime LIMIT 200", &[]).await?,
     };
     Ok(rows
         .iter()
         .map(|row| ActiveQuery {
-            id: row.get(0),
-            started_at: row.get(1),
-            user: row.get::<_, &str>(2).trim().to_owned(),
-            database: row.get::<_, &str>(3).trim().to_owned(),
-            elapsed_ms: row.get::<_, i64>(4).max(0) as u64,
+            id: row.try_get::<_, Option<String>>(0).ok().flatten().unwrap_or_default(),
+            started_at: row.try_get::<_, Option<String>>(1).ok().flatten().unwrap_or_default(),
+            user: row.try_get::<_, Option<&str>>(2).ok().flatten().unwrap_or_default().trim().to_owned(),
+            database: row.try_get::<_, Option<&str>>(3).ok().flatten().unwrap_or_default().trim().to_owned(),
+            elapsed_ms: row.try_get::<_, Option<i64>>(4).ok().flatten().unwrap_or(0).max(0) as u64,
             application: String::new(),
             client: String::new(),
             client_port: 0,
-            query: crate::queries::redact::for_history(row.get(5), &Engine::Redshift),
+            query: crate::queries::redact::for_history(
+                row.try_get::<_, Option<&str>>(5).ok().flatten().unwrap_or_default(),
+                &Engine::Redshift,
+            ),
         })
         .collect())
 }

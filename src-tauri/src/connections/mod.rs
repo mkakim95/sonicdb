@@ -111,11 +111,13 @@ pub async fn save_connection<R: tauri::Runtime>(
     ssh_passphrase: Option<PasswordChange>,
 ) -> Result<SaveConnectionResult, String> {
     let edited = draft.id.clone();
-    let (mut saved, previous_read_only) = with_store(app.clone(), state.0.clone(), move |store| {
+    let credentials_changed = !matches!(password, PasswordChange::Keep)
+        || !matches!(ssh_passphrase, None | Some(PasswordChange::Keep));
+    let (mut saved, previous_draft) = with_store(app.clone(), state.0.clone(), move |store| {
         let previous = draft
             .id
             .as_deref()
-            .map(|id| store.read_only(id))
+            .map(|id| store.draft(id))
             .transpose()?;
         let saved = store.save_with_ssh(
             draft,
@@ -125,28 +127,31 @@ pub async fn save_connection<R: tauri::Runtime>(
         Ok((saved, previous))
     })
     .await?;
-    // The saved target may authenticate as a different role, so the metadata
-    // connection opened for the old configuration must not be reused.
+    // Retire cached metadata, tunnels and credentials before closing sessions
+    // so concurrent reads cannot populate the cache from the old target.
     if let Some(id) = edited {
-        if previous_read_only.is_some_and(|previous| previous != saved.profile.draft.read_only)
+        app.state::<crate::metadata::MetadataManager>().forget(&id);
+        app.state::<crate::ssh::SshManager>().forget(&id);
+        crate::ssm::forget(&id);
+        crate::aws::forget(&id);
+        let session_stale = credentials_changed
+            || previous_draft.as_ref().is_some_and(|previous| {
+                previous.read_only != saved.profile.draft.read_only
+                    || !previous.same_target(&saved.profile.draft)
+            });
+        if session_stale
             && app
                 .state::<crate::queries::SessionManager>()
                 .close_profile(&id)
                 .await
                 .is_err()
         {
-            let message = "The mode was saved, but an open session could not be closed. Disconnect it before running more SQL.";
+            let message = "The profile was saved, but an open session could not be closed. Disconnect it before running more SQL.";
             saved.warning = Some(match saved.warning.take() {
                 Some(existing) => format!("{existing} {message}"),
                 None => message.into(),
             });
         }
-        app.state::<crate::metadata::MetadataManager>().forget(&id);
-        // The saved profile may reach a different bastion, or reach the same
-        // one as a different user, so its tunnel must not be reused either.
-        app.state::<crate::ssh::SshManager>().forget(&id);
-        crate::ssm::forget(&id);
-        crate::aws::forget(&id);
     }
     Ok(saved)
 }
@@ -161,6 +166,10 @@ pub async fn delete_connection<R: tauri::Runtime>(
     let deleted = with_store(app.clone(), state.0.clone(), move |store| store.delete(&id)).await?;
     app.state::<crate::metadata::MetadataManager>()
         .forget(&forgotten);
+    let _ = app
+        .state::<crate::queries::SessionManager>()
+        .close_profile(&forgotten)
+        .await;
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
     crate::ssm::forget(&forgotten);
     crate::aws::forget(&forgotten);

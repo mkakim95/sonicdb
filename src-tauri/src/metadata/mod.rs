@@ -45,6 +45,15 @@ enum Catalog {
     ClickHouse(Box<clickhouse::ClickHouseCatalog>),
 }
 
+impl Catalog {
+    fn fingerprint(&self) -> String {
+        match self {
+            Self::Postgres(catalog) => cache::fingerprint(&catalog.draft),
+            Self::ClickHouse(catalog) => cache::fingerprint(catalog.draft()),
+        }
+    }
+}
+
 struct CatalogSlot {
     // Holding this across an operation is what limits a profile to one
     // in-flight catalog read; a second request waits rather than opening a
@@ -215,10 +224,16 @@ impl MetadataManager {
         profile: &str,
         catalog: &mut Option<Catalog>,
     ) -> Result<(), String> {
-        if catalog.is_some() {
-            return Ok(());
-        }
         let connections = app.state::<ConnectionsState>();
+        if let Some(existing) = catalog.as_ref() {
+            let current =
+                crate::connections::profile_target(app.clone(), &connections, profile.to_string())
+                    .await?;
+            if existing.fingerprint() == cache::fingerprint(&current) {
+                return Ok(());
+            }
+            *catalog = None;
+        }
         let (draft, password, request) =
             crate::connections::session_credentials(app.clone(), &connections, profile.to_string())
                 .await?;

@@ -5,7 +5,10 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -50,11 +53,49 @@ fn pending() -> &'static Mutex<Pending> {
     PENDING.get_or_init(Mutex::default)
 }
 
+static EXITING: AtomicBool = AtomicBool::new(false);
+
+fn live_sessions() -> &'static Mutex<Vec<Weak<Session>>> {
+    static LIVE: OnceLock<Mutex<Vec<Weak<Session>>>> = OnceLock::new();
+    LIVE.get_or_init(Mutex::default)
+}
+
+fn track_session(session: &Arc<Session>) {
+    let mut live = live_sessions().lock().unwrap();
+    live.retain(|entry| entry.strong_count() > 0);
+    live.push(Arc::downgrade(session));
+}
+
+pub(crate) fn kill_all_children() {
+    EXITING.store(true, Ordering::SeqCst);
+    let active: Vec<Arc<Session>> = {
+        let mut live = live_sessions().lock().unwrap();
+        live.retain(|entry| entry.strong_count() > 0);
+        live.iter().filter_map(Weak::upgrade).collect()
+    };
+    for session in active {
+        if let Ok(mut child) = session.child.lock() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
 pub(crate) async fn clear() {
     sessions().lock().unwrap().clear();
     let starts = std::mem::take(&mut pending().lock().unwrap().starts);
     for start in starts {
         let _ = start.await;
+    }
+    let active: Vec<Arc<Session>> = {
+        let mut live = live_sessions().lock().unwrap();
+        live.retain(|entry| entry.strong_count() > 0);
+        live.iter().filter_map(Weak::upgrade).collect()
+    };
+    for session in active {
+        if let Ok(mut child) = session.child.lock() {
+            let _ = child.start_kill();
+        }
+        session._remote.terminate_now();
     }
     let terminations = std::mem::take(&mut pending().lock().unwrap().terminations);
     for termination in terminations {
@@ -66,9 +107,13 @@ struct RemoteSession {
     id: String,
     auth: Arc<aws::SsmAuth>,
     runtime: tokio::runtime::Handle,
+    terminated: AtomicBool,
 }
-impl Drop for RemoteSession {
-    fn drop(&mut self) {
+impl RemoteSession {
+    fn terminate_now(&self) {
+        if self.terminated.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let id = self.id.clone();
         let auth = self.auth.clone();
         let task = self.runtime.spawn(async move {
@@ -77,6 +122,11 @@ impl Drop for RemoteSession {
         let mut pending = pending().lock().unwrap();
         pending.terminations.retain(|task| !task.is_finished());
         pending.terminations.push(task);
+    }
+}
+impl Drop for RemoteSession {
+    fn drop(&mut self) {
+        self.terminate_now();
     }
 }
 
@@ -126,10 +176,13 @@ impl Session {
 }
 
 pub(crate) async fn lease(draft: &ConnectionDraft) -> Result<SsmLease, String> {
+    if EXITING.load(Ordering::SeqCst) {
+        return Err("SonicDB is closing.".into());
+    }
     let Some(id) = &draft.id else {
-        return start(draft)
-            .await
-            .map(|session| SsmLease(Arc::new(session)));
+        let session = Arc::new(start(draft).await?);
+        track_session(&session);
+        return Ok(SsmLease(session));
     };
     // A Redshift catalog can open several databases over the same endpoint.
     let route = serde_json::to_string(&(
@@ -146,6 +199,7 @@ pub(crate) async fn lease(draft: &ConnectionDraft) -> Result<SsmLease, String> {
         return Ok(SsmLease(session.clone()));
     }
     let session = Arc::new(start(draft).await?);
+    track_session(&session);
     *current = Some(session.clone());
     Ok(SsmLease(session))
 }
@@ -244,6 +298,7 @@ async fn start_remote(
                 id: id.to_owned(),
                 auth: Arc::new(auth),
                 runtime: tokio::runtime::Handle::current(),
+                terminated: AtomicBool::new(false),
             };
             Ok((response, remote))
         }
@@ -268,6 +323,9 @@ async fn launch_plugin(
     response: &str,
     endpoint: &str,
 ) -> Result<(Child, OutputTask), String> {
+    if EXITING.load(Ordering::SeqCst) {
+        return Err("SonicDB is closing.".into());
+    }
     // New versions of the official plugin read the response from an
     // environment variable, keeping the session token out of process arguments.
     const RESPONSE: &str = "AWS_SSM_START_SESSION_RESPONSE";

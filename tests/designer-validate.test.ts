@@ -49,6 +49,19 @@ describe("expression text", () => {
     expect(expressionProblem("`a;b` + 1", "clickhouse")).toBeNull();
     expect(expressionProblem("'a\\'b'", "clickhouse")).toBeNull();
     expect(expressionProblem("1 # note", "clickhouse")).toContain("Comments");
+    expect(expressionProblem("1 // note", "clickhouse")).toContain("Comments");
+  });
+
+  it("does not treat a keyword ending in E as a PostgreSQL E-string prefix", () => {
+    expect(
+      expressionProblem(
+        "CASE WHEN x THEN 'a' ELSE 'b\\'; DROP TABLE users; --'",
+        "postgresql",
+      ),
+    ).toContain("semicolon");
+    expect(
+      expressionProblem("ELSE'x\\'; DROP TABLE users; --'", "postgresql"),
+    ).toContain("semicolon");
   });
 });
 

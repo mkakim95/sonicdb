@@ -110,10 +110,12 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 .iter()
                 .skip(command_at + 2)
                 .any(|index| tokens[*index].is_word("SET"));
-            let reason = if tokens[command].is_word("DELETE")
-                && next.is_some_and(|token| token.is_word("FROM"))
-                && !has_where
-            {
+            let delete_target = next.is_some_and(|token| {
+                token.is_word("FROM")
+                    || (*engine == Engine::Redshift
+                        && matches!(token, Token::Word(_) | Token::Identifier(_)))
+            });
+            let reason = if tokens[command].is_word("DELETE") && delete_target && !has_where {
                 Some(Warning::DeleteWithoutWhere)
             } else if tokens[command].is_word("UPDATE") && update_target && has_set && !has_where {
                 Some(Warning::UpdateWithoutWhere)
@@ -157,9 +159,11 @@ fn alter_drops_data(tokens: &[Token<'_>], statement: &[usize]) -> bool {
     if word(i, "ONLY") {
         i += 1;
     }
-    i += 1; // The table's name.
-    if matches!(token(i), Some(Token::Symbol(b'.'))) {
+    i += 1; // The table's name (up to three parts: db.schema.table).
+    let mut dots = 0;
+    while dots < 2 && matches!(token(i), Some(Token::Symbol(b'.'))) {
         i += 2;
+        dots += 1;
     }
     if matches!(token(i), Some(Token::Symbol(b'*'))) {
         i += 1;
@@ -483,6 +487,31 @@ mod tests {
             )
             .unwrap(),
             vec![Warning::Drop]
+        );
+    }
+
+    #[test]
+    fn postgres_backticks_redshift_delete_and_three_part_alter_drop_are_detected() {
+        assert_eq!(
+            warnings("SELECT `a; DROP TABLE users", &Engine::PostgreSql).unwrap(),
+            vec![Warning::Drop]
+        );
+        assert_eq!(
+            warnings("DELETE users;", &Engine::Redshift).unwrap(),
+            vec![Warning::DeleteWithoutWhere]
+        );
+        assert!(
+            warnings("DELETE users WHERE id = 1;", &Engine::Redshift)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            warnings(
+                "ALTER TABLE db.public.users DROP COLUMN email",
+                &Engine::PostgreSql
+            )
+            .unwrap(),
+            vec![Warning::AlterDrop]
         );
     }
 }

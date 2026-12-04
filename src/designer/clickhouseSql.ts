@@ -138,11 +138,18 @@ export function alterClickHouseTable(
             (before.defaultExpression ?? "")));
     const codecChanged = column.codec.trim() !== (before.codec ?? "");
     const name = q(column.name);
-    if (typeChanged || codecChanged || (fillChanged && fillAfter)) {
+    if (fillChanged && !fillAfter)
+      statements.push(
+        alter(
+          `MODIFY COLUMN ${name} REMOVE ${before.defaultKind ?? "DEFAULT"}`,
+        ),
+      );
+    const addingOrChangingCodec = codecChanged && !!column.codec.trim();
+    if (typeChanged || addingOrChangingCodec || (fillChanged && fillAfter)) {
       const codec = column.codec.trim() ? ` CODEC(${column.codec.trim()})` : "";
       statements.push(
         alter(
-          `MODIFY COLUMN ${name} ${column.dataType.trim()}${fillChanged ? fill(column) : ""}${codec}`,
+          `MODIFY COLUMN ${name} ${column.dataType.trim()}${fillChanged && fillAfter ? fill(column) : ""}${codec}`,
         ),
       );
       if (column.comment && column.comment === (before.comment ?? ""))
@@ -160,12 +167,6 @@ export function alterClickHouseTable(
         kind: "codec",
         message: `The new codec for "${column.name}" applies to newly written parts. Changing the codec alone does not immediately rewrite existing parts.`,
       });
-    if (fillChanged && !fillAfter)
-      statements.push(
-        alter(
-          `MODIFY COLUMN ${name} REMOVE ${before.defaultKind ?? "DEFAULT"}`,
-        ),
-      );
     if (codecChanged && !column.codec.trim())
       statements.push(alter(`MODIFY COLUMN ${name} REMOVE CODEC`));
     if (column.comment !== (before.comment ?? ""))

@@ -196,8 +196,8 @@ impl ProfileStore {
         StoredProfile::decode(id, &json, credential_ref, ssh_credential_ref)
     }
 
-    pub fn read_only(&self, id: &str) -> Result<bool, String> {
-        Ok(self.get(id)?.draft.read_only)
+    pub fn draft(&self, id: &str) -> Result<ConnectionDraft, String> {
+        Ok(self.get(id)?.draft)
     }
 
     pub fn query_policy(&self, id: &str) -> Result<(bool, Engine), String> {

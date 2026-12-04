@@ -968,4 +968,14 @@ describe("execution refusals", () => {
     await sessions.run("a", "select 1");
     expect(sessions.get("a").error).toBe(generic);
   });
+
+  it("resets manual transaction mode to auto when rebinding to a different profile", async () => {
+    const { sessions } = fixture();
+    sessions.select("a", "p");
+    expect(sessions.setTransactionMode("a", "manual")).toBe(true);
+    expect(sessions.get("a").transactionMode).toBe("manual");
+    await sessions.rebind("a", "other-profile");
+    expect(sessions.get("a").profileId).toBe("other-profile");
+    expect(sessions.get("a").transactionMode).toBe("auto");
+  });
 });

@@ -102,6 +102,10 @@ pub(super) fn relation_kind(engine: &str) -> MetadataKind {
 }
 
 impl ClickHouseCatalog {
+    pub(super) fn draft(&self) -> &ConnectionDraft {
+        &self.draft
+    }
+
     pub(crate) async fn relation(&self, id: &NodeId) -> Result<RelationInfo, String> {
         let NodeId::Relation {
             database: None,

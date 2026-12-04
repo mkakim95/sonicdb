@@ -33,6 +33,7 @@ export interface TableEditsDeps {
   session(id: string): {
     outcome: QueryOutcome | null;
     snapshot: SessionSnapshot | null;
+    transactionMode?: "auto" | "manual";
     error?: string;
   };
   reloadPage(id: string): Promise<void>;
@@ -255,7 +256,8 @@ export function useTableEdits(deps: TableEditsDeps) {
     wanted: string[] = columns,
   ): Promise<PendingRow | null> {
     const tab = tabs[id];
-    if (!tab?.table || tab.state !== "editable") return null;
+    if (!tab?.table || tab.state !== "editable" || tab.deletes[row])
+      return null;
     if (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
       return null;
     adopt(tab, resultId);
@@ -265,6 +267,7 @@ export function useTableEdits(deps: TableEditsDeps) {
       tabs[id] === tab &&
       tab.rows === rows &&
       tab.resultId === resultId &&
+      !tab.deletes[row] &&
       (!deps.currentResult?.(id) || deps.currentResult(id) === resultId);
     const known = tab.rows[row]?.original ?? {};
     const names = [
@@ -653,7 +656,10 @@ export function useTableEdits(deps: TableEditsDeps) {
       deletes: [...Object.values(tab.deletes), ...tab.deletedElsewhere],
       inserts: tab.newRows,
     });
-    return sql && deps.session(id).snapshot?.transaction === "active"
+    const state = deps.session(id);
+    return sql &&
+      (state.snapshot?.transaction === "active" ||
+        state.transactionMode === "manual")
       ? wrapInSavepoint(sql)
       : sql;
   }

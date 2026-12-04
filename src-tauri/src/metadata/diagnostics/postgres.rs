@@ -10,7 +10,7 @@ pub(super) async fn read(
     let (filter, order) = match section {
         DiagnosticSection::Blocking => ("wait_event_type = 'Lock'", "query_start NULLS LAST, pid"),
         DiagnosticSection::Transactions => (
-            "xact_start <= clock_timestamp() - interval '1 minute'",
+            "xact_start <= pg_catalog.clock_timestamp() - interval '1 minute'",
             "xact_start, pid",
         ),
         _ => return Err("This diagnostic is not available for PostgreSQL.".into()),
@@ -18,18 +18,18 @@ pub(super) async fn read(
     // Only fixed clauses above enter SQL. Limit before resolving blockers so
     // pg_blocking_pids and its shared-lock-manager work remain bounded.
     let sql = format!("WITH candidates AS (SELECT * FROM pg_catalog.pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid() AND {filter} ORDER BY {order} LIMIT $1) \
-SELECT s.pid, COALESCE(s.usename::text,''), COALESCE(s.datname::text,''), COALESCE(s.application_name,''), COALESCE(s.client_addr::text,''), COALESCE(s.state,'unknown'), COALESCE(left(s.query,2048),''), \
-CASE WHEN s.query_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - s.query_start))*1000)::bigint) END, \
-CASE WHEN s.xact_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - s.xact_start))*1000)::bigint) END, \
-s.wait_event_type, s.wait_event, cardinality(blocking.pids), \
-COALESCE((SELECT json_agg(json_build_object('pid', b.pid::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(left(a.query,512),''))) FROM (SELECT unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json) \
+SELECT s.pid, COALESCE(s.usename::text,''), COALESCE(s.datname::text,''), COALESCE(s.application_name,''), COALESCE(s.client_addr::text,''), COALESCE(s.state,'unknown'), COALESCE(pg_catalog.left(s.query,2048),''), \
+CASE WHEN s.query_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - s.query_start))*1000)::bigint) END, \
+CASE WHEN s.xact_start IS NOT NULL THEN GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - s.xact_start))*1000)::bigint) END, \
+s.wait_event_type, s.wait_event, pg_catalog.cardinality(blocking.pids), \
+COALESCE((SELECT pg_catalog.json_agg(pg_catalog.json_build_object('pid', b.pid::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(pg_catalog.left(a.query,512),''))) FROM (SELECT pg_catalog.unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json) \
 FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) AS pids) blocking ORDER BY s.{order}");
     let client = catalog.client(None).await?;
     // PostgreSQL redacts other owners' statistics rather than returning a
     // permission error. Report that limitation even when all rows are hidden.
     let (rows, limited_visibility) = tokio::time::timeout(QUERY_TIMEOUT, async {
         let full_visibility: bool = client.query_one(
-            "SELECT current_setting('is_superuser')::boolean OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_all_stats', 'USAGE')",
+            "SELECT pg_catalog.current_setting('is_superuser')::boolean OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_all_stats', 'USAGE')",
             &[],
         ).await?.get(0);
         let rows = client.query(&sql, &[&((LIMIT + 1) as i64)]).await?;

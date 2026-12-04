@@ -1,4 +1,4 @@
-use super::csv_import::{copy_error, mapped_csv, quote, CsvReader};
+use super::csv_import::{copy_error, quote};
 use super::full_export::{formats::pg_column, ExportSink};
 use super::model::{Activity, Affinity, ExecutionSummary, QueryControl, QueryStatus, Transaction};
 #[cfg(test)]
@@ -7,10 +7,10 @@ use crate::connections::model::{ConnectionDraft, Engine};
 use crate::connections::postgres_wire::{self, Route};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+#[cfg(test)]
+use std::path::Path;
 use std::{
     collections::HashSet,
-    fs::File,
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -48,6 +48,7 @@ fn final_transaction_setup_only(sql: &str) -> bool {
     };
     let mut found = false;
     let mut queried = false;
+    let mut seen_begin = false;
     for statement in tokens.split(|token| matches!(token, Token::Symbol(b';'))) {
         if statement.is_empty() {
             continue;
@@ -68,6 +69,19 @@ fn final_transaction_setup_only(sql: &str) -> bool {
                 .any(|token| token.is_word("TO") || token.is_word("PREPARED"))
         {
             queried = false;
+            seen_begin = false;
+            continue;
+        }
+        if statement[0].is_word("BEGIN")
+            || (statement[0].is_word("START")
+                && statement
+                    .get(1)
+                    .is_some_and(|token| token.is_word("TRANSACTION")))
+        {
+            if !seen_begin {
+                queried = false;
+                seen_begin = true;
+            }
             continue;
         }
         // These utility commands do not freeze a snapshot, as classified by
@@ -495,6 +509,7 @@ impl PostgresSession {
 
     /// Import mapped CSV columns through COPY, with one server transaction.
     /// No intermediate rows become visible if a file or server error occurs.
+    #[cfg(test)]
     pub(crate) async fn import_csv(
         &self,
         path: &Path,
@@ -502,13 +517,26 @@ impl PostgresSession {
         relation: &str,
         mapping: &[Option<String>],
     ) -> Result<u64, String> {
+        let staged = super::csv_import::stage_postgres_csv(path, None, mapping)?;
+        self.import_staged_csv(staged, namespace, relation, mapping)
+            .await
+    }
+
+    pub(crate) async fn import_staged_csv(
+        &self,
+        staged: super::csv_import::StagedPostgresCsv,
+        namespace: &str,
+        relation: &str,
+        mapping: &[Option<String>],
+    ) -> Result<u64, String> {
+        use tokio::io::AsyncReadExt;
         let columns = self
             .client
             .query(
                 "SELECT a.attname, a.attgenerated <> '', a.attidentity = 'a' \
-                 FROM pg_attribute a \
-                 JOIN pg_class c ON c.oid = a.attrelid \
-                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 FROM pg_catalog.pg_attribute a \
+                 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = $1 AND c.relname = $2 \
                    AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped",
                 &[&namespace, &relation],
@@ -529,12 +557,6 @@ impl PostgresSession {
                 return Err(format!("Column {name} is not writable in this table."));
             }
         }
-        let file = File::open(path).map_err(|_| "Could not reopen the CSV file.".to_string())?;
-        let mut reader = CsvReader::new(file);
-        let header = reader.record()?.ok_or("The CSV file has no header row.")?;
-        if header.fields.len() != mapping.len() {
-            return Err("The CSV header changed after preview. Choose the file again.".into());
-        }
         let table = format!("{}.{}", quote(namespace), quote(relation));
         let names = selected
             .iter()
@@ -546,32 +568,22 @@ impl PostgresSession {
             .batch_execute("BEGIN")
             .await
             .map_err(copy_error)?;
+        let count = staged.rows;
+        let mut input = tokio::fs::File::from_std(staged.file);
         let result = async {
             let sink = self.client.copy_in(&command).await.map_err(copy_error)?;
             futures_util::pin_mut!(sink);
-            let mut count = 0u64;
-            let mut buffer = Vec::with_capacity(65536);
-            while let Some(record) = reader.record()? {
-                count += 1;
-                if record.fields.len() != mapping.len() {
-                    return Err(format!(
-                        "CSV data row {count} (file line {}) has {} columns; expected {}.",
-                        record.line,
-                        record.fields.len(),
-                        mapping.len()
-                    ));
+            let mut buffer = vec![0u8; 65536];
+            loop {
+                let read = input
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|_| "Could not read the staged CSV file.".to_string())?;
+                if read == 0 {
+                    break;
                 }
-                buffer.extend(mapped_csv(&record, mapping));
-                if buffer.len() >= 65536 {
-                    sink.as_mut()
-                        .send(Bytes::from(std::mem::take(&mut buffer)))
-                        .await
-                        .map_err(copy_error)?;
-                }
-            }
-            if !buffer.is_empty() {
                 sink.as_mut()
-                    .send(Bytes::from(buffer))
+                    .send(Bytes::copy_from_slice(&buffer[..read]))
                     .await
                     .map_err(copy_error)?;
             }
@@ -618,7 +630,7 @@ impl PostgresSession {
             );
             // The driver may still receive this result after the timeout.
             // Suppress it through its ReadyForQuery, even across submissions.
-            observer.suppress_catalog_response = true;
+            observer.suppress_catalog_responses = observer.suppress_catalog_responses.saturating_add(1);
         }
         let query = self.client.simple_query("SELECT oid::int4, typname FROM pg_catalog.pg_type WHERE oid >= 1000 ORDER BY oid LIMIT 512");
         if let Ok(Ok(rows)) = tokio::time::timeout(Duration::from_secs(2), query).await {
@@ -636,15 +648,20 @@ impl PostgresSession {
     }
 
     async fn search_path(&self) -> Result<Vec<String>, tokio_postgres::Error> {
-        if self.engine == Engine::Redshift {
+        {
+            let mut observer = self.observer.lock().unwrap();
+            observer.suppress_catalog_responses = 2;
+        }
+        let result = if self.engine == Engine::Redshift {
             postgres_wire::redshift_search_path(&self.client).await
         } else {
-            Ok(self
-                .client
+            self.client
                 .query_one("SELECT pg_catalog.current_schemas(false)", &[])
-                .await?
-                .get(0))
-        }
+                .await
+                .map(|row| row.get(0))
+        };
+        self.observer.lock().unwrap().suppress_catalog_responses = 0;
+        result
     }
 
     pub(crate) async fn export_csv<S: ExportSink + ?Sized>(
@@ -1147,7 +1164,7 @@ impl PostgresSession {
         // Dropping the response stream lets the driver discard remaining frames.
         // An empty simple-query fence proves that it processed ReadyForQuery,
         // including after an ErrorResponse (which ends the public stream early).
-        let reusable = if status == QueryStatus::Completed {
+        let mut reusable = if status == QueryStatus::Completed {
             !self.client.is_closed() && self.observer.lock().unwrap().sequence > initial_sequence
         } else {
             let recovery = async {
@@ -1187,20 +1204,29 @@ impl PostgresSession {
         // Configuration and transaction-control commands must not acquire a
         // hidden snapshot. Defer a changed path until the user's next query;
         // otherwise completion could borrow this session's previous path.
+        // Capture user-query messages before any internal search_path read so
+        // hidden utility tags never appear in QueryOutcome.messages.
+        *control.messages.lock().unwrap() =
+            std::mem::take(&mut self.observer.lock().unwrap().messages);
         let transaction = control.state.lock().unwrap().transaction;
         if reusable && transaction == Transaction::Active && transaction_setup {
             if setup_changes_search_path(sql) {
                 control.state.lock().unwrap().search_path = None;
             }
         } else if reusable && transaction != Transaction::Failed {
-            if let Ok(Ok(path)) =
-                tokio::time::timeout(Duration::from_secs(3), self.search_path()).await
-            {
-                control.state.lock().unwrap().search_path = Some(path);
+            match tokio::time::timeout(Duration::from_secs(3), self.search_path()).await {
+                Ok(Ok(path)) => {
+                    control.state.lock().unwrap().search_path = Some(path);
+                }
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    // An unfenced search_path query may still be in flight on
+                    // the wire; do not reuse this connection for the next query.
+                    reusable = false;
+                    self.task.abort();
+                }
             }
         }
-        *control.messages.lock().unwrap() =
-            std::mem::take(&mut self.observer.lock().unwrap().messages);
         ExecutionSummary {
             status,
             rows_seen: rows,

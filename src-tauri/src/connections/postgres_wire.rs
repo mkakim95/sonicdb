@@ -169,7 +169,7 @@ pub(crate) async fn connect_catalog(
     timeout: Duration,
 ) -> Result<(Client, Task, Route), String> {
     let tls = postgres_tls::connector_for(draft)?;
-    let template = config(draft, app_name, timeout, false, tls.is_some());
+    let template = config(draft, app_name, timeout, true, tls.is_some());
     crate::aws::authenticate(draft, password, |auth| {
         let mut config = template.clone();
         config.user(&auth.user).password(auth.password.as_bytes());
@@ -197,7 +197,7 @@ pub(crate) async fn connect_catalog(
                     .await?;
                 (client, Task(tokio::spawn(connection)))
             };
-            setup(&client, &draft.engine, timeout, false).await?;
+            setup(&client, &draft.engine, timeout, true).await?;
             Ok::<_, ConnectError>((client, task, route))
         }
     })

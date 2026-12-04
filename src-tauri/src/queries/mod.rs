@@ -330,13 +330,26 @@ impl SessionManager {
             .ok_or("Analysis is no longer available. Run the query again.")?;
         Ok((profile, draft, sql, search_path))
     }
-    pub fn session_read_only(&self, tab: &str) -> Option<bool> {
+    pub fn session_policy_mismatch(
+        &self,
+        tab: &str,
+        current: &ConnectionDraft,
+    ) -> Option<&'static str> {
         self.sessions.lock().unwrap().get(tab).and_then(|slot| {
-            slot.target
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|draft| draft.read_only)
+            let guard = slot.target.lock().unwrap();
+            let previous = guard.as_ref()?;
+            if previous.read_only != current.read_only {
+                Some("The connection mode changed. Disconnect this tab and run it again.")
+            } else {
+                let mut expected = current.clone();
+                let requested = slot.requested_database.lock().unwrap();
+                if !requested.is_empty() {
+                    expected.database = requested.clone();
+                }
+                (!previous.same_target(&expected)).then_some(
+                    "The connection profile changed. Disconnect this tab and run it again.",
+                )
+            }
         })
     }
     fn has_live_profile(&self, profile: &str) -> bool {

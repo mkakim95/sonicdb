@@ -57,10 +57,12 @@ pub(crate) fn clickhouse_client(
     }
 
     if let Some(pem) = &draft.ca_certificate_pem {
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(pem.as_bytes())
-                .map_err(|_| "Invalid CA certificate.")?,
-        );
+        builder = builder
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(
+                reqwest::Certificate::from_pem(pem.as_bytes())
+                    .map_err(|_| "Invalid CA certificate.")?,
+            );
     }
 
     match draft.tls_mode {

@@ -183,8 +183,8 @@ fn scan_boundaries<'a>(
                     return Err(());
                 }
             }
-            b'\'' | b'"' | b'`' => {
-                let quote = bytes[i];
+            c @ (b'\'' | b'"' | b'`') if c != b'`' || *engine == Engine::ClickHouse => {
+                let quote = c;
                 let escapes = *engine == Engine::ClickHouse
                     || (quote == b'\''
                         && (*engine == Engine::Redshift

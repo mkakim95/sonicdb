@@ -26,7 +26,7 @@ pub(super) struct Observer {
     // followed by BEGIN, which would otherwise hide the commit entirely.
     pub committed: bool,
     pub sequence: u64,
-    pub suppress_catalog_response: bool,
+    pub suppress_catalog_responses: u8,
     pub oversized: bool,
     description: bool,
     message: bool,
@@ -59,9 +59,10 @@ impl Observer {
                 if length < 4 || (self.ready && length != 5) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                self.description = !self.suppress_catalog_response && self.header[0] == b'T';
-                self.message =
-                    !self.suppress_catalog_response && matches!(self.header[0], b'N' | b'E' | b'C');
+                self.description =
+                    self.suppress_catalog_responses == 0 && self.header[0] == b'T';
+                self.message = self.suppress_catalog_responses == 0
+                    && matches!(self.header[0], b'N' | b'E' | b'C');
                 if self.header[0] == b'T' && (length > 1024 * 1024 || self.descriptions.len() >= 32)
                 {
                     self.oversized = true;
@@ -93,8 +94,8 @@ impl Observer {
                 } else if self.transaction_started_at.is_none() {
                     self.transaction_started_at = Some(self.submission_started_at);
                 }
-                if self.suppress_catalog_response {
-                    self.suppress_catalog_response = false;
+                if self.suppress_catalog_responses > 0 {
+                    self.suppress_catalog_responses -= 1;
                 } else {
                     self.sequence += 1;
                 }

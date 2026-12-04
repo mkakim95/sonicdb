@@ -1,9 +1,25 @@
 //! A conservative client-side gate for read-only connections.
-use super::sql_scan::{after_ctes, parenthesis_closures, scan, Token};
+use super::sql_scan::{after_ctes, parenthesis_closures, scan, scan_with_string_mode, Token};
 use crate::connections::model::Engine;
 
 pub(super) const REFUSAL: &str =
     "This connection is read-only. SQL writes and session-setting changes are disabled.";
+
+const FORBIDDEN_FUNCTIONS: &[&str] = &[
+    "set_config",
+    "query_to_xml",
+    "query_to_xml_and_xmlschema",
+    "table_to_xml",
+    "table_to_xml_and_xmlschema",
+    "cursor_to_xml",
+    "cursor_to_xmlschema",
+    "database_to_xml",
+    "database_to_xml_and_xmlschema",
+    "schema_to_xml",
+    "schema_to_xml_and_xmlschema",
+    "dblink",
+    "dblink_exec",
+];
 
 pub(super) fn allows_sql(sql: &str) -> bool {
     allows_sql_for_engine(sql, &Engine::PostgreSql)
@@ -20,14 +36,41 @@ pub(super) fn allows_sql_for_engine(sql: &str, engine: &Engine) -> bool {
     let Ok(tokens) = scan(sql, engine) else {
         return false;
     };
+    if !allows_tokens(&tokens, engine) {
+        return false;
+    }
+    // PostgreSQL permits standard_conforming_strings = off per session or role.
+    // Refuse if the legacy-string interpretation parses as a disallowed query.
+    if *engine == Engine::PostgreSql && sql.contains('\\') {
+        if let Ok(legacy) = scan_with_string_mode(sql, engine, true) {
+            if !allows_tokens(&legacy, engine) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn allows_tokens(tokens: &[Token<'_>], engine: &Engine) -> bool {
     if tokens.iter().any(|token| {
         matches!(token, Token::Word(word) | Token::Identifier(word)
-            if word.eq_ignore_ascii_case("set_config"))
+            if FORBIDDEN_FUNCTIONS.iter().any(|name| word.eq_ignore_ascii_case(name)))
     }) {
         return false;
     }
-    if *engine == Engine::Redshift {
-        return allows_redshift_sql(&tokens);
+    // Reject Unicode-escaped identifiers (U&"...") on PostgreSQL-wire engines so
+    // an escaped spelling cannot disguise a blocked function such as set_config.
+    if engine.is_postgres_wire()
+        && tokens.windows(3).any(|window| {
+            window[0].is_word("U")
+                && matches!(window[1], Token::Symbol(b'&'))
+                && matches!(window[2], Token::Identifier(_))
+        })
+    {
+        return false;
+    }
+    if engine.is_postgres_wire() {
+        return allows_postgres_wire_sql(tokens, *engine == Engine::PostgreSql);
     }
     let mut first = true;
     let mut saw_statement = false;
@@ -70,7 +113,7 @@ pub(super) fn allows_sql_for_engine(sql: &str, engine: &Engine) -> bool {
     saw_statement
 }
 
-fn allows_redshift_sql(tokens: &[Token<'_>]) -> bool {
+fn allows_postgres_wire_sql(tokens: &[Token<'_>], allow_pg_explain: bool) -> bool {
     let Ok(closes) = parenthesis_closures(tokens) else {
         return false;
     };
@@ -106,10 +149,17 @@ fn allows_redshift_sql(tokens: &[Token<'_>]) -> bool {
             };
             // Ordinary expression parentheses can begin with a column named
             // UPDATE or DROP. SELECT and WITH introduce subqueries instead.
-            if !script && !query_required && !starts_redshift_query(tokens, &top, first) {
+            if !script && !query_required && !starts_wire_query(tokens, &top, first) {
                 continue;
             }
-            if !redshift_statement_is_read_only(tokens, &top, !script, &mut required_queries) {
+            if !wire_statement_is_read_only(
+                tokens,
+                &closes,
+                &top,
+                !script,
+                allow_pg_explain,
+                &mut required_queries,
+            ) {
                 return false;
             }
             saw_statement |= script;
@@ -118,7 +168,7 @@ fn allows_redshift_sql(tokens: &[Token<'_>]) -> bool {
     saw_statement
 }
 
-fn starts_redshift_query(tokens: &[Token<'_>], top: &[usize], first: usize) -> bool {
+fn starts_wire_query(tokens: &[Token<'_>], top: &[usize], first: usize) -> bool {
     tokens[first].is_word("SELECT")
         || tokens[first].is_word("WITH")
         || (matches!(tokens[first], Token::Symbol(b'('))
@@ -129,17 +179,26 @@ fn starts_redshift_query(tokens: &[Token<'_>], top: &[usize], first: usize) -> b
             }))
 }
 
-fn redshift_statement_is_read_only(
+fn wire_statement_is_read_only(
     tokens: &[Token<'_>],
+    closes: &[usize],
     mut top: &[usize],
     mut query_only: bool,
+    allow_pg_explain: bool,
     required_queries: &mut [bool],
 ) -> bool {
     if !query_only && tokens[top[0]].is_word("EXPLAIN") {
-        // Redshift accepts EXPLAIN [VERBOSE] query. Apply the same policy to
-        // the query, without accepting PostgreSQL's execution options.
         top = &top[1..];
-        if top.first().is_some_and(|i| tokens[*i].is_word("VERBOSE")) {
+        if allow_pg_explain && top.first().is_some_and(|&i| matches!(tokens[i], Token::Symbol(b'('))) {
+            let open = top[0];
+            let close = closes[open];
+            if (open + 1..close).any(|index| {
+                tokens[index].is_word("ANALYZE") || tokens[index].is_word("ANALYSE")
+            }) {
+                return false;
+            }
+            top = &top[1..];
+        } else if top.first().is_some_and(|i| tokens[*i].is_word("VERBOSE")) {
             top = &top[1..];
         }
         query_only = true;
@@ -228,5 +287,29 @@ fn redshift_read_only_refuses_writes_at_command_boundaries() {
         "SELECT pg_catalog.\"set_config\"('search_path', 'public', false)",
     ] {
         assert!(!allows_sql_for_engine(sql, &Engine::Redshift), "{sql}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn postgres_read_only_blocks_unicode_escapes_dynamic_sql_cte_writes_and_legacy_strings() {
+    for sql in [
+        "SELECT U&\"set_\\0063onfig\"('default_transaction_read_only', 'off', false)",
+        "SELECT query_to_xml('DELETE FROM users', true, true, '')",
+        "SELECT pg_catalog.query_to_xml_and_xmlschema('DELETE FROM users', true, true, '')",
+        "SELECT dblink_exec('dbname=app', 'DELETE FROM users')",
+        "WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d",
+        "SELECT * INTO new_table FROM users",
+        "SELECT '\\'; DROP TABLE users; --'",
+        "EXPLAIN (ANALYZE true) SELECT 1",
+    ] {
+        assert!(!allows_sql_for_engine(sql, &Engine::PostgreSql), "{sql}");
+    }
+    for sql in [
+        "SELECT 1",
+        "EXPLAIN (COSTS false) SELECT 1",
+        "WITH a AS (SELECT 1) SELECT * FROM a",
+    ] {
+        assert!(allows_sql_for_engine(sql, &Engine::PostgreSql), "{sql}");
     }
 }

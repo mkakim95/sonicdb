@@ -360,8 +360,15 @@ impl ConnectionDraft {
                 }
             }
             if self.uses_iam_auth() {
-                if !matches!(self.tls_mode, TlsMode::VerifyFull | TlsMode::VerifyCa) {
-                    return Err("AWS IAM authentication requires verified TLS.".into());
+                let has_explicit_ca = self.ca_certificate_pem.is_some()
+                    || self.aws_ca_bundle.unwrap_or_default() != AwsCaBundle::None;
+                if self.tls_mode != TlsMode::VerifyFull
+                    && !(self.tls_mode == TlsMode::VerifyCa && has_explicit_ca)
+                {
+                    return Err(
+                        "AWS IAM authentication requires verified TLS (Verify Full, or Verify CA with an explicit CA bundle)."
+                            .into(),
+                    );
                 }
                 let endpoint = self.host.to_ascii_lowercase();
                 let inferred = model::endpoint(&endpoint);
@@ -524,6 +531,10 @@ mod tests {
         assert!(round_trip.validate().is_ok());
         round_trip.tls_mode = TlsMode::Disable;
         assert!(round_trip.validate().unwrap_err().contains("verified TLS"));
+        round_trip.tls_mode = TlsMode::VerifyCa;
+        assert!(round_trip.validate().unwrap_err().contains("verified TLS"));
+        round_trip.aws_ca_bundle = Some(AwsCaBundle::AwsRedshift);
+        assert!(round_trip.validate().is_ok());
     }
 
     #[test]

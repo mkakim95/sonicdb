@@ -1012,4 +1012,27 @@ describe("reading a row for an edit", () => {
     expect(await edits.deleteRows("t", "page1", [0], COLUMNS)).toBeUndefined();
     expect(edits.deleted("t", 0)).toBe(true);
   });
+
+  it("refuses to begin editing a row marked for deletion", async () => {
+    const h = harness([["1", "a", null]]);
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.deleteRows("t", "r", [0], COLUMNS);
+    expect(await h.edits.begin("t", "r", 0, COLUMNS, ["name"])).toBeNull();
+    expect(h.edits.deleted("t", 0)).toBe(true);
+  });
+
+  it("uses a savepoint script in manual transaction mode even before the first statement", async () => {
+    const h = harness([["1", "a", null]]);
+    const baseSession = h.deps.session;
+    h.deps.session = (id) => ({
+      ...baseSession(id),
+      transactionMode: "manual",
+    });
+    await h.edits.load("t", "p", "node", `"public"."accounts"`);
+    await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "A" });
+    expect(h.edits.script("t").startsWith("SAVEPOINT sonicdb_edit;\n")).toBe(
+      true,
+    );
+  });
 });

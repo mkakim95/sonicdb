@@ -177,3 +177,27 @@ it("does not silently rebuild a ClickHouse index when only its name changes", ()
   draft.indexes[0]!.name = "renamed";
   expect(() => designScript(original, draft)).toThrow(/cannot rename/);
 });
+
+it("removes an old default before modifying column type", () => {
+  const original = events();
+  original.columns.find((c) => c.name === "payload")!.defaultKind = "DEFAULT";
+  original.columns.find((c) => c.name === "payload")!.defaultExpression =
+    "'{}'";
+  const draft = draftFromStructure(original);
+  const payload = named(draft, "payload");
+  payload.dataType = "Int64";
+  payload.defaultExpression = "";
+  expect(designScript(original, draft).statements).toEqual([
+    "ALTER TABLE `designer_fixture`.`events` MODIFY COLUMN `payload` REMOVE DEFAULT;",
+    "ALTER TABLE `designer_fixture`.`events` MODIFY COLUMN `payload` Int64 CODEC(ZSTD(3));",
+  ]);
+});
+
+it("removes a codec without emitting a redundant MODIFY COLUMN that could strip TTL", () => {
+  const original = events();
+  const draft = draftFromStructure(original);
+  named(draft, "payload").codec = "";
+  expect(designScript(original, draft).statements).toEqual([
+    "ALTER TABLE `designer_fixture`.`events` MODIFY COLUMN `payload` REMOVE CODEC;",
+  ]);
+});

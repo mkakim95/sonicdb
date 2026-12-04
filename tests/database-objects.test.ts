@@ -449,3 +449,42 @@ it("agent socket changes invalidate an object action route", () => {
     ),
   );
 });
+
+it("AWS and SSM changes invalidate an object action route", () => {
+  const base = objectProfileTarget(profile());
+  expect(
+    objectProfileTarget(
+      profile({
+        awsCaBundle: "awsRds",
+      }),
+    ),
+  ).not.toBe(base);
+  expect(
+    objectProfileTarget(
+      profile({
+        ssm: {
+          target: "i-1234567890abcdef0",
+          region: "us-east-1",
+          awsProfile: "default",
+          pluginPath: "",
+        },
+      }),
+    ),
+  ).not.toBe(base);
+  expect(
+    objectProfileTarget(
+      profile({
+        aws: {
+          service: "rdsPostgres",
+          auth: "iam",
+          region: "us-east-1",
+          profile: "default",
+          clusterIdentifier: "",
+          workgroupName: "",
+          autoCreateUser: false,
+          dbGroups: "",
+        },
+      }),
+    ),
+  ).not.toBe(base);
+});
