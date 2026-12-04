@@ -236,6 +236,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
     },
     run: (id, sql) => sessions.run(id, sql),
     session: (id) => ({
+      transactionMode: sessions.get(id).transactionMode,
       outcome: sessions.get(id).latestExecution,
       snapshot: sessions.get(id).snapshot,
       error: sessions.get(id).error,

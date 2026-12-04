@@ -8,7 +8,7 @@ import type {
   ResultTab,
 } from "../queries/sessions";
 import { resultTabPresentation } from "../queries/resultTabPresentation";
-import { resultApi } from "../queries/results";
+import { readGridCopy } from "../queries/gridCopyRead";
 import { formatColumns, formatCount, formatRows } from "../formatCount";
 import { orderSort, type PageState } from "../queries/paging";
 import ClauseBar from "./ClauseBar.vue";
@@ -201,29 +201,28 @@ function selectedRange(bounds: GridBounds | null) {
   clearTimeout(selectionDebounce);
   const token = ++selectionToken;
   if (!bounds || !result.value) return emit("selectionSummary", null);
-  const count =
-    (bounds.rowEnd - bounds.rowStart) * (bounds.columnEnd - bounds.columnStart);
+  const count = (bounds.rowEnd - bounds.rowStart) * bounds.columns.length;
   emit("selectionSummary", { count, sum: null, average: null });
   if (
+    !count ||
     count > 10_000 ||
     bounds.rowEnd > (result.value.sets[setIndex.value]?.rowCount ?? 0)
   )
     return;
   const id = result.value.resultId;
   const set = setIndex.value;
-  const types =
-    result.value.sets[set]?.columns
-      .slice(bounds.columnStart, bounds.columnEnd)
-      .map((column) => column.nativeType) ?? [];
+  const schema = result.value.sets[set]!;
+  const types = bounds.columns.map(
+    (column) => schema.columns[column]!.nativeType,
+  );
   selectionDebounce = setTimeout(async () => {
     try {
-      const rows = await resultApi.copyRange(
+      const rows = await readGridCopy(
         id,
         set,
-        bounds.rowStart,
-        bounds.rowEnd,
-        bounds.columnStart,
-        bounds.columnEnd,
+        schema.rowCount,
+        schema.columns,
+        bounds,
       );
       if (token === selectionToken)
         emit("selectionSummary", summarizeSelection(rows, types));

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
-import { resultApi, type ExactCellChunk } from "../queries/results";
+import {
+  copyCellText,
+  resultApi,
+  type ExactCellChunk,
+} from "../queries/results";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { writeClipboardText } from "../platform/clipboard";
 import { formatCount } from "../formatCount";
@@ -259,7 +263,7 @@ watch(
         props.column,
       );
       if (token === editReadGeneration && !dirty.value) {
-        editText.value = exact.isNull ? "" : exact.data;
+        editText.value = exact.isNull ? "" : copyCellText(exact);
         editReady.value = true;
       }
     } catch (e) {
@@ -299,7 +303,7 @@ async function copy() {
           )
         : resultApi
             .copyCell(props.resultId, props.setIndex, props.row, props.column)
-            .then((cell) => (cell.isNull ? "NULL" : cell.data));
+            .then((cell) => (cell.isNull ? "NULL" : copyCellText(cell)));
     await writeClipboardText(text);
     if (token === generation)
       copied.value = dirty.value

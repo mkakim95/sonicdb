@@ -32,6 +32,7 @@ export function useResultGridSelection(
   {
     host,
     columns,
+    columnOrder,
     rowCount,
     newRows,
     displayCount,
@@ -39,6 +40,7 @@ export function useResultGridSelection(
     isEditing,
   }: {
     host: Readonly<Ref<HTMLElement | null>>;
+    columnOrder: Readonly<Ref<readonly number[]>>;
     columns: Readonly<Ref<readonly ColumnDescriptor[]>>;
     rowCount: Readonly<Ref<number>>;
     newRows: Readonly<Ref<readonly GridEdits["inserts"][number][]>>;
@@ -58,11 +60,7 @@ export function useResultGridSelection(
   let dragging = false;
   const bounds = computed(() =>
     selection.value
-      ? selectionBounds(
-          selection.value,
-          displayCount.value,
-          columns.value.length,
-        )
+      ? selectionBounds(selection.value, displayCount.value, columnOrder.value)
       : null,
   );
 
@@ -75,14 +73,14 @@ export function useResultGridSelection(
     clearCopyStatus();
   }
 
+  const selectedColumns = computed(() => new Set(bounds.value?.columns));
   function selected(row: number, column: number) {
     const b = bounds.value;
     return (
       !!b &&
       row >= b.rowStart &&
       row < b.rowEnd &&
-      column >= b.columnStart &&
-      column < b.columnEnd
+      selectedColumns.value.has(column)
     );
   }
   function select(
@@ -130,7 +128,7 @@ export function useResultGridSelection(
     copying.value = true;
     copyError.value = "";
     copied.value = "";
-    const descriptors = columns.value.slice(b.columnStart, b.columnEnd);
+    const descriptors = b.columns.map((index) => columns.value[index]!);
     const headers = descriptors.map((column) => column.name);
     let exact: Promise<DisplayCopyCell[][]> | undefined;
     try {
@@ -210,11 +208,14 @@ export function useResultGridSelection(
         throw new Error(
           "This range is too large for a grid paste. Import it as CSV instead.",
         );
-      if (start.columnStart + width > columns.value.length)
-        throw new Error("The pasted range extends beyond the table columns.");
-      const names = columns.value
-        .slice(start.columnStart, start.columnStart + width)
-        .map((column) => column.name);
+      const order = columnOrder.value;
+      const left = order.indexOf(start.columns[0]!);
+      if (left < 0 || left + width > order.length)
+        throw new Error(
+          "The pasted range extends beyond the visible table columns.",
+        );
+      const destinations = order.slice(left, left + width);
+      const names = destinations.map((index) => columns.value[index]!.name);
       const readonly = names.find((name) => !edits.editable(name));
       if (readonly) throw new Error(`Column ${readonly} cannot be edited.`);
       const end = start.rowStart + rows.length;
@@ -242,6 +243,10 @@ export function useResultGridSelection(
         props.edits?.state !== "editable"
       )
         return;
+      if (columnOrder.value !== order)
+        throw new Error(
+          "The column layout changed. Select the destination and paste again.",
+        );
       if (start.rowStart >= rowCount.value) {
         while (rowCount.value + newRows.value.length < end) edits.addRow();
       }
@@ -262,8 +267,8 @@ export function useResultGridSelection(
       });
       applied = true;
       selection.value = {
-        anchor: { row: start.rowStart, column: start.columnStart },
-        focus: { row: end - 1, column: start.columnStart + width - 1 },
+        anchor: { row: start.rowStart, column: destinations[0]! },
+        focus: { row: end - 1, column: destinations[width - 1]! },
         mode: "cells",
       };
       pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`;

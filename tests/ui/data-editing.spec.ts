@@ -54,6 +54,7 @@ async function native(page: Page, connection = profile) {
             payload: null,
           });
         },
+        binaryColumn: -1,
         rowKey: true,
         cellDelayMs: 0,
         cellReadsCompleted: 0,
@@ -178,7 +179,7 @@ async function native(page: Page, connection = profile) {
         return {
           data: value ?? "",
           isNull: value === null,
-          encoding: "utf8",
+          encoding: column === state.binaryColumn ? "hex" : "utf8",
           offset: 0,
           nextOffset: value?.length ?? 0,
           totalBytes: value?.length ?? 0,
@@ -448,10 +449,13 @@ async function native(page: Page, connection = profile) {
               )
                 throw "Copy is limited to 1 MiB of exact values. Export this result instead.";
               const rows = (result?.rows ?? []).slice(start, end).map((row) =>
-                row.slice(columnStart, columnEnd).map((value) => ({
+                row.slice(columnStart, columnEnd).map((value, i) => ({
                   data: value ?? "",
                   isNull: value === null,
-                  encoding: "utf8" as const,
+                  encoding:
+                    columnStart + i === state.binaryColumn
+                      ? ("hex" as const)
+                      : ("utf8" as const),
                 })),
               );
               return rows;
@@ -1369,6 +1373,65 @@ test("ClickHouse CSV import preserves an uncertain outcome", async ({
     "No rows from this import were saved",
   );
 });
+
+test("the editable inspector keeps the bytea hex prefix", async ({ page }) => {
+  await native(page);
+  await page.evaluate(() => {
+    const state = (window as any).__editTest;
+    state.binaryColumn = 1;
+    state.tables.accounts.rows[0][1] = "00ff";
+  });
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit in Inspector" }).click();
+  const editor = page.getByRole("textbox", { name: "Edit value" });
+  await expect(editor).toHaveValue("\\x00ff");
+  await editor.press("Meta+Enter");
+  await expect(cell(page, 1, "name")).not.toHaveClass(/cell-changed/);
+});
+
+for (const [action, start, next] of [
+  ["Hide name", "id", "note"],
+  ["Pin note", "note", "id"],
+] as const) {
+  test(`range paste follows visible columns after ${action}`, async ({
+    page,
+  }) => {
+    await native(page);
+    await openTable(page, "accounts");
+    await page.getByRole("button", { name: "Columns", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Result columns" });
+    await dialog.getByRole("button", { name: action, exact: true }).click();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    const first = cell(page, 1, start);
+    await first.click();
+    await first.evaluate((element) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "10\t20");
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+    });
+    await expect(first).toContainText("10");
+    await expect(cell(page, 1, next)).toContainText("20");
+    if (action === "Pin note") {
+      await expect(cell(page, 1, "name")).toHaveAttribute(
+        "aria-selected",
+        "false",
+      );
+    }
+    await page.getByRole("button", { name: "Preview SQL" }).click();
+    const preview = page.getByRole("dialog", {
+      name: "Pending changes as SQL",
+    });
+    await expect(preview).toContainText(`"${next}" = E'20'`);
+    await expect(preview).not.toContainText(`"name" =`);
+  });
+}
 
 test("Excel range paste stages a rectangle and leaves saving to Apply", async ({
   page,

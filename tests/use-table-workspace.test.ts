@@ -94,11 +94,12 @@ function fixture(
           ["2", "Second"],
         ]
       : [["1", "Original"]];
+    let transaction: SessionSnapshot["transaction"] = "none";
     const snapshot = (): SessionSnapshot => ({
       profileId: profile.id,
       engine: profile.engine,
       activity: "idle",
-      transaction: "none",
+      transaction,
       affinity: "clean",
       connected: true,
       queryId: null,
@@ -112,6 +113,9 @@ function fixture(
         const columns = options.columns ?? ["id", "label"];
         const failedApply =
           !!options.applyFailureRows && /^(DO |SAVEPOINT )/.test(sql);
+        if (sql === "BEGIN" || sql.startsWith("ROLLBACK TO SAVEPOINT"))
+          transaction = "active";
+        if (failedApply && transaction === "active") transaction = "failed";
         if (failedApply) rows = options.applyFailureRows!;
         const result: ResultDescriptor = {
           resultId: queryId,
@@ -541,6 +545,26 @@ describe("plain SELECT result editing", () => {
     await f.tables.openTableRows({ profile: f.profile, node: f.node });
     expect(selected.addRow()).toBe(-1);
     expect(f.tables.edits.count(id)).toBe(0);
+  });
+
+  it("recovers a failed first Manual edit before refreshing the table", async () => {
+    const f = fixture({ applyFailureRows: [["1", "Original"]] });
+    await f.tables.openTableRows({ profile: f.profile, node: f.node });
+    const id = f.workspace.activeId.value;
+    f.sessions.setTransactionMode(id, "manual");
+    const edits = f.tables.activeEdits.value!;
+    await edits.begin(0, "label");
+    edits.set(0, "label", { text: "Changed" });
+    expect(await edits.submit()).toBe(false);
+    expect(f.submissions).toEqual([
+      expect.stringMatching(/^SELECT /),
+      "BEGIN",
+      expect.stringMatching(/^SAVEPOINT sonicdb_edit;/),
+      "ROLLBACK TO SAVEPOINT sonicdb_edit;\nRELEASE SAVEPOINT sonicdb_edit;\n",
+      expect.stringMatching(/^SELECT /),
+    ]);
+    expect(f.session.value.snapshot?.transaction).toBe("active");
+    expect(f.tables.edits.count(id)).toBe(1);
   });
 
   it("keeps a failed Apply draft on its row key after the refresh changes row order", async () => {

@@ -115,6 +115,7 @@ const scrolledOrder = computed(() =>
     .map((_, c) => c)
     .filter((c) => !hidden.value.includes(c) && !pinned.value.includes(c)),
 );
+const columnOrder = computed(() => [...pinned.value, ...scrolledOrder.value]);
 function toggleVisibility(column: number) {
   const h = resultHidden(props.pinKey, props.setIndex);
   if (h.value.includes(column)) h.value = h.value.filter((c) => c !== column);
@@ -188,6 +189,7 @@ const {
   pasteRange,
 } = useResultGridSelection(props, {
   host,
+  columnOrder,
   columns,
   rowCount,
   newRows,
@@ -370,16 +372,6 @@ const visibleColumns = computed(() => [
     (column) => !pinnedGeometry.value.offsets.has(column),
   ),
 ]);
-const columnOrder = computed(() => [
-  ...pinned.value,
-  ...columns.value
-    .map((_, index) => index)
-    .filter(
-      (index) =>
-        !pinnedGeometry.value.offsets.has(index) &&
-        !hidden.value.includes(index),
-    ),
-]);
 function columnLeft(column: number) {
   const pinnedLeft = pinnedGeometry.value.offsets.get(column);
   return (
@@ -507,8 +499,11 @@ function copyFromMenu(format: CopyFormat) {
 function selectAll() {
   if (!displayCount.value || !columns.value.length || localSort.value.busy)
     return;
-  select(displayCount.value - 1, columns.value.length - 1);
-  select(0, 0, true);
+  select(
+    displayCount.value - 1,
+    columnOrder.value[columnOrder.value.length - 1]!,
+  );
+  select(0, columnOrder.value[0]!, true);
   host.value?.focus({ preventScroll: true });
 }
 function scrollToCell(row: number, column: number) {
@@ -1273,7 +1268,7 @@ defineExpose({
         Copy as JSON
       </button>
       <button
-        v-if="bounds && bounds.columnEnd - bounds.columnStart === 1"
+        v-if="bounds && bounds.columns.length === 1"
         role="menuitem"
         class="menu-item"
         @click="copyFromMenu('in')"

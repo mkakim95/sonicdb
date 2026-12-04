@@ -30,7 +30,7 @@ async function measure(rows: number, pending: number): Promise<number> {
     relation: async () => info,
     copyRange: async () => copied,
     run: async () => undefined,
-    session: () => ({ outcome: null, snapshot: null }),
+    session: () => ({ outcome: null, snapshot: null, transactionMode: "auto" }),
     reloadPage: async () => {},
     readVersion: async () => null,
     readRows: async () => [],

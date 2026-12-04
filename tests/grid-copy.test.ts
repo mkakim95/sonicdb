@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatGridCopy, selectionBounds } from "../src/queries/gridCopy";
+
+import { readGridCopy } from "../src/queries/gridCopyRead";
+import { resultApi } from "../src/queries/results";
 
 const cells = [
   [
@@ -22,9 +25,9 @@ describe("result grid copy", () => {
           mode: "cells",
         },
         10,
-        5,
+        [0, 1, 2, 3, 4],
       ),
-    ).toEqual({ rowStart: 2, rowEnd: 5, columnStart: 1, columnEnd: 3 });
+    ).toEqual({ rowStart: 2, rowEnd: 5, columns: [1, 2] });
     expect(
       selectionBounds(
         {
@@ -33,9 +36,9 @@ describe("result grid copy", () => {
           mode: "rows",
         },
         10,
-        5,
+        [0, 1, 2, 3, 4],
       ),
-    ).toEqual({ rowStart: 2, rowEnd: 5, columnStart: 0, columnEnd: 5 });
+    ).toEqual({ rowStart: 2, rowEnd: 5, columns: [0, 1, 2, 3, 4] });
     expect(
       selectionBounds(
         {
@@ -44,9 +47,45 @@ describe("result grid copy", () => {
           mode: "columns",
         },
         10,
-        5,
+        [0, 1, 2, 3, 4],
       ),
-    ).toEqual({ rowStart: 0, rowEnd: 10, columnStart: 1, columnEnd: 3 });
+    ).toEqual({ rowStart: 0, rowEnd: 10, columns: [1, 2] });
+  });
+
+  it("copies a reversed selection in visual order without reading hidden cells", async () => {
+    const bounds = selectionBounds(
+      {
+        mode: "cells",
+        anchor: { row: 0, column: 1 },
+        focus: { row: 1, column: 4 },
+      },
+      2,
+      [4, 0, 1, 3],
+    );
+    const read = vi
+      .spyOn(resultApi, "copyRange")
+      .mockImplementation(async (_id, _set, r, end, c, right) =>
+        Array.from({ length: end - r }, (_, row) =>
+          Array.from({ length: right - c }, (_, i) => ({
+            data: `${row},${c + i}`,
+            isNull: false,
+            encoding: "utf8" as const,
+          })),
+        ),
+      );
+    try {
+      const rows = await readGridCopy("r", 0, 2, [], bounds);
+      expect(rows.map((row) => row.map((cell) => cell.data))).toEqual([
+        ["0,4", "0,0", "0,1"],
+        ["1,4", "1,0", "1,1"],
+      ]);
+      expect(read.mock.calls.map((call) => call.slice(4))).toEqual([
+        [4, 5],
+        [0, 2],
+      ]);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("copies exact values with Excel-safe quoting, NULL and binary distinction", () => {

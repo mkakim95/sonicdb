@@ -1,6 +1,6 @@
 import { quoteIdentifier } from "../metadata/tableData";
 import type { Engine } from "../connections/types";
-import type { CopyCell } from "./results";
+import { copyCellText, type CopyCell } from "./results";
 
 export interface GridPosition {
   row: number;
@@ -14,29 +14,31 @@ export interface GridSelection {
 export interface GridBounds {
   rowStart: number;
   rowEnd: number;
-  columnStart: number;
-  columnEnd: number;
+  /** Schema indexes in left-to-right display order. */
+  columns: readonly number[];
 }
 export type CopyFormat = "tsv" | "csv" | "json" | "insert" | "in" | "markdown";
 
 export function selectionBounds(
   selected: GridSelection,
   rowCount: number,
-  columnCount: number,
+  order: readonly number[],
 ): GridBounds {
   const rows = [selected.anchor.row, selected.focus.row];
-  const columns = [selected.anchor.column, selected.focus.column];
+  const focus = order.indexOf(selected.focus.column);
+  const anchor = order.indexOf(selected.anchor.column);
+  const left = anchor < 0 ? focus : Math.min(anchor, focus);
+  const right = Math.max(anchor, focus);
   return {
     rowStart: selected.mode === "columns" ? 0 : Math.min(...rows),
     rowEnd: selected.mode === "columns" ? rowCount : Math.max(...rows) + 1,
-    columnStart: selected.mode === "rows" ? 0 : Math.min(...columns),
-    columnEnd:
-      selected.mode === "rows" ? columnCount : Math.max(...columns) + 1,
+    columns:
+      selected.mode === "rows"
+        ? order
+        : focus < 0
+          ? []
+          : order.slice(left, right + 1),
   };
-}
-
-function value(cell: CopyCell): string {
-  return cell.encoding === "hex" ? `\\x${cell.data}` : cell.data;
 }
 
 function delimited(field: string, separator: string): string {
@@ -141,7 +143,9 @@ export function formatGridCopy(
       line(headers.map(() => "---")),
       ...cells.map((row) =>
         line(
-          row.map((cell) => markdownField(cell.isNull ? "NULL" : value(cell))),
+          row.map((cell) =>
+            markdownField(cell.isNull ? "NULL" : copyCellText(cell)),
+          ),
         ),
       ),
     ].join("\n");
@@ -157,7 +161,7 @@ export function formatGridCopy(
             cell.isDefault
               ? []
               : [
-                  `    ${JSON.stringify(keys[index])}: ${cell.isNull ? "null" : (scalar(cell, types[index] ?? "") ?? JSON.stringify(value(cell)))}`,
+                  `    ${JSON.stringify(keys[index])}: ${cell.isNull ? "null" : (scalar(cell, types[index] ?? "") ?? JSON.stringify(copyCellText(cell)))}`,
                 ],
           );
           return fields.length
@@ -185,7 +189,7 @@ export function formatGridCopy(
       ...cells.map((row) =>
         row
           .map((cell) =>
-            cell.isNull || cell.isDefault ? "" : csvField(value(cell)),
+            cell.isNull || cell.isDefault ? "" : csvField(copyCellText(cell)),
           )
           .join(","),
       ),
@@ -193,7 +197,9 @@ export function formatGridCopy(
   const separator = "\t";
   const body = cells.map((row) =>
     row
-      .map((cell) => (cell.isNull ? "NULL" : delimited(value(cell), separator)))
+      .map((cell) =>
+        cell.isNull ? "NULL" : delimited(copyCellText(cell), separator),
+      )
       .join(separator),
   );
   return body.join("\n");

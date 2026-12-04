@@ -1,7 +1,7 @@
 import { reactive } from "vue";
 import { errorText } from "../connections/errors";
 import type { RelationInfo } from "../metadata/types";
-import type { CopyCell } from "./results";
+import { copyCellText, type CopyCell } from "./results";
 import type { QueryOutcome, SessionSnapshot } from "./sessions";
 import type { EditRow } from "./results";
 import { readEditRows } from "./tableEditReads";
@@ -33,7 +33,7 @@ export interface TableEditsDeps {
   session(id: string): {
     outcome: QueryOutcome | null;
     snapshot: SessionSnapshot | null;
-    transactionMode?: "auto" | "manual";
+    transactionMode: "auto" | "manual";
     error?: string;
   };
   reloadPage(id: string): Promise<void>;
@@ -141,7 +141,7 @@ function indexRows(rows: PendingRow[]): Map<string, PendingRow> {
   return indexed;
 }
 const cell = (value: CopyCell): string | null =>
-  value.isNull ? null : value.data;
+  value.isNull ? null : copyCellText(value);
 
 export function useTableEdits(deps: TableEditsDeps) {
   const tabs = reactive<Record<string, TabEdits>>({});

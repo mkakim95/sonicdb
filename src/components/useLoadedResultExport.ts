@@ -106,8 +106,7 @@ export function useLoadedResultExport({
         {
           rowStart: 0,
           rowEnd: count,
-          columnStart: 0,
-          columnEnd: selected.columns.length,
+          columns: selected.columns.map((_, index) => index),
         },
         changes,
       );

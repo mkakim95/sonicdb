@@ -73,6 +73,9 @@ export interface CopyCell {
   isNull: boolean;
   encoding: "utf8" | "hex";
 }
+export function copyCellText(cell: CopyCell): string {
+  return cell.encoding === "hex" ? `\\x${cell.data}` : cell.data;
+}
 export interface EditRow {
   row: number;
   cells: CopyCell[];

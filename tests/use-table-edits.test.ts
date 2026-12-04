@@ -312,6 +312,39 @@ describe("bulk edit preparation", () => {
   });
 });
 
+it("preserves binary values and keys in duplicate, update, and delete SQL", async () => {
+  const h = harness([["00ff", "", "00ff"]], {
+    ...info,
+    columns: info.columns.map((c) => ({
+      ...c,
+      dataType: c.name === "note" ? "text" : "bytea",
+    })),
+  });
+  const read = h.deps.copyRange;
+  h.deps.copyRange = async (...args) =>
+    (await read(...args)).map((row) =>
+      row.map((cell, i) => ({
+        ...cell,
+        encoding: args[4] + i < 2 ? "hex" : "utf8",
+      })),
+    );
+  await h.edits.load("t", "p", "node", "example");
+  await h.edits.duplicateRow("t", "r", 0, COLUMNS);
+  expect(h.edits.script("t")).toContain(
+    String.raw`VALUES (E'\\x00ff', E'\\x', E'00ff')`,
+  );
+  await h.edits.begin("t", "r", 0, COLUMNS, ["name"]);
+  h.edits.set("t", 0, "name", { text: "\\xff" });
+  expect(h.edits.script("t")).toContain(
+    String.raw`SET "name" = E'\\xff' WHERE "id" = E'\\x00ff'`,
+  );
+  h.edits.revertAll("t");
+  await h.edits.deleteRows("t", "r", [0], COLUMNS);
+  expect(h.edits.script("t")).toContain(
+    String.raw`DELETE FROM example WHERE "id" = E'\\x00ff'`,
+  );
+});
+
 function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
   const ran: string[] = [];
   let status: "completed" | "failed" = "completed";
@@ -341,6 +374,7 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
       return deps.session(_id).outcome ?? undefined;
     },
     session: () => ({
+      transactionMode: "auto",
       outcome: {
         status,
         message:
@@ -914,7 +948,7 @@ function paged(pages: Record<string, (string | null)[][]>) {
       );
     },
     run: async () => {},
-    session: () => ({ outcome: null, snapshot: null }),
+    session: () => ({ outcome: null, snapshot: null, transactionMode: "auto" }),
     reloadPage: async () => {},
     readVersion: async () => version,
     readRows: async (_tab, resultId, _node, rows, columns) =>
