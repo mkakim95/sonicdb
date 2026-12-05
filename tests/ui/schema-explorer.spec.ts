@@ -39,6 +39,8 @@ async function native(page: Page) {
       const state = {
         calls: [] as { parentId: string | null; refresh: boolean }[],
         queries: [] as string[],
+        definitions: [] as string[],
+        copied: "",
         refreshes: 0,
         failNode: "",
         truncated: false,
@@ -231,6 +233,27 @@ async function native(page: Page) {
               },
               metadata_search: (args) => {
                 const term = String(args.term ?? "");
+                if (state.truncated && term === "shipments")
+                  return {
+                    failures: [],
+                    hits: [
+                      {
+                        database: "analytics",
+                        namespace: "public",
+                        object: "shipments",
+                        column: null,
+                        detail: "",
+                        kind: "table" as const,
+                        path: [
+                          `d${unit}analytics`,
+                          `n${unit}analytics${unit}public`,
+                          `t${unit}analytics${unit}public${unit}shipments`,
+                        ],
+                      },
+                    ],
+                    truncated: false,
+                    scope: ["analytics"],
+                  };
                 return {
                   failures: [],
                   hits: "orders".includes(term)
@@ -255,6 +278,10 @@ async function native(page: Page) {
                   // One database's catalog: the other one in the tree was not read.
                   scope: ["analytics"],
                 };
+              },
+              metadata_ddl: ({ nodeId }) => {
+                state.definitions.push(nodeId);
+                return "CREATE TABLE public.shipments (id bigint);";
               },
               metadata_refresh: () => {
                 state.refreshes++;
@@ -756,14 +783,60 @@ test("expands one namespace without loading its sibling and reopens it without a
   expect(await calls(page)).toHaveLength(3);
 });
 
-test("shows the per-node cap and points at search", async ({ page }) => {
+test("search results beyond the tree cap can open data, show DDL and copy names", async ({
+  page,
+}) => {
   await native(page);
   await page.evaluate(() => {
-    (window as any).__metadataTest.truncated = true;
+    const state = (window as any).__metadataTest;
+    state.truncated = true;
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (name: string) => {
+          state.copied = name;
+        },
+      },
+    });
   });
   await openDatabase(page);
   await tree(page).getByRole("treeitem", { name: "public" }).click();
   await expect(page.getByText(/Use search/)).toBeVisible();
+  await page
+    .getByRole("searchbox", { name: "Search objects" })
+    .fill("shipments");
+  const hit = page.getByRole("button", { name: "analytics.public.shipments" });
+  const menu = page.getByRole("menu", { name: "table shipments" });
+  const select = `|SELECT * FROM "public"."shipments" LIMIT 500`;
+
+  await hit.dblclick({ delay: 100 });
+  await expect(
+    page.getByRole("tab", { name: "public.shipments" }),
+  ).toBeVisible();
+  await expect.poll(() => executed(page)).toEqual([select]);
+  await expect(
+    page.getByText(/shipments cannot be shown in the tree/),
+  ).toBeVisible();
+  await hit.press("Shift+F10");
+  await menu.getByRole("menuitem", { name: "Copy Name" }).click();
+  expect(await page.evaluate(() => (window as any).__metadataTest.copied)).toBe(
+    "shipments",
+  );
+
+  await hit.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Show DDL" }).click();
+  await expect(
+    page.getByRole("tab", { name: "shipments DDL" }),
+  ).toHaveAttribute("aria-selected", "true");
+  expect(
+    await page.evaluate(() => (window as any).__metadataTest.definitions),
+  ).toEqual([["t", "analytics", "public", "shipments"].join(UNIT)]);
+
+  await hit.press("Shift+F10");
+  await menu.getByRole("menuitem", { name: "Open Data" }).click();
+  await expect.poll(() => executed(page)).toEqual([select, select]);
+  await expect(
+    tree(page).getByRole("treeitem", { name: "shipments" }),
+  ).toHaveCount(0);
 });
 
 test("reveals a searched column by opening its ancestors", async ({ page }) => {

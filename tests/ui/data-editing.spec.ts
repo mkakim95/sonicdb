@@ -1195,6 +1195,19 @@ test("an inline editor follows its pinned column while the grid scrolls", async 
   await editor.fill("Pinned edit");
   await editor.press("Enter");
   await expect(pinnedCell).toHaveText("Pinned edit");
+  await grid.press("ArrowRight");
+  await expect(pinnedCell).not.toHaveAttribute("aria-selected", "true");
+  for (const theme of ["dark", "light", "umber"]) {
+    const opacity = await pinnedCell.evaluate((element, palette) => {
+      document.documentElement.dataset.theme = palette;
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = getComputedStyle(element).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data[3];
+    }, theme);
+    expect.soft(opacity, `${theme} edited cell background alpha`).toBe(255);
+  }
 });
 
 test("a relation shows key groups before columns and marks its primary key", async ({

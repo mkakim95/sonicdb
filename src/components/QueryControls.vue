@@ -304,7 +304,7 @@ defineExpose({ chooseConnection });
     >
       <button
         v-if="session.busy"
-        class="run-button stop-button"
+        class="stop-button"
         aria-label="Cancel query"
         :title="shortcutLabel('cancel', 'Stop query')"
         :disabled="session.cancelling || session.closing"

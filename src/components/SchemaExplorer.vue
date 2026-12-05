@@ -292,6 +292,7 @@ function openNodeMenu(
   event: MouseEvent | KeyboardEvent,
   profileId: string,
   node: MetadataNode,
+  fromSearch = false,
 ) {
   const profile = profileOf(profileId);
   if (!profile) return;
@@ -305,7 +306,9 @@ function openNodeMenu(
     ]);
     return;
   }
-  const items = objectItems(profile, node);
+  const items = fromSearch
+    ? objectMenu(node, true)
+    : objectItems(profile, node);
   if (!items.length) return;
   menuTarget = { kind: "object", profile, node };
   void treeMenu.value?.openAt(event, `${node.kind} ${node.name}`, items);
@@ -547,9 +550,13 @@ const searching = computed(
     searchable.value &&
     (state.value?.term !== term.value.trim() || state.value?.searching),
 );
-const hits = computed(() =>
-  searchable.value && !searching.value ? (state.value?.hits ?? []) : [],
-);
+const hits = computed(() => {
+  if (!searchable.value || searching.value) return [];
+  return (state.value?.hits ?? []).flatMap((hit) => {
+    const node = tree.nodeForHit(target.value, hit);
+    return node ? [{ hit, node }] : [];
+  });
+});
 function searchKey(event: KeyboardEvent) {
   const buttons = [
     ...(hitList.value?.querySelectorAll<HTMLButtonElement>(".explorer-hit") ??
@@ -702,13 +709,6 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       </button>
     </p>
     <p
-      v-if="searchable && !searching && state?.searchError"
-      class="explorer-message"
-      role="status"
-    >
-      {{ state.searchError }}
-    </p>
-    <p
       v-for="failure in searchable && !searching
         ? (state?.searchFailures ?? [])
         : []"
@@ -727,13 +727,17 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       @keydown="searchKey"
     >
       <button
-        v-for="hit in hits"
-        :key="hit.path[hit.path.length - 1] ?? hitLabel(hit)"
+        v-for="{ hit, node } in hits"
+        :key="node.id"
         class="explorer-hit"
-        :title="hitLabel(hit)"
+        :title="`${hitLabel(hit)} · Right-click for actions`"
         :aria-label="hitLabel(hit)"
-        :aria-description="kindDescription(hit.kind)"
-        @click="reveal(hit)"
+        :aria-description="`${kindDescription(hit.kind)}. Press Shift+F10 for actions.`"
+        @click="$event.detail < 2 && reveal(hit)"
+        @dblclick="openNode(target, node)"
+        @contextmenu.prevent="openNodeMenu($event, target, node, true)"
+        @keydown.shift.f10.prevent="openNodeMenu($event, target, node, true)"
+        @keydown.context-menu.prevent="openNodeMenu($event, target, node, true)"
       >
         <MetadataIcon :kind="hit.kind" /><span class="explorer-name">{{
           hit.column || hit.object || hit.namespace || hit.database
@@ -753,6 +757,13 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
         More matches exist. Narrow the search.
       </p>
     </div>
+    <p
+      v-if="searchable && !searching && state?.searchError"
+      class="explorer-message"
+      role="status"
+    >
+      {{ state.searchError }}
+    </p>
     <div
       ref="treeElement"
       class="explorer-tree"
@@ -1008,7 +1019,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             class="explorer-marker"
             :style="indent(row.row.depth)"
           >
-            Only the first {{ cap }} are listed. Use search to find the rest.
+            Only the first {{ cap }} are listed. Use search to find more objects
+            and open their menus.
           </p>
           <p
             v-else

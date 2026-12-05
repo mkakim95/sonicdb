@@ -450,6 +450,32 @@ export class SchemaTree {
     }
   }
 
+  /** Search carries the native ID even when the tree listing omits the node. */
+  nodeForHit(profileId: string, hit: MetadataSearchHit): MetadataNode | null {
+    const path = hitPath(hit);
+    const id = path[path.length - 1];
+    if (!id) return null;
+    const listed = this.profiles[profileId]?.nodes[id]?.node;
+    if (listed) return listed;
+    return {
+      id,
+      kind: hit.kind,
+      name: hit.column ?? hit.object,
+      detail: hit.detail ?? "",
+      expandable: isDataRelation(hit.kind),
+      // The searchable native catalog objects (x IDs) support definitions.
+      ...(id.startsWith(`x${SEPARATOR}`) && {
+        capabilities: {
+          createKinds: [],
+          showDdl: true,
+          editSql: false,
+          dropSql: false,
+          designTable: false,
+        },
+      }),
+    };
+  }
+
   /**
    * Open every ancestor of a hit and select it. Returns the revealed node id,
    * or an empty string with the reason recorded in `searchError`.
@@ -463,11 +489,10 @@ export class SchemaTree {
       const state = profile.nodes[parent];
       if (!state || state.error) return "";
       if (!profile.nodes[id]) {
-        // Listings stop at the cap, which is the case search exists for, and
-        // the one case where a hit has no node to reveal.
+        const name = hit.column ?? hit.object;
         profile.searchError = state.truncated
-          ? `Only the first ${formatCount(MAX_CHILDREN)} are listed here, so ${hit.object} cannot be shown in the tree.`
-          : `${hit.object} is no longer in the tree. Refresh to reload it.`;
+          ? `Only the first ${formatCount(MAX_CHILDREN)} are listed here, so ${name} cannot be shown in the tree. Use the search result’s menu for actions.`
+          : `${name} is no longer in the tree. Refresh to reload it.`;
         return "";
       }
       parent = id;

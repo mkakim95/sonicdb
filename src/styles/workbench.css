@@ -151,16 +151,39 @@
   display: flex;
   flex-shrink: 0;
 }
-.run-group .run-button {
+.run-group > :is(.run-button, .run-options-button, .stop-button) {
+  background: var(--accent);
+  color: var(--editor);
+  font-size: 12px;
+  font-weight: 650;
+}
+.run-group > :is(.run-button, .stop-button) {
+  padding: 7px 13px;
+}
+.run-button {
   border-radius: 5px 0 0 5px;
 }
 .run-options-button {
-  background: var(--accent-soft);
-  color: var(--accent);
   padding: 7px 8px;
   border-left: 1px solid var(--border);
   border-radius: 0 5px 5px 0;
-  font-size: 12px;
+}
+.run-group:has(> :is(.run-button, .run-options-button):not(:disabled):hover)
+  > :is(.run-button, .run-options-button) {
+  background: color-mix(in srgb, var(--accent) 82%, var(--text));
+}
+.run-group > :is(.run-button, .run-options-button, .stop-button):disabled {
+  opacity: 0.55;
+}
+.run-group > :is(.run-button, .run-options-button, .stop-button):focus-visible {
+  outline-color: var(--editor);
+}
+.run-group > .stop-button {
+  background: var(--danger);
+  border-radius: 5px;
+}
+.run-group > .stop-button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger) 82%, var(--text));
 }
 .run-group .menu {
   min-width: 290px;
@@ -368,26 +391,8 @@
   font-size: 12px;
   color: var(--muted);
 }
-.run-button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  padding: 7px 13px;
-  font-size: 12px;
-  opacity: 1;
-}
-.run-button:not(:disabled):hover,
-.run-options-button:not(:disabled):hover {
-  background: var(--accent);
-  color: var(--editor);
-}
 .tab-item.active > [role="tab"]:hover {
   background: transparent;
-}
-.run-button span {
-  font-size: 9px;
 }
 .editor-region {
   flex: 1;
@@ -496,6 +501,7 @@
   :is(
     .run-button,
     .run-options-button,
+    .stop-button,
     .database-trigger,
     .transaction-trigger,
     .transaction-action,
@@ -506,19 +512,6 @@
   min-height: 28px;
   padding-block: 0;
   white-space: nowrap;
-}
-.query-controls .run-button {
-  background: var(--accent);
-  color: var(--editor);
-  font-weight: 650;
-}
-.query-controls .run-button:disabled {
-  opacity: 0.55;
-}
-.query-controls .stop-button {
-  background: var(--danger);
-  color: var(--editor);
-  border-radius: 5px;
 }
 .query-controls .transaction-action {
   font-size: 12px;

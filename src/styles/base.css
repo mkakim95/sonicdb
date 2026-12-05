@@ -37,7 +37,7 @@
   --error-text: #e08a8a;
   --error-mark: #d16b6b;
   --match: #d6a34580;
-  --cell-changed: #2a4a7a55;
+  --cell-changed: color-mix(in srgb, #2a4a7a 33%, var(--editor));
   --row-new: #274c3955;
 }
 /* The light palette. Every token above has a value here, so a rule written
@@ -75,7 +75,7 @@
   --error-text: #b3261e;
   --error-mark: #c0392b;
   --match: #f2c14e99;
-  --cell-changed: #3e7bd633;
+  --cell-changed: color-mix(in srgb, #3e7bd6 20%, var(--editor));
   --row-new: #2f9e6a2b;
 }
 /* Warm dark palette: deep explorer, quiet chrome and warm editor canvas. */
@@ -114,7 +114,7 @@
   --error-text: #e6948a;
   --error-mark: #d7786f;
   --match: #d6a34580;
-  --cell-changed: #72523966;
+  --cell-changed: color-mix(in srgb, #725239 40%, var(--editor));
   --row-new: #37594766;
 }
 * {

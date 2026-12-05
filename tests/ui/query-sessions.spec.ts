@@ -398,6 +398,38 @@ async function runOn(
   await page.getByRole("button", { name: "Run query" }).click();
 }
 
+test("Run has a shared split-button hover and Stop keeps its warning color", async ({
+  page,
+}) => {
+  await workbench(page);
+  await chooseConnection(page, "p1");
+  await page.locator(".cm-content").fill("select 1 /* hold */");
+  await page.mouse.move(0, 0);
+
+  const run = page.getByRole("button", { name: "Run query" });
+  const options = page.getByRole("button", { name: "Run options" });
+  const background = (button: typeof run) =>
+    button.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const runRest = await background(run);
+  expect.soft(await background(options)).toBe(runRest);
+  for (const button of [run, options]) {
+    await button.hover();
+    const runHover = await background(run);
+    expect.soft(runHover).not.toBe(runRest);
+    expect.soft(await background(options)).toBe(runHover);
+  }
+
+  await run.click();
+  await page.mouse.move(0, 0);
+  const stop = page.getByRole("button", { name: "Cancel query" });
+  const stopRest = await background(stop);
+  await stop.hover();
+  const stopHover = await background(stop);
+  expect.soft(stopHover).not.toBe(stopRest);
+  expect.soft(stopHover).not.toBe(runRest);
+  await stop.click();
+});
+
 test("Tx stays compact and opens settings without replacing query results", async ({
   page,
 }) => {
