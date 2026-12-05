@@ -4,7 +4,9 @@ import {
   cancelConnectionTest,
   chooseSshPrivateKey,
   chooseClientTlsFile,
+  chooseConnectionPath,
   readCaCertificateFile,
+  type ConnectionPathKind,
 } from "./api";
 import {
   awsEndpoint,
@@ -26,8 +28,7 @@ import {
   derivedConnectionName,
   draftFromProfile,
   emptyDraft,
-  connectionFieldIssue,
-  type ConnectionFieldIssue,
+  connectionFieldIssues,
   type PasswordMode,
 } from "./form";
 import type {
@@ -76,7 +77,8 @@ export function useConnectionForm(options: {
   const forgetPassword = ref(false);
   const forgetSshPassphrase = ref(false);
   const formError = ref("");
-  const fieldIssue = ref<ConnectionFieldIssue | null>(null);
+  const showFieldIssues = ref(false);
+  const validationAttempt = ref(0);
   const tested = ref("");
   const connectionUrl = ref("");
   const urlExpanded = ref(false);
@@ -137,6 +139,20 @@ export function useConnectionForm(options: {
         : sshPassphraseSaved.value && !forgetSshPassphrase.value
           ? "keep"
           : "forget",
+  );
+  const fieldIssues = computed(() =>
+    showFieldIssues.value
+      ? [
+          ...connectionFieldIssues(
+            draft.value,
+            passwordMode.value,
+            passwordValue.value,
+            original.value,
+            sshPassphraseMode.value,
+            sshPassphraseValue.value,
+          ),
+        ]
+      : [],
   );
 
   const passwordPlaceholder = computed(() =>
@@ -354,7 +370,6 @@ export function useConnectionForm(options: {
     ],
     () => {
       formError.value = "";
-      fieldIssue.value = null;
     },
     { deep: true, flush: "sync" },
   );
@@ -543,6 +558,35 @@ export function useConnectionForm(options: {
     openClientFilePicker("clientCertificatePath");
   const openClientKeyPicker = () => openClientFilePicker("clientKeyPath");
 
+  let choosingPath = false;
+  async function openConnectionPathPicker(kind: ConnectionPathKind) {
+    if (choosingPath || options.busy.value || !options.desktop.value) return;
+    const generation = formGeneration;
+    const currentRoute = route.value;
+    const current = draft.value;
+    choosingPath = true;
+    try {
+      const chosen = await chooseConnectionPath(kind);
+      if (
+        !chosen ||
+        generation !== formGeneration ||
+        route.value !== currentRoute
+      )
+        return;
+      if (kind === "kubeconfig" && current.kube)
+        current.kube.kubeconfig = chosen;
+      if (kind === "kubectl" && current.kube) current.kube.kubectlPath = chosen;
+      if (kind === "sessionManagerPlugin" && current.ssm)
+        current.ssm.pluginPath = chosen;
+      if (kind === "sshAgentSocket" && current.ssh?.auth === "agent")
+        current.ssh.agentSocketPath = chosen;
+    } catch (error) {
+      if (generation === formGeneration) formError.value = errorText(error);
+    } finally {
+      choosingPath = false;
+    }
+  }
+
   async function open(
     profile?: ConnectionProfile,
     engine?: Engine | ConnectionPreset,
@@ -550,6 +594,7 @@ export function useConnectionForm(options: {
   ) {
     if (options.busy.value) return;
     formGeneration++;
+    showFieldIssues.value = false;
     original.value = profile ?? null;
     resetDatabases({ resetLoading: true });
     draft.value = draftFromProfile(profile, engine, folder);
@@ -581,6 +626,7 @@ export function useConnectionForm(options: {
 
   function resetForm() {
     formGeneration++;
+    showFieldIssues.value = false;
     testNotice.value = "";
     modal.close();
     passwordValue.value = "";
@@ -654,6 +700,7 @@ export function useConnectionForm(options: {
       connectTimeoutSeconds: parsed.connectTimeoutSeconds,
     };
     formGeneration++;
+    showFieldIssues.value = false;
     resetDatabases({ resetLoading: true });
     draft.value = next;
     passwordValue.value = parsed.password || "";
@@ -677,16 +724,12 @@ export function useConnectionForm(options: {
   }
 
   function validate() {
-    fieldIssue.value = connectionFieldIssue(
-      draft.value,
-      passwordMode.value,
-      passwordValue.value,
-      original.value,
-      sshPassphraseMode.value,
-      sshPassphraseValue.value,
-    );
-    formError.value = fieldIssue.value?.message ?? "";
-    return !fieldIssue.value;
+    formError.value = "";
+    showFieldIssues.value = true;
+    const valid = fieldIssues.value.length === 0;
+    showFieldIssues.value = !valid;
+    validationAttempt.value++;
+    return valid;
   }
 
   function prepareConnectionPayload() {
@@ -807,7 +850,8 @@ export function useConnectionForm(options: {
     summary,
     transportNote,
     formError,
-    fieldIssue,
+    fieldIssues,
+    validationAttempt,
     testing,
     saving,
     tested,
@@ -846,6 +890,7 @@ export function useConnectionForm(options: {
     changeSshAuth,
     enableHistory,
     openSshKeyPicker,
+    openConnectionPathPicker,
     openClientCertificatePicker,
     openClientKeyPicker,
     open,

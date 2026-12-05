@@ -17,8 +17,8 @@ export interface WorkbenchShortcutActions {
    *  the statement may run at all; the shortcut only asks. */
   runQuery?: (fullDocument: boolean) => void;
   submitEdits?: (target: HTMLElement | null) => boolean;
-  /** ⌘O: find a table in every database open in the tree. */
   goToTable?: () => void;
+  focusSidebarSearch?: () => void;
   /** ⌘E: the tabs most recently in front. */
   recentTabs?: () => void;
   commandPalette?: () => void;
@@ -55,6 +55,7 @@ export type Shortcut =
   | "run"
   | "runAll"
   | "goToTable"
+  | "focusSidebarSearch"
   | "recentTabs"
   | "palette"
   | "cancel"
@@ -98,6 +99,7 @@ export function shortcutOf(
     if (code === "BracketRight" || (!code && key === "]")) return "nextTab";
     if (code === "BracketLeft" || (!code && key === "[")) return "previousTab";
     if (is("b")) return "toggleTree";
+    if (is("f")) return "focusSidebarSearch";
     if (is("p")) return "palette";
     if (is("t")) return "restoreTab";
     if (is("o")) return "openSqlFile";
@@ -186,6 +188,7 @@ export function useWorkbenchShortcuts(options: WorkbenchShortcutActions) {
       options.runQuery?.(shortcut === "runAll");
     else if (shortcut === "closeTab") options.closeTab();
     else if (shortcut === "goToTable") options.goToTable?.();
+    else if (shortcut === "focusSidebarSearch") options.focusSidebarSearch?.();
     else if (shortcut === "recentTabs") options.recentTabs?.();
     else if (shortcut === "palette") options.commandPalette?.();
     else if (shortcut === "cancel") options.cancelQuery?.();

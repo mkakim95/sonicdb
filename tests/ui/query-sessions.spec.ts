@@ -152,7 +152,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await editor.press("Shift+End");
   // Select all authored SQL with a nonempty CodeMirror selection.
   await editor.press("Meta+a");
-  await page.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Run selection" }).click();
   await expect(page.locator(".output-status")).toHaveText("1 row · 5 ms");
   await expect(page.getByLabel("Query connection")).toBeEnabled();
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
@@ -435,6 +435,9 @@ test("Tx stays compact and opens settings without replacing query results", asyn
 }) => {
   await workbench(page);
   await runOn(page, "p1", "select 1");
+  await expect(
+    page.getByRole("group", { name: "Transaction actions" }),
+  ).toHaveCount(0);
   await expect(page.locator(".session-details")).toHaveCount(0);
   await page.getByRole("button", { name: /Tx: Auto/ }).click();
   await page.getByRole("menuitem", { name: "Transaction settings…" }).click();
@@ -460,7 +463,7 @@ test("Manual starts a transaction before SQL and Commit or Rollback leaves the g
   await page.locator(".cm-content").fill("select 2");
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.locator(".transaction-trigger")).toContainText(
-    "Tx: Manual",
+    "Tx: Open · ",
   );
   await expect
     .poll(() => page.evaluate(() => (window as any).__statements))
@@ -873,6 +876,9 @@ test("a failed transaction warns under its own name", async ({ page }) => {
   await page.clock.fastForward(75_000);
   await expect(page.locator(".transaction-trigger")).toContainText(
     "Tx: Failed · 01:15",
+  );
+  await expect(page.locator(".transaction-trigger")).toHaveClass(
+    /transaction-failed/,
   );
   await expect(page.getByText("idle too long", { exact: true })).toBeVisible();
 });

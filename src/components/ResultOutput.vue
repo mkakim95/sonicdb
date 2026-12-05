@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { keys, shortcutLabel } from "../platform/shortcutLabels";
+import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
 import {
   computed,
@@ -47,7 +47,7 @@ const props = defineProps<{
   selectedSetIndex: number;
   busy: boolean;
   orderError?: string;
-  canNavigate: boolean;
+  canNavigate: (message: QueryMessage) => boolean;
   canLoad: boolean;
   /**
    * The relation this tab is paging through, or null for a statement the user
@@ -817,7 +817,7 @@ const outputStatus = computed(() => {
               ? "See Messages for command details."
               : latestExecution
                 ? "Run a query to open a new result."
-                : "Write a query. Connect a database. Explore your data."
+                : sqlEntryHint()
           }}
         </p>
       </div>
@@ -861,7 +861,7 @@ const outputStatus = computed(() => {
             ><button
               v-if="message.kind === 'error' && message.position !== null"
               class="secondary-button"
-              :disabled="!canNavigate"
+              :disabled="!canNavigate(message)"
               @click="emit('navigate', message)"
             >
               Go to error
@@ -875,14 +875,13 @@ const outputStatus = computed(() => {
         </article>
         <p
           v-if="
-            !canNavigate &&
             messageOutcome.messages?.some(
-              (m) => m.kind === 'error' && m.position !== null,
+              (m) =>
+                m.kind === 'error' && m.position !== null && !canNavigate(m),
             )
           "
         >
-          SQL changed since execution. Error positions are no longer
-          highlighted.
+          Some error positions are no longer available in the editor.
         </p>
         <p v-if="messageOutcome.messagesTruncated">
           More messages are unavailable.

@@ -111,7 +111,7 @@ function pasteHost(event: ClipboardEvent) {
   <ConnectionField
     class="connection-wide"
     field="name"
-    :issue="form.fieldIssue.value"
+    :issues="form.fieldIssues.value"
     v-slot="{ inputAttrs }"
     >Name<input
       v-model="draft.name"
@@ -130,11 +130,12 @@ function pasteHost(event: ClipboardEvent) {
       <option value="clickhouse">ClickHouse</option>
     </select></label
   >
+  <slot name="before-endpoint" />
   <div v-if="!draft.redshiftDataApi" class="connection-wide connection-row">
     <ConnectionField
       class="connection-grow"
       field="host"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
       >Host<input
         v-model="draft.host"
@@ -150,7 +151,7 @@ function pasteHost(event: ClipboardEvent) {
     <ConnectionField
       class="connection-port"
       field="port"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
       >Port<input
         v-model.number="draft.port"
@@ -163,7 +164,7 @@ function pasteHost(event: ClipboardEvent) {
   </div>
   <ConnectionField
     field="username"
-    :issue="form.fieldIssue.value"
+    :issues="form.fieldIssues.value"
     v-slot="{ inputAttrs }"
     >{{
       secretsManager || (iam && draft.engine === "redshift")
@@ -181,7 +182,7 @@ function pasteHost(event: ClipboardEvent) {
   /></ConnectionField>
   <ConnectionField
     field="database"
-    :issue="form.fieldIssue.value"
+    :issues="form.fieldIssues.value"
     v-slot="{ inputAttrs }"
     >Database<input
       v-model="draft.database"
@@ -196,7 +197,7 @@ function pasteHost(event: ClipboardEvent) {
     <ConnectionField
       class="connection-grow"
       field="password"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
       >Password<input
         v-model="passwordValue"

@@ -70,6 +70,15 @@ export function chooseClientTlsFile(): Promise<string | null> {
   if (!isTauri()) return desktopOnly();
   return invoke("choose_client_tls_file");
 }
+export type ConnectionPathKind =
+  "kubeconfig" | "kubectl" | "sessionManagerPlugin" | "sshAgentSocket";
+
+export function chooseConnectionPath(
+  kind: ConnectionPathKind,
+): Promise<string | null> {
+  if (!isTauri()) return desktopOnly();
+  return invoke("choose_connection_path", { kind });
+}
 /**
  * The databases a draft's server offers. It connects, so it takes the same
  * secret decisions a test does; the reply is what the explorer's root would

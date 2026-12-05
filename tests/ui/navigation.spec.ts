@@ -42,7 +42,11 @@ const staging = {
   targetKey: "route-2",
 };
 
-async function native(page: Page, engine: Engine = "postgresql") {
+async function native(
+  page: Page,
+  engine: Engine = "postgresql",
+  host = warehouse.host,
+) {
   await installNativeMock(
     page,
     (profiles) => {
@@ -146,6 +150,7 @@ async function native(page: Page, engine: Engine = "postgresql") {
         profiles: [...profiles],
         pending: {} as Record<string, () => void>,
         holdMetadata: false,
+        failDatabaseList: false,
         releaseMetadata: null as (() => void) | null,
         clipboard: () => clipboard,
       };
@@ -217,6 +222,8 @@ async function native(page: Page, engine: Engine = "postgresql") {
               indexes: [],
             }),
             metadata_children: async (args) => {
+              if (state.failDatabaseList && args.parentId == null)
+                throw new Error("Catalog temporarily unavailable");
               if (state.holdMetadata && args.parentId?.startsWith("n" + unit)) {
                 await new Promise<void>((resolve) => {
                   state.releaseMetadata = resolve;
@@ -322,7 +329,7 @@ async function native(page: Page, engine: Engine = "postgresql") {
         ),
       });
     },
-    [{ ...warehouse, engine }, staging],
+    [{ ...warehouse, engine, host }, staging],
   );
   await page.goto("/");
 }
@@ -512,6 +519,8 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
     /SELECT \* in Console/,
     /Show DDL/,
     /Copy Name/,
+    /Insert into Editor/,
+    /Copy Qualified Name/,
   ]);
 
   await menu.getByRole("menuitem", { name: "SELECT * in Console" }).click();
@@ -567,7 +576,9 @@ test("⌘O goes to a table in any database open in the tree", async ({
   );
   await input.fill("revenue");
   await expect(dialog.getByText("Searching…", { exact: true })).toBeVisible();
-  const options = dialog.getByRole("option");
+  const options = dialog
+    .getByRole("listbox", { name: "Tables" })
+    .getByRole("option");
   await expect(options).toHaveCount(3);
   // The exact name first, then the longer ones, each saying where it is.
   await expect(options.nth(0)).toContainText("revenue");
@@ -607,6 +618,129 @@ test("⌘O goes to a table in any database open in the tree", async ({
   await expect(
     page.getByRole("status").filter({ hasText: "Search covers" }),
   ).toContainText("Search covers analytics, reporting.");
+});
+
+test("Go to Table starts on the active connection with the sidebar hidden", async ({
+  page,
+}) => {
+  await native(page);
+  await chooseConnection(page, "profile-1");
+  await page.getByRole("button", { name: "Query database" }).click();
+  await page.getByRole("menuitem", { name: "reporting" }).click();
+  await page.keyboard.press("Shift+Meta+b");
+  const sidebar = page.getByRole("complementary", {
+    name: "Database explorer",
+  });
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Meta+o");
+  const dialog = page.getByRole("dialog", { name: "Go to table" });
+  const input = dialog.getByRole("combobox", { name: "Table name" });
+  await expect(input).toBeFocused();
+  await input.fill("revenue");
+  await expect(
+    dialog.getByRole("option", { name: /revenue.*Warehouse/ }).first(),
+  ).toBeVisible();
+  await dialog
+    .getByRole("combobox", { name: "Connection", exact: true })
+    .selectOption("profile-2");
+  await expect(
+    dialog.getByRole("option", { name: /revenue_import.*Staging/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Meta+f");
+  await expect(
+    sidebar.getByRole("searchbox", { name: "Search objects" }),
+  ).toBeFocused();
+});
+
+test("explorer actions insert and copy quoted table and column names", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "analytics", "public");
+  const orders = tree(page).getByRole("treeitem", { name: /^orders$/ });
+  await orders.locator(".explorer-twisty").click();
+  await orders.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Insert into Editor" }).click();
+  await expect(editor(page)).toHaveText('"public"."orders"');
+  await expect(editor(page)).toBeFocused();
+  const column = tree(page).getByRole("treeitem", { name: /customer_id/ });
+  await column.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Qualified Name" }).click();
+  expect(await page.evaluate(() => (window as any).__nav.clipboard())).toBe(
+    '"public"."orders"."customer_id"',
+  );
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await column.dispatchEvent("dragstart", { dataTransfer: transfer });
+  expect(await transfer.evaluate((data) => data.getData("text/plain"))).toBe(
+    '"public"."orders"."customer_id"',
+  );
+  await editor(page).fill("");
+  const content = (await editor(page).boundingBox())!;
+  await editor(page).dispatchEvent("drop", {
+    dataTransfer: transfer,
+    clientX: content.x + 6,
+    clientY: content.y + 7,
+  });
+  await expect(editor(page)).toHaveText('"public"."orders"."customer_id"');
+});
+
+test("connection and database menus filter choices and retry database listing", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "Query connection" }).click();
+  const connections = page.getByRole("menu", { name: "Query connections" });
+  await connections
+    .getByRole("searchbox", { name: "Search connections" })
+    .fill("ware");
+  await expect(
+    connections.getByRole("menuitemradio", { name: /Staging/ }),
+  ).toHaveCount(0);
+  await connections.getByRole("menuitemradio", { name: /Warehouse/ }).click();
+  await page.evaluate(() => {
+    (window as any).__nav.failDatabaseList = true;
+  });
+  await page.getByRole("button", { name: "Query database" }).click();
+  const databaseMenu = page.getByRole("menu", { name: "Databases" });
+  await expect(databaseMenu.getByRole("alert")).toContainText(
+    "Catalog temporarily unavailable",
+  );
+  await page.evaluate(() => {
+    (window as any).__nav.failDatabaseList = false;
+  });
+  await databaseMenu.getByRole("button", { name: "Retry" }).click();
+  await databaseMenu
+    .getByRole("searchbox", { name: "Search databases" })
+    .fill("report");
+  await expect(
+    databaseMenu.getByRole("menuitem", { name: "analytics" }),
+  ).toHaveCount(0);
+  await databaseMenu.getByRole("menuitem", { name: "reporting" }).click();
+  await expect(
+    page.getByRole("button", { name: "Query database" }),
+  ).toContainText("reporting");
+});
+
+test("a long hostname leaves the connection status visible inside the explorer row", async ({
+  page,
+}) => {
+  await native(
+    page,
+    "postgresql",
+    "this-is-a-long-database-host.really-long-region.rds.amazonaws.com",
+  );
+  await chooseConnection(page, "profile-1");
+  await editor(page).fill("SELECT 1;");
+  await page.keyboard.press("Meta+Enter");
+  const row = connection(page, "Warehouse");
+  const status = row.getByText("Connected", { exact: true });
+  await expect(status).toBeVisible();
+  const rowBox = (await row.boundingBox())!;
+  const statusBox = (await status.boundingBox())!;
+  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(
+    rowBox.x + rowBox.width,
+  );
 });
 
 test("a tab is named for where it runs until it is renamed", async ({

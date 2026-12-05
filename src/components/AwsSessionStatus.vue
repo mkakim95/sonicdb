@@ -21,6 +21,7 @@ const signingIn = ref(false);
 const now = ref(Date.now());
 let request = 0;
 let timer: ReturnType<typeof setInterval>;
+let profileDebounce: ReturnType<typeof setTimeout> | undefined;
 
 const expiration = computed(() =>
   status.value?.expiresAt ? Date.parse(status.value.expiresAt) : 0,
@@ -37,6 +38,7 @@ const expirationLabel = computed(() =>
 const needsSignIn = computed(() => timeLeft.value <= 10 * 60_000);
 
 async function refresh() {
+  if (profileDebounce !== undefined) return;
   const current = ++request;
   now.value = Date.now();
   try {
@@ -62,7 +64,11 @@ async function signIn() {
   error.value = "";
   try {
     const next = await signInAwsSso(profile);
-    if (props.profile === profile) status.value = next;
+    if (props.profile === profile) {
+      request++;
+      status.value = next;
+      statusError.value = "";
+    }
     sessionRevision.value++;
   } catch (failure) {
     if (props.profile === profile)
@@ -75,22 +81,34 @@ async function signIn() {
   }
 }
 
+function scheduleProfileRefresh() {
+  clearTimeout(profileDebounce);
+  profileDebounce = setTimeout(() => {
+    profileDebounce = undefined;
+    void refresh();
+  }, 350);
+}
+
 watch(
   () => props.profile,
   () => {
+    request++;
     status.value = null;
     statusError.value = "";
     error.value = "";
-    void refresh();
+    scheduleProfileRefresh();
   },
+  { flush: "sync" },
 );
 watch(sessionRevision, () => void refresh());
 onMounted(() => {
-  void refresh();
+  if (props.compact) void refresh();
+  else scheduleProfileRefresh();
   timer = setInterval(refresh, 30_000);
 });
 onBeforeUnmount(() => {
   request++;
+  clearTimeout(profileDebounce);
   clearInterval(timer);
 });
 </script>

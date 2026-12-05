@@ -1,5 +1,5 @@
 import type { Engine } from "../connections/types";
-import type { ExecutionOrigin } from "./errors";
+import { EXPLAIN_PREFIX, type ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
 import type { ResultDescriptor, ResultProgress } from "./results";
 import type { EditorState } from "@codemirror/state";
@@ -110,6 +110,14 @@ export interface QueryApi {
     database: string,
     tableRead?: TableReadContext,
     dangerousConfirmed?: boolean,
+    historySql?: string,
+  ): Promise<QueryOutcome>;
+  explain?(
+    tabId: string,
+    profileId: string,
+    queryId: string,
+    sql: string,
+    database: string,
     historySql?: string,
   ): Promise<QueryOutcome>;
   cancel(tabId: string, queryId: string): Promise<void>;
@@ -464,7 +472,8 @@ export class QuerySessions {
       s.profileId === profileId &&
       s.database === database;
     let confirmed = false;
-    if (this.authorize) {
+    if (origin?.explain && !this.api.explain) return;
+    if (this.authorize && !origin?.explain) {
       s.checking = true;
       try {
         const decision = await this.authorize(id, sql);
@@ -489,6 +498,7 @@ export class QuerySessions {
       revived = true;
     }
     if (
+      !origin?.explain &&
       s.transactionMode === "manual" &&
       (!s.snapshot || s.snapshot.transaction === "none")
     ) {
@@ -522,7 +532,8 @@ export class QuerySessions {
     s.error = "";
     const queryId = this.uuid();
     const startedAt = Date.now();
-    const displaySql = origin?.sql ?? sql;
+    const displaySql =
+      (origin?.explain ? EXPLAIN_PREFIX : "") + (origin?.sql ?? sql);
     const splits = new Map<Engine, string[]>();
     const statementsFor = (engine: Engine) => {
       let statements = splits.get(engine);
@@ -544,18 +555,16 @@ export class QuerySessions {
       });
     let accepted = false;
     const targetKey = this.routeFor?.(id, s.profileId) ?? null;
-    const execution = origin?.parameters
-      ? this.api.execute(
+    const execution = origin?.explain
+      ? this.api.explain!(
           id,
           s.profileId,
           queryId,
           sql,
           s.database,
-          tableRead,
-          dangerousConfirmed || undefined,
-          origin.sql,
+          origin.parameters ? origin.sql : undefined,
         )
-      : dangerousConfirmed
+      : origin?.parameters
         ? this.api.execute(
             id,
             s.profileId,
@@ -563,18 +572,29 @@ export class QuerySessions {
             sql,
             s.database,
             tableRead,
-            true,
+            dangerousConfirmed || undefined,
+            origin.sql,
           )
-        : tableRead === undefined
-          ? this.api.execute(id, s.profileId, queryId, sql, s.database)
-          : this.api.execute(
+        : dangerousConfirmed
+          ? this.api.execute(
               id,
               s.profileId,
               queryId,
               sql,
               s.database,
               tableRead,
-            );
+              true,
+            )
+          : tableRead === undefined
+            ? this.api.execute(id, s.profileId, queryId, sql, s.database)
+            : this.api.execute(
+                id,
+                s.profileId,
+                queryId,
+                sql,
+                s.database,
+                tableRead,
+              );
     const work = execution
       .then(async (outcome) => {
         if (
@@ -586,15 +606,16 @@ export class QuerySessions {
           accepted =
             outcome.status === "completed" || outcome.status === "truncated";
           if (display) {
-            outcome.exportSource = {
-              targetKey,
-              profileId: s.profileId,
-              database:
-                outcome.session.engine === "clickhouse"
-                  ? (outcome.session.currentDatabase ?? null)
-                  : s.database,
-              sql,
-            };
+            if (!origin?.explain)
+              outcome.exportSource = {
+                targetKey,
+                profileId: s.profileId,
+                database:
+                  outcome.session.engine === "clickhouse"
+                    ? (outcome.session.currentDatabase ?? null)
+                    : s.database,
+                sql,
+              };
             s.latestExecution = outcome;
             const count =
               outcome.result?.sets?.length ??

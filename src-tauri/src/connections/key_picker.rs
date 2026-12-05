@@ -1,6 +1,5 @@
-//! The private key is chosen by its path and read at connect time, so the
-//! form needs a real path — something a web `<input type="file">` cannot give
-//! it, since the File interface carries a name and bytes but never a location.
+//! Connection file paths must come from a native picker because the web File
+//! interface carries names and bytes but omits the full local path.
 //! The panel is driven with the same AppKit binding the CSV export already
 //! uses, so this costs no new dependency.
 
@@ -86,4 +85,27 @@ pub async fn choose_ca_file(app: &tauri::AppHandle) -> Result<Option<String>, St
         None,
     )
     .await
+}
+
+pub async fn choose_connection_path(
+    app: &tauri::AppHandle,
+    kind: &str,
+) -> Result<Option<String>, String> {
+    use std::path::PathBuf;
+
+    let (message, start) = match kind {
+        "kubeconfig" => (
+            "Choose the kubeconfig file.",
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".kube")),
+        ),
+        "kubectl" => ("Choose the kubectl executable.", None),
+        "sessionManagerPlugin" => ("Choose the session-manager-plugin executable.", None),
+        "sshAgentSocket" => (
+            "Choose the SSH agent socket.",
+            std::env::var_os("SSH_AUTH_SOCK")
+                .and_then(|socket| PathBuf::from(socket).parent().map(|path| path.to_owned())),
+        ),
+        _ => return Err("Unknown connection file type.".into()),
+    };
+    choose_file(app, message, start).await
 }

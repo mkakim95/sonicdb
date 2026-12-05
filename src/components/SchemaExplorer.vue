@@ -6,7 +6,7 @@ import type {
   DesignerHandoff,
 } from "../designer/useTableDesigner";
 import { computed, nextTick, ref, useTemplateRef } from "vue";
-import { ROOT } from "../metadata/tree";
+import { ROOT, SEPARATOR } from "../metadata/tree";
 import {
   containerMenu,
   guardedScript,
@@ -45,6 +45,7 @@ import {
 } from "../connections/colors";
 import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
 import { errorText } from "../connections/errors";
+import { shortcutLabel } from "../platform/shortcutLabels";
 
 /**
  * One tree for the whole sidebar: every connection is a root row and its
@@ -65,6 +66,7 @@ const props = defineProps<{
   states: Record<string, ConnectionState>;
   /** The connection the active SQL tab is bound to, or an empty string. */
   sessionProfileId: string;
+  sessionDatabase: string;
   sessionActive: boolean;
 }>();
 const emit = defineEmits<{
@@ -86,6 +88,7 @@ const emit = defineEmits<{
    * console stands for an object rather than for the database.
    */
   console: [request: ConsoleRequest];
+  insert: [sql: string];
 }>();
 export interface ConsoleRequest {
   /** Run the whole tab once it opens, as Run All would. */
@@ -115,6 +118,7 @@ const {
   folderOpen,
   rootOf,
   selected,
+  selectConnection,
   collapseAll,
   toggleFolder,
   toggleConnection,
@@ -309,6 +313,16 @@ function openNodeMenu(
   const items = fromSearch
     ? objectMenu(node, true)
     : objectItems(profile, node);
+  if (qualifiedName(profile, node))
+    items.push(
+      {
+        id: "insert",
+        label: "Insert into Editor",
+        glyph: "›_",
+        separated: true,
+      },
+      { id: "copy-qualified", label: "Copy Qualified Name", glyph: "⎘" },
+    );
   if (!items.length) return;
   menuTarget = { kind: "object", profile, node };
   void treeMenu.value?.openAt(event, `${node.kind} ${node.name}`, items);
@@ -329,6 +343,60 @@ function relationConsole(profile: ConnectionProfile, node: MetadataNode) {
       .map((part) => quoteIdentifier(profile.engine, part))
       .join("."),
   };
+}
+
+function qualifiedName(profile: ConnectionProfile, node: MetadataNode) {
+  const columnParentId = columnTableId(node);
+  const relation = parseRelationId(columnParentId ?? node.id);
+  if (!relation || (!columnParentId && !isDataRelation(node.kind))) return "";
+  const parts = [relation.namespace, relation.relation];
+  if (columnParentId)
+    parts.push(node.id.slice(node.id.lastIndexOf(SEPARATOR) + 1));
+  return parts.map((part) => quoteIdentifier(profile.engine, part)).join(".");
+}
+
+const canDragObject = (node: MetadataNode) =>
+  node.kind === "column" || isDataRelation(node.kind);
+
+function dragObject(event: DragEvent, profileId: string, node: MetadataNode) {
+  const profile = profileOf(profileId);
+  const sql = profile && qualifiedName(profile, node);
+  if (!sql || !event.dataTransfer) return event.preventDefault();
+  event.dataTransfer.setData("text/plain", sql);
+  event.dataTransfer.effectAllowed = "copy";
+}
+
+const connectionDragType = "application/x-sonicdb-connection";
+const draggedConnection = ref<ConnectionProfile | null>(null);
+
+function dragConnection(event: DragEvent, profile: ConnectionProfile) {
+  if (!event.dataTransfer) return;
+  event.dataTransfer.setData(connectionDragType, profile.id);
+  event.dataTransfer.effectAllowed = "move";
+  draggedConnection.value = profile;
+}
+
+function moveOverFolder(event: DragEvent, folder: string) {
+  if (
+    !draggedConnection.value ||
+    draggedConnection.value.folder === folder ||
+    !event.dataTransfer?.types.includes(connectionDragType)
+  )
+    return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+}
+
+function dropConnection(event: DragEvent, folder: string) {
+  const profile = draggedConnection.value;
+  if (
+    !profile ||
+    event.dataTransfer?.getData(connectionDragType) !== profile.id
+  )
+    return;
+  event.preventDefault();
+  draggedConnection.value = null;
+  if (profile.folder !== folder) emit("moveToFolder", profile.id, folder);
 }
 
 async function copyName(name: string) {
@@ -486,7 +554,11 @@ function chooseFromMenu(id: string) {
   const choice = parseObjectMenuId(id);
   if (choice) void prepareScript(profile, node, choice);
   else if (id === "copy") void copyName(node.name);
-  else if (id === "open") emit("open", { profile, node });
+  else if (id === "insert" || id === "copy-qualified") {
+    const sql = qualifiedName(profile, node);
+    if (sql && id === "insert") emit("insert", sql);
+    else if (sql) void copyName(sql);
+  } else if (id === "open") emit("open", { profile, node });
   else if (id === "ddl") void showDdl(profile, node);
   else if (id === "select") {
     const target = relationConsole(profile, node);
@@ -498,20 +570,28 @@ function chooseFromMenu(id: string) {
       });
   }
 }
-/**
- * ⌘O looks in every connection open in the tree, in every database open
- * under each: the ones a user has already said they are working in.
- */
 const goTo = useTemplateRef<InstanceType<typeof GoToTable>>("goTo");
+const goToProfiles = computed(() =>
+  desktop ? props.profiles.filter((profile) => !profile.redshiftDataApi) : [],
+);
 function goToSources(): GoToSource[] {
-  if (!desktop) return [];
-  return props.profiles
-    .filter((profile) => opened(profile.id) && !paused(profile.id))
-    .map((profile) => ({
-      profile,
-      databases: tree.openDatabases(profile.id),
-    }));
+  return goToProfiles.value.map((profile) => {
+    const databases = opened(profile.id) ? tree.openDatabases(profile.id) : [];
+    if (profile.id === props.sessionProfileId && props.sessionDatabase)
+      return {
+        profile,
+        databases: [
+          props.sessionDatabase,
+          ...databases.filter((name) => name !== props.sessionDatabase),
+        ],
+      };
+    return { profile, databases };
+  });
 }
+const openProfileIds = () =>
+  goToProfiles.value
+    .filter(({ id }) => opened(id) && !paused(id))
+    .map(({ id }) => id);
 function searchSource(source: GoToSource, text: string) {
   return tree.searchObjects(source.profile.id, text, source.databases);
 }
@@ -530,6 +610,7 @@ defineExpose({
     if (refreshProfile.value) refresh(refreshProfile.value);
   },
   goToTable: () => goTo.value?.open(),
+  focusSearch,
   revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
     reveal(request.hit, request.profileId),
 });
@@ -538,6 +619,17 @@ function onSearch(event: Event) {
   searchFor((event.target as HTMLInputElement).value);
 }
 const searchInput = ref<HTMLInputElement | null>(null);
+async function focusSearch() {
+  if (
+    !goToProfiles.value.some(({ id }) => id === target.value && !paused(id))
+  ) {
+    const profile = goToProfiles.value.find(({ id }) => !paused(id));
+    if (!profile) return;
+    selectConnection(profile.id);
+    await nextTick();
+  }
+  searchInput.value?.focus();
+}
 const hitList = ref<HTMLElement | null>(null);
 const searchable = computed(
   () =>
@@ -652,6 +744,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       class="explorer-search"
       type="search"
       aria-label="Search objects"
+      :title="shortcutLabel('focusSidebarSearch')"
       autocapitalize="off"
       autocorrect="off"
       spellcheck="false"
@@ -733,6 +826,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
         :title="`${hitLabel(hit)} · Right-click for actions`"
         :aria-label="hitLabel(hit)"
         :aria-description="`${kindDescription(hit.kind)}. Press Shift+F10 for actions.`"
+        :draggable="canDragObject(node)"
+        @dragstart="dragObject($event, target, node)"
         @click="$event.detail < 2 && reveal(hit)"
         @dblclick="openNode(target, node)"
         @contextmenu.prevent="openNodeMenu($event, target, node, true)"
@@ -764,6 +859,14 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
     >
       {{ state.searchError }}
     </p>
+    <div
+      v-if="draggedConnection?.folder"
+      class="explorer-folder-drop"
+      @dragover="moveOverFolder($event, '')"
+      @drop="dropConnection($event, '')"
+    >
+      Drop here to remove from folder
+    </div>
     <div
       ref="treeElement"
       class="explorer-tree"
@@ -802,10 +905,16 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             class="explorer-node folder-node"
             :style="indent(0)"
             :aria-selected="selected(row)"
-            :class="{ selected: selected(row) }"
+            :class="{
+              selected: selected(row),
+              'folder-drop-target':
+                draggedConnection && draggedConnection.folder !== row.name,
+            }"
             :title="row.name"
             :aria-level="1"
             :aria-expanded="folderOpen(row.name)"
+            @dragover="moveOverFolder($event, row.name)"
+            @drop="dropConnection($event, row.name)"
             @click="toggleFolder(row.name)"
             @contextmenu.prevent="openFolderMenu($event, row.name, row.held)"
             @keydown.shift.f10.prevent="
@@ -844,6 +953,9 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               "
               :aria-selected="selected(row)"
               :aria-busy="rootOf(row.profileId)?.loading || undefined"
+              :draggable="desktop"
+              @dragstart="dragConnection($event, row.profile)"
+              @dragend="draggedConnection = null"
               @click="toggleConnection(row.profile)"
               @contextmenu.prevent="openConnectionMenu($event, row.profileId)"
               @keydown.shift.f10.prevent="
@@ -864,13 +976,16 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               <span class="connection-item-main"
                 ><strong>{{ row.profile.name }}</strong
                 ><small
-                  ><span
-                    class="status-dot"
-                    :data-state="stateOf(row.profileId)"
-                  />{{ connectionAddress(row.profile) }} ·
-                  {{ engineLabel(row.profile) }} ·
-                  {{ connectionLabel(stateOf(row.profileId)) }}</small
+                  >{{ connectionAddress(row.profile) }} ·
+                  {{ engineLabel(row.profile) }}</small
                 ></span
+              ><span class="connection-state-badge">
+                <span
+                  class="status-dot"
+                  :data-state="stateOf(row.profileId)"
+                  aria-hidden="true"
+                />
+                {{ connectionLabel(stateOf(row.profileId)) }}</span
               ><abbr
                 v-if="row.profile.readOnly"
                 class="read-only-badge"
@@ -958,6 +1073,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                 .join(' · ')
             "
             :aria-description="kindDescription(row.row.node.kind)"
+            :draggable="canDragObject(row.row.node)"
+            @dragstart="dragObject($event, row.profileId, row.row.node)"
             @click="
               activate(row.profileId, row.row, !nodeActivation(row.row.node))
             "
@@ -1078,11 +1195,15 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       @handoff="handoff"
     />
     <TreeMenu ref="treeMenu" @choose="chooseFromMenu" />
-    <GoToTable
-      ref="goTo"
-      :sources="goToSources"
-      :search="searchSource"
-      @open="emit('open', $event)"
-    />
+    <Teleport to="body">
+      <GoToTable
+        ref="goTo"
+        :sources="goToSources"
+        :active-profile-id="sessionProfileId"
+        :open-profile-ids="openProfileIds"
+        :search="searchSource"
+        @open="emit('open', $event)"
+      />
+    </Teleport>
   </div>
 </template>

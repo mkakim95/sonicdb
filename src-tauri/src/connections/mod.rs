@@ -259,6 +259,14 @@ pub async fn choose_client_tls_file(app: tauri::AppHandle) -> Result<Option<Stri
 }
 
 #[tauri::command]
+pub async fn choose_connection_path(
+    app: tauri::AppHandle,
+    kind: String,
+) -> Result<Option<String>, String> {
+    key_picker::choose_connection_path(&app, &kind).await
+}
+
+#[tauri::command]
 pub async fn read_ca_certificate_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let Some(path) = key_picker::choose_ca_file(&app).await? else {
         return Ok(None);

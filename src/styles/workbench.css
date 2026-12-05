@@ -239,6 +239,28 @@
   font-size: 12px;
   color: var(--muted);
 }
+.toolbar-menu-search {
+  display: block;
+  position: sticky;
+  top: 0;
+  width: calc(100% - 8px);
+  margin: 4px;
+  padding: 5px 7px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  z-index: 1;
+}
+.database-list-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
 .transaction-menu {
   position: relative;
   display: flex;

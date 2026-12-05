@@ -41,6 +41,7 @@ import {
   type ConnectionState,
 } from "./queries/status";
 import SqlEditor from "./components/SqlEditor.vue";
+import type { EditorState, Transaction } from "@codemirror/state";
 import ConnectionManager from "./components/ConnectionManager.vue";
 import QueryHistory from "./components/QueryHistory.vue";
 import SavedQueries from "./components/SavedQueries.vue";
@@ -193,6 +194,7 @@ const {
   desktop,
   session,
   canNavigate,
+  mapEditorChanges,
   errorPosition,
   navigateError,
   runQuery: executeQuery,
@@ -214,7 +216,12 @@ const {
     profiles.value.find(
       (profile) => profile.id === sessions.states[id]?.profileId,
     )?.engine,
-  revealActiveError: (error) => editor.value?.revealError(error),
+  revealActiveError: (error) => {
+    if (verticalMode.value === "results") {
+      toggleVertical("results");
+      void nextTick(() => editor.value?.revealError(error));
+    } else editor.value?.revealError(error);
+  },
   autoReconnect: computed(() => preferences.values.autoReconnect),
   confirmDangerous: (id, sql, warnings) => {
     const tab = sessions.get(id);
@@ -342,6 +349,7 @@ const activeEngine = computed(
 const {
   databases,
   databasesLoading,
+  databasesError,
   loadDatabases,
   completion,
   completionStatus,
@@ -656,21 +664,25 @@ const saveableTargetKey = computed(() =>
 function insertSql(sql: string) {
   editor.value?.dispatch(activeTab.value.state.replaceSelection(sql));
 }
-type RunMode = "default" | "current" | "selection" | "all";
+async function insertExplorerSql(sql: string) {
+  if (verticalMode.value === "results") {
+    toggleVertical("results");
+    await nextTick();
+  }
+  insertSql(sql);
+}
+type RunMode = "default" | "current" | "selection" | "all" | "explain";
 async function doRun(mode: RunMode = "default") {
   const id = activeId.value;
   const { profileId, database } = session.value;
   const state = activeTab.value.state;
   const fullDocument = mode === "all";
+  const engine = activeProfile.value?.engine ?? session.value.snapshot?.engine;
   const selection = state.selection.main;
   if (mode === "selection" && selection.empty) return;
   const range = fullDocument
-    ? { document: state.doc, from: 0, sql: state.doc.toString() }
-    : captureExecution(
-        state,
-        activeProfile.value?.engine ?? session.value.snapshot?.engine,
-        mode === "current",
-      );
+    ? { document: state.doc, from: 0, sql: state.doc.toString(), engine }
+    : captureExecution(state, engine, mode === "current");
   if (
     canRunQuery(
       session.value,
@@ -680,7 +692,9 @@ async function doRun(mode: RunMode = "default") {
     )
   ) {
     const request =
-      activePage.value && range.sql === state.doc.toString()
+      mode !== "explain" &&
+      activePage.value &&
+      range.sql === state.doc.toString()
         ? undefined
         : queryParametersDialog.value?.open(range, activeEngine.value, id);
     const parameters = request ? await request : undefined;
@@ -699,13 +713,14 @@ async function doRun(mode: RunMode = "default") {
     )
       sessions.setTransactionMode(id, "auto");
     try {
+      const origin = parameters ? { ...range, parameters } : range;
       await runQuery(
         fullDocument,
-        parameters ? { ...range, parameters } : range,
+        mode === "explain" ? { ...origin, explain: true } : origin,
       );
     } finally {
       if (id === activeId.value && !session.value.busy)
-        editor.value?.highlightExecution(0, 0);
+        editor.value?.finishExecution();
     }
   }
 }
@@ -715,6 +730,14 @@ function runFromKeyboard(fullDocument = false) {
 function runWithMode(mode: RunMode) {
   if (edits.count(activeId.value)) void guarded(() => doRun(mode));
   else void doRun(mode);
+}
+function updateEditor(
+  state: EditorState,
+  id: string,
+  transactions: readonly Transaction[],
+) {
+  mapEditorChanges(id, transactions);
+  if (id === activeId.value) update(state);
 }
 const {
   queryExport,
@@ -943,6 +966,13 @@ const shortcuts = {
     edits.count(activeId.value) > 0 &&
     (void edits.submit(activeId.value), true),
   goToTable: () => connectionManager.value?.goToTable(),
+  focusSidebarSearch: async () => {
+    if (sidebarHidden.value) {
+      toggleTree();
+      await nextTick();
+    }
+    void connectionManager.value?.focusSearch();
+  },
   recentTabs: () => recentTabs.value?.open(),
   commandPalette: () => palette.value?.open(),
   cancelQuery: cancelActive,
@@ -1058,10 +1088,12 @@ const paletteCommands = computed(() =>
           ref="connectionManager"
           :states="connectionStates"
           :session-profile-id="session.profileId"
+          :session-database="sessionDatabase ?? activeDatabase"
           :session-active="session.bound"
           @profiles="profiles = $event"
           @open="openTableRows"
           @console="openConsole"
+          @insert="insertExplorerSql"
           @monitor="sessionMonitor?.open($event)"
         />
       </aside>
@@ -1120,6 +1152,7 @@ const paletteCommands = computed(() =>
           :desktop="desktop"
           :has-sql="hasSql"
           :has-selection="hasSelection"
+          :formatting="formatting"
           :exporting-query="!!queryExport?.busy"
           :can-export-loaded="!!resultOutput?.canExportLoaded"
           :editor-expanded="verticalMode === 'editor'"
@@ -1127,6 +1160,7 @@ const paletteCommands = computed(() =>
           @export-loaded="resultOutput?.exportLoaded($event)"
           :databases="databases"
           :databases-loading="databasesLoading"
+          :databases-error="databasesError"
           :database="activeDatabase"
           :database-lock="
             activePage
@@ -1138,6 +1172,7 @@ const paletteCommands = computed(() =>
           @load-databases="loadDatabases"
           @run="runFromKeyboard()"
           @run-mode="runWithMode($event)"
+          @format="formatActive()"
           @export-query="openQueryExport()"
           @redshift-s3="openRedshiftS3"
           @cancel="sessions.cancel(activeId)"
@@ -1214,7 +1249,7 @@ const paletteCommands = computed(() =>
             @open="openTableRows"
             @reveal="connectionManager?.revealTable($event)"
             :appearance="editorAppearance"
-            @change="update"
+            @change="updateEditor"
             @scroll="saveScroll"
             @ready="editorReady"
           />

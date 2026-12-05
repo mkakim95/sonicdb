@@ -10,6 +10,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ choose: [id: string] }>();
 const trigger = ref<HTMLElement | null>(null);
+const searchInput = ref<HTMLInputElement | null>(null);
+const search = ref("");
 const { root, menu, open, move, openMenu, closeMenu, onFocusOut, onEscape } =
   useMenu(() => trigger.value);
 void root;
@@ -23,6 +25,18 @@ const currentName = computed(
     currentProfile.value?.name ||
     (props.current ? "Removed profile" : "Select connection"),
 );
+const term = computed(() => search.value.trim().toLowerCase());
+const matching = computed(() =>
+  props.profiles.filter(({ name }) => name.toLowerCase().includes(term.value)),
+);
+const showUnbound = computed(() => "no connection".includes(term.value));
+
+async function showMenu(focusSearch = false) {
+  if (props.disabled) return;
+  search.value = "";
+  await openMenu(!focusSearch);
+  if (focusSearch) searchInput.value?.focus();
+}
 function choose(id: string) {
   closeMenu();
   emit("choose", id);
@@ -34,8 +48,8 @@ function choose(id: string) {
     class="database-menu connection-menu"
     @focusout="onFocusOut"
     @keydown.esc.stop.prevent="onEscape()"
-    @keydown.down.stop.prevent="open ? move(1) : openMenu()"
-    @keydown.up.stop.prevent="open ? move(-1) : openMenu()"
+    @keydown.down.stop.prevent="open ? move(1) : showMenu()"
+    @keydown.up.stop.prevent="open ? move(-1) : showMenu()"
   >
     <button
       ref="trigger"
@@ -47,7 +61,7 @@ function choose(id: string) {
       :aria-expanded="open"
       :value="current"
       :disabled="disabled"
-      @click="open ? closeMenu() : openMenu()"
+      @click="open ? closeMenu() : showMenu(true)"
     >
       <span
         v-if="colorOf(current)"
@@ -65,7 +79,19 @@ function choose(id: string) {
       role="menu"
       aria-label="Query connections"
     >
+      <input
+        ref="searchInput"
+        v-model="search"
+        class="toolbar-menu-search"
+        type="search"
+        aria-label="Search connections"
+        placeholder="Search connections…"
+        autocapitalize="off"
+        spellcheck="false"
+        @keydown.enter.prevent="move(1)"
+      />
       <button
+        v-if="showUnbound"
         class="menu-item"
         role="menuitemradio"
         data-profile-id=""
@@ -75,7 +101,7 @@ function choose(id: string) {
         No connection
       </button>
       <button
-        v-for="profile in profiles"
+        v-for="profile in matching"
         :key="profile.id"
         class="menu-item"
         role="menuitemradio"
@@ -103,6 +129,13 @@ function choose(id: string) {
               : "Redshift"
         }}</small>
       </button>
+      <p
+        v-if="!showUnbound && !matching.length"
+        class="database-menu-note"
+        role="status"
+      >
+        No connections match.
+      </p>
     </div>
   </div>
 </template>

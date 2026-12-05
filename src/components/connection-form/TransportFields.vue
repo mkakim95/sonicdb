@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConnectionField from "./ConnectionField.vue";
+import ConnectionPathField from "./ConnectionPathField.vue";
 import AwsResourcePicker from "./AwsResourcePicker.vue";
 import AwsSessionStatus from "../AwsSessionStatus.vue";
 import type { AwsManagedNode } from "../../ipc/generated/AwsManagedNode";
@@ -144,6 +145,14 @@ function changeIamEndpointPort(event: Event) {
 <template>
   <ConnectionSection
     title="Route &amp; SSH"
+    :expanded="
+      Boolean(
+        original?.ssh ||
+        original?.ssm ||
+        original?.kube ||
+        original?.redshiftDataApi,
+      )
+    "
     :detail="
       route === 'redshiftDataApi'
         ? 'Redshift Data API'
@@ -159,7 +168,7 @@ function changeIamEndpointPort(event: Event) {
     <ConnectionField
       class="connection-wide"
       field="route"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
       >Connection route
       <select
@@ -181,7 +190,7 @@ function changeIamEndpointPort(event: Event) {
     <template v-if="draft.kube">
       <ConnectionField
         field="kubeContext"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >Kubernetes context
         <input
@@ -200,7 +209,7 @@ function changeIamEndpointPort(event: Event) {
       </ConnectionField>
       <ConnectionField
         field="kubeNamespace"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >Namespace
         <input
@@ -228,7 +237,7 @@ function changeIamEndpointPort(event: Event) {
       <ConnectionField
         class="connection-wide"
         field="kubeTarget"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >Pod, service or label selector
         <input
@@ -241,22 +250,17 @@ function changeIamEndpointPort(event: Event) {
           spellcheck="false"
         />
       </ConnectionField>
-      <ConnectionField
+      <ConnectionPathField
         class="connection-wide"
         field="kubeconfig"
-        :issue="form.fieldIssue.value"
-        v-slot="{ inputAttrs }"
-        >Kubeconfig file
-        <input
-          v-bind="inputAttrs"
-          v-model.trim="draft.kube.kubeconfig"
-          placeholder="Default (KUBECONFIG or ~/.kube/config)"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-        />
-      </ConnectionField>
+        label="Kubeconfig file"
+        picker-label="Choose kubeconfig"
+        placeholder="Default (KUBECONFIG or ~/.kube/config)"
+        v-model="draft.kube.kubeconfig"
+        :issues="form.fieldIssues.value"
+        :disabled="busy || !desktop"
+        @choose="form.openConnectionPathPicker('kubeconfig')"
+      />
       <p class="connection-wide connection-help">
         Port is the remote port on the pod or service. Enter the database
         hostname in Host to use it for TLS verification and AWS IAM. SonicDB
@@ -274,7 +278,7 @@ function changeIamEndpointPort(event: Event) {
       <ConnectionField
         class="connection-wide"
         field="ssmTarget"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >SSM managed node
         <input
@@ -286,7 +290,7 @@ function changeIamEndpointPort(event: Event) {
       </ConnectionField>
       <ConnectionField
         field="ssmRegion"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >SSM region
         <input
@@ -346,7 +350,7 @@ function changeIamEndpointPort(event: Event) {
         <ConnectionField
           class="connection-grow"
           field="sshHost"
-          :issue="form.fieldIssue.value"
+          :issues="form.fieldIssues.value"
           v-slot="{ inputAttrs }"
           >SSH host<input
             v-bind="inputAttrs"
@@ -360,7 +364,7 @@ function changeIamEndpointPort(event: Event) {
         <ConnectionField
           class="connection-port"
           field="sshPort"
-          :issue="form.fieldIssue.value"
+          :issues="form.fieldIssues.value"
           v-slot="{ inputAttrs }"
           >SSH port<input
             v-model.number="draft.ssh!.port"
@@ -374,7 +378,7 @@ function changeIamEndpointPort(event: Event) {
       <ConnectionField
         class="connection-wide connection-nested"
         field="sshUsername"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >SSH username<input
           v-bind="inputAttrs"
@@ -404,7 +408,7 @@ function changeIamEndpointPort(event: Event) {
         v-if="sshAuth === 'privateKey'"
         class="connection-wide connection-nested"
         field="sshKey"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >SSH private key
         <div class="connection-inline-input">
@@ -428,24 +432,19 @@ function changeIamEndpointPort(event: Event) {
           </button>
         </div>
       </ConnectionField>
-      <ConnectionField
+      <ConnectionPathField
         v-if="sshAuth === 'agent'"
         class="connection-wide connection-nested"
         field="sshSocket"
-        :issue="form.fieldIssue.value"
-        v-slot="{ inputAttrs }"
-        >Agent socket
-        <input
-          v-model="draft.ssh!.agentSocketPath"
-          v-bind="inputAttrs"
-          name="ssh-agent-socket"
-          placeholder="Leave empty to use SSH_AUTH_SOCK"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-        />
-      </ConnectionField>
+        label="Agent socket"
+        picker-label="Choose SSH agent socket"
+        name="ssh-agent-socket"
+        placeholder="Leave empty to use SSH_AUTH_SOCK"
+        v-model="draft.ssh!.agentSocketPath"
+        :issues="form.fieldIssues.value"
+        :disabled="busy || !desktop"
+        @choose="form.openConnectionPathPicker('sshAgentSocket')"
+      />
       <p v-if="sshAuth === 'agent'" class="connection-wide connection-help">
         SonicDB asks the agent to sign the login. No key or passphrase is read
         or saved.
@@ -457,7 +456,7 @@ function changeIamEndpointPort(event: Event) {
         <ConnectionField
           class="connection-grow"
           field="sshSecret"
-          :issue="form.fieldIssue.value"
+          :issues="form.fieldIssues.value"
           v-slot="{ inputAttrs }"
           >{{ sshSecretLabel
           }}<input
@@ -517,13 +516,21 @@ function changeIamEndpointPort(event: Event) {
   <ConnectionSection
     v-if="!draft.redshiftDataApi"
     title="TLS / SSL"
+    :expanded="
+      Boolean(
+        original &&
+        (original.tlsMode !== 'disable' ||
+          original.endpointHostname ||
+          original.iamEndpointPort != null),
+      )
+    "
     :detail="useSsl ? draft.tlsMode : 'Off'"
   >
     <ConnectionField
       class="connection-wide"
       checkbox
       field="tlsEnabled"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
     >
       <input
@@ -539,7 +546,7 @@ function changeIamEndpointPort(event: Event) {
       v-if="useSsl && !draft.ssm"
       class="connection-wide connection-nested"
       field="tlsMode"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
     >
       Certificate check<select
@@ -563,7 +570,7 @@ function changeIamEndpointPort(event: Event) {
       v-if="draft.engine !== 'clickhouse' && (useSsl || draft.endpointHostname)"
       class="connection-wide connection-nested"
       field="endpointHostname"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
     >
       Endpoint hostname
@@ -583,7 +590,7 @@ function changeIamEndpointPort(event: Event) {
       "
       class="connection-wide connection-nested"
       field="iamEndpointPort"
-      :issue="form.fieldIssue.value"
+      :issues="form.fieldIssues.value"
       v-slot="{ inputAttrs }"
     >
       IAM endpoint port
@@ -668,7 +675,7 @@ function changeIamEndpointPort(event: Event) {
       <ConnectionField
         class="connection-wide connection-nested"
         field="clientCertificate"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >Client certificate
         <div class="connection-inline-input">
@@ -695,7 +702,7 @@ function changeIamEndpointPort(event: Event) {
       <ConnectionField
         class="connection-wide connection-nested"
         field="clientKey"
-        :issue="form.fieldIssue.value"
+        :issues="form.fieldIssues.value"
         v-slot="{ inputAttrs }"
         >Client key (PKCS#8)
         <div class="connection-inline-input">

@@ -1,35 +1,43 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, useId } from "vue";
 import type {
   ConnectionField,
   ConnectionFieldIssue,
 } from "../../connections/form";
 const props = defineProps<{
   field: ConnectionField;
-  issue: ConnectionFieldIssue | null;
+  issues: readonly ConnectionFieldIssue[];
   checkbox?: boolean;
 }>();
-const invalid = computed(() => props.issue?.field === props.field);
+const messageId = useId();
+const messages = computed(() => [
+  ...new Set(
+    props.issues
+      .filter(({ field }) => field === props.field)
+      .map(({ message }) => message),
+  ),
+]);
 const inputAttrs = computed(() =>
-  invalid.value
+  messages.value.length
     ? {
         "aria-invalid": true as const,
-        "aria-describedby": "connection-field-error",
+        "aria-describedby": messageId,
       }
     : {},
 );
 </script>
 <template>
-  <div class="connection-field">
+  <div class="connection-field" :data-validation-field="field">
     <label :class="{ 'connection-checkbox': checkbox }"
       ><slot :input-attrs="inputAttrs"
     /></label>
-    <span
-      v-if="invalid"
-      id="connection-field-error"
+    <div
+      v-if="messages.length"
+      :id="messageId"
       class="connection-inline-error"
       role="alert"
-      >{{ issue?.message }}</span
     >
+      <div v-for="message in messages" :key="message">{{ message }}</div>
+    </div>
   </div>
 </template>

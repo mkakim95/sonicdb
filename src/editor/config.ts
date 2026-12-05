@@ -1,5 +1,6 @@
 import { builtinCallHighlight } from "./builtinCallHighlight";
 import { queryErrorField } from "./queryError";
+import { sqlEntryHint } from "../platform/shortcutLabels";
 import { executedStatementField } from "./executedStatement";
 import {
   Compartment,
@@ -671,7 +672,7 @@ export function createSqlState(
       syntaxHighlighting(highlight),
       theme,
       editorAppearance.of(editorAppearanceFor(appearance)),
-      placeholder("Write a SQL query…"),
+      placeholder(sqlEntryHint()),
       EditorView.contentAttributes.of({
         "aria-label": "SQL editor",
         spellcheck: "false",

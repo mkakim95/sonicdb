@@ -76,6 +76,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         chosenKeyPath: null as string | null,
         keyPickerFailure: "",
         awsExpiresAt: "2000-01-01T00:00:00Z",
+        awsStatusProfiles: [] as string[],
         databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
         databasesFailure: "",
         databaseCalls: [] as { password: string; databases: string[] }[],
@@ -148,10 +149,12 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             ssoSession: "dev",
           },
         ],
-        aws_sso_status: ({ profile }) =>
-          profile === "dev-sso"
+        aws_sso_status: ({ profile }) => {
+          state.awsStatusProfiles.push(profile);
+          return profile === "dev-sso"
             ? { profile, expiresAt: state.awsExpiresAt }
-            : null,
+            : null;
+        },
         sign_in_aws_sso: ({ profile }) => {
           state.awsExpiresAt = new Date(Date.now() + 3_600_000).toISOString();
           return { profile, expiresAt: state.awsExpiresAt };
@@ -198,6 +201,15 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         read_ca_certificate_file: () =>
           "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----",
         choose_client_tls_file: () => "/tmp/client.pem",
+        choose_connection_path: ({ kind }) =>
+          (
+            ({
+              kubeconfig: "/tmp/config",
+              kubectl: "/tmp/bin/kubectl",
+              sessionManagerPlugin: "/tmp/bin/session-manager-plugin",
+              sshAgentSocket: "/tmp/agent.sock",
+            }) as Record<string, string>
+          )[kind] ?? null,
         choose_ssh_private_key: () => {
           if (state.keyPickerFailure) throw state.keyPickerFailure;
           return state.chosenKeyPath;
@@ -250,10 +262,11 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
 }
 
 async function openSection(page: Page, title: string) {
-  await page
+  const summary = page
     .locator(".connection-dialog summary")
-    .getByText(title, { exact: true })
-    .click();
+    .getByText(title, { exact: true });
+  if (!(await summary.evaluate((title) => title.closest("details")?.open)))
+    await summary.click();
 }
 
 /**
@@ -325,7 +338,7 @@ test("connection actions stay visible while only the fields scroll at 1280×720"
   for (const name of ["Test connection", "Save connection"])
     await expect(actions.getByRole("button", { name })).toBeInViewport();
   await actions.getByRole("button", { name: "Save connection" }).click();
-  await expect(dialog.locator("#connection-field-error")).toBeInViewport();
+  await expect(dialog.getByLabel("Host", { exact: true })).toBeFocused();
 });
 
 test("only General opens initially and each connection section has a summary", async ({
@@ -345,15 +358,47 @@ test("only General opens initially and each connection section has a summary", a
       dialog.locator("summary").getByText(title, { exact: true }),
     ).toBeVisible();
   await expect(dialog.locator("details[open]")).toHaveCount(1);
-  const additional = dialog.locator(".connection-advanced");
-  await expect(additional).toContainText("Advanced");
-  await expect(
-    dialog.getByRole("combobox", { name: "Folder", exact: true }),
-  ).toBeHidden();
-  await additional.getByText("Advanced", { exact: true }).click();
   await expect(
     dialog.getByRole("combobox", { name: "Folder", exact: true }),
   ).toBeVisible();
+});
+
+test("one save attempt shows invalid fields throughout the connection form", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  const dialog = page.getByRole("dialog");
+  await openSection(page, "Route & SSH");
+  await dialog.getByLabel("Connection route").selectOption("ssh");
+  await dialog.getByText("Route & SSH", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Save connection" }).click();
+
+  const host = dialog.getByLabel("Host", { exact: true });
+  await expect(host).toBeFocused();
+  await expect(host).toHaveAccessibleDescription("Host is required");
+  await expect(
+    dialog.getByLabel("Database", { exact: true }),
+  ).toHaveAccessibleDescription("Database is required");
+  await expect(dialog.getByLabel("SSH host", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByLabel("SSH host", { exact: true }),
+  ).toHaveAccessibleDescription("SSH host is required");
+  await host.fill("db.example.test");
+  await expect(host).not.toHaveAttribute("aria-invalid");
+  await expect(dialog.getByLabel("SSH host", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+});
+
+test("opening a profile reveals its configured sections", async ({ page }) => {
+  await native(page, [{ ...tunnelProfile, databases: ["analytics"] }]);
+  await connectionAction(page, "SSH Profile", "Edit…");
+  const dialog = page.getByRole("dialog");
+  const expanded = dialog.locator("details[open] summary");
+  for (const title of ["Route & SSH", "TLS / SSL", "Databases"])
+    await expect(expanded.getByText(title, { exact: true })).toBeVisible();
 });
 
 test("PostgreSQL URL import fills an editable form and sends its secret only as a credential action", async ({
@@ -797,9 +842,6 @@ test("the connection route stays selectable across direct, SSH, and SSM", async 
   await expect(plugin).toBeFocused();
   await expect(plugin).toHaveAttribute("aria-invalid", "true");
   await expect(plugin).toHaveAccessibleDescription(/full path/);
-  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
-    "full path",
-  );
   await route.selectOption("direct");
   await expect(page.getByLabel("SSM managed node")).toBeHidden();
 });
@@ -860,6 +902,44 @@ test("a Kubernetes route sends its settings and names the cluster in the sidebar
   await openSection(page, "Route & SSH");
   await expect(route).toHaveValue("kube");
   await expect(target).toHaveValue("svc/postgres");
+});
+
+test("native path choices fill the Kubernetes, SSM and SSH agent settings", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page);
+  await openSection(page, "Route & SSH");
+  const dialog = page.getByRole("dialog");
+  const route = dialog.getByLabel("Connection route");
+  await route.selectOption("kube");
+  await dialog.getByRole("button", { name: "Choose kubeconfig" }).click();
+  await expect(dialog.getByLabel("Kubeconfig file")).toHaveValue("/tmp/config");
+
+  await openSection(page, "Advanced");
+  await dialog
+    .getByRole("button", { name: "Choose kubectl", exact: true })
+    .click();
+  await expect(dialog.getByLabel("kubectl path")).toHaveValue(
+    "/tmp/bin/kubectl",
+  );
+
+  await route.selectOption("ssm");
+  await dialog
+    .getByRole("button", { name: "Choose Session Manager plugin" })
+    .click();
+  await expect(dialog.getByLabel("Session Manager plugin path")).toHaveValue(
+    "/tmp/bin/session-manager-plugin",
+  );
+
+  await route.selectOption("ssh");
+  await dialog
+    .getByRole("combobox", { name: "Authentication", exact: true })
+    .selectOption("agent");
+  await dialog.getByRole("button", { name: "Choose SSH agent socket" }).click();
+  await expect(dialog.locator('[name="ssh-agent-socket"]')).toHaveValue(
+    "/tmp/agent.sock",
+  );
 });
 
 // Unticking the box to look at the form without the tunnel must not cost the
@@ -969,9 +1049,9 @@ test("a saved database password cannot be kept across a bastion change", async (
     ),
   ).toBeVisible();
   await page.getByRole("button", { name: "Save connection" }).click();
-  await expect(page.locator("#connection-field-error")).toContainText(
-    "Enter the password again",
-  );
+  await expect(
+    page.getByLabel("Password", { exact: true }),
+  ).toHaveAccessibleDescription(/Enter the password again/);
   await page.getByRole("button", { name: "Forget it" }).click();
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.locator("dialog.connection-dialog")).toBeHidden();
@@ -1399,7 +1479,6 @@ test("folders group connections in the tree, and the form files one into them", 
   // Filing a connection is one field in the form, offering the folders that
   // already exist rather than asking the user to remember them.
   await connectionAction(page, "@172.17.10.31", "Edit…");
-  await page.getByText("Advanced", { exact: true }).click();
   const field = page.getByRole("combobox", { name: "Folder", exact: true });
   await expect(
     page.locator("#connection-folders option[value='mock-server']"),
@@ -1551,7 +1630,6 @@ test("a folder can be made empty, filed into, and deleted while empty", async ({
   await expect(
     page.locator("#connection-folders option[value='staging']"),
   ).toHaveCount(1);
-  await page.getByText("Advanced", { exact: true }).click();
   await page
     .getByRole("combobox", { name: "Folder", exact: true })
     .fill("staging");
@@ -1737,7 +1815,9 @@ test("a saved SSH password profile switches to agent without a hidden credential
   await page
     .getByRole("combobox", { name: "Authentication" })
     .selectOption("agent");
-  await expect(page.getByLabel("Agent socket")).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Agent socket", exact: true }),
+  ).toBeVisible();
   await page.getByLabel("Show all databases in the explorer").uncheck();
   await expect(
     page.getByRole("button", { name: "Load from server", exact: true }),
@@ -1988,6 +2068,25 @@ test("moves a connection from a keyboard submenu and renames the populated folde
   await expect(conn).toHaveAttribute("aria-level", "2");
 });
 
+test("drags a connection into a folder and back to the top level", async ({
+  page,
+}) => {
+  await native(page, [
+    { ...profile, id: "loose", name: "Warehouse" },
+    { ...profile, id: "filed", name: "Development", folder: "Team" },
+  ]);
+  const connection = page.getByRole("treeitem", { name: /^Warehouse/ });
+  const folder = page.getByRole("treeitem", { name: /Folder Team/ });
+  await connection.dragTo(folder);
+  await expect(connection).toHaveAttribute("aria-level", "2");
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await connection.dispatchEvent("dragstart", { dataTransfer: transfer });
+  await page
+    .getByText("Drop here to remove from folder")
+    .dispatchEvent("drop", { dataTransfer: transfer });
+  await expect(connection).toHaveAttribute("aria-level", "1");
+});
+
 test("an empty folder replaces the quick-create choices and URL import focuses the URL", async ({
   page,
 }) => {
@@ -2100,8 +2199,19 @@ test("signs in, discovers AWS endpoints, and tests with a secret reference", asy
   await native(page);
   await addDataSource(page, "Amazon Aurora PostgreSQL");
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("AWS profile", { exact: true }).fill("dev-sso");
+  const awsProfile = dialog.getByLabel("AWS profile", { exact: true });
+  await awsProfile.evaluate(async (input: HTMLInputElement) => {
+    for (const text of ["d", "dev", "dev-sso"]) {
+      input.value = text;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      await Promise.resolve();
+    }
+  });
   await expect(dialog.getByText("AWS SSO expired (dev-sso)")).toBeVisible();
+  const queriedProfiles = await page.evaluate(
+    () => (window as any).__connectionTest.awsStatusProfiles,
+  );
+  expect(queriedProfiles.filter(Boolean)).toEqual(["dev-sso"]);
   await dialog.getByRole("button", { name: "Sign in with AWS SSO" }).click();
   await expect(dialog.getByText(/AWS SSO \(dev-sso\) expires/)).toBeVisible();
 
@@ -2110,6 +2220,15 @@ test("signs in, discovers AWS endpoints, and tests with a secret reference", asy
     .getByRole("button", { name: "Discover Aurora clusters" })
     .click();
   const clusters = dialog.getByRole("combobox", { name: "Aurora clusters" });
+  expect(
+    await clusters.evaluate((picker) =>
+      Boolean(
+        picker.compareDocumentPosition(
+          document.querySelector('[name="host"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ),
+  ).toBe(true);
   await expect(
     clusters.getByRole("option", { name: /orders \(Reader\)/ }),
   ).toHaveCount(1);

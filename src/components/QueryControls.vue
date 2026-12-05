@@ -24,12 +24,14 @@ const props = defineProps<{
   desktop: boolean;
   hasSql: boolean;
   hasSelection: boolean;
+  formatting?: boolean;
   exportingQuery: boolean;
   canExportLoaded?: boolean;
   editorExpanded?: boolean;
   /** The databases of the chosen connection's server the tab could run in. */
   databases: string[];
   databasesLoading: boolean;
+  databasesError?: string;
   /** The database the tab runs in, the profile's own when it names none. */
   database: string;
   /**
@@ -73,7 +75,8 @@ const emit = defineEmits<{
   database: [name: string];
   loadDatabases: [];
   run: [];
-  runMode: [mode: "current" | "selection" | "all"];
+  runMode: [mode: "current" | "selection" | "all" | "explain"];
+  format: [];
   exportQuery: [];
   exportLoaded: [format: "csv" | "json"];
   redshiftS3: [];
@@ -175,21 +178,31 @@ const transaction = computed(() =>
   transactionStatus(props.session, now.value, props.warnAfterSeconds),
 );
 const transactionName = computed(() =>
-  props.session.transactionMode === "manual" &&
-  transaction.value.label !== "Failed"
-    ? "Manual"
-    : transaction.value.label === "None"
-      ? "Auto"
-      : transaction.value.label,
+  transaction.value.label === "None"
+    ? props.session.transactionMode === "manual"
+      ? "Manual"
+      : "Auto"
+    : transaction.value.label,
+);
+const failedTransaction = computed(() => transaction.value.label === "Failed");
+const showTransactionActions = computed(
+  () =>
+    props.session.transactionMode === "manual" ||
+    (props.session.snapshot?.connected &&
+      props.session.snapshot.transaction !== "none"),
 );
 const activity = computed(() => sessionState(props.session));
 function toggleRunMenu() {
   if (runMenuOpen.value) closeRunMenu();
   else void openRunMenu();
 }
-function chooseRunMode(mode: "current" | "selection" | "all") {
+function chooseRunMode(mode: "current" | "selection" | "all" | "explain") {
   closeRunMenu();
   emit("runMode", mode);
+}
+function chooseFormat() {
+  closeRunMenu();
+  emit("format");
 }
 function toggleTransactionMenu() {
   if (transactionMenuOpen.value) closeTransactionMenu();
@@ -315,12 +328,17 @@ defineExpose({ chooseConnection });
       <button
         v-else
         class="run-button"
-        aria-label="Run query"
-        :title="shortcutLabel('run', 'Run selection or current query')"
+        :aria-label="hasSelection ? 'Run selection' : 'Run query'"
+        :title="
+          shortcutLabel(
+            'run',
+            hasSelection ? 'Run selection' : 'Run current query',
+          )
+        "
         :disabled="!canRun"
         @click="emit('run')"
       >
-        ▶ Run
+        ▶ {{ hasSelection ? "Run selection" : "Run" }}
       </button>
       <button
         v-if="!session.busy"
@@ -329,7 +347,7 @@ defineExpose({ chooseConnection });
         aria-label="Run options"
         aria-haspopup="menu"
         :aria-expanded="runMenuOpen"
-        :disabled="!canRun"
+        :disabled="!canRun && (!hasSql || formatting)"
         @click="toggleRunMenu"
       >
         ▾
@@ -344,6 +362,7 @@ defineExpose({ chooseConnection });
         <button
           class="menu-item"
           role="menuitem"
+          :disabled="!canRun"
           @click="chooseRunMode('current')"
         >
           Current query
@@ -354,7 +373,7 @@ defineExpose({ chooseConnection });
         <button
           class="menu-item"
           role="menuitem"
-          :disabled="!hasSelection"
+          :disabled="!canRun || !hasSelection"
           @click="chooseRunMode('selection')"
         >
           Selection
@@ -362,9 +381,32 @@ defineExpose({ chooseConnection });
             >{{ shortcutLabel("run") }} · with selection</span
           >
         </button>
-        <button class="menu-item" role="menuitem" @click="chooseRunMode('all')">
+        <button
+          class="menu-item"
+          role="menuitem"
+          :disabled="!canRun"
+          @click="chooseRunMode('all')"
+        >
           Entire script
           <span class="menu-hint">{{ shortcutLabel("runAll") }}</span>
+        </button>
+        <button
+          class="menu-item"
+          role="menuitem"
+          :disabled="!canRun"
+          @click="chooseRunMode('explain')"
+        >
+          EXPLAIN
+          <span class="menu-hint">Plan only</span>
+        </button>
+        <button
+          class="menu-item"
+          role="menuitem"
+          :disabled="!hasSql || formatting"
+          @click="chooseFormat"
+        >
+          Format SQL
+          <span class="menu-hint">{{ shortcutLabel("format") }}</span>
         </button>
       </div>
     </div>
@@ -384,6 +426,7 @@ defineExpose({ chooseConnection });
       :confirmed="confirmedDatabase"
       :databases="databases"
       :loading="databasesLoading"
+      :error="databasesError"
       :disabled="
         !desktop || session.busy || session.closing || session.checking
       "
@@ -407,9 +450,18 @@ defineExpose({ chooseConnection });
       <button
         ref="transactionTrigger"
         class="transaction-trigger"
-        :class="{ 'transaction-warning': transaction.warn }"
+        :class="{
+          'transaction-warning': transaction.warn,
+          'transaction-failed': failedTransaction,
+        }"
         :aria-label="`Tx: ${transactionName}${transaction.elapsed ? `, ${transaction.elapsed}` : ''}${transaction.warn ? ', open too long' : ''}`"
-        :title="transaction.warn ? 'Transaction open too long' : ''"
+        :title="
+          failedTransaction
+            ? 'Roll back the failed transaction'
+            : transaction.warn
+              ? 'Transaction open too long'
+              : ''
+        "
         aria-haspopup="menu"
         :aria-expanded="transactionMenuOpen"
         :disabled="
@@ -481,7 +533,7 @@ defineExpose({ chooseConnection });
       </div>
     </div>
     <div
-      v-if="session.profileId && manualTransactions"
+      v-if="session.profileId && manualTransactions && showTransactionActions"
       class="transaction-actions"
       role="group"
       aria-label="Transaction actions"

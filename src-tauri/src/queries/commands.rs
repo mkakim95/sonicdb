@@ -6,6 +6,46 @@ use crate::connections::model::{validate_id, validate_identity, Engine};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
+const EXPLAIN_PREFIX: &str = "EXPLAIN ";
+
+fn plan_sql(sql: &str, engine: &Engine) -> Result<String, String> {
+    use super::sql_scan::{parenthesis_closures, scan, scan_with_string_mode, Token};
+    if sql.len() > 1024 * 1024 - EXPLAIN_PREFIX.len() || sql.contains('\0') {
+        return Err("SQL must be at most 1 MiB, without NUL characters.".into());
+    }
+    let supported = |tokens: Vec<Token<'_>>| {
+        let body = match tokens.as_slice() {
+            [body @ .., Token::Symbol(b';')] => body,
+            body => body,
+        };
+        let command = body
+            .iter()
+            .find(|token| !matches!(token, Token::Symbol(b'(')));
+        parenthesis_closures(body).is_ok()
+            && !body
+                .iter()
+                .any(|token| matches!(token, Token::Symbol(b';')))
+            && command.is_some_and(|token| {
+                token.is_word("SELECT")
+                    || token.is_word("WITH")
+                    || (*engine == Engine::PostgreSql
+                        && ["VALUES", "TABLE", "INSERT", "UPDATE", "DELETE", "MERGE"]
+                            .iter()
+                            .any(|verb| token.is_word(verb)))
+            })
+    };
+    let standard = scan(sql, engine).ok().map(supported);
+    // A PostgreSQL session can interpret backslashes in ordinary strings.
+    // Reject an extra statement in either interpretation that can parse.
+    let legacy = (*engine == Engine::PostgreSql && sql.contains('\\'))
+        .then(|| scan_with_string_mode(sql, engine, true).ok().map(supported))
+        .flatten();
+    if standard.or(legacy) != Some(true) || legacy == Some(false) {
+        return Err("EXPLAIN needs one supported statement. Select a single query without EXPLAIN and try again.".into());
+    }
+    Ok(format!("{EXPLAIN_PREFIX}{sql}"))
+}
+
 #[tauri::command]
 pub async fn query_safety<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -43,6 +83,64 @@ pub async fn execute_query<R: tauri::Runtime>(
     dangerous_confirmed: Option<bool>,
     history_sql: Option<String>,
 ) -> Result<QueryOutcome, String> {
+    execute_sql(
+        app,
+        state,
+        tab_id,
+        profile_id,
+        query_id,
+        sql,
+        database,
+        table_read,
+        dangerous_confirmed,
+        history_sql,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn explain_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    profile_id: String,
+    query_id: String,
+    sql: String,
+    database: Option<String>,
+    history_sql: Option<String>,
+) -> Result<QueryOutcome, String> {
+    execute_sql(
+        app,
+        state,
+        tab_id,
+        profile_id,
+        query_id,
+        sql,
+        database,
+        None,
+        None,
+        history_sql.map(|sql| format!("{EXPLAIN_PREFIX}{sql}")),
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_sql<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, SessionManager>,
+    tab_id: String,
+    profile_id: String,
+    query_id: String,
+    sql: String,
+    database: Option<String>,
+    table_read: Option<super::table_read::TableReadRequest>,
+    dangerous_confirmed: Option<bool>,
+    history_sql: Option<String>,
+    explain: bool,
+) -> Result<QueryOutcome, String> {
     let current_draft = connections::profile_target(
         app.clone(),
         app.state::<connections::ConnectionsState>().inner(),
@@ -51,6 +149,11 @@ pub async fn execute_query<R: tauri::Runtime>(
     .await?;
     let read_only = current_draft.read_only;
     let engine = current_draft.engine.clone();
+    let sql = if explain {
+        plan_sql(&sql, &engine)?
+    } else {
+        sql
+    };
     if read_only && !super::read_only::allows_sql_for_engine(&sql, &engine) {
         return Err(super::read_only::REFUSAL.into());
     }
@@ -94,6 +197,11 @@ pub async fn execute_query<R: tauri::Runtime>(
             let (mut draft, password, tunnel) =
                 connections::session_credentials(app.clone(), connection_state.inner(), profile_id)
                     .await?;
+            if explain && (!current_draft.same_target(&draft) || read_only != draft.read_only) {
+                return Err(
+                    "The connection changed while preparing the EXPLAIN plan. Try again.".into(),
+                );
+            }
             // Moved after the secret was resolved, never before: the password
             // belongs to a role on a server, and its stored entry is found by
             // the profile's own target. Reaching another database of that same
@@ -740,6 +848,37 @@ pub fn cancel_query_export(state: tauri::State<'_, SessionManager>, export_id: S
     if let Some((id, progress)) = state.active_export.lock().unwrap().as_ref() {
         if id == &export_id {
             progress.cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+mod explain_tests {
+    use super::*;
+
+    #[test]
+    fn explain_wraps_one_statement_without_analyze() {
+        for engine in [Engine::PostgreSql, Engine::Redshift, Engine::ClickHouse] {
+            let sql = "-- Comment\nSELECT 'value; with semicolon';";
+            assert_eq!(plan_sql(sql, &engine).unwrap(), format!("EXPLAIN {sql}"));
+        }
+        assert_eq!(
+            plan_sql("DELETE FROM fixture", &Engine::PostgreSql).unwrap(),
+            "EXPLAIN DELETE FROM fixture"
+        );
+    }
+
+    #[test]
+    fn explain_rejects_extra_statements_and_existing_explain() {
+        for engine in [Engine::PostgreSql, Engine::Redshift, Engine::ClickHouse] {
+            for sql in [
+                "EXPLAIN ANALYZE SELECT 1",
+                "SELECT 1; DELETE FROM fixture",
+                ";SELECT 1",
+                "SELECT (1; DELETE FROM fixture)",
+            ] {
+                assert!(plan_sql(sql, &engine).is_err(), "{engine:?} {sql}");
+            }
         }
     }
 }

@@ -1,6 +1,8 @@
+import type { CommandArgs } from "../../src/ipc/commands";
 import { chooseConnection } from "./chooseConnection";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
 import type { MetadataKind } from "../../src/ipc/generated/MetadataKind";
+import type { QueryOutcome } from "../../src/ipc/generated/QueryOutcome";
 import { installNativeMock, nativeProfileDefaults } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -37,6 +39,7 @@ async function native(page: Page, schemaCount = 2) {
       const state = {
         /** `database|sql` for every submission, empty for the profile's own. */
         executed: [] as string[],
+        explained: [] as string[],
         closed: [] as string[],
         children: [] as (string | null)[],
         fileSaves: [] as string[],
@@ -44,6 +47,86 @@ async function native(page: Page, schemaCount = 2) {
       /** A session left in a transaction by `BEGIN`, until it is closed. */
       const open = new Set<string>();
       const paths: Record<string, string[]> = {};
+      const submit = (
+        args: CommandArgs<"execute_query">,
+        explain = false,
+      ): QueryOutcome => {
+        const sql = String(args.sql ?? "");
+        const failed = sql.includes("bad_name");
+        const tab = String(args.tabId);
+        (explain ? state.explained : state.executed).push(
+          `${args.database ?? ""}|${sql}`,
+        );
+        if (!explain && /^\s*BEGIN/i.test(sql)) open.add(tab);
+        if (!explain && /^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
+          paths[tab] = ["sales", "public"];
+        if (!explain && /^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
+        return {
+          analysisAvailable: false,
+          queryId: args.queryId,
+          status: failed ? ("failed" as const) : ("completed" as const),
+          elapsedMs: 1,
+          rowsSeen: "0",
+          message: failed ? "Query failed." : "Done",
+          session: {
+            currentDatabase: null,
+            profileId: only.id,
+            engine: "postgresql" as const,
+            activity: "idle" as const,
+            transaction: open.has(tab)
+              ? ("active" as const)
+              : ("none" as const),
+            affinity: "clean" as const,
+            connected: true,
+            queryId: null,
+            transactionStartedAt: open.has(tab) ? Date.now() : null,
+            capabilities: ["sessionState", "manualTransactions"],
+            searchPath: paths[tab] ?? [
+              args.database === "reporting" ? "marts" : "public",
+            ],
+          },
+          result: {
+            tableNodeId: null,
+            resultId: String(args.queryId),
+            status: failed ? ("failed" as const) : ("completed" as const),
+            sets:
+              (explain || /^\s*SELECT/i.test(sql)) && !failed
+                ? [
+                    {
+                      rowVersions: false,
+                      rowCount: 1,
+                      columns: [
+                        {
+                          name: explain ? "QUERY PLAN" : "n",
+                          nativeType: "int4",
+                          nativeTypeId: 23,
+                          typeModifier: -1,
+                          nullable: false,
+                          representation: "textOrBinary" as const,
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            rowsRetained:
+              (explain || /^\s*SELECT/i.test(sql)) && !failed ? 1 : 0,
+            retainedBytes: 0,
+            limitReason: null,
+          },
+          messages: failed
+            ? [
+                {
+                  kind: "error",
+                  text: "column bad_name does not exist",
+                  sqlState: "42703",
+                  position: 8,
+                  truncated: false,
+                },
+              ]
+            : [],
+          messagesTruncated: false,
+        };
+      };
       Object.assign(window, {
         __consoleTest: state,
         isTauri: true,
@@ -177,80 +260,8 @@ async function native(page: Page, schemaCount = 2) {
               open.delete(String(args.tabId));
               delete paths[String(args.tabId)];
             },
-            execute_query: (args) => {
-              const sql = String(args.sql ?? "");
-              const failed = sql.includes("bad_name");
-              const tab = String(args.tabId);
-              state.executed.push(`${args.database ?? ""}|${sql}`);
-              if (/^\s*BEGIN/i.test(sql)) open.add(tab);
-              if (/^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
-                paths[tab] = ["sales", "public"];
-              if (/^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
-              return {
-                analysisAvailable: false,
-                queryId: args.queryId,
-                status: failed ? ("failed" as const) : ("completed" as const),
-                elapsedMs: 1,
-                rowsSeen: "0",
-                message: failed ? "Query failed." : "Done",
-                session: {
-                  currentDatabase: null,
-                  profileId: only.id,
-                  engine: "postgresql" as const,
-                  activity: "idle" as const,
-                  transaction: open.has(tab)
-                    ? ("active" as const)
-                    : ("none" as const),
-                  affinity: "clean" as const,
-                  connected: true,
-                  queryId: null,
-                  transactionStartedAt: open.has(tab) ? Date.now() : null,
-                  capabilities: ["sessionState", "manualTransactions"],
-                  searchPath: paths[tab] ?? [
-                    args.database === "reporting" ? "marts" : "public",
-                  ],
-                },
-                result: {
-                  tableNodeId: null,
-                  resultId: String(args.queryId),
-                  status: failed ? ("failed" as const) : ("completed" as const),
-                  sets:
-                    /^\s*SELECT/i.test(sql) && !failed
-                      ? [
-                          {
-                            rowVersions: false,
-                            rowCount: 1,
-                            columns: [
-                              {
-                                name: "n",
-                                nativeType: "int4",
-                                nativeTypeId: 23,
-                                typeModifier: -1,
-                                nullable: false,
-                                representation: "textOrBinary" as const,
-                              },
-                            ],
-                          },
-                        ]
-                      : [],
-                  rowsRetained: /^\s*SELECT/i.test(sql) && !failed ? 1 : 0,
-                  retainedBytes: 0,
-                  limitReason: null,
-                },
-                messages: failed
-                  ? [
-                      {
-                        kind: "error",
-                        text: "column bad_name does not exist",
-                        sqlState: "42703",
-                        position: 8,
-                        truncated: false,
-                      },
-                    ]
-                  : [],
-                messagesTruncated: false,
-              };
-            },
+            execute_query: (args) => submit(args),
+            explain_query: (args) => submit(args, true),
           },
           {
             plugins: {
@@ -329,6 +340,9 @@ test("Run menu submits the cursor statement, selection, and whole script explici
   await sql.press("End");
   await sql.press("ArrowLeft");
   await sql.press("Shift+ArrowLeft");
+  await expect(
+    page.getByRole("button", { name: "Run selection" }),
+  ).toBeVisible();
 
   const menuButton = page.getByRole("button", { name: "Run options" });
   await menuButton.click();
@@ -357,6 +371,45 @@ test("Run menu submits the cursor statement, selection, and whole script explici
   await expect
     .poll(() => executed(page))
     .toEqual(["|SELECT 2;", "|2", "|SELECT 1;\nSELECT 2;"]);
+});
+
+test("the Run menu formats SQL without a connection", async ({ page }) => {
+  await native(page);
+  const sql = editor(page);
+  await sql.fill("select id,name from orders");
+  await page.getByRole("button", { name: "Run options" }).click();
+  const format = page.getByRole("menuitem", { name: /Format SQL/ });
+  await expect(format).toBeEnabled();
+  await format.click();
+  await expect(sql.locator(".cm-line")).toHaveText([
+    "select",
+    "  id,",
+    "  name",
+    "from",
+    "  orders",
+  ]);
+  await expect.poll(() => executed(page)).toEqual([]);
+});
+
+test("EXPLAIN sends the selected statement to the plan-only command", async ({
+  page,
+}) => {
+  await native(page);
+  await chooseConnection(page, profile.id);
+  const sql = editor(page);
+  await sql.fill("SELECT 1;\nSELECT 2;");
+  await sql.press("End");
+  await sql.press("Shift+Home");
+  await page.getByRole("button", { name: "Run options" }).click();
+  await page.getByRole("menuitem", { name: /EXPLAIN/ }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__consoleTest.explained))
+    .toEqual(["|SELECT 2;"]);
+  await expect(
+    page.getByRole("columnheader", { name: /QUERY PLAN/ }),
+  ).toBeVisible();
+  await expect.poll(() => executed(page)).toEqual([]);
+  await expect(sql).toHaveText("SELECT 1;SELECT 2;");
 });
 
 test("Run menu arrow navigation skips unavailable Selection", async ({

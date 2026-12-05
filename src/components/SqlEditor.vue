@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { EditorView } from "@codemirror/view";
-import type { EditorState, TransactionSpec } from "@codemirror/state";
+import type {
+  EditorState,
+  Transaction,
+  TransactionSpec,
+} from "@codemirror/state";
 import type { SqlTab } from "../editor/workspace";
-import { queryError } from "../editor/queryError";
-import { executedStatement } from "../editor/executedStatement";
+import { queryError, queryErrorField } from "../editor/queryError";
+import {
+  executedStatement,
+  executedStatementField,
+  fadeExecutedStatement,
+} from "../editor/executedStatement";
 import {
   appearanceChange,
   sqlLanguage,
@@ -31,7 +39,11 @@ const props = defineProps<{
   appearance: EditorAppearance;
 }>();
 const emit = defineEmits<{
-  change: [state: EditorState];
+  change: [
+    state: EditorState,
+    id: string,
+    transactions: readonly Transaction[],
+  ];
   scroll: [snapshot: SqlTab["scroll"]];
   ready: [];
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
@@ -39,6 +51,7 @@ const emit = defineEmits<{
 }>();
 const host = useTemplateRef<HTMLDivElement>("host");
 let view: EditorView | undefined;
+let executionFade: ReturnType<typeof setTimeout> | undefined;
 const actions =
   useTemplateRef<InstanceType<typeof SqlRelationActions>>("actions");
 const getView = () => view;
@@ -51,7 +64,7 @@ onMounted(() => {
       if (transactions.some((t) => t.docChanged || t.selection))
         actions.value?.close();
       editor.update(transactions);
-      emit("change", editor.state);
+      emit("change", editor.state, props.tab.id, transactions);
     },
   });
   applyError();
@@ -75,6 +88,7 @@ watch(
     applyCompletion();
     applyAppearance();
     if (id === previousId) return;
+    clearTimeout(executionFade);
     if (!props.busy) highlightExecution(0, 0);
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     else view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
@@ -108,18 +122,26 @@ function applyCompletion() {
   if (sqlLanguage.get(view.state) === language) return;
   view.dispatch({ effects: sqlLanguage.reconfigure(language) });
 }
-let displayedError = "";
 function applyError() {
-  const key = `${props.tab.id}:${props.error?.from}:${props.error?.to}:${props.error?.message}`;
-  if (!view || key === displayedError) return;
-  displayedError = key;
-  view.dispatch({ effects: queryError.of(props.error ?? null) });
+  if (!view) return;
+  const error = props.error ?? null;
+  const current = view.state.field(queryErrorField);
+  if (
+    error?.from === current?.from &&
+    error?.to === current?.to &&
+    error?.message === current?.message
+  )
+    return;
+  view.dispatch({ effects: queryError.of(error) });
 }
 function revealError(error: EditorError) {
   if (!view) return;
   view.dispatch({
     selection: { anchor: error.from, head: error.to },
-    effects: EditorView.scrollIntoView(error.from, { y: "center" }),
+    effects: [
+      queryError.of(error),
+      EditorView.scrollIntoView(error.from, { y: "center" }),
+    ],
   });
   view.focus();
 }
@@ -127,12 +149,20 @@ function captureScroll() {
   if (view) emit("scroll", view.scrollSnapshot());
 }
 function highlightExecution(from: number, to: number) {
+  clearTimeout(executionFade);
   view?.dispatch({ effects: executedStatement.of({ from, to }) });
+}
+function finishExecution() {
+  if (!view?.state.field(executedStatementField).size) return;
+  clearTimeout(executionFade);
+  view.dispatch({ effects: fadeExecutedStatement.of() });
+  executionFade = setTimeout(() => highlightExecution(0, 0), 600);
 }
 defineExpose({
   revealError,
   captureScroll,
   highlightExecution,
+  finishExecution,
   focus: () => view?.focus(),
   /** An edit made by a command, such as formatting, which ⌘Z undoes. */
   dispatch: (spec: TransactionSpec) => {
@@ -141,6 +171,7 @@ defineExpose({
   },
 });
 onBeforeUnmount(() => {
+  clearTimeout(executionFade);
   view?.destroy();
   view = undefined;
 });

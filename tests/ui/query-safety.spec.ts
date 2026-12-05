@@ -178,7 +178,7 @@ test("selection and cursor check only the SQL they will execute", async ({
   expect((await executed(page))[0].sql).toBe("SELECT 1;");
   await editor.press("Meta+End");
   await editor.press("Shift+Home");
-  await page.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Run selection" }).click();
   const dialog = page.getByRole("dialog", { name: "Run dangerous SQL?" });
   await expect(dialog.getByLabel("SQL to execute")).toHaveText(
     "DROP TABLE users;",

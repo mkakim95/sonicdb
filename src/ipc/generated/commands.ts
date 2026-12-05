@@ -66,6 +66,7 @@ export interface CommandContract {
   "cancel_query": { args: { tabId: string; queryId: string }; result: void };
   "cancel_query_export": { args: { exportId: string }; result: void };
   "choose_client_tls_file": { args: Record<string, never>; result: string | null };
+  "choose_connection_path": { args: { kind: string }; result: string | null };
   "choose_ssh_private_key": { args: Record<string, never>; result: string | null };
   "close_all_sessions": { args: Record<string, never>; result: void };
   "close_session": { args: { tabId: string }; result: void };
@@ -81,6 +82,7 @@ export interface CommandContract {
   "duplicate_connection": { args: { id: string }; result: SaveConnectionResult };
   "editor_ready": { args: { tabCount: number }; result: DiagnosticSnapshot };
   "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null }; result: QueryOutcome };
+  "explain_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; historySql?: string | null }; result: QueryOutcome };
   "export_connection_profiles": { args: { colors: Array<ProfileColor> }; result: boolean };
   "export_query": { args: { exportId: string; profileId: string; targetKey: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
   "export_result_csv": { args: { resultId: string; set: number }; result: ExportOutcome };

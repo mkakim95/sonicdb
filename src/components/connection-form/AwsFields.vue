@@ -64,7 +64,7 @@ const ticked = (event: Event) =>
         </label>
         <ConnectionField
           field="awsRegion"
-          :issue="form.fieldIssue.value"
+          :issues="form.fieldIssues.value"
           v-slot="{ inputAttrs }"
           >AWS region
           <input
@@ -104,7 +104,7 @@ const ticked = (event: Event) =>
           v-if="secretsManager"
           class="connection-wide"
           field="awsSecret"
-          :issue="form.fieldIssue.value"
+          :issues="form.fieldIssues.value"
           v-slot="{ inputAttrs }"
           >AWS secret ARN or name
           <input
@@ -134,7 +134,7 @@ const ticked = (event: Event) =>
             v-if="draft.aws.service === 'redshiftProvisioned'"
             class="connection-wide"
             field="awsCluster"
-            :issue="form.fieldIssue.value"
+            :issues="form.fieldIssues.value"
             v-slot="{ inputAttrs }"
             >Cluster identifier
             <input
@@ -152,7 +152,7 @@ const ticked = (event: Event) =>
             v-if="draft.aws.service === 'redshiftServerless'"
             class="connection-wide"
             field="awsWorkgroup"
-            :issue="form.fieldIssue.value"
+            :issues="form.fieldIssues.value"
             v-slot="{ inputAttrs }"
             >Workgroup name
             <input

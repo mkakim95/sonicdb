@@ -9,6 +9,7 @@ import {
 } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { listDatabases } from "../connections/api";
+import { errorText } from "../connections/errors";
 import { draftFromProfile } from "../connections/form";
 import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
 import {
@@ -27,10 +28,11 @@ export type { CompletionConfig } from "./completionCatalog";
 
 const TTL_MS = CATALOG_TTL_MS;
 
-interface Entry<T> {
-  value: T | null;
+interface DatabaseList {
+  value: string[] | null;
   loadedAtMs: number;
   pending: Promise<void> | null;
+  error: string;
 }
 
 /**
@@ -111,7 +113,7 @@ export function useConsoleMetadata(options: {
 }) {
   const api = options.api ?? metadataApi;
   const desktop = options.desktop ?? metadataAvailable();
-  const databaseLists = reactive(new Map<string, Entry<string[]>>());
+  const databaseLists = reactive(new Map<string, DatabaseList>());
 
   const routeKey = (profile: ConnectionProfile) =>
     [profile.id, profile.targetKey ?? ""].join(SEPARATOR);
@@ -119,42 +121,29 @@ export function useConsoleMetadata(options: {
     [routeKey(profile), database].join(SEPARATOR);
 
   /**
-   * Load into `entries[key]` unless a fresh answer or a read is already
-   * there, and settle once it is. A failure leaves what was known before and
-   * is retried on the next demand: hints are an aid, and an unreachable
-   * catalog must not take the editor with it.
+   * Load the list when the menu opens unless an answer is fresh or a read is
+   * pending. Keep the previous list available while a failed refresh is retried.
    */
-  function ensure<T>(
-    entries: Map<string, Entry<T>>,
-    key: string,
-    load: () => Promise<T>,
-  ): Promise<void> {
-    const entry = entries.get(key);
-    if (entry?.pending) return entry.pending;
-    if (entry?.value && Date.now() - entry.loadedAtMs < TTL_MS)
-      return Promise.resolve();
-    if (!entry) entries.set(key, { value: null, loadedAtMs: 0, pending: null });
-    // Read back rather than kept: the map hands out its reactive proxy, and
-    // a forgotten entry is recognised by that identity.
-    const tracked = entries.get(key)!;
-    tracked.pending = load()
-      .then((value) => {
-        if (entries.get(key) !== tracked) return;
-        tracked.value = value;
-        tracked.loadedAtMs = Date.now();
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (entries.get(key) === tracked) tracked.pending = null;
-      });
-    return tracked.pending;
-  }
-
-  /** Read the server's databases for the database menu, which is opening. */
   function loadDatabases() {
     const profile = options.profile.value;
     if (!desktop || !profile) return;
-    void ensure(databaseLists, routeKey(profile), async () => {
+    const key = routeKey(profile);
+    const entry = databaseLists.get(key);
+    if (
+      entry?.pending ||
+      (entry?.value && Date.now() - entry.loadedAtMs < TTL_MS)
+    )
+      return;
+    if (!entry)
+      databaseLists.set(key, {
+        value: null,
+        loadedAtMs: 0,
+        pending: null,
+        error: "",
+      });
+    const tracked = databaseLists.get(key)!;
+    tracked.error = "";
+    async function list(profile: ConnectionProfile) {
       if (profile.redshiftDataApi) {
         const names = await listDatabases(
           draftFromProfile(profile),
@@ -169,7 +158,18 @@ export function useConsoleMetadata(options: {
       return listing.nodes
         .filter((node) => node.kind === "database")
         .map((node) => node.name);
-    });
+    }
+    tracked.pending = list(profile)
+      .then((value) => {
+        tracked.value = value;
+        tracked.loadedAtMs = Date.now();
+      })
+      .catch((error: unknown) => {
+        tracked.error = `Could not list databases. ${errorText(error)}`;
+      })
+      .finally(() => {
+        tracked.pending = null;
+      });
   }
 
   /**
@@ -188,6 +188,10 @@ export function useConsoleMetadata(options: {
   const databasesLoading = computed(() => {
     const profile = options.profile.value;
     return !!profile && !!databaseLists.get(routeKey(profile))?.pending;
+  });
+  const databasesError = computed(() => {
+    const profile = options.profile.value;
+    return (profile && databaseLists.get(routeKey(profile))?.error) || "";
   });
 
   /** Bumped by every invalidation, so a retired loader is never offered again. */
@@ -306,6 +310,7 @@ export function useConsoleMetadata(options: {
   return {
     databases,
     databasesLoading,
+    databasesError,
     loadDatabases,
     completion,
     completionStatus,

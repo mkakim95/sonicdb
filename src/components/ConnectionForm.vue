@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import ConnectionField from "./connection-form/ConnectionField.vue";
+import ConnectionPathField from "./connection-form/ConnectionPathField.vue";
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { nextTick, computed, ref, shallowRef, toRef, watch } from "vue";
+import { nextTick, computed, ref, toRef, watch } from "vue";
 import {
   CONNECTION_COLORS,
   useConnectionColors,
@@ -64,7 +65,8 @@ const {
   draft,
   summary,
   formError,
-  fieldIssue,
+  fieldIssues,
+  validationAttempt,
   testing,
   saving,
   tested,
@@ -92,18 +94,27 @@ const awsAvailable = computed(() => desktop.value && formVisible.value);
 const awsFields = useConnectionAwsFields(draft, awsAvailable);
 
 const session = ref(0);
-const advancedInitiallyOpen = ref(false);
-const inlineIssue = shallowRef<typeof fieldIssue.value>(null);
+const unplacedErrors = ref<string[]>([]);
 watch(
-  fieldIssue,
-  (issue) => {
-    const input =
-      issue &&
-      formDialog.value?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    inlineIssue.value = input ? issue : null;
-    const section = input?.closest("details");
-    if (section) section.open = true;
-    input?.focus();
+  [fieldIssues, validationAttempt],
+  ([issues, attempt], [, previousAttempt]) => {
+    const submitted = attempt !== previousAttempt;
+    const errors = new Set<string>();
+    let firstInput: HTMLElement | undefined;
+    for (const issue of issues) {
+      const input = formDialog.value?.querySelector<HTMLElement>(
+        `[data-validation-field="${issue.field}"] [aria-invalid="true"]`,
+      );
+      if (!input) {
+        errors.add(issue.message);
+      } else if (submitted) {
+        const section = input.closest("details");
+        if (section) section.open = true;
+        if (!input.matches(":disabled")) firstInput ??= input;
+      }
+    }
+    unplacedErrors.value = [...errors];
+    firstInput?.focus();
   },
   { flush: "post" },
 );
@@ -118,7 +129,6 @@ async function openDialog(
 ) {
   selectedColor.value = (profile && colors.value[profile.id]) || "";
   session.value++;
-  advancedInitiallyOpen.value = Boolean(profile?.folder || folder);
   awsFields.resetCa(Boolean(profile?.caCertificatePem));
   await open(profile, engine, folder);
   formVisible.value = formDialog.value?.open ?? false;
@@ -155,7 +165,30 @@ defineExpose({
         </p>
         <fieldset :key="session" class="connection-fields" :disabled="formBusy">
           <ConnectionSection title="General" :detail="engineLabel" expanded>
-            <ConnectionFields :form="form" :aws-fields="awsFields" />
+            <ConnectionFields :form="form" :aws-fields="awsFields">
+              <template #before-endpoint>
+                <label class="connection-wide"
+                  >Folder<input
+                    v-model="draft.folder"
+                    name="folder"
+                    list="connection-folders"
+                    placeholder="Optional — groups connections in the sidebar"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck="false"
+                  />
+                </label>
+                <datalist id="connection-folders">
+                  <option v-for="name in folders" :key="name" :value="name" />
+                </datalist>
+                <AwsFields
+                  :form="form"
+                  :aws-fields="awsFields"
+                  :aws-available="awsAvailable"
+                />
+              </template>
+            </ConnectionFields>
             <fieldset class="connection-wide connection-color-picker">
               <legend>Connection color</legend>
               <label
@@ -179,11 +212,6 @@ defineExpose({
                 {{ color.label }}
               </label>
             </fieldset>
-            <AwsFields
-              :form="form"
-              :aws-fields="awsFields"
-              :aws-available="awsAvailable"
-            />
           </ConnectionSection>
           <TransportFields
             :form="form"
@@ -195,6 +223,7 @@ defineExpose({
 
           <ConnectionSection
             title="Databases"
+            :expanded="Boolean(original?.databases?.length)"
             :detail="
               form.allDatabases.value
                 ? 'Show all'
@@ -205,57 +234,36 @@ defineExpose({
           </ConnectionSection>
           <ConnectionSection
             title="Advanced"
-            :detail="draft.folder || 'Timeouts and history'"
-            :expanded="advancedInitiallyOpen"
+            detail="Timeouts and history"
             class="connection-advanced"
           >
-            <label class="connection-wide"
-              >Folder<input
-                v-model="draft.folder"
-                name="folder"
-                list="connection-folders"
-                placeholder="Optional — groups connections in the sidebar"
-                autocomplete="off"
-                autocapitalize="off"
-                autocorrect="off"
-                spellcheck="false" /><datalist id="connection-folders">
-                <option
-                  v-for="name in folders"
-                  :key="name"
-                  :value="name"
-                /></datalist
-            ></label>
-            <ConnectionField
+            <ConnectionPathField
               v-if="draft.ssm"
               class="connection-wide"
               field="pluginPath"
-              :issue="form.fieldIssue.value"
-              v-slot="{ inputAttrs }"
-              >Session Manager plugin path
-              <input
-                v-bind="inputAttrs"
-                v-model.trim="draft.ssm.pluginPath"
-                placeholder="Detect automatically"
-                spellcheck="false"
-              />
-            </ConnectionField>
-            <ConnectionField
+              label="Session Manager plugin path"
+              picker-label="Choose Session Manager plugin"
+              placeholder="Detect automatically"
+              v-model="draft.ssm.pluginPath"
+              :issues="form.fieldIssues.value"
+              :disabled="formBusy || !desktop"
+              @choose="form.openConnectionPathPicker('sessionManagerPlugin')"
+            />
+            <ConnectionPathField
               v-if="draft.kube"
               class="connection-wide"
               field="kubectlPath"
-              :issue="form.fieldIssue.value"
-              v-slot="{ inputAttrs }"
-              >kubectl path
-              <input
-                v-bind="inputAttrs"
-                v-model.trim="draft.kube.kubectlPath"
-                placeholder="Detect automatically"
-                spellcheck="false"
-              />
-            </ConnectionField>
+              label="kubectl path"
+              picker-label="Choose kubectl"
+              placeholder="Detect automatically"
+              v-model="draft.kube.kubectlPath"
+              :issues="form.fieldIssues.value"
+              :disabled="formBusy || !desktop"
+              @choose="form.openConnectionPathPicker('kubectl')"
+            />
             <ConnectionField
               field="connectTimeout"
-              :issue="form.fieldIssue.value"
+              :issues="form.fieldIssues.value"
               v-slot="{ inputAttrs }"
               >Connect timeout (seconds)<input
                 v-bind="inputAttrs"
@@ -266,7 +274,7 @@ defineExpose({
             /></ConnectionField>
             <ConnectionField
               field="queryTimeout"
-              :issue="form.fieldIssue.value"
+              :issues="form.fieldIssues.value"
               v-slot="{ inputAttrs }"
               >Query timeout (seconds)<input
                 v-bind="inputAttrs"
@@ -295,14 +303,19 @@ defineExpose({
             </label>
           </ConnectionSection>
         </fieldset>
-        <p v-if="summary" class="connection-summary">{{ summary }}</p>
-      </div>
-      <div class="connection-form-footer">
-        <p
-          v-if="formError && (!fieldIssue || inlineIssue !== fieldIssue)"
+        <ul
+          v-if="unplacedErrors.length"
           class="connection-form-error"
           role="alert"
         >
+          <li v-for="message in unplacedErrors" :key="message">
+            {{ message }}
+          </li>
+        </ul>
+        <p v-if="summary" class="connection-summary">{{ summary }}</p>
+      </div>
+      <div class="connection-form-footer">
+        <p v-if="formError" class="connection-form-error" role="alert">
           {{ formError }}
         </p>
         <p

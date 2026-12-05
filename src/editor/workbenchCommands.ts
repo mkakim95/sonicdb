@@ -18,6 +18,7 @@ interface WorkbenchCommandContext {
     savedQueries: () => void;
     queryHistory: () => void;
     goToTable: () => void;
+    focusSidebarSearch: () => void;
     recentTabs: () => void;
     addTab: () => void;
     restoreTab: () => void;
@@ -77,6 +78,12 @@ export function workbenchCommands({
         keywords: "schema explorer",
         keys: shortcutRegistry.goToTable.binding,
         run: actions.goToTable,
+      },
+      {
+        label: shortcutRegistry.focusSidebarSearch.label,
+        keywords: "sidebar schema objects",
+        keys: shortcutRegistry.focusSidebarSearch.binding,
+        run: actions.focusSidebarSearch,
       },
       {
         label: "Recent Tabs",

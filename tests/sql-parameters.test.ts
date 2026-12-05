@@ -77,7 +77,7 @@ it("maps a server error in the expanded query to the original placeholder", asyn
   const parameter = positionInEditor(origin, document, position("E'"))!;
   expect(sql.slice(parameter.from, parameter.to)).toBe(":value");
   const after = positionInEditor(origin, document, position("missing"))!;
-  expect(sql.slice(after.from, after.to)).toBe("m");
+  expect(sql.slice(after.from, after.to)).toBe("missing");
 });
 
 it("leaves ClickHouse native parameters and SQL function arguments alone", () => {

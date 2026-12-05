@@ -20,6 +20,7 @@ const props = defineProps<{
   confirmed?: string | null;
   databases: string[];
   loading: boolean;
+  error?: string;
   disabled: boolean;
   /** Why the database cannot be changed, when it cannot. */
   lock?: string;
@@ -40,20 +41,29 @@ const note = computed(() =>
 );
 
 const trigger = ref<HTMLButtonElement | null>(null);
+const searchInput = ref<HTMLInputElement | null>(null);
+const search = ref("");
+const matching = computed(() => {
+  const term = search.value.trim().toLowerCase();
+  return props.databases.filter((name) => name.toLowerCase().includes(term));
+});
 const { root, menu, open, move, openMenu, closeMenu, onFocusOut } = useMenu(
   () => trigger.value,
 );
 void root;
 
-function toggle() {
+async function toggle(focusSearch = false) {
   if (open.value) return closeMenu();
+  if (props.disabled || props.lock) return;
+  search.value = "";
   emit("load");
-  void openMenu(false);
+  await openMenu(false);
+  if (focusSearch) searchInput.value?.focus();
 }
 
 function arrow(step: number) {
   if (open.value) move(step);
-  else toggle();
+  else void toggle();
 }
 watch(
   [open, () => props.loading, () => props.databases],
@@ -75,6 +85,10 @@ function choose(name: string) {
   closeMenu();
   if (name !== shown.value || props.confirmed === null) emit("choose", name);
 }
+function retry() {
+  searchInput.value?.focus();
+  emit("load");
+}
 </script>
 
 <template>
@@ -94,15 +108,26 @@ function choose(name: string) {
       :aria-expanded="open"
       :title="lock || note || 'Database this tab runs in'"
       :disabled="disabled || !!lock"
-      @click="toggle"
+      @click="toggle(true)"
     >
       <span class="menu-label"
         >{{ shown }}<template v-if="confirmed === null"> ?</template></span
       ><span class="menu-arrow" aria-hidden="true">▾</span>
     </button>
     <div v-if="open" ref="menu" class="menu" role="menu" aria-label="Databases">
+      <input
+        ref="searchInput"
+        v-model="search"
+        class="toolbar-menu-search"
+        type="search"
+        aria-label="Search databases"
+        placeholder="Search databases…"
+        autocapitalize="off"
+        spellcheck="false"
+        @keydown.enter.prevent="move(1)"
+      />
       <button
-        v-for="name in databases"
+        v-for="name in matching"
         :key="name"
         role="menuitem"
         class="menu-item"
@@ -116,6 +141,15 @@ function choose(name: string) {
       </button>
       <p v-if="loading" class="database-menu-note" role="status">
         Loading databases…
+      </p>
+      <div v-else-if="error" class="database-menu-note database-list-error">
+        <span role="alert">{{ error }}</span>
+        <button type="button" class="secondary-button" @click="retry">
+          Retry
+        </button>
+      </div>
+      <p v-else-if="!matching.length" class="database-menu-note" role="status">
+        No databases match.
       </p>
     </div>
   </div>

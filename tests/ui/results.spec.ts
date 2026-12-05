@@ -377,6 +377,7 @@ test("keyboard runs and highlights the cursor statement, while Shift+Cmd+Enter r
   await editor.fill("SELECT 1;\nDELETE FROM important;");
   await editor.press("Meta+Home");
   await editor.press("Meta+Enter");
+  await expect(page.locator(".cm-query-executed")).toHaveText("SELECT 1;");
   await expect(page.locator(".cm-query-executed")).toHaveCount(0);
   await expect
     .poll(() =>
@@ -933,7 +934,7 @@ test("JSON view keeps large numeric tokens, duplicate keys, and source order", a
     "}",
   ]);
 });
-test("maps a selected Unicode SQL error into CodeMirror and clears it after edits", async ({
+test("highlights SQL error tokens and keeps error links after unrelated edits", async ({
   page,
 }) => {
   await fixture(page);
@@ -942,23 +943,27 @@ test("maps a selected Unicode SQL error into CodeMirror and clears it after edit
   // Execute only line two; offsets returned by PostgreSQL start at this selection.
   await page.locator(".cm-content").press("End");
   await page.locator(".cm-content").press("Shift+Home");
-  await page.getByRole("button", { name: "Run query" }).click();
+  await page.getByRole("button", { name: "Run selection" }).click();
   await expect(page.getByRole("tabpanel", { name: "Messages" })).toBeVisible();
-  await expect(page.locator(".cm-query-error")).toHaveText("b");
+  await expect(page.locator(".cm-query-error")).toHaveText("bad_name");
+  await expect(page.locator(".cm-query-error-marker")).toBeVisible();
   const links = page.getByRole("button", { name: "Go to error" });
   await links.nth(1).click();
-  await expect(page.locator(".cm-query-error")).toHaveText("m");
-  await expect(page.locator(".cm-query-error")).toHaveAttribute(
-    "title",
+  await expect(page.locator(".cm-query-error")).toHaveText("missing_table");
+  await page.locator(".cm-query-error").hover();
+  await expect(page.locator(".cm-query-error-tooltip")).toHaveText(
     "relation missing_table does not exist",
   );
   await expect(page.locator(".cm-content")).toBeFocused();
+  await page.locator(".cm-content").press("ArrowLeft");
+  await page.locator(".cm-content").press("Meta+Home");
+  await page.locator(".cm-content").press("Enter");
+  await expect(links.nth(1)).toBeEnabled();
   await links.first().click();
-  await expect(page.locator(".cm-query-error")).toHaveText("b");
-  await page.locator(".cm-content").press("ArrowRight");
+  await expect(page.locator(".cm-query-error")).toHaveText("bad_name");
   await page.locator(".cm-content").press("x");
-  await expect(page.locator(".cm-query-error")).toHaveCount(0);
-  await expect(links.nth(1)).toBeDisabled();
+  await expect(links.first()).toBeDisabled();
+  await expect(links.nth(1)).toBeEnabled();
 });
 for (const colorScheme of ["light", "dark"] as const)
   test(`result inspector ${colorScheme} theme`, async ({ page }) => {

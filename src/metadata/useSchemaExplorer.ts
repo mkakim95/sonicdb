@@ -264,11 +264,15 @@ export function useSchemaExplorer(
     else closedFolders.value.add(name);
   }
 
+  function selectConnection(profileId: string) {
+    selectedFolder.value = "";
+    focused.value = profileId;
+    tree.select(profileId, ROOT);
+  }
+
   /** Open or close a connection. Its tree survives a collapse. */
   function toggleConnection(profile: ConnectionProfile) {
-    selectedFolder.value = "";
-    focused.value = profile.id;
-    tree.select(profile.id, ROOT);
+    selectConnection(profile.id);
     if (profile.redshiftDataApi) return void open.value.delete(profile.id);
     if (opened(profile.id)) return void open.value.delete(profile.id);
     open.value.add(profile.id);
@@ -357,6 +361,7 @@ export function useSchemaExplorer(
     folderOpen,
     rootOf,
     selected,
+    selectConnection,
     start,
     stop,
     toggleFolder,

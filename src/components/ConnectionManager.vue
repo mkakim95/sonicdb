@@ -23,6 +23,7 @@ import type { ConnectionState } from "../queries/status";
 defineProps<{
   states: Record<string, ConnectionState>;
   sessionProfileId: string;
+  sessionDatabase: string;
   sessionActive: boolean;
 }>();
 const {
@@ -47,13 +48,14 @@ const emit = defineEmits<{
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
   /** Forwarded from the tree: a query console on one of a server's databases. */
   console: [request: ConsoleRequest];
+  insert: [sql: string];
   monitor: [profile: ConnectionProfile];
 }>();
 const explorer =
   useTemplateRef<InstanceType<typeof SchemaExplorer>>("explorer");
 defineExpose({
-  /** ⌘O: find a table in every database open in the tree. */
   goToTable: () => explorer.value?.goToTable(),
+  focusSearch: () => explorer.value?.focusSearch(),
   transfer,
   revealTable: (request: { profileId: string; hit: MetadataSearchHit }) =>
     explorer.value?.revealTable(request),
@@ -271,6 +273,7 @@ onMounted(load);
       :made-folders="madeFolders"
       :states="states"
       :session-profile-id="sessionProfileId"
+      :session-database="sessionDatabase"
       :session-active="sessionActive"
       @edit="openForm"
       @remove="askDelete"
@@ -281,6 +284,7 @@ onMounted(load);
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
       @console="emit('console', $event)"
+      @insert="emit('insert', $event)"
       @monitor="emit('monitor', $event)"
     />
   </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useModalDialog } from "../platform/useModalDialog";
-import { computed, nextTick, ref, useTemplateRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
 import { relationHintKind } from "../metadata/objectActions";
@@ -12,11 +12,6 @@ import {
   type MetadataSearchResult,
 } from "../metadata/types";
 
-/**
- * ⌘O, DataGrip's Go to Table: a table or view by name, in every database the
- * tree has open on every connection it has open, opened with Enter. The
- * sidebar's own search stays with the one connection it belongs to.
- */
 export interface GoToSource {
   profile: ConnectionProfile;
   /** The databases open under it; empty is the one the profile names. */
@@ -25,6 +20,8 @@ export interface GoToSource {
 const props = defineProps<{
   /** Read when the dialog opens, so it covers what is open at that moment. */
   sources: () => GoToSource[];
+  activeProfileId: string;
+  openProfileIds: () => string[];
   search: (source: GoToSource, term: string) => Promise<MetadataSearchResult>;
 }>();
 const emit = defineEmits<{
@@ -41,7 +38,16 @@ const modal = useModalDialog(dialog);
 const input = useTemplateRef<HTMLInputElement>("input");
 const list = useTemplateRef<HTMLElement>("list");
 const term = ref("");
-const covered = ref<GoToSource[]>([]);
+const sources = ref<GoToSource[]>([]);
+const openProfileIds = ref<string[]>([]);
+const connection = ref("");
+const covered = computed(() =>
+  sources.value.filter(({ profile }) =>
+    connection.value
+      ? profile.id === connection.value
+      : openProfileIds.value.includes(profile.id),
+  ),
+);
 const found = ref<Found[]>([]);
 const failures = ref<string[]>([]);
 const truncated = ref(false);
@@ -65,7 +71,15 @@ async function open() {
   clearTimeout(debounce);
   token++;
   searching.value = false;
-  covered.value = props.sources();
+  sources.value = props.sources();
+  openProfileIds.value = props.openProfileIds();
+  connection.value = sources.value.some(
+    ({ profile }) => profile.id === props.activeProfileId,
+  )
+    ? props.activeProfileId
+    : openProfileIds.value.length
+      ? ""
+      : (sources.value[0]?.profile.id ?? "");
   term.value = "";
   found.value = [];
   failures.value = [];
@@ -80,6 +94,7 @@ function close() {
   token++;
   modal.close();
 }
+onBeforeUnmount(close);
 
 /**
  * Exact names first, then names that begin with the term, then the rest; a
@@ -92,27 +107,25 @@ function rank(name: string, wanted: string): number {
 
 function onInput(event: Event) {
   term.value = (event.target as HTMLInputElement).value;
+  scheduleSearch();
+}
+
+function scheduleSearch() {
   clearTimeout(debounce);
   const text = term.value.trim();
   const mine = ++token;
-  if (text.length < MIN_SEARCH_CHARS) {
-    found.value = [];
-    failures.value = [];
-    truncated.value = false;
-    searching.value = false;
-    return;
-  }
   found.value = [];
   failures.value = [];
   truncated.value = false;
   active.value = 0;
-  searching.value = true;
-  debounce = setTimeout(() => void run(text, mine), 150);
+  searching.value = text.length >= MIN_SEARCH_CHARS && covered.value.length > 0;
+  if (searching.value) debounce = setTimeout(() => void run(text, mine), 150);
 }
 
 async function run(text: string, mine: number) {
+  const searched = covered.value;
   const replies = await Promise.allSettled(
-    covered.value.map((source) => props.search(source, text)),
+    searched.map((source) => props.search(source, text)),
   );
   if (mine !== token) return;
   const wanted = text.toLowerCase();
@@ -120,12 +133,14 @@ async function run(text: string, mine: number) {
   const failed: string[] = [];
   let cut = false;
   replies.forEach((reply, index) => {
-    const { profile } = covered.value[index]!;
+    const { profile } = searched[index]!;
     if (reply.status === "rejected") {
       failed.push(`${profile.name}: ${errorText(reply.reason)}`);
       return;
     }
     cut ||= reply.value.truncated;
+    for (const { database, group, message } of reply.value.failures ?? [])
+      failed.push(`${profile.name} · ${database || group}: ${message}`);
     for (const hit of reply.value.hits)
       if (!hit.column)
         next.push({
@@ -208,8 +223,21 @@ defineExpose({ open });
       @keydown.up.prevent="move(-1)"
       @keydown.enter.prevent="choose(found[active])"
     />
+    <label v-if="sources.length" class="goto-connection">
+      Connection
+      <select v-model="connection" @change="scheduleSearch">
+        <option v-if="openProfileIds.length" value="">Open connections</option>
+        <option
+          v-for="{ profile } in sources"
+          :key="profile.id"
+          :value="profile.id"
+        >
+          {{ profile.name }}
+        </option>
+      </select>
+    </label>
     <p v-if="!covered.length" class="goto-note">
-      Open a connection in the explorer to search its tables.
+      Add a connection to search for tables.
     </p>
     <p v-else class="goto-note" :title="scope">Searching {{ scope }}</p>
     <ul
@@ -255,7 +283,9 @@ defineExpose({ open });
     </p>
     <p
       v-else-if="
-        covered.length && term.trim().length >= MIN_SEARCH_CHARS && !searching
+        covered.length &&
+        term.trim().length >= MIN_SEARCH_CHARS &&
+        !failures.length
       "
       class="goto-note"
       role="status"

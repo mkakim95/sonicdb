@@ -45,8 +45,34 @@
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   box-shadow: inset 0 -1px var(--accent);
 }
+.cm-query-executed-fade {
+  animation: query-executed-fade 600ms ease-out forwards;
+}
+@keyframes query-executed-fade {
+  to {
+    background-color: transparent;
+    box-shadow: inset 0 -1px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-query-executed-fade {
+    animation: none;
+  }
+}
 .cm-query-error-line {
   background: color-mix(in srgb, var(--error-mark) 12%, transparent);
+}
+.cm-query-error-marker {
+  color: var(--error-text);
+  font-weight: 700;
+  box-shadow: inset 2px 0 var(--error-mark);
+  padding-inline-start: 4px;
+}
+.cm-query-error-tooltip {
+  padding: 6px 9px;
+  max-width: min(420px, 70vw);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .message-error strong {

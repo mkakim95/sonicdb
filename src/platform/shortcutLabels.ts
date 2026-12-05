@@ -21,6 +21,10 @@ export const shortcutRegistry = {
   restoreTab: { label: "Reopen closed tab", binding: "Shift+Mod+T" },
   recentTabs: { label: "Recent tabs", binding: "Mod+E" },
   goToTable: { label: "Go to Table", binding: "Mod+O" },
+  focusSidebarSearch: {
+    label: "Focus Explorer Search",
+    binding: "Shift+Mod+F",
+  },
   run: { label: "Run query or selection", binding: "Mod+Enter" },
   runAll: { label: "Run entire script", binding: "Shift+Mod+Enter" },
   cancel: { label: "Cancel query", binding: "Mod+. / Mod+F2" },
@@ -58,4 +62,9 @@ export function keys(text: string) {
         .replace(/Shift\+/g, "⇧")
         .replace(/Alt\+/g, "⌥")
     : text.replace(/Mod\+/g, "Ctrl+");
+}
+export function sqlEntryHint() {
+  const run = shortcutLabel("run").replace("⌘Enter", "⌘↵");
+  const commands = shortcutLabel("palette").split(" / ")[0];
+  return `Write SQL… (${run} to run · ${commands} for commands)`;
 }

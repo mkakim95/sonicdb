@@ -10,7 +10,7 @@ import {
   usesIam,
   usesSecretsManager,
 } from "./aws";
-import { kubeFieldIssue } from "./kube";
+import { kubeFieldIssues } from "./kube";
 import type {
   ConnectionDraft,
   ConnectionProfile,
@@ -334,7 +334,7 @@ function draftForRoute(draft: ConnectionDraft): ConnectionDraft {
   };
 }
 
-export function connectionFieldIssue(
+export function* connectionFieldIssues(
   input: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
@@ -343,27 +343,27 @@ export function connectionFieldIssue(
   // about a stored secret must not change it.
   sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
-): ConnectionFieldIssue | null {
+): Generator<ConnectionFieldIssue, void> {
   const draft = draftForRoute(input);
   if (!draft.redshiftDataApi && !draft.host.trim())
-    return { field: "host", message: "Host is required" };
+    yield { field: "host", message: "Host is required" };
   if (
     !Number.isInteger(Number(draft.port)) ||
     Number(draft.port) < 1 ||
     Number(draft.port) > 65535
   )
-    return { field: "port", message: "Port must be between 1 and 65535" };
+    yield { field: "port", message: "Port must be between 1 and 65535" };
   if (!draft.database.trim())
-    return { field: "database", message: "Database is required" };
+    yield { field: "database", message: "Database is required" };
   if (
     !draft.username.trim() &&
     !(draft.engine === "redshift" && usesIam(draft)) &&
     !usesSecretsManager(draft)
   )
-    return { field: "username", message: "Username is required" };
+    yield { field: "username", message: "Username is required" };
   const endpointHostname = draft.endpointHostname?.trim();
   if (endpointHostname && !validEndpointHostname(endpointHostname))
-    return {
+    yield {
       field: "endpointHostname",
       message: "Enter an endpoint hostname without a scheme, port or path",
     };
@@ -373,13 +373,13 @@ export function connectionFieldIssue(
       draft.iamEndpointPort < 1 ||
       draft.iamEndpointPort > 65535)
   )
-    return {
+    yield {
       field: "iamEndpointPort",
       message: "IAM endpoint port must be between 1 and 65535",
     };
   const inferred = awsEndpoint(databaseEndpointHostname(draft));
   if (draft.aws?.region && !awsRegions.test(draft.aws.region)) {
-    return { field: "awsRegion", message: "Enter a valid AWS region" };
+    yield { field: "awsRegion", message: "Enter a valid AWS region" };
   }
   if (draft.redshiftDataApi) {
     if (
@@ -390,13 +390,13 @@ export function connectionFieldIssue(
       draft.ssh ||
       draft.ssm
     ) {
-      return {
+      yield {
         field: "route",
         message: "Redshift Data API requires the AWS IAM route",
       };
     }
     if (!draft.aws?.region && inferred?.service !== draft.aws?.service) {
-      return {
+      yield {
         field: "awsRegion",
         message: "Enter an AWS region for Redshift Data API",
       };
@@ -406,7 +406,7 @@ export function connectionFieldIssue(
       !draft.aws.workgroupName.trim() &&
       inferred?.service !== draft.aws.service
     ) {
-      return {
+      yield {
         field: "awsWorkgroup",
         message: "Enter the Redshift Serverless workgroup name",
       };
@@ -415,7 +415,7 @@ export function connectionFieldIssue(
   if (usesSecretsManager(draft)) {
     const secretId = draft.aws?.secretId?.trim();
     if (!secretId || new TextEncoder().encode(secretId).length > 2048) {
-      return {
+      yield {
         field: "awsSecret",
         message: "Enter an AWS secret ARN or name up to 2048 bytes",
       };
@@ -430,13 +430,13 @@ export function connectionFieldIssue(
       draft.tlsMode !== "verify-full" &&
       !(draft.tlsMode === "verify-ca" && hasExplicitCa)
     )
-      return {
+      yield {
         field: draft.ssm ? "route" : "tlsMode",
         message:
           "AWS IAM authentication requires full TLS verification or Verify CA with an explicit CA bundle",
       };
-    if (!(draft.aws.region ? awsRegions.test(draft.aws.region) : inferred))
-      return {
+    if (!draft.aws.region && !inferred && !draft.redshiftDataApi)
+      yield {
         field: "awsRegion",
         message: "Enter a valid AWS region for IAM authentication",
       };
@@ -445,48 +445,45 @@ export function connectionFieldIssue(
       !draft.aws.clusterIdentifier.trim() &&
       inferred?.service !== "redshiftProvisioned"
     )
-      return {
+      yield {
         field: "awsCluster",
         message: "Enter the Redshift cluster identifier",
       };
   }
   if (draft.ssm) {
     if (draft.ssh || draft.engine === "clickhouse")
-      return {
+      yield {
         field: "route",
         message: "Choose a single compatible connection route",
       };
     if (draft.tlsMode !== "verify-full")
-      return {
+      yield {
         field: "route",
         message:
           "AWS SSM port forwarding requires TLS with certificate and hostname verification",
       };
     if (!/^(?:i|mi)-[A-Za-z0-9_-]{1,125}$/.test(draft.ssm.target.trim()))
-      return {
+      yield {
         field: "ssmTarget",
         message: "Enter an EC2 instance ID or SSM managed node ID",
       };
     if (draft.ssm.region && !awsRegions.test(draft.ssm.region))
-      return { field: "ssmRegion", message: "Enter a valid SSM AWS region" };
+      yield { field: "ssmRegion", message: "Enter a valid SSM AWS region" };
     if (draft.ssm.pluginPath && !draft.ssm.pluginPath.startsWith("/"))
-      return {
+      yield {
         field: "pluginPath",
         message: "Enter the full path to session-manager-plugin",
       };
   }
   if (draft.kube) {
-    const issue = kubeFieldIssue(draft);
-    if (issue) return issue;
+    yield* kubeFieldIssues(draft);
   }
-  if (!connectionName(draft))
-    return { field: "name", message: "Name is required" };
   if (
     !Number.isInteger(Number(draft.connectTimeoutSeconds)) ||
     Number(draft.connectTimeoutSeconds) < 1 ||
     Number(draft.connectTimeoutSeconds) > 120
   )
-    return {
+    yield {
       field: "connectTimeout",
       message: "Connect timeout must be between 1 and 120 seconds",
     };
@@ -495,7 +492,7 @@ export function connectionFieldIssue(
     Number(draft.queryTimeoutSeconds) < 1 ||
     Number(draft.queryTimeoutSeconds) > 3600
   )
-    return {
+    yield {
       field: "queryTimeout",
       message: "Query timeout must be between 1 and 3600 seconds",
     };
@@ -506,48 +503,54 @@ export function connectionFieldIssue(
     draft.clientCertificateAuth &&
     (draft.engine !== "clickhouse" || !certificate || !key)
   )
-    return {
+    yield {
       field: !certificate ? "clientCertificate" : "clientKey",
       message: "Certificate login requires a ClickHouse client identity",
     };
   if (certificate || key) {
     if (!certificate || !key)
-      return {
+      yield {
         field: !certificate ? "clientCertificate" : "clientKey",
         message: "Choose both the client certificate and its private key",
       };
-    if (!certificate.startsWith("/") || !key.startsWith("/"))
-      return {
-        field: !certificate.startsWith("/") ? "clientCertificate" : "clientKey",
-        message: "Choose the client certificate and key by their full paths",
-      };
+    for (const [field, path] of [
+      ["clientCertificate", certificate],
+      ["clientKey", key],
+    ] as const) {
+      if (path && !path.startsWith("/"))
+        yield {
+          field,
+          message: "Choose the client certificate and key by their full paths",
+        };
+    }
     if (draft.tlsMode === "disable")
-      return {
+      yield {
         field: "tlsEnabled",
         message: "A client certificate requires TLS",
       };
   }
   if (draft.ssh) {
     if (!draft.ssh.host.trim())
-      return { field: "sshHost", message: "SSH host is required" };
+      yield { field: "sshHost", message: "SSH host is required" };
     if (
       !Number.isInteger(Number(draft.ssh.port)) ||
       Number(draft.ssh.port) < 1 ||
       Number(draft.ssh.port) > 65535
     )
-      return {
+      yield {
         field: "sshPort",
         message: "SSH port must be between 1 and 65535",
       };
     if (!draft.ssh.username.trim())
-      return { field: "sshUsername", message: "SSH username is required" };
+      yield { field: "sshUsername", message: "SSH username is required" };
     if (draft.ssh.auth === "privateKey") {
-      if (!draft.ssh.privateKeyPath.trim())
-        return { field: "sshKey", message: "SSH private key path is required" };
+      const keyPath = draft.ssh.privateKeyPath.trim();
+      if (!keyPath)
+        yield { field: "sshKey", message: "SSH private key path is required" };
       // Rust reads the key by its path alone and refuses anything relative,
       // `~` included, so the form refuses it in the same words.
-      if (!draft.ssh.privateKeyPath.trim().startsWith("/"))
-        return {
+      else if (!keyPath.startsWith("/"))
+        yield {
           field: "sshKey",
           message: "Choose the SSH private key by its full path",
         };
@@ -559,7 +562,7 @@ export function connectionFieldIssue(
       !original?.hasSshPassphrase &&
       sshPassphraseMode !== "replace"
     ) {
-      return { field: "sshSecret", message: "Enter the SSH password" };
+      yield { field: "sshSecret", message: "Enter the SSH password" };
     }
 
     if (
@@ -567,7 +570,7 @@ export function connectionFieldIssue(
       draft.ssh.agentSocketPath?.trim() &&
       !draft.ssh.agentSocketPath.trim().startsWith("/")
     )
-      return {
+      yield {
         field: "sshSocket",
         message: "Enter the SSH agent socket by its full path",
       };
@@ -576,18 +579,18 @@ export function connectionFieldIssue(
       connectionSshTargetChanged(draft, original) &&
       sshPassphraseMode === "keep"
     ) {
-      return {
+      yield {
         field: "sshSecret",
         message: "Enter the SSH passphrase again — the tunnel settings changed",
       };
     }
     if (sshPassphraseMode === "replace" && !sshPassphraseValue)
-      return {
+      yield {
         field: "sshSecret",
         message: "Enter a replacement SSH passphrase",
       };
   } else if (original?.hasSshPassphrase && sshPassphraseMode !== "forget") {
-    return {
+    yield {
       field: "route",
       message:
         "Forget or replace the saved SSH key passphrase before disabling SSH",
@@ -601,13 +604,19 @@ export function connectionFieldIssue(
     original?.hasPassword &&
     connectionTargetChanged(draft, original)
   )
-    return {
+    yield {
       field: "password",
       message: "Enter the password again — the connection target changed",
     };
   if (passwordMode === "replace" && !passwordValue)
-    return { field: "password", message: "Enter a replacement password" };
-  return null;
+    yield { field: "password", message: "Enter a replacement password" };
+}
+
+export function connectionFieldIssue(
+  ...args: Parameters<typeof connectionFieldIssues>
+): ConnectionFieldIssue | null {
+  const first = connectionFieldIssues(...args).next();
+  return first.done ? null : first.value;
 }
 
 export function validateConnectionForm(

@@ -12,7 +12,7 @@ describe("database error positions", () => {
       Array.from(origin.sql.slice(0, origin.sql.indexOf("nope"))).length + 1;
     expect(positionInEditor(origin, state.doc, position)).toEqual({
       from: state.doc.toString().indexOf("nope"),
-      to: state.doc.toString().indexOf("nope") + 1,
+      to: state.doc.toString().indexOf("nope") + 4,
     });
   });
   it("rejects stale documents, invalid positions, and internal-query positions without external coordinates", () => {
@@ -30,4 +30,16 @@ describe("database error positions", () => {
     expect(positionInEditor(origin, state.doc, 8)).toEqual({ from: 7, to: 9 });
     expect(positionInEditor(origin, state.doc, 9)).toEqual({ from: 9, to: 9 });
   });
+
+  it.each(["12.34", ">=", "::", "'first\nsecond'"])(
+    "selects the whole SQL token %s in an EXPLAIN error",
+    (token) => {
+      const doc = `SELECT ${token}`;
+      const state = EditorState.create({ doc });
+      const origin = { ...captureExecution(state), explain: true };
+      expect(
+        positionInEditor(origin, state.doc, token.includes("\n") ? 23 : 17),
+      ).toEqual({ from: 7, to: doc.length });
+    },
+  );
 });

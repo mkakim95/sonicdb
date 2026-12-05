@@ -1,8 +1,15 @@
 import { computed, onBeforeUnmount, shallowRef, type Ref, watch } from "vue";
-import type { EditorState } from "@codemirror/state";
+import type {
+  ChangeDesc,
+  EditorState,
+  Text,
+  Transaction,
+} from "@codemirror/state";
 import type { Engine } from "../connections/types";
 import {
   captureExecution,
+  EXPLAIN_PREFIX,
+  mapErrorRange,
   positionInEditor,
   type EditorError,
   type ExecutionOrigin,
@@ -14,6 +21,11 @@ import {
 } from "./sessions";
 import { onSessionLost, queryApi, queriesAvailable } from "./api";
 import { checkQuerySafety, type QueryWarning } from "./safety";
+
+interface ExecutionMapping {
+  document: Text;
+  changes: ChangeDesc;
+}
 
 export function useQueryExecution(options: {
   activeId: Ref<string>;
@@ -82,35 +94,72 @@ export function useQueryExecution(options: {
     if (session.value.busy) void sessions.pollResult(activeId.value);
   }, 100);
 
-  const canNavigate = computed(
-    () =>
-      !!session.value.latestExecution &&
-      sessions.origin(activeId.value)?.document === activeTab.value.state.doc,
-  );
+  const mappings = new WeakMap<ExecutionOrigin, ExecutionMapping>();
+  const pendingOrigins = new Map<string, Set<ExecutionOrigin>>();
+  function mapEditorChanges(id: string, transactions: readonly Transaction[]) {
+    if (!transactions.some((transaction) => transaction.docChanged)) return;
+    const origins = new Set(pendingOrigins.get(id));
+    const latest = sessions.origin(id);
+    if (latest) origins.add(latest);
+    for (const transaction of transactions) {
+      if (!transaction.docChanged) continue;
+      for (const origin of origins) {
+        const prior = mappings.get(origin);
+        if ((prior?.document ?? origin.document) !== transaction.startState.doc)
+          continue;
+        mappings.set(origin, {
+          document: transaction.newDoc,
+          changes: prior
+            ? prior.changes.composeDesc(transaction.changes)
+            : transaction.changes.desc,
+        });
+      }
+    }
+  }
 
   const selectedError = shallowRef<QueryMessage>();
-  function editorError(message?: QueryMessage): EditorError | null {
-    if (!message || message.kind !== "error") return null;
-    const range = positionInEditor(
-      sessions.origin(activeId.value),
-      activeTab.value.state.doc,
-      message.position,
-    );
-    return range && { ...range, message: message.text };
-  }
-  const errorPosition = computed(() => {
+  const originErrors = computed(() => {
+    const origin = sessions.origin(activeId.value);
     const messages = session.value.latestExecution?.messages;
+    const errors = new Map<QueryMessage, EditorError>();
+    for (const message of messages ?? []) {
+      if (!origin) break;
+      if (message.kind !== "error") continue;
+      const range = positionInEditor(origin, origin.document, message.position);
+      if (range) errors.set(message, { ...range, message: message.text });
+    }
+    return { origin, errors };
+  });
+  const editorErrors = computed(() => {
+    const { origin, errors } = originErrors.value;
+    const doc = activeTab.value.state.doc;
+    if (!origin || origin.document === doc) return errors;
+    const result = new Map<QueryMessage, EditorError>();
+    const mapping = mappings.get(origin);
+    if (mapping?.document !== doc) return result;
+    for (const [message, error] of errors) {
+      const mapped = mapErrorRange(
+        error,
+        mapping.changes,
+        origin.document,
+        doc,
+      );
+      if (mapped) result.set(message, mapped);
+    }
+    return result;
+  });
+  const canNavigate = (message: QueryMessage) =>
+    editorErrors.value.has(message);
+  const errorPosition = computed(() => {
     const selected = selectedError.value;
-    return editorError(
-      selected && messages?.includes(selected)
-        ? selected
-        : messages?.find((m) => m.kind === "error" && m.position !== null),
+    const errors = editorErrors.value;
+    return (
+      (selected && errors.get(selected)) ?? errors.values().next().value ?? null
     );
   });
 
   function navigateError(message: QueryMessage) {
-    if (!session.value.latestExecution?.messages.includes(message)) return;
-    const error = editorError(message);
+    const error = editorErrors.value.get(message);
     if (!error) return;
     selectedError.value = message;
     revealActiveError(error);
@@ -126,25 +175,37 @@ export function useQueryExecution(options: {
   ) {
     const state = options.getState(id);
     if (!desktop || !state) return;
+    const engine =
+      options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine;
     const origin =
       chosenOrigin ??
       (fullDocument
-        ? { document: state.doc, sql: state.doc.toString(), from: 0 }
-        : captureExecution(
-            state,
-            options.engineOf?.(id) ?? sessions.states[id]?.snapshot?.engine,
-          ));
-    await sessions.run(
-      id,
-      origin.parameters?.sql ?? origin.sql,
-      origin,
-      tableRead && origin.sql === state.doc.toString() ? tableRead : undefined,
-    );
+        ? { document: state.doc, sql: state.doc.toString(), from: 0, engine }
+        : captureExecution(state, engine));
+    const pending = pendingOrigins.get(id) ?? new Set<ExecutionOrigin>();
+    pending.add(origin);
+    pendingOrigins.set(id, pending);
+    try {
+      await sessions.run(
+        id,
+        origin.parameters?.sql ?? origin.sql,
+        origin,
+        tableRead && !origin.explain && origin.sql === state.doc.toString()
+          ? tableRead
+          : undefined,
+      );
+    } finally {
+      pending.delete(origin);
+      if (!pending.size) pendingOrigins.delete(id);
+    }
     // A refused, superseded or closing submission must not publish another
     // query's result to the pager. Do not recreate a closed session here.
     const session = sessions.states[id];
     if (!session || session.closing || sessions.origin(id) !== origin) return;
-    return { sql: origin.sql, outcome: session.latestExecution };
+    return {
+      sql: origin.explain ? EXPLAIN_PREFIX + origin.sql : origin.sql,
+      outcome: session.latestExecution,
+    };
   }
 
   async function disconnect() {
@@ -233,6 +294,7 @@ export function useQueryExecution(options: {
     desktop,
     session,
     canNavigate,
+    mapEditorChanges,
     errorPosition,
     navigateError,
     runQuery,

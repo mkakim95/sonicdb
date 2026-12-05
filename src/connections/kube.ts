@@ -55,38 +55,37 @@ const hasControl = (value: string) =>
     return code < 32 || code === 127;
   });
 
-export function kubeFieldIssue(
+export function* kubeFieldIssues(
   draft: ConnectionDraft,
-): { field: KubeField; message: string } | null {
+): Generator<{ field: KubeField; message: string }, void> {
   const kube = draft.kube;
-  if (!kube) return null;
+  if (!kube) return;
   if (draft.ssh || draft.ssm)
-    return {
+    yield {
       field: "route",
       message: "Choose a single compatible connection route",
     };
   const context = kube.context.trim();
   if (context.length > 256 || hasControl(context))
-    return {
+    yield {
       field: "kubeContext",
       message: "Enter a valid Kubernetes context",
     };
   const ns = kube.namespace.trim();
   if (ns && !namespace.test(ns))
-    return {
+    yield {
       field: "kubeNamespace",
       message: "Enter a valid Kubernetes namespace",
     };
   if (!validKubeTarget(kube.target.trim()))
-    return { field: "kubeTarget", message: kubeTargetHelp };
+    yield { field: "kubeTarget", message: kubeTargetHelp };
   for (const [field, value, name] of [
     ["kubeconfig", kube.kubeconfig.trim(), "the kubeconfig file"],
     ["kubectlPath", kube.kubectlPath.trim(), "kubectl"],
   ] as const) {
     if (value && (!value.startsWith("/") || hasControl(value)))
-      return { field, message: `Enter the full path to ${name}` };
+      yield { field, message: `Enter the full path to ${name}` };
   }
-  return null;
 }
 
 type KubeField =

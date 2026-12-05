@@ -231,6 +231,11 @@ pub fn create_protected_menu<R: tauri::Runtime>(
         ("nextTab", "Next Tab", Some("Shift+CmdOrCtrl+BracketRight")),
         ("recentTabs", "Recent Tabs…", None),
         ("goToTable", "Go to Table…", Some("CmdOrCtrl+O")),
+        (
+            "focusSidebarSearch",
+            "Focus Explorer Search",
+            Some("CmdOrCtrl+Shift+F"),
+        ),
     ] {
         go.append(&command(id, label, key)?)?;
     }

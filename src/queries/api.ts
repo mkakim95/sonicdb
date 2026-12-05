@@ -25,6 +25,15 @@ export const queryApi: QueryApi = {
       dangerousConfirmed,
       historySql,
     }),
+  explain: (tabId, profileId, queryId, sql, database, historySql) =>
+    invoke("explain_query", {
+      tabId,
+      profileId,
+      queryId,
+      sql,
+      database,
+      historySql,
+    }),
   resultDescriptor: resultApi.descriptor,
   resultProgress: resultApi.progress,
   setResultActive: (resultId, active) =>

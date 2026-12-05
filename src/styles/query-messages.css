@@ -1,6 +1,10 @@
 .transaction-warning {
   color: var(--syntax-number);
 }
+.transaction-trigger.transaction-failed {
+  color: var(--error-text);
+  border-color: var(--error-mark);
+}
 .query-error {
   color: var(--error-text);
 }

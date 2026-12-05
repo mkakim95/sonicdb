@@ -490,9 +490,10 @@ describe("what the form decides about a stored secret", () => {
     view.draft.value.host = "elsewhere.internal";
     expect(view.passwordMode.value).toBe("keep");
     expect(view.validate()).toBe(false);
-    expect(view.formError.value).toBe(
-      "Enter the password again — the connection target changed",
-    );
+    expect(view.fieldIssues.value).toContainEqual({
+      field: "password",
+      message: "Enter the password again — the connection target changed",
+    });
 
     view.forgetPassword.value = true;
     expect(view.validate()).toBe(true);
@@ -637,9 +638,10 @@ describe("choosing how the tunnel logs in", () => {
     // decided about rather than silently reused.
     expect(view.sshTargetChanged.value).toBe(true);
     expect(view.validate()).toBe(false);
-    expect(view.formError.value).toBe(
-      "Enter the SSH passphrase again — the tunnel settings changed",
-    );
+    expect(view.fieldIssues.value).toContainEqual({
+      field: "sshSecret",
+      message: "Enter the SSH passphrase again — the tunnel settings changed",
+    });
   });
 
   it("offers a password login first on a tunnel that has just been enabled", async () => {
@@ -656,7 +658,10 @@ describe("choosing how the tunnel logs in", () => {
     view.draft.value.ssh!.username = "root";
     // Nothing is stored and nothing is typed, so there is no way in yet.
     expect(view.validate()).toBe(false);
-    expect(view.formError.value).toBe("Enter the SSH password");
+    expect(view.fieldIssues.value).toContainEqual({
+      field: "sshSecret",
+      message: "Enter the SSH password",
+    });
 
     view.sshPassphraseValue.value = "hunter2";
     expect(view.validate()).toBe(true);
@@ -876,7 +881,10 @@ it("imports an edited endpoint without losing its identity, tunnel or password g
   });
   expect(view.sshPassphraseMode.value).toBe("keep");
   expect(view.validate()).toBe(false);
-  expect(view.fieldIssue.value?.field).toBe("password");
+  expect(view.fieldIssues.value).toContainEqual({
+    field: "password",
+    message: "Enter the password again — the connection target changed",
+  });
 });
 
 it("keeps an edited SSM route intact when an imported URL cannot meet its TLS requirements", async () => {
