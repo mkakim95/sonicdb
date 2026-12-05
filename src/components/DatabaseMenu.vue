@@ -52,18 +52,19 @@ const { root, menu, open, move, openMenu, closeMenu, onFocusOut } = useMenu(
 );
 void root;
 
-async function toggle(focusSearch = false) {
-  if (open.value) return closeMenu();
+async function show(focusSearch = false) {
   if (props.disabled || props.lock) return;
-  search.value = "";
-  emit("load");
-  await openMenu(false);
+  if (!open.value) {
+    search.value = "";
+    emit("load");
+    await openMenu(false);
+  }
   if (focusSearch) searchInput.value?.focus();
 }
 
 function arrow(step: number) {
   if (open.value) move(step);
-  else void toggle();
+  else void show();
 }
 watch(
   [open, () => props.loading, () => props.databases],
@@ -89,6 +90,7 @@ function retry() {
   searchInput.value?.focus();
   emit("load");
 }
+defineExpose({ openSearch: () => show(true) });
 </script>
 
 <template>
@@ -108,7 +110,7 @@ function retry() {
       :aria-expanded="open"
       :title="lock || note || 'Database this tab runs in'"
       :disabled="disabled || !!lock"
-      @click="toggle(true)"
+      @click="open ? closeMenu() : show(true)"
     >
       <span class="menu-label"
         >{{ shown }}<template v-if="confirmed === null"> ?</template></span

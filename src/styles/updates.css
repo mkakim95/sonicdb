@@ -1,34 +1,11 @@
-.updates-toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 30px;
-  height: 30px;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  padding: 4px;
-  border-radius: 6px;
-}
-.updates-toggle svg {
-  width: 18px;
-  height: 18px;
-}
-.updates-toggle:hover,
-.updates-toggle.has-update {
+.update-ready {
   color: var(--accent);
-}
-.update-dot {
-  position: absolute;
-  right: 3px;
-  top: 3px;
-  width: 5px;
-  height: 5px;
-  background: var(--accent);
-  border: 1px solid var(--surface);
-  border-radius: 50%;
+  background: var(--accent-soft);
+  border: 1px solid var(--control-border);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .updates-dialog {
   max-height: calc(var(--ui-viewport-height) - 40px);

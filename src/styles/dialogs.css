@@ -298,6 +298,11 @@
   font-weight: 600;
   padding: 8px 7px 3px;
 }
+.command-palette-dialog mark {
+  background: var(--match);
+  color: var(--text);
+  border-radius: 2px;
+}
 .palette-list small {
   display: block;
   color: var(--muted);

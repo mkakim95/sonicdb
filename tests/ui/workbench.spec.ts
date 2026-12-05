@@ -177,6 +177,54 @@ test("the active tab stays visible once the strip overflows", async ({
   await page.getByRole("tab", { name: "Query 1", exact: true }).click();
   expect(await withinStrip("Query 1")).toBe(true);
 });
+
+test("workspace tabs shrink to fit and scroll only after reaching their minimum", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 850, height: 800 });
+  const add = page.getByRole("button", { name: "New SQL tab" });
+  const strip = page.getByRole("tablist", { name: "SQL tabs", exact: true });
+  for (let i = 0; i < 3; i++) await add.click();
+  const overflow = () =>
+    strip.evaluate((element) => element.scrollWidth - element.clientWidth);
+  await expect.poll(overflow).toBeLessThanOrEqual(1);
+  const width = (await strip.locator(".tab-item").last().boundingBox())!.width;
+  expect(width).toBeGreaterThanOrEqual(120);
+  expect(width).toBeLessThan(200);
+  await add.click();
+  await expect.poll(overflow).toBeGreaterThan(1);
+});
+
+test("crossing descendants of a tab preserves its drag insertion marker", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  const items = page
+    .getByRole("tablist", { name: "SQL tabs", exact: true })
+    .locator(".tab-item");
+  await items.first().dispatchEvent("dragstart");
+  const target = items.nth(1);
+  await target.dispatchEvent("dragover");
+  await expect(target).toHaveClass(/insert-(before|after)/);
+  await target.evaluate((tab) => {
+    tab.querySelector(".tab-title")!.dispatchEvent(
+      new DragEvent("dragleave", {
+        bubbles: true,
+        relatedTarget: tab.querySelector(".tab-close"),
+      }),
+    );
+  });
+  await expect(target).toHaveClass(/insert-(before|after)/);
+  await target.evaluate((tab) => {
+    tab.dispatchEvent(
+      new DragEvent("dragleave", {
+        bubbles: true,
+        relatedTarget: tab.parentElement,
+      }),
+    );
+  });
+  await expect(target).not.toHaveClass(/insert-(before|after)/);
+});
 test("empty panels and disabled execution do not pretend to connect", async ({
   page,
 }) => {

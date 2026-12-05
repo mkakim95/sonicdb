@@ -80,6 +80,10 @@
 .analysis-note {
   color: var(--secondary);
 }
+.analysis-error {
+  color: var(--error-text);
+  overflow-wrap: anywhere;
+}
 .analysis-metrics strong {
   font-size: 14px;
   font-weight: 600;
@@ -112,12 +116,22 @@
   margin-top: 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  overflow: auto;
 }
 .postgres-plan-node {
-  padding-block: 8px;
-  padding-inline-end: 10px;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: start;
+  padding: 8px 10px;
+  padding-inline-start: calc(10px + min(var(--plan-indent), 24%));
   border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.postgres-plan-node-content {
+  grid-column: 2;
+}
+.postgres-plan-node-toggle {
+  padding: 0;
 }
 .postgres-plan-node:last-child {
   border-bottom: 0;
@@ -143,6 +157,24 @@
   margin-top: 3px;
   color: var(--secondary);
   font-size: 12px;
+}
+.postgres-plan-row-comparison {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.postgres-plan-conditions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 8px;
+  margin: 5px 0 0;
+}
+.postgres-plan-conditions dt {
+  color: var(--secondary);
+}
+.postgres-plan-conditions dd {
+  margin: 0;
+  white-space: pre-wrap;
 }
 .output-empty {
   display: flex;
@@ -184,9 +216,6 @@
   margin-bottom: 8px;
 }
 
-.postgres-plan-node {
-  min-width: max-content;
-}
 .postgres-plan-node-stats progress {
   width: 4em;
   height: 0.6em;

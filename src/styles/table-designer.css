@@ -10,11 +10,18 @@
 .table-designer > :is(.designer-header, .dialog-actions) {
   flex: none;
 }
+.table-designer > .designer-header {
+  border-block-end: 1px solid var(--border);
+}
+.table-designer > .dialog-actions {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 12px;
+}
 .designer-body {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 3px;
+  padding: 12px 3px;
 }
 .designer-header h2 {
   margin: 0;
@@ -90,6 +97,9 @@
 }
 .designer-problems {
   color: var(--danger);
+}
+.designer-error {
+  color: var(--error-text);
 }
 .designer-warnings {
   margin: 12px 0;

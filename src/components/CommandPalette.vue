@@ -13,6 +13,7 @@ export interface PaletteCommand {
 <script setup lang="ts">
 import { shortcuts, keys, macKeyboard } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+import { rankCommands } from "../editor/commandSearch";
 
 const props = defineProps<{ commands: PaletteCommand[] }>();
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
@@ -20,17 +21,12 @@ const input = useTemplateRef<HTMLInputElement>("search");
 const query = ref("");
 const index = ref(0);
 const help = ref(false);
+const showing = ref(false);
 let opener: HTMLElement | null = null;
 const mac = macKeyboard();
-const filtered = computed(() => {
-  const terms = query.value.toLocaleLowerCase().trim().split(/\s+/);
-  return props.commands.filter((command) => {
-    const text = [command.label, command.keywords, command.detail]
-      .join(" ")
-      .toLocaleLowerCase();
-    return terms.every((term) => text.includes(term));
-  });
-});
+const filtered = computed(() =>
+  showing.value ? rankCommands(props.commands, query.value) : [],
+);
 watch(filtered, () => {
   index.value = 0;
 });
@@ -47,11 +43,14 @@ function open() {
   help.value = false;
   index.value = 0;
   dialog.value.showModal();
+  showing.value = true;
   input.value?.focus();
 }
 
 function close() {
+  showing.value = false;
   dialog.value?.close();
+  query.value = "";
   if (opener?.isConnected) opener.focus({ preventScroll: true });
   opener = null;
 }
@@ -85,7 +84,7 @@ function move(event: KeyboardEvent) {
     return;
   if (event.key === "Enter") {
     event.preventDefault();
-    choose(filtered.value[index.value]);
+    choose(filtered.value[index.value]?.command);
     return;
   }
   const delta =
@@ -138,17 +137,35 @@ defineExpose({ open });
         role="listbox"
         aria-label="Commands"
       >
-        <template v-for="(command, i) in filtered" :key="command.label">
+        <template
+          v-for="({ command, label, group, detail }, i) in filtered"
+          :key="command.label"
+        >
           <li
-            v-if="i === 0 || command.group !== filtered[i - 1]?.group"
+            v-if="
+              command.group &&
+              (i === 0 || command.group !== filtered[i - 1]?.command.group)
+            "
             role="presentation"
             class="palette-group"
           >
-            {{ command.group }}
+            <template v-for="(part, j) in group" :key="j"
+              ><mark v-if="part.highlighted">{{ part.text }}</mark
+              ><template v-else>{{ part.text }}</template></template
+            >
           </li>
           <li
             :aria-current="command.current || undefined"
             :id="`palette-command-${i}`"
+            :aria-label="
+              [
+                command.label,
+                command.detail,
+                command.keys && keys(command.keys),
+              ]
+                .filter(Boolean)
+                .join(' ')
+            "
             role="option"
             :aria-selected="i === index"
             @pointermove="index = i"
@@ -156,8 +173,18 @@ defineExpose({ open });
             @click="choose(command)"
           >
             <span
-              >{{ command.current ? "✓ " : "" }}{{ command.label
-              }}<small v-if="command.detail">{{ command.detail }}</small></span
+              >{{ command.current ? "✓ " : ""
+              }}<span
+                ><template v-for="(part, j) in label" :key="j"
+                  ><mark v-if="part.highlighted">{{ part.text }}</mark
+                  ><template v-else>{{ part.text }}</template></template
+                ></span
+              ><small v-if="command.detail"
+                ><template v-for="(part, j) in detail" :key="j"
+                  ><mark v-if="part.highlighted">{{ part.text }}</mark
+                  ><template v-else>{{ part.text }}</template></template
+                ></small
+              ></span
             >
             <kbd v-if="command.keys">{{ keys(command.keys) }}</kbd>
           </li>

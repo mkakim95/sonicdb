@@ -2,9 +2,10 @@ import { chooseConnection } from "./chooseConnection";
 import { installNativeMock } from "./nativeMock";
 import { expect, test } from "@playwright/test";
 
-test("PostgreSQL analysis runs only on request and marks the slowest own-time node", async ({
+test("PostgreSQL analysis runs on request and keeps deep plans readable", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 880, height: 800 });
   await installNativeMock(page, () => {
     const calls: Array<{ command: string; [key: string]: unknown }> = [];
     let analysisRuns = 0;
@@ -68,6 +69,15 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
             analyze_postgres_query: () => {
               analysisRuns++;
               if (analysisRuns === 2) throw new Error("Plan failed");
+              let deep: Record<string, unknown> = {
+                "Node Type": "Bitmap Heap Scan",
+                "Relation Name": "audit",
+                "Plan Rows": 18,
+                Filter: `body = '${"x".repeat(300)}'`,
+                "Index Cond": "tenant_id = 42",
+              };
+              for (let n = 0; n < 45; n++)
+                deep = { "Node Type": "Sort", Plans: [deep] };
               return [
                 {
                   Plan: {
@@ -75,14 +85,17 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
                     "Actual Total Time": 20,
                     "Actual Loops": 1,
                     "Actual Rows": 5,
+                    "Plan Rows": 20,
                     Plans: [
                       {
                         "Node Type": "Seq Scan",
                         "Relation Name": "orders",
                         "Actual Total Time": 5,
                         "Actual Loops": 1,
-                        "Actual Rows": 5,
+                        "Actual Rows": 0,
+                        "Plan Rows": 2,
                       },
+                      deep,
                       {
                         "Node Type": "Index Scan",
                         "Index Name": "items_order_idx",
@@ -131,19 +144,39 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
   await page.locator(".cm-content").fill("SELECT * FROM other_table");
   await panel.getByRole("button", { name: "Run EXPLAIN ANALYZE" }).click();
   const tree = panel.getByRole("tree", { name: "Execution plan" });
-  await expect(tree.getByRole("treeitem")).toHaveCount(3);
+  await expect(tree.getByRole("treeitem")).toHaveCount(49);
   await expect(
     tree.getByRole("treeitem", { name: /Index Scan using items_order_idx/ }),
   ).toContainText("Slowest node");
   await expect(panel).toContainText("21 ms");
   await expect(tree.getByRole("progressbar").first()).toBeVisible();
+  const scan = tree.getByRole("treeitem", { name: /Seq Scan on orders/ });
+  await expect(scan).toContainText(/Estimated 2 rows.*Actual 0 rows\/loop/);
+  const deepScan = tree.getByRole("treeitem", {
+    name: /Bitmap Heap Scan on audit/,
+  });
+  await expect(deepScan).toHaveAttribute("aria-level", "47");
+  await expect(deepScan).toContainText(/Estimated 18 rows.*Actual unavailable/);
+  await expect(deepScan.getByText("Filter", { exact: true })).toBeVisible();
+  await expect(deepScan.getByText("Index Cond", { exact: true })).toBeVisible();
+  const filterLineCount = await deepScan
+    .getByText(/body =/)
+    .evaluate((code) => {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      return range.getClientRects().length;
+    });
+  expect(filterLineCount).toBeGreaterThan(1);
+  expect(await tree.evaluate((plan) => plan.scrollWidth)).toBeLessThanOrEqual(
+    await tree.evaluate((plan) => plan.clientWidth),
+  );
   await tree
     .getByRole("button", { name: /Collapse / })
     .first()
     .click();
   await expect(tree.getByRole("treeitem")).toHaveCount(1);
   await tree.getByRole("button", { name: /Expand / }).click();
-  await expect(tree.getByRole("treeitem")).toHaveCount(3);
+  await expect(tree.getByRole("treeitem")).toHaveCount(49);
   await expect(panel.getByRole("button", { name: "Copy plan" })).toBeVisible();
   const calls = await page.evaluate(() => (window as any).__pgAnalysisCalls);
   const executed = calls.find((call: any) => call.command === "execute_query");
@@ -155,6 +188,17 @@ test("PostgreSQL analysis runs only on request and marks the slowest own-time no
   expect(analyzed[0].tabId).toBe(executed.tabId);
 
   await panel.getByRole("button", { name: "Run EXPLAIN ANALYZE" }).click();
-  await expect(panel.getByRole("alert")).toContainText("Plan failed");
+  const alert = panel.getByRole("alert");
+  await expect(alert).toContainText("Plan failed");
+  const usesErrorColor = await alert.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--error-text)";
+    element.append(probe);
+    const matches =
+      getComputedStyle(element).color === getComputedStyle(probe).color;
+    probe.remove();
+    return matches;
+  });
+  expect(usesErrorColor).toBe(true);
   await expect(tree).toHaveCount(0);
 });

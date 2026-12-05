@@ -436,6 +436,7 @@ export class QuerySessions {
     const s = this.get(id);
     if (
       !s.profileId ||
+      s.checking ||
       !s.snapshot?.connected ||
       s.snapshot.transaction === "none"
     )

@@ -182,6 +182,8 @@ const closeDialog =
 const palette = useTemplateRef<InstanceType<typeof CommandPalette>>("palette");
 const queryControls =
   useTemplateRef<InstanceType<typeof QueryControls>>("queryControls");
+const workspaceTabs =
+  useTemplateRef<InstanceType<typeof WorkspaceTabs>>("workspaceTabs");
 const settingsDialog =
   useTemplateRef<InstanceType<typeof SettingsDialog>>("settingsDialog");
 const showDiagnostics = ref(false);
@@ -560,16 +562,16 @@ const tabReadOnly = (id: string) =>
     (profile) =>
       profile.id === sessions.states[id]?.profileId && profile.readOnly,
   );
-const tabContext = (id: string) => {
+const tabContext = (id: string, title: string) => {
   const state = sessions.states[id];
   const profile = profiles.value.find(
     (profile) => profile.id === state?.profileId,
   );
-  return profile
-    ? [profile.name, state?.database || profile.database]
-        .filter(Boolean)
-        .join(" · ")
-    : "No connection";
+  if (!profile) return "No connection";
+  const titleContext = title.replace(/ — console(?: \d+)?(?: \(copy\))*$/, "");
+  return [...new Set([profile.name, state?.database || profile.database])]
+    .filter((name) => name && name !== titleContext)
+    .join(" · ");
 };
 watch(
   [
@@ -1056,12 +1058,31 @@ const paletteCommands = computed(() =>
     theme: preferences.values.theme,
     sidebarHidden: sidebarHidden.value,
     verticalMode: verticalMode.value,
+    lineWrapping: preferences.values.editorLineWrapping,
     actions: {
       ...shortcuts,
       savedQueries: () => savedQueriesDialog.value?.open(),
       queryHistory: () => historyDialog.value?.open(),
       closeTab: () => requestTabClose(activeId.value),
+      duplicateTab: () => duplicateTab(activeId.value),
+      renameTab: () => workspaceTabs.value?.startRename(activeId.value),
       findInResults: () => void resultOutput.value?.openFind(),
+      exportResults: queryControls.value?.canExport
+        ? () => void queryControls.value?.showExport()
+        : undefined,
+      commitTransaction: queryControls.value?.canCommit
+        ? () => queryControls.value?.transact("commit")
+        : undefined,
+      rollBackTransaction: queryControls.value?.canRollBack
+        ? () => queryControls.value?.transact("rollback")
+        : undefined,
+      switchDatabase: queryControls.value?.canSwitchDatabase
+        ? () => void queryControls.value?.showDatabase()
+        : undefined,
+      toggleWrap: () =>
+        preferences.update({
+          editorLineWrapping: !preferences.values.editorLineWrapping,
+        }),
       toggleTree,
       toggleVertical,
       transferProfiles,
@@ -1121,6 +1142,7 @@ const paletteCommands = computed(() =>
         aria-label="SQL workspace"
       >
         <WorkspaceTabs
+          ref="workspaceTabs"
           :tabs="tabs"
           :active-id="activeId"
           :tab-color="tabColor"
@@ -1143,7 +1165,7 @@ const paletteCommands = computed(() =>
           @save-file-as="saveSqlFileAs($event)"
         >
           <template #actions>
-            <AppUpdates @restart="requestAppRestart" />
+            <span id="available-update-action" />
           </template>
         </WorkspaceTabs>
         <QueryControls
@@ -1363,6 +1385,7 @@ const paletteCommands = computed(() =>
         >
           Settings
         </button>
+        <AppUpdates @restart="requestAppRestart" />
         <button
           v-if="DiagnosticsPanel"
           class="diagnostics-toggle"

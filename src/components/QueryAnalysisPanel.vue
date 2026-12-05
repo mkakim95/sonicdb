@@ -112,7 +112,7 @@ function formatMillis(value: number): string {
         The original result was truncated; EXPLAIN ANALYZE may read more data
         before the 30-second limit.
       </p>
-      <p v-if="postgresError" class="analysis-note" role="alert">
+      <p v-if="postgresError" class="analysis-error" role="alert">
         {{ postgresError }}
       </p>
       <p v-if="postgresBusy" role="status">Building execution plan…</p>
@@ -141,64 +141,95 @@ function formatMillis(value: number): string {
             :class="{ 'is-slowest': node.path === postgresPlan.slowestPath }"
             role="treeitem"
             :aria-level="node.depth + 1"
-            :style="{ paddingInlineStart: `${node.depth * 18 + 10}px` }"
+            :style="{ '--plan-indent': `${node.depth * 18}px` }"
           >
-            <div class="postgres-plan-node-main">
-              <button
-                v-if="branch"
-                :aria-expanded="!collapsed.has(node.path)"
-                :aria-label="`${collapsed.has(node.path) ? 'Expand' : 'Collapse'} ${node.label}`"
-                @click="toggle(node.path)"
+            <button
+              v-if="branch"
+              class="postgres-plan-node-toggle"
+              :aria-expanded="!collapsed.has(node.path)"
+              :aria-label="`${collapsed.has(node.path) ? 'Expand' : 'Collapse'} ${node.label}`"
+              @click="toggle(node.path)"
+            >
+              {{ collapsed.has(node.path) ? "▸" : "▾" }}
+            </button>
+            <div class="postgres-plan-node-content">
+              <div class="postgres-plan-node-main">
+                <strong
+                  ><span v-if="node.depth" aria-hidden="true">↳ </span
+                  >{{ node.label }}</strong
+                >
+                <span
+                  v-if="node.path === postgresPlan.slowestPath"
+                  class="postgres-slowest"
+                >
+                  Slowest node
+                </span>
+              </div>
+              <div class="postgres-plan-node-stats">
+                <span>Own {{ formatMillis(node.ownMs) }}</span>
+                <span>Total {{ formatMillis(node.totalMs) }}</span>
+                <span v-if="node.percent !== null"
+                  ><progress
+                    max="100"
+                    :value="Math.min(100, node.percent)"
+                    aria-label="Share of execution time"
+                  />{{ node.percent.toFixed(1) }}% of execution time</span
+                >
+                <div
+                  v-if="node.estimatedRows !== null || node.rows !== null"
+                  class="postgres-plan-row-comparison"
+                >
+                  <span
+                    >Estimated
+                    {{
+                      node.estimatedRows === null
+                        ? "unavailable"
+                        : `${formatCount(node.estimatedRows)} rows`
+                    }}</span
+                  >
+                  <span
+                    >Actual
+                    {{
+                      node.rows === null
+                        ? "unavailable"
+                        : `${formatCount(node.rows)} rows/loop`
+                    }}</span
+                  >
+                  <span v-if="node.skewed" class="plan-skew"
+                    >Estimate off by over 10×</span
+                  >
+                </div>
+                <span v-if="node.tempReadBlocks !== null"
+                  >{{ formatCount(node.tempReadBlocks) }} temp blocks read</span
+                >
+                <span v-if="node.tempWrittenBlocks !== null"
+                  >{{ formatCount(node.tempWrittenBlocks) }} temp blocks
+                  written</span
+                >
+                <span v-if="node.loops !== null"
+                  >{{ formatCount(node.loops) }} loops</span
+                >
+                <span v-if="node.sharedHitBlocks !== null"
+                  >{{ formatCount(node.sharedHitBlocks) }} hit blocks</span
+                >
+                <span v-if="node.sharedReadBlocks !== null"
+                  >{{ formatCount(node.sharedReadBlocks) }} read blocks</span
+                >
+              </div>
+              <dl
+                v-if="node.conditions.length"
+                class="postgres-plan-conditions"
               >
-                {{ collapsed.has(node.path) ? "▸" : "▾" }}
-              </button>
-              <strong>{{ node.depth ? "↳ " : "" }}{{ node.label }}</strong>
-              <span
-                v-if="node.path === postgresPlan.slowestPath"
-                class="postgres-slowest"
-              >
-                Slowest node
-              </span>
-            </div>
-            <div class="postgres-plan-node-stats">
-              <span>Own {{ formatMillis(node.ownMs) }}</span>
-              <span>Total {{ formatMillis(node.totalMs) }}</span>
-              <span v-if="node.percent !== null"
-                ><progress
-                  max="100"
-                  :value="Math.min(100, node.percent)"
-                  aria-label="Share of execution time"
-                />{{ node.percent.toFixed(1) }}% of execution time</span
-              >
-              <span
-                v-if="node.estimatedRows !== null"
-                :class="{ 'plan-skew': node.skewed }"
-                >Estimated {{ formatCount(node.estimatedRows) }} rows{{
-                  node.skewed ? " · estimate off by over 10×" : ""
-                }}</span
-              >
-              <span v-if="node.tempReadBlocks !== null"
-                >{{ formatCount(node.tempReadBlocks) }} temp blocks read</span
-              >
-              <span v-if="node.tempWrittenBlocks !== null"
-                >{{ formatCount(node.tempWrittenBlocks) }} temp blocks
-                written</span
-              >
-              <code v-for="[key, value] in node.conditions" :key="key"
-                >{{ key }}: {{ value }}</code
-              >
-              <span v-if="node.rows !== null"
-                >{{ formatCount(node.rows) }} rows/loop</span
-              >
-              <span v-if="node.loops !== null"
-                >{{ formatCount(node.loops) }} loops</span
-              >
-              <span v-if="node.sharedHitBlocks !== null"
-                >{{ formatCount(node.sharedHitBlocks) }} hit blocks</span
-              >
-              <span v-if="node.sharedReadBlocks !== null"
-                >{{ formatCount(node.sharedReadBlocks) }} read blocks</span
-              >
+                <template
+                  v-for="[label, value] in node.conditions"
+                  :key="label"
+                >
+                  <dt>{{ label }}</dt>
+                  <dd>
+                    <code>{{ value }}</code>
+                  </dd>
+                </template>
+              </dl>
             </div>
           </div>
         </div>
@@ -219,7 +250,7 @@ function formatMillis(value: number): string {
         EXPLAIN estimates the plan on a separate connection. Temporary tables
         and session settings may differ.
       </p>
-      <p v-if="redshiftError" class="analysis-note" role="alert">
+      <p v-if="redshiftError" class="analysis-error" role="alert">
         {{ redshiftError }}
       </p>
       <p v-if="redshiftBusy" role="status">Building Redshift query plan…</p>
@@ -233,14 +264,18 @@ function formatMillis(value: number): string {
       <div v-if="analysisBusy && !analysis" role="status">
         Loading ClickHouse analysis…
       </div>
-      <div v-else-if="analysisError && !analysis" role="alert">
+      <div
+        v-else-if="analysisError && !analysis"
+        role="alert"
+        class="analysis-error"
+      >
         {{ analysisError }}
         <button class="secondary-button" @click="emit('refreshAnalysis')">
           Retry
         </button>
       </div>
       <template v-else-if="analysis">
-        <div v-if="analysisError" role="alert" class="analysis-note">
+        <div v-if="analysisError" role="alert" class="analysis-error">
           {{ analysisError }}
         </div>
         <div class="analysis-heading">

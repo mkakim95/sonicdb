@@ -65,29 +65,24 @@ onBeforeUnmount(() => void updates.dispose());
 </script>
 
 <template>
-  <button
-    ref="button"
-    class="updates-toggle"
-    :class="{ 'has-update': release }"
-    :title="label"
-    :aria-label="label"
-    :disabled="!initialized"
-    @click="open"
-  >
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      aria-hidden="true"
+  <Teleport defer to="#available-update-action" :disabled="!release">
+    <button
+      ref="button"
+      :class="release ? 'update-ready' : 'panel-action'"
+      :title="label"
+      :aria-label="label"
+      :disabled="!initialized"
+      @click="open"
     >
-      <path d="M20 7v5h-5M4 17v-5h5" />
-      <path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" />
-    </svg>
-    <span v-if="release" class="update-dot" aria-hidden="true" />
-  </button>
+      {{
+        phase === "installed"
+          ? "Restart to update"
+          : release
+            ? "Update available"
+            : "Updates"
+      }}
+    </button>
+  </Teleport>
   <dialog
     ref="dialog"
     class="discard-dialog updates-dialog"

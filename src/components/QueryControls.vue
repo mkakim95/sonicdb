@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useModalDialog } from "../platform/useModalDialog";
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { computed, onMounted, onBeforeUnmount, ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, ref, useTemplateRef } from "vue";
 import ConnectionMenu from "./ConnectionMenu.vue";
 import AwsSessionStatus from "./AwsSessionStatus.vue";
 import { awsSessionProfiles, REDSHIFT_WAKE_UP_HINT } from "../connections/aws";
@@ -299,7 +299,59 @@ const manualTransactions = computed(() =>
     : (engine.value === "postgresql" || engine.value === "redshift") &&
       !usesDataApi.value,
 );
-defineExpose({ chooseConnection });
+const databaseMenu =
+  useTemplateRef<InstanceType<typeof DatabaseMenu>>("databaseMenu");
+const canSwitchDatabase = computed(
+  () =>
+    !!props.session.profileId &&
+    !!props.database &&
+    props.desktop &&
+    !props.session.busy &&
+    !props.session.checking &&
+    !props.session.closing &&
+    !props.databaseLock,
+);
+const canExport = computed(
+  () =>
+    !!props.canExportLoaded ||
+    canOpenRedshiftS3.value ||
+    (!usesDataApi.value && canRun.value && !props.exportingQuery),
+);
+const canTransact = computed(
+  () =>
+    props.desktop &&
+    !!props.session.profileId &&
+    manualTransactions.value &&
+    !!props.session.snapshot?.connected &&
+    !props.session.busy &&
+    !props.session.checking &&
+    !props.session.closing,
+);
+const canCommit = computed(
+  () => canTransact.value && props.session.snapshot?.transaction === "active",
+);
+const canRollBack = computed(
+  () =>
+    canTransact.value &&
+    (props.session.snapshot?.transaction ?? "none") !== "none",
+);
+function transact(action: "commit" | "rollback") {
+  if (action === "commit" ? canCommit.value : canRollBack.value)
+    emit("transaction", action);
+}
+function showExport() {
+  if (canExport.value && !exportMenuOpen.value) return openExportMenu();
+}
+defineExpose({
+  chooseConnection,
+  canSwitchDatabase,
+  showDatabase: () => databaseMenu.value?.openSearch(),
+  canExport,
+  showExport,
+  canCommit,
+  canRollBack,
+  transact,
+});
 </script>
 <template>
   <div
@@ -422,14 +474,13 @@ defineExpose({ chooseConnection });
          is also what says which one it is in. -->
     <DatabaseMenu
       v-if="session.profileId && database"
+      ref="databaseMenu"
       :current="database"
       :confirmed="confirmedDatabase"
       :databases="databases"
       :loading="databasesLoading"
       :error="databasesError"
-      :disabled="
-        !desktop || session.busy || session.closing || session.checking
-      "
+      :disabled="!canSwitchDatabase"
       :lock="databaseLock"
       @load="emit('loadDatabases')"
       @choose="chooseDatabase"
@@ -542,14 +593,8 @@ defineExpose({ chooseConnection });
         class="transaction-action"
         aria-label="Commit transaction"
         title="Commit transaction"
-        :disabled="
-          !desktop ||
-          session.busy ||
-          session.closing ||
-          !session.snapshot?.connected ||
-          session.snapshot?.transaction !== 'active'
-        "
-        @click="emit('transaction', 'commit')"
+        :disabled="!canCommit"
+        @click="transact('commit')"
       >
         ✓ <span>Commit</span>
       </button>
@@ -557,14 +602,8 @@ defineExpose({ chooseConnection });
         class="transaction-action"
         aria-label="Roll back transaction"
         title="Roll back transaction"
-        :disabled="
-          !desktop ||
-          session.busy ||
-          session.closing ||
-          !session.snapshot?.connected ||
-          session.snapshot?.transaction === 'none'
-        "
-        @click="emit('transaction', 'rollback')"
+        :disabled="!canRollBack"
+        @click="transact('rollback')"
       >
         ↶ <span>Roll back</span>
       </button>
@@ -598,11 +637,9 @@ defineExpose({ chooseConnection });
         class="toolbar-export"
         @keydown.esc.prevent="escapeExportMenu()"
         @keydown.down.prevent="
-          exportMenuOpen ? moveExportMenu(1) : openExportMenu()
+          exportMenuOpen ? moveExportMenu(1) : showExport()
         "
-        @keydown.up.prevent="
-          exportMenuOpen ? moveExportMenu(-1) : openExportMenu()
-        "
+        @keydown.up.prevent="exportMenuOpen ? moveExportMenu(-1) : showExport()"
         @focusout="exportFocusOut"
       >
         <button
@@ -611,12 +648,8 @@ defineExpose({ chooseConnection });
           aria-label="Export"
           aria-haspopup="menu"
           :aria-expanded="exportMenuOpen"
-          :disabled="
-            (!canRun || exportingQuery) &&
-            !canExportLoaded &&
-            !canOpenRedshiftS3
-          "
-          @click="exportMenuOpen ? closeExportMenu() : openExportMenu()"
+          :disabled="!canExport"
+          @click="exportMenuOpen ? closeExportMenu() : showExport()"
         >
           Export… <span aria-hidden="true">▾</span>
         </button>

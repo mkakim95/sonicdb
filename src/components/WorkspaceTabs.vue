@@ -23,7 +23,7 @@ const props = defineProps<{
     transaction: boolean;
     edits: boolean;
   };
-  tabContext: (id: string) => string;
+  tabContext: (id: string, title: string) => string;
   windowWidth: number;
   sidebarWidth: number;
 }>();
@@ -50,6 +50,7 @@ async function startRename(id: string) {
   renameInput.value?.[0]?.focus();
   renameInput.value?.[0]?.select();
 }
+defineExpose({ startRename });
 function finishRename(event: Event, keep = true) {
   const id = renaming.value;
   if (!id) return;
@@ -161,7 +162,7 @@ const displayTabs = computed(() =>
   props.tabs.map((tab) => {
     const state = props.tabState(tab.id);
     const readOnly = props.tabReadOnly(tab.id);
-    const context = props.tabContext(tab.id);
+    const context = props.tabContext(tab.id, tab.title);
     const description = [
       context,
       tab.table ? "Table data" : tab.file ? "SQL file" : "SQL console",
@@ -228,7 +229,21 @@ function dragOver(event: DragEvent, id: string) {
     return;
   }
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  insertion.value = { id, after: event.clientX > (rect.left + rect.right) / 2 };
+  const after = event.clientX > (rect.left + rect.right) / 2;
+  if (insertion.value.id !== id || insertion.value.after !== after)
+    insertion.value = { id, after };
+}
+function dragLeave(event: DragEvent, id: string) {
+  if (insertion.value.id !== id) return;
+  const tab = event.currentTarget as HTMLElement;
+  const next = event.relatedTarget;
+  if (next instanceof Node && tab.contains(next)) return;
+  if (next === null) {
+    const { left, right, top, bottom } = tab.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    if (x >= left && x < right && y >= top && y < bottom) return;
+  }
+  insertion.value.id = "";
 }
 function endDrag() {
   draggedTab = "";
@@ -268,10 +283,8 @@ function closeTabMenu(action: "one" | "others" | "all" | "right") {
   emit("closeMany", ids);
 }
 /**
- * Keep the active tab inside the visible strip. Tabs do not shrink, so once
- * they overflow a newly opened one sits past the right edge with nothing to
- * show the user where it went. Only the strip's own scroll position is
- * touched, never an ancestor's.
+ * Scroll the active tab into view once the strip overflows. Keep the scroll
+ * adjustment inside the tab strip.
  */
 function revealActiveTab() {
   const strip = tabStrip.value;
@@ -348,7 +361,7 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
         @dragstart="startTabDrag($event, tab.id)"
         @dragend="endDrag"
         @dragover.prevent="dragOver($event, tab.id)"
-        @dragleave="insertion.id = ''"
+        @dragleave="dragLeave($event, tab.id)"
         @drop.prevent="dropTab($event, tab.id)"
       >
         <input
@@ -384,7 +397,9 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
             >{{ tab.table ? "▦" : tab.file ? "FILE" : "SQL" }}</span
           ><span class="tab-label"
             ><span class="tab-title">{{ tab.title }}</span
-            ><span class="tab-context">{{ tab.context }}</span></span
+            ><span v-if="tab.context" class="tab-context">{{
+              tab.context
+            }}</span></span
           ><span
             v-if="tab.state.running"
             class="tab-state"
@@ -472,7 +487,7 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
             tab.id === activeId ? "✓" : ""
           }}</span>
           <span class="menu-label">{{ tab.title }}</span>
-          <small class="menu-label">{{ tab.context }}</small>
+          <small v-if="tab.context" class="menu-label">{{ tab.context }}</small>
         </button>
       </div>
     </div>

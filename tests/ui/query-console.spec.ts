@@ -58,6 +58,8 @@ async function native(page: Page, schemaCount = 2) {
           `${args.database ?? ""}|${sql}`,
         );
         if (!explain && /^\s*BEGIN/i.test(sql)) open.add(tab);
+        if (!explain && /^\s*(?:COMMIT|ROLLBACK)\s*$/i.test(sql))
+          open.delete(tab);
         if (!explain && /^\s*SET\s+search_path\s+TO\s+sales/i.test(sql))
           paths[tab] = ["sales", "public"];
         if (!explain && /^\s*RESET\s+search_path/i.test(sql)) delete paths[tab];
@@ -562,6 +564,63 @@ test("switching database asks first when it would roll a transaction back", asyn
   await dialog.getByRole("button", { name: "Roll back and switch" }).click();
   await expect(database).toHaveText(/reporting/);
   await expect.poll(() => closed(page)).toHaveLength(1);
+});
+
+test("palette database, transaction and export commands reuse toolbar workflows", async ({
+  page,
+}) => {
+  await native(page);
+  await consoleOn(page, "analytics");
+  async function searchFor(label: string) {
+    await page.keyboard.press("Meta+K");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette
+      .getByRole("combobox", { name: "Search commands" })
+      .fill(label);
+    return palette;
+  }
+  await run(page, "BEGIN");
+  await expect(page.getByRole("button", { name: /^Tx: Open/ })).toBeVisible();
+  const palette = await searchFor("Switch Database");
+  await palette
+    .getByRole("option", { name: "Switch Database" })
+    .click({ timeout: 2000 });
+  const menu = page.getByRole("menu", { name: "Databases" });
+  await expect(
+    menu.getByRole("searchbox", { name: "Search databases" }),
+  ).toBeFocused();
+  await menu.getByRole("menuitem", { name: "reporting" }).click();
+  const confirm = page.getByRole("dialog", { name: "Switch to reporting?" });
+  await confirm.getByRole("button", { name: "Stay in analytics" }).click();
+  await expect(
+    page.getByRole("button", { name: "Query database" }),
+  ).toContainText("analytics");
+  for (const [label, sql] of [
+    ["Commit Transaction", "COMMIT"],
+    ["Roll Back Transaction", "ROLLBACK"],
+  ] as const) {
+    await (
+      await searchFor(label)
+    )
+      .getByRole("option", { name: label, exact: true })
+      .click();
+    await expect
+      .poll(() => executed(page).then((calls) => calls.at(-1)))
+      .toBe(`|${sql}`);
+    await expect(page.getByRole("button", { name: "Tx: Auto" })).toBeVisible();
+    if (sql === "COMMIT") await run(page, "BEGIN");
+  }
+  await run(page, "SELECT 1");
+  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
+  await (
+    await searchFor("Export")
+  )
+    .getByRole("option", { name: "Export", exact: true })
+    .click();
+  await expect(page.getByRole("menu", { name: "Export scope" })).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Loaded rows as CSV…" }),
+  ).toBeFocused();
 });
 
 test("a dirty SQL file is saved before an open transaction can close", async ({

@@ -49,6 +49,7 @@ async function native(
   page: Page,
   options: {
     changedOnApply?: boolean;
+    failStructure?: boolean;
     dropWarnings?: boolean;
     failFirst?: "server" | "transport";
     holdFirst?: boolean;
@@ -156,6 +157,8 @@ async function native(
               ],
               metadata_table_structure: () => {
                 state.structureReads++;
+                if (options.failStructure && state.structureReads === 1)
+                  throw new Error("Structure lookup failed.");
                 return options.changedOnApply && state.structureReads > 1
                   ? { ...orders, comment: "Changed elsewhere" }
                   : orders;
@@ -416,6 +419,59 @@ async function modify(page: Page, options: Parameters<typeof native>[1] = {}) {
   await page.getByRole("menuitem", { name: "Modify Table…" }).click();
   return page.getByRole("dialog", { name: "Modify table orders" });
 }
+
+function designerErrorColor(page: Page) {
+  return page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--error-text)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+}
+
+test("Modify Table only marks a generated column or constraint drop as dangerous", async ({
+  page,
+}) => {
+  const dialog = await modify(page);
+  const execute = dialog.getByRole("button", { name: "Execute", exact: true });
+  const sql = dialog.getByLabel("SQL preview");
+  await dialog.getByLabel("Table comment").fill("Do not DROP CONSTRAINT here");
+  await expect(execute).toHaveClass("primary-button");
+  await dialog.getByRole("tab", { name: "Checks 1", exact: true }).click();
+  await dialog
+    .getByLabel("Check name", { exact: true })
+    .fill("orders_total_renamed");
+  await expect(sql).toContainText("RENAME CONSTRAINT");
+  await expect(execute).toHaveClass("primary-button");
+  const expression = dialog.getByLabel("Check expression", { exact: true });
+  await expression.fill("total >= 1::numeric");
+  await expect(sql).toContainText('DROP CONSTRAINT "orders_total_check"');
+  await expect(execute).toHaveClass("danger-button");
+  await expression.fill("total >= 0::numeric");
+  await expect(execute).toHaveClass("primary-button");
+  await dialog.getByRole("button", { name: "Drop", exact: true }).click();
+  await expect(execute).toHaveClass("danger-button");
+  await dialog.getByRole("button", { name: "Restore", exact: true }).click();
+  await dialog.getByRole("tab", { name: /^Columns / }).click();
+  await dialog
+    .getByRole("button", { name: "Remove column 5", exact: true })
+    .click();
+  await expect(sql).toContainText('DROP COLUMN "note"');
+  await expect(execute).toHaveClass("danger-button");
+});
+
+test("the designer shows a load error with the error text color and can retry", async ({
+  page,
+}) => {
+  const dialog = await modify(page, { failStructure: true });
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toContainText("Structure lookup failed.");
+  await expect(alert).toHaveCSS("color", await designerErrorColor(page));
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByLabel("Table name")).toHaveValue("orders");
+});
 
 async function quickColumn(
   page: Page,
@@ -711,6 +767,10 @@ test("a table that changed since the dialog read it opens nothing", async ({
   await dialog.getByRole("button", { name: "Execute" }).click();
   await expect(dialog.getByRole("alert")).toContainText(
     "The table changed after this dialog read it.",
+  );
+  await expect(dialog.getByRole("alert")).toHaveCSS(
+    "color",
+    await designerErrorColor(page),
   );
   await expect(dialog.getByRole("button", { name: "Execute" })).toBeDisabled();
   await expect(
@@ -1475,6 +1535,10 @@ test("Long designer forms keep the title and actions visible around one scrollin
         actions.getBoundingClientRect().bottom,
       ],
       scrolled: body.scrollTop > 0,
+      dividers: [
+        getComputedStyle(title).borderBottomStyle,
+        getComputedStyle(actions).borderTopStyle,
+      ],
       inner: [...body.querySelectorAll("*")].filter(
         (el) =>
           el.scrollHeight > el.clientHeight + 1 &&
@@ -1485,5 +1549,6 @@ test("Long designer forms keep the title and actions visible around one scrollin
   expect(geometry).not.toBeNull();
   expect(geometry!.after).toEqual(geometry!.before);
   expect(geometry!.scrolled).toBe(true);
+  expect(geometry!.dividers).toEqual(["solid", "solid"]);
   expect(geometry!.inner).toBe(0);
 });

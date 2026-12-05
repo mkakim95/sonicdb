@@ -94,7 +94,16 @@ test("checks at startup, shows an indicator, and installs only on request", asyn
     name: "SonicDB 0.1.1 is available",
   });
   await expect(button).toBeVisible();
-  await expect(button.locator(".update-dot")).toBeVisible();
+  await expect(
+    page
+      .locator(".tab-bar")
+      .getByRole("button", { name: "SonicDB 0.1.1 is available" }),
+  ).toHaveText("Update available");
+  await expect(
+    page
+      .locator(".status-bar")
+      .getByRole("button", { name: "Check for Updates" }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("dialog", { name: "SonicDB Updates" }),
   ).toBeHidden();
@@ -203,7 +212,11 @@ test("manual checks report the current version and recover from network errors",
   page,
 }) => {
   await native(page, false);
+  await expect(
+    page.locator(".tab-bar").getByRole("button", { name: "Check for Updates" }),
+  ).toHaveCount(0);
   await page
+    .locator(".status-bar")
     .getByRole("button", { name: "Check for Updates", exact: true })
     .click();
   const dialog = page.getByRole("dialog", { name: "SonicDB Updates" });
@@ -214,4 +227,11 @@ test("manual checks report the current version and recover from network errors",
   await page.evaluate(() => ((window as any).__updatesMock.failCheck = false));
   await dialog.getByRole("button", { name: "Check for Updates" }).click();
   await expect(dialog.getByText("You're up to date.")).toBeVisible();
+  await page.evaluate(() => ((window as any).__updatesMock.available = true));
+  await dialog.getByRole("button", { name: "Check for Updates" }).click();
+  await dialog.getByRole("button", { name: "Later", exact: true }).click();
+  const ready = page
+    .locator(".tab-bar")
+    .getByRole("button", { name: "SonicDB 0.1.1 is available" });
+  await expect(ready).toBeFocused();
 });

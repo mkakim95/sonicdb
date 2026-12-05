@@ -119,6 +119,12 @@ const preview = computed(() => {
   const sql = designer.script.value?.sql ?? "";
   return sql || "-- No changes.";
 });
+const dangerousApply = computed(
+  () =>
+    props.mode.kind === "dropColumn" ||
+    (props.mode.kind === "modify" &&
+      designer.script.value?.dropsColumnOrConstraint === true),
+);
 const lastValid = ref(""),
   previewOpen = ref(true),
   copyNotice = ref("");
@@ -241,7 +247,11 @@ function closed() {
       <p v-if="designer.status.value === 'loading'" role="status">
         Reading the table…
       </p>
-      <p v-else-if="designer.status.value === 'failed'" role="alert">
+      <p
+        v-else-if="designer.status.value === 'failed'"
+        class="designer-error"
+        role="alert"
+      >
         {{ designer.loadError.value }}
         <button @click="designer.load()">Try again</button>
       </p>
@@ -413,7 +423,7 @@ function closed() {
             :sql="stalePreview ? lastValid : preview"
           />
         </section>
-        <p v-if="designer.applyError.value" role="alert">
+        <p v-if="designer.applyError.value" class="designer-error" role="alert">
           {{ designer.applyError.value }}
           <button v-if="designer.stale.value" @click="designer.load()">
             Reload
@@ -444,7 +454,7 @@ function closed() {
         Open in Console
       </button>
       <button
-        :class="mode.kind === 'dropColumn' ? 'danger-button' : 'primary-button'"
+        :class="dangerousApply ? 'danger-button' : 'primary-button'"
         :disabled="!designer.canApply.value"
         @click="apply(true)"
       >

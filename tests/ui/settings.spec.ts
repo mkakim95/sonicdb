@@ -737,6 +737,60 @@ test("the palette keeps search in place while scrolling a short, zoomed command 
   expect(box.y + box.height).toBeLessThanOrEqual(450);
 });
 
+test("the palette ranks fuzzy matches, highlights them, and searches groups", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator(".cm-content").press("Meta+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const search = palette.getByRole("combobox", { name: "Search commands" });
+  const commands = palette.getByRole("option");
+  await search.fill("gtt");
+  const go = commands.getByText("Go to Table", { exact: true });
+  await expect(go).toBeVisible({ timeout: 2000 });
+  await expect(commands.first().locator("mark")).toHaveText(["G", "t", "T"]);
+  await search.fill("close tab");
+  await expect(commands.first()).toHaveAccessibleName("Close Tab ⌘W");
+  await search.fill("tabs files");
+  await expect(
+    commands.filter({ hasText: "Open SQL File" }).first(),
+  ).toBeVisible();
+});
+
+test("palette tab actions duplicate SQL, rename the new tab, and toggle editor wrap", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  await editor.fill("select 42;");
+  async function command(label: string) {
+    await editor.press("Meta+K");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette
+      .getByRole("combobox", { name: "Search commands" })
+      .fill(label);
+    await palette
+      .getByRole("option", { name: new RegExp(`^${label}`) })
+      .click({ timeout: 2000 });
+  }
+  await command("Duplicate Tab");
+  await expect(
+    page.getByRole("tab", { name: "Query 1 (copy)", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toHaveText("select 42;");
+  await command("Rename Tab");
+  const name = page.getByRole("textbox", { name: "Tab name" });
+  await expect(name).toBeFocused();
+  await name.fill("Report");
+  await name.press("Enter");
+  await expect(
+    page.getByRole("tab", { name: "Report", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(editor).not.toHaveClass(/cm-lineWrapping/);
+  await command("Toggle Wrap");
+  await expect(editor).toHaveClass(/cm-lineWrapping/);
+});
+
 test("result limits are applied to the native store and restored after reload", async ({
   page,
 }) => {

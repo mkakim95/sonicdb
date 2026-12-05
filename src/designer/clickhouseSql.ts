@@ -87,6 +87,7 @@ export function alterClickHouseTable(
   const alter = (action: string) => `ALTER TABLE ${table} ${action};`;
   const statements: string[] = [];
   const warnings: DesignWarning[] = [];
+  let dropsColumn = false;
   const indexBefore = (index: IndexDraft) =>
     original.indexes.find((item) => item.name === index.original)!;
   const indexChanged = (index: IndexDraft) => {
@@ -107,6 +108,7 @@ export function alterClickHouseTable(
   for (const column of orderedColumnDrops(draft))
     if (column.original !== null && column.dropped) {
       statements.push(alter(`DROP COLUMN ${q(column.original)}`));
+      dropsColumn = true;
       warnings.push({
         kind: "dropColumn",
         message: `Dropping column "${column.original}" deletes its data.`,
@@ -213,5 +215,5 @@ export function alterClickHouseTable(
       message:
         "ClickHouse applies each statement on its own. If one fails, the statements before it stay applied.",
     });
-  return script(statements, warnings);
+  return script(statements, warnings, dropsColumn);
 }

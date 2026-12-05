@@ -225,6 +225,7 @@ describe("ALTER TABLE on PostgreSQL", () => {
         statements: [],
         sql: "",
         warnings: [],
+        dropsColumnOrConstraint: false,
       });
     }
   });
@@ -344,6 +345,7 @@ describe("ALTER TABLE on PostgreSQL", () => {
       'ALTER TABLE "designer_fixture"."orders" DROP CONSTRAINT "orders_pkey";',
       'ALTER TABLE "designer_fixture"."orders" ADD CONSTRAINT "orders_pkey" PRIMARY KEY ("id", "customer_id");',
     ]);
+    expect(script.dropsColumnOrConstraint).toBe(true);
     expect(script.warnings.map((warning) => warning.kind)).toEqual([
       "dropReferencedKey",
     ]);

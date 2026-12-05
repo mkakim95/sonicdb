@@ -93,11 +93,13 @@ describe("ClickHouse scripts", () => {
     const draft = draftFromStructure(original);
     removeColumn(draft, named(draft, "payload").uid);
     named(draft, "kind").name = "payload";
-    expect(designScript(original, draft).statements).toEqual([
+    const script = designScript(original, draft);
+    expect(script.statements).toEqual([
       "ALTER TABLE `designer_fixture`.`events` DROP INDEX `payload_tokens`;",
       "ALTER TABLE `designer_fixture`.`events` DROP COLUMN `payload`;",
       "ALTER TABLE `designer_fixture`.`events` RENAME COLUMN `kind` TO `payload`;",
     ]);
+    expect(script.dropsColumnOrConstraint).toBe(true);
   });
 
   it("swaps ClickHouse column names without colliding", () => {

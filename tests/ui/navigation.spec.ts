@@ -750,12 +750,14 @@ test("a tab is named for where it runs until it is renamed", async ({
   await expect(activeTab(page)).toHaveAccessibleName("Query 1");
   await chooseConnection(page, "profile-1");
   await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");
+  await expect(activeTab(page).locator(".tab-context")).toHaveText("analytics");
   await page.getByRole("button", { name: "Query database" }).click();
   await page
     .getByRole("menu", { name: "Databases" })
     .getByRole("menuitem", { name: "reporting" })
     .click();
   await expect(activeTab(page)).toHaveAccessibleName("reporting — console");
+  await expect(activeTab(page).locator(".tab-context")).toHaveText("Warehouse");
 
   // A second console on the same database is numbered, not a twin. Picking
   // the connection for the tab has already opened it in the tree.

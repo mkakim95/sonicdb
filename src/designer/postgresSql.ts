@@ -154,6 +154,11 @@ export function alterPostgresTable(
   const alter = (action: string) => `ALTER TABLE ${table} ${action};`;
   const statements: string[] = [];
   const warnings: DesignWarning[] = [];
+  let dropsColumnOrConstraint = false;
+  const drop = (kind: "COLUMN" | "CONSTRAINT", name: string) => {
+    statements.push(alter(`DROP ${kind} ${q(name)}`));
+    dropsColumnOrConstraint = true;
+  };
   const warn = (kind: DesignWarning["kind"], message: string) =>
     warnings.push({ kind, message });
   const uidOf = (name: string) =>
@@ -228,11 +233,10 @@ export function alterPostgresTable(
 
   // 1. What goes away or changes. Foreign keys first: one may use a key.
   for (const fk of existing(draft.foreignKeys))
-    if (replaced(fk, fkChanged))
-      statements.push(alter(`DROP CONSTRAINT ${q(fk.original)}`));
+    if (replaced(fk, fkChanged)) drop("CONSTRAINT", fk.original);
   for (const key of existing(draft.keys))
     if (replaced(key, keyChanged)) {
-      statements.push(alter(`DROP CONSTRAINT ${q(key.original)}`));
+      drop("CONSTRAINT", key.original);
       if (key.referenced)
         warn(
           "dropReferencedKey",
@@ -240,11 +244,9 @@ export function alterPostgresTable(
         );
     }
   for (const check of existing(draft.checks))
-    if (replaced(check, checkChanged))
-      statements.push(alter(`DROP CONSTRAINT ${q(check.original)}`));
+    if (replaced(check, checkChanged)) drop("CONSTRAINT", check.original);
   for (const constraint of existing(draft.constraints))
-    if (constraint.dropped)
-      statements.push(alter(`DROP CONSTRAINT ${q(constraint.original)}`));
+    if (constraint.dropped) drop("CONSTRAINT", constraint.original);
   for (const index of existing(draft.indexes))
     if (replaced(index, indexChanged)) {
       statements.push(
@@ -325,7 +327,7 @@ export function alterPostgresTable(
   // 3. Columns: free removed names, rename, add, then change in place.
   for (const column of orderedColumnDrops(draft))
     if (column.dropped) {
-      statements.push(alter(`DROP COLUMN ${q(column.original!)}`));
+      drop("COLUMN", column.original!);
       warn(
         "dropColumn",
         `Dropping column "${column.original}" deletes its data.`,
@@ -466,5 +468,5 @@ export function alterPostgresTable(
       "notOwner",
       "This role does not own the table, so PostgreSQL will refuse these changes.",
     );
-  return script(statements, warnings);
+  return script(statements, warnings, dropsColumnOrConstraint);
 }

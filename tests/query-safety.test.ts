@@ -102,6 +102,21 @@ describe("dangerous query confirmation", () => {
     ]);
   });
 
+  it.each(["commit", "rollback"] as const)(
+    "blocks %s while a statement is awaiting approval",
+    async (action) => {
+      const { sessions, approval, authorize, statements } = fixture();
+      authorize.mockResolvedValueOnce("safe");
+      await sessions.run("tab", "BEGIN");
+      const run = sessions.run("tab", "DELETE FROM users");
+      expect(await sessions.transaction("tab", action)).toBe(false);
+      approval.resolve(false);
+      await run;
+      expect(statements.map(({ sql }) => sql)).toEqual(["BEGIN"]);
+      expect(sessions.get("tab").snapshot?.transaction).toBe("active");
+    },
+  );
+
   it.each(["close", "rebind"])(
     "discards approval after a tab %s",
     async (action) => {

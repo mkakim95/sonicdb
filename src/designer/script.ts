@@ -24,15 +24,18 @@ export interface DesignScript {
   statements: string[];
   sql: string;
   warnings: DesignWarning[];
+  dropsColumnOrConstraint: boolean;
 }
 
 export function script(
   statements: string[],
   warnings: DesignWarning[],
+  dropsColumnOrConstraint = false,
 ): DesignScript {
   return {
     statements,
     sql: statements.length ? `${statements.join("\n")}\n` : "",
     warnings,
+    dropsColumnOrConstraint,
   };
 }

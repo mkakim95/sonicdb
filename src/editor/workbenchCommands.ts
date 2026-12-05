@@ -14,6 +14,7 @@ interface WorkbenchCommandContext {
   theme: ThemePreference;
   sidebarHidden: boolean;
   verticalMode: VerticalMode;
+  lineWrapping: boolean;
   actions: {
     savedQueries: () => void;
     queryHistory: () => void;
@@ -23,6 +24,8 @@ interface WorkbenchCommandContext {
     addTab: () => void;
     restoreTab: () => void;
     closeTab: () => void;
+    duplicateTab: () => void;
+    renameTab: () => void;
     openSqlFile: () => void;
     saveSqlFile: () => void;
     saveSqlFileAs: () => void;
@@ -30,6 +33,11 @@ interface WorkbenchCommandContext {
     cancelQuery: () => void;
     formatSql: () => void;
     findInResults: () => void;
+    exportResults?: () => void;
+    commitTransaction?: () => void;
+    rollBackTransaction?: () => void;
+    switchDatabase?: () => void;
+    toggleWrap: () => void;
     toggleTree: () => void;
     toggleVertical: (panel: Exclude<VerticalMode, "split">) => void;
     transferProfiles: (action: "import" | "export") => void;
@@ -53,6 +61,7 @@ export function workbenchCommands({
   sidebarHidden,
   theme: selectedTheme,
   verticalMode,
+  lineWrapping,
   actions,
 }: WorkbenchCommandContext): PaletteCommand[] {
   const inGroup = (group: string, commands: PaletteCommand[]) =>
@@ -107,6 +116,8 @@ export function workbenchCommands({
         keys: shortcutRegistry.closeTab.binding,
         run: actions.closeTab,
       },
+      { label: "Duplicate Tab", run: actions.duplicateTab },
+      { label: "Rename Tab", run: actions.renameTab },
       {
         label: "Open SQL File",
         keys: shortcutRegistry.openFile.binding,
@@ -149,6 +160,27 @@ export function workbenchCommands({
         run: actions.formatSql,
       },
       { label: "Find in Results", run: actions.findInResults },
+      ...(actions.exportResults
+        ? [
+            {
+              label: "Export",
+              keywords: "query results loaded rows csv json",
+              run: actions.exportResults,
+            },
+          ]
+        : []),
+      ...(actions.commitTransaction
+        ? [{ label: "Commit Transaction", run: actions.commitTransaction }]
+        : []),
+      ...(actions.rollBackTransaction
+        ? [
+            {
+              label: "Roll Back Transaction",
+              keywords: "rollback",
+              run: actions.rollBackTransaction,
+            },
+          ]
+        : []),
     ]),
     ...inGroup("View", [
       {
@@ -170,8 +202,23 @@ export function workbenchCommands({
             : "Expand Results Panel",
         run: () => actions.toggleVertical("results"),
       },
+      {
+        label: "Toggle Wrap",
+        keywords: "editor line wrapping word wrap",
+        detail: lineWrapping ? "Line wrapping is on" : "Line wrapping is off",
+        run: actions.toggleWrap,
+      },
     ]),
     ...inGroup("Connections", [
+      ...(actions.switchDatabase
+        ? [
+            {
+              label: "Switch Database",
+              keywords: "choose database",
+              run: actions.switchDatabase,
+            },
+          ]
+        : []),
       ...(desktop
         ? [
             {
