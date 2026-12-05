@@ -23,7 +23,7 @@ export function csvProgressLabel(progress: CsvImportProgress, total: number) {
     case "uploading":
       return `Uploading CSV · ${formatByteCount(String(progress.bytes))} sent…`;
     case "finishing":
-      return "Waiting for PostgreSQL to confirm the commit…";
+      return "Waiting for the database to confirm the import…";
   }
 }
 export interface CsvImportTarget {

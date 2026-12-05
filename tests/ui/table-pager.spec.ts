@@ -325,10 +325,13 @@ test("pages a relation forward to its end, and back to its first row", async ({
   await expect(
     pager(page).getByRole("button", { name: "Next page" }),
   ).toBeDisabled();
+  const last = pager(page).getByRole("button", { name: "Last page" });
+  await expect(last).toBeDisabled();
 
   // Going back keeps the count exact rather than putting the `+` back.
   await pager(page).getByRole("button", { name: "First page" }).click();
   await expect(pager(page)).toContainText("1-500 of 1 203");
+  await expect(last).toBeEnabled();
   await expect(
     pager(page).getByRole("button", { name: "First page" }),
   ).toBeDisabled();
@@ -355,6 +358,9 @@ test("the last page counts the relation first, and the rows on screen are that p
   ]);
   // The grid is showing row 1001 and not row 1, which is the whole point.
   await expect(page.getByRole("gridcell").first()).toHaveText("1001");
+  await expect(
+    pager(page).getByRole("button", { name: "Last page" }),
+  ).toBeDisabled();
   // Counted, so the readout no longer offers to count.
   await expect(
     pager(page).getByRole("button", { name: "Count rows" }),

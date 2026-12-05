@@ -1564,6 +1564,10 @@ test("column visibility and fitting preserve selection and keep the result usabl
   await page.getByRole("gridcell", { name: "Row 1, exact_id" }).click();
   await page.getByRole("button", { name: "Columns", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Result columns" });
+  await expect(dialog.getByRole("listitem").first()).toHaveCSS(
+    "display",
+    "flex",
+  );
   await dialog
     .getByRole("button", { name: "Hide exact_id", exact: true })
     .click();

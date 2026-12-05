@@ -450,6 +450,12 @@ defineExpose({ chooseConnection });
           @click="chooseTransactionMode('auto')"
         >
           Auto
+          <span
+            v-if="session.transactionMode === 'auto'"
+            class="tree-icon menu-glyph"
+            aria-hidden="true"
+            >✓</span
+          >
         </button>
         <button
           class="menu-item"
@@ -458,6 +464,12 @@ defineExpose({ chooseConnection });
           @click="chooseTransactionMode('manual')"
         >
           Manual
+          <span
+            v-if="session.transactionMode === 'manual'"
+            class="tree-icon menu-glyph"
+            aria-hidden="true"
+            >✓</span
+          >
         </button>
         <button
           class="menu-item"

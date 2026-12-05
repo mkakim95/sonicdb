@@ -52,6 +52,69 @@ for (const scale of [125, 150]) {
   });
 }
 
+test("temporarily narrowing the window preserves both panel sizes across a reload", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto("/");
+  const sidebar = page.getByRole("separator", { name: "Resize sidebar" });
+  const results = page.getByRole("separator", { name: "Resize results" });
+  await sidebar.press("ArrowRight");
+  await results.press("ArrowUp");
+
+  await page.setViewportSize({ width: 800, height: 560 });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+  await expect(results).toHaveAttribute("aria-valuenow", "230");
+  await sidebar.press("ArrowRight");
+  await results.press("ArrowUp");
+  await page.getByRole("button", { name: "Hide tree" }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "Show tree" }).click();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+  await expect(results).toHaveAttribute("aria-valuenow", "230");
+
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "296");
+  await expect(results).toHaveAttribute("aria-valuenow", "336");
+
+  await page.setViewportSize({ width: 800, height: 560 });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+  await sidebar.press("ArrowLeft");
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "204");
+  await expect(results).toHaveAttribute("aria-valuenow", "336");
+
+  await page.setViewportSize({ width: 800, height: 560 });
+  await expect(results).toHaveAttribute("aria-valuenow", "230");
+  await sidebar.dblclick();
+  await results.dblclick();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "280");
+  await expect(results).toHaveAttribute("aria-valuenow", "320");
+});
+
+test("temporarily increasing interface scale preserves both panel sizes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto("/");
+  const sidebar = page.getByRole("separator", { name: "Resize sidebar" });
+  const results = page.getByRole("separator", { name: "Resize results" });
+  await sidebar.press("ArrowRight");
+  await results.press("ArrowUp");
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const scale = settings.getByLabel("Interface scale");
+  await scale.selectOption("150");
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+  await expect(results).toHaveAttribute("aria-valuenow", "203");
+  await scale.selectOption("100");
+  await settings.getByRole("button", { name: "Done" }).click();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "296");
+  await expect(results).toHaveAttribute("aria-valuenow", "336");
+});
+
 for (const scale of [125, 150]) {
   test(`sidebar reserves editor space after resizing at ${scale}% scale`, async ({
     page,

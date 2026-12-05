@@ -493,10 +493,19 @@ test("Manual can be switched back to Auto before the first query", async ({
   await workbench(page);
   await chooseConnection(page, "p1");
   await page.getByRole("button", { name: /Tx: Auto/ }).click();
-  await page.getByRole("menuitemradio", { name: "Manual" }).click();
+  const menu = page.getByRole("menu", { name: "Transaction", exact: true });
+  const auto = menu.getByRole("menuitemradio", { name: "Auto", exact: true });
+  const manual = menu.getByRole("menuitemradio", {
+    name: "Manual",
+    exact: true,
+  });
+  await expect(auto.getByText("✓", { exact: true })).toBeVisible();
+  await expect(manual.getByText("✓", { exact: true })).toHaveCount(0);
+  await manual.click();
   await page.getByRole("button", { name: /Tx: Manual/ }).click();
-  await expect(page.getByRole("menuitemradio", { name: "Auto" })).toBeEnabled();
-  await page.getByRole("menuitemradio", { name: "Auto" }).click();
+  await expect(manual.getByText("✓", { exact: true })).toBeVisible();
+  await expect(auto).toBeEnabled();
+  await auto.click();
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Auto");
 });
 

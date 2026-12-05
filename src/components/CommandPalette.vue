@@ -105,7 +105,7 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog palette-dialog"
+    class="discard-dialog palette-dialog command-palette-dialog"
     aria-label="Command palette"
     @cancel.prevent="close"
     @click.self="close"

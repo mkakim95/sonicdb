@@ -24,6 +24,9 @@ const emit = defineEmits<{
   stabilizeOrder: [];
 }>();
 const total = computed(() => knownTotal(props.page));
+const lastPageOffset = computed(() =>
+  total.value.exact ? lastOffset(total.value.rows, props.page.size) : null,
+);
 </script>
 
 <template>
@@ -98,13 +101,11 @@ const total = computed(() => knownTotal(props.page));
       v-if="!unloaded"
       aria-label="Last page"
       title="Last page"
-      :disabled="
-        busy || (!!total?.exact && !canNext(page) && !canPrevious(page))
-      "
+      :disabled="busy || lastPageOffset === page.offset"
       @click="
-        total?.exact
-          ? emit('goto', lastOffset(total.rows, page.size))
-          : emit('count', true)
+        lastPageOffset === null
+          ? emit('count', true)
+          : emit('goto', lastPageOffset)
       "
     >
       ›|

@@ -254,6 +254,32 @@ async function newTable(page: Page) {
   return page.getByRole("dialog", { name: "New table in designer_fixture" });
 }
 
+test("aligns the SQL preview title with its controls on wide and narrow screens", async ({
+  page,
+}) => {
+  const dialog = await newTable(page);
+  await dialog.getByLabel("Table name").fill("invoices");
+  const title = dialog.getByRole("heading", { name: "SQL preview" });
+  const copy = dialog.getByRole("button", { name: "Copy SQL" });
+  const centerY = (element: typeof title) =>
+    element.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.top + box.height / 2;
+    });
+
+  for (const width of [1200, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const name of ["Collapse", "Expand"]) {
+      const toggle = dialog.getByRole("button", { name, exact: true });
+      await title.scrollIntoViewIfNeeded();
+      const titleY = await centerY(title);
+      expect(Math.abs(titleY - (await centerY(toggle)))).toBeLessThanOrEqual(1);
+      expect(Math.abs(titleY - (await centerY(copy)))).toBeLessThanOrEqual(1);
+      await toggle.click();
+    }
+  }
+});
+
 test("New Table starts at its name, edits the key in the grid and Open in Console runs nothing", async ({
   page,
 }) => {

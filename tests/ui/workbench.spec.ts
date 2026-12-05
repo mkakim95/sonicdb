@@ -373,6 +373,18 @@ test("tab actions duplicate SQL independently and support keyboard navigation", 
   await page.getByLabel("Tab name").press("Enter");
   await expect(page).toHaveTitle("Report — No connection — SonicDB");
   await page.getByRole("button", { name: "List workspace tabs" }).click();
-  await page.getByRole("menuitemradio", { name: /Query 1/ }).click();
+  const tabs = page.getByRole("menu", { name: "Workspace tabs" });
+  const firstChoice = tabs.getByRole("menuitemradio", { name: /Query 1/ });
+  const activeChoice = tabs.getByRole("menuitemradio", { name: /Report/ });
+  await expect(activeChoice).toHaveAttribute("aria-checked", "true");
+  const firstTitle = await firstChoice
+    .getByText("Query 1", { exact: true })
+    .boundingBox();
+  const activeTitle = await activeChoice
+    .getByText("Report", { exact: true })
+    .boundingBox();
+  expect(activeTitle!.x).toBeCloseTo(firstTitle!.x);
+  await expect(activeChoice.getByText("✓", { exact: true })).toBeVisible();
+  await firstChoice.click();
   await expect(first).toHaveAttribute("aria-selected", "true");
 });

@@ -137,6 +137,8 @@ const {
   windowWidth,
   sidebarMax,
   resultsMax,
+  resetSidebarWidth,
+  resetResultsHeight,
   toggleTree,
   toggleVertical,
 } = useWorkbenchLayout(() => preferences.values.interfaceScale / 100);
@@ -1066,12 +1068,12 @@ const paletteCommands = computed(() =>
       <ResizeHandle
         v-show="!sidebarHidden"
         label="Resize sidebar"
-        :default-value="280"
         axis="x"
         :value="sidebarWidth"
         :min="MIN_SIDEBAR_WIDTH"
         :max="sidebarMax"
         @change="sidebarWidth = $event"
+        @dblclick="resetSidebarWidth"
       />
       <section
         class="query-workspace"
@@ -1220,13 +1222,13 @@ const paletteCommands = computed(() =>
         <ResizeHandle
           v-show="verticalMode === 'split'"
           label="Resize results"
-          :default-value="320"
           axis="y"
           :value="resultsHeight"
           :min="130"
           :max="resultsMax"
           reverse
           @change="resultsHeight = $event"
+          @dblclick="resetResultsHeight"
         />
         <ResultOutput
           ref="resultOutput"

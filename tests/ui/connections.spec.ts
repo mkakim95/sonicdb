@@ -1965,6 +1965,7 @@ test("moves a connection from a keyboard submenu and renames the populated folde
   const move = page.getByRole("menuitem", { name: "Move to folder" });
   await move.press("ArrowRight");
   const menu = page.getByRole("menu", { name: "Move to folder" });
+  await expect(menu.locator(".menu-swatch")).toHaveCount(0);
   await expect(
     menu.getByRole("menuitemradio", { name: "No folder" }),
   ).toBeFocused();

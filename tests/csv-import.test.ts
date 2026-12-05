@@ -55,3 +55,10 @@ it("formats staged rows separately from uploaded bytes", async () => {
     csvProgressLabel({ stage: "uploading", rows: 100, bytes: 2048 }, 100),
   ).toContain("2.0 KiB");
 });
+
+it("describes import confirmation without naming a database engine", async () => {
+  const { csvProgressLabel } = await import("../src/queries/csvImport");
+  expect(
+    csvProgressLabel({ stage: "finishing", rows: 100, bytes: 2048 }, 100),
+  ).toBe("Waiting for the database to confirm the import…");
+});

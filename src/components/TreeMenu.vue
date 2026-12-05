@@ -44,6 +44,9 @@ const {
 void root;
 const activeParent = ref<TreeMenuItem>();
 const children = computed(() => activeParent.value?.children ?? []);
+const showSwatches = computed(() =>
+  children.value.some((child) => child.swatch),
+);
 
 /**
  * Opened at the pointer — or, from the keyboard, under the row — then pulled
@@ -162,9 +165,9 @@ defineExpose({ openAt, close: () => closeMenu(false) });
           @click="choose(child)"
         >
           <span
-            v-if="child.current !== undefined"
+            v-if="showSwatches"
             class="menu-swatch"
-            :style="child.swatch ? { background: child.swatch } : undefined"
+            :style="{ background: child.swatch }"
             aria-hidden="true"
           />
           <span class="menu-label">{{ child.label }}</span>

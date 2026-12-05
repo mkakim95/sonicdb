@@ -688,7 +688,14 @@ test("the palette opens by shortcut, runs a command and shows keyboard help", as
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const search = palette.getByRole("combobox", { name: "Search commands" });
   await expect(search).toBeFocused();
+  await expect
+    .soft(palette.locator(".palette-group").first())
+    .not.toHaveCSS("cursor", "pointer");
+  const initialSearch = await search.boundingBox();
   await search.fill("theme light");
+  await expect(palette.getByRole("option")).toHaveCount(1);
+  const filteredSearch = await search.boundingBox();
+  expect(filteredSearch!.y).toBeCloseTo(initialSearch!.y);
   await search.press("Enter");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.keyboard.press("Shift+Meta+P");
@@ -698,6 +705,36 @@ test("the palette opens by shortcut, runs a command and shows keyboard help", as
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
+});
+
+test("the palette keeps search in place while scrolling a short, zoomed command list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 450 });
+  await page.addInitScript(
+    ({ key, defaults }) => {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ ...defaults, interfaceScale: 150 }),
+      );
+    },
+    { key: KEY, defaults: DEFAULTS },
+  );
+  await page.goto("/");
+  await page.locator(".cm-content").press("Meta+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const search = palette.getByRole("combobox", { name: "Search commands" });
+  const commands = palette.getByRole("listbox", { name: "Commands" });
+  await expect(search).toBeFocused();
+  const before = (await search.boundingBox())!;
+  await search.press("ArrowUp");
+  await expect
+    .poll(() => commands.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  expect((await search.boundingBox())!.y).toBeCloseTo(before.y);
+  expect(await palette.evaluate((el) => el.scrollTop)).toBe(0);
+  const box = (await palette.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(450);
 });
 
 test("result limits are applied to the native store and restored after reload", async ({

@@ -468,8 +468,11 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
           :aria-checked="tab.id === activeId"
           @click="chooseListed(tab.id)"
         >
-          <span>{{ tab.title }}</span
-          ><small>{{ tab.context }}</small>
+          <span class="tree-icon menu-glyph" aria-hidden="true">{{
+            tab.id === activeId ? "✓" : ""
+          }}</span>
+          <span class="menu-label">{{ tab.title }}</span>
+          <small class="menu-label">{{ tab.context }}</small>
         </button>
       </div>
     </div>

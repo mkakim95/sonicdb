@@ -458,7 +458,12 @@ test("a connection's colour marks its tabs and the toolbar, and is remembered", 
   await expect(
     colors.getByRole("menuitemradio", { name: "None" }),
   ).toHaveAttribute("aria-checked", "true");
-  await colors.getByRole("menuitemradio", { name: "Red" }).click();
+  const red = colors.getByRole("menuitemradio", { name: "Red" });
+  await expect(red.locator(".menu-swatch")).toHaveCSS(
+    "background-color",
+    "rgb(229, 72, 77)",
+  );
+  await red.click();
 
   // The row itself carries it, and the other connection's does not.
   await expect(connection(page, "Warehouse")).toHaveClass(/colored/);
