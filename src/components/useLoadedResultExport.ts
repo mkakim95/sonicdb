@@ -64,7 +64,7 @@ export function useLoadedResultExport({
       if (token === generation)
         exportMessage.value =
           outcome.status === "cancelled"
-            ? "Export cancelled."
+            ? "Export canceled."
             : `Exported ${formatRows(outcome.rowsExported)}${outcome.incomplete ? " (incomplete result)" : ""}.${
                 outcome.renamedKeys
                   ? ` ${formatCount(outcome.renamedKeys)} duplicate or empty column names were renamed.`

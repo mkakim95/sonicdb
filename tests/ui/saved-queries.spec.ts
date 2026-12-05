@@ -562,7 +562,7 @@ test("an unknown ClickHouse database never falls back to a saved default", async
     "",
   );
 });
-test("a cancelled saved-query read cannot open a tab or close a newer dialog", async ({
+test("a canceled saved-query read cannot open a tab or close a newer dialog", async ({
   page,
 }) => {
   await native(page);
@@ -591,7 +591,7 @@ test("a cancelled saved-query read cannot open a tab or close a newer dialog", a
     page.getByRole("tablist", { name: "SQL tabs" }).getByRole("tab"),
   ).toHaveCount(1);
 });
-test("a cancelled history save cannot replace a newer editor save source", async ({
+test("a canceled history save cannot replace a newer editor save source", async ({
   page,
 }) => {
   await native(page, { bound: true, seed: false });

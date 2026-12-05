@@ -288,7 +288,7 @@ async function native(
                   : ("completed" as const),
                 elapsedMs: 1,
                 rowsSeen: "0",
-                message: sleeping ? "Query cancelled." : "Done",
+                message: sleeping ? "Query canceled." : "Done",
                 session: {
                   currentDatabase: null,
                   searchPath: null,
@@ -414,8 +414,8 @@ test("a connection exposes its actions through one hover menu", async ({
   await page.getByRole("button", { name: "Actions for Warehouse" }).click();
   const menu = page.getByRole("menu", { name: "Connection Warehouse" });
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /New Query Console/,
-    /Database monitor…/,
+    /New query console/,
+    /Session monitor…/,
     /Refresh/,
     /Edit…/,
     /Duplicate/,
@@ -454,7 +454,7 @@ test("a connection exposes its actions through one hover menu", async ({
   ]);
 });
 
-test("a connection's colour marks its tabs and the toolbar, and is remembered", async ({
+test("a connection's color marks its tabs and the toolbar, and is remembered", async ({
   page,
 }) => {
   await native(page);
@@ -468,7 +468,7 @@ test("a connection's colour marks its tabs and the toolbar, and is remembered", 
   const red = colors.getByRole("menuitemradio", { name: "Red" });
   await expect(red.locator(".menu-swatch")).toHaveCSS(
     "background-color",
-    "rgb(229, 72, 77)",
+    "rgb(242, 118, 123)",
   );
   await red.click();
 
@@ -477,12 +477,12 @@ test("a connection's colour marks its tabs and the toolbar, and is remembered", 
   await expect(connection(page, "Staging")).not.toHaveClass(/colored/);
   await connection(page, "Warehouse").click();
   const child = page.locator(".colored-descendant > .explorer-node").first();
-  await expect(child).toHaveCSS("box-shadow", /rgb\(229, 72, 77\).*2px/);
+  await expect(child).toHaveCSS("box-shadow", /rgb\(242, 118, 123\).*2px/);
   await connection(page, "Warehouse").click({ button: "right" });
   await menu.getByRole("menuitem", { name: "Duplicate" }).click();
   await expect(connection(page, "Warehouse copy")).toHaveClass(/colored/);
   await connection(page, "Warehouse").click({ button: "right" });
-  await menu.getByRole("menuitem", { name: "New Query Console" }).click();
+  await menu.getByRole("menuitem", { name: "New query console" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");
   const tab = page.locator(".tab-item.active");
   await expect(tab).toHaveClass(/colored/);
@@ -515,15 +515,15 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
   const menu = page.getByRole("menu", { name: "table revenue" });
   await revenue.click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /Open Data/,
-    /SELECT \* in Console/,
+    /Open data/,
+    /SELECT \* in console/,
     /Show DDL/,
-    /Copy Name/,
-    /Insert into Editor/,
-    /Copy Qualified Name/,
+    /Copy name/,
+    /Insert into editor/,
+    /Copy qualified name/,
   ]);
 
-  await menu.getByRole("menuitem", { name: "SELECT * in Console" }).click();
+  await menu.getByRole("menuitem", { name: "SELECT * in console" }).click();
   // A console in the table's own database, named for it, holding the query.
   await expect(activeTab(page)).toHaveAccessibleName("reporting — console");
   await expect(editor(page)).toHaveText('SELECT * FROM "marts"."revenue";');
@@ -544,13 +544,13 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
   ]);
 
   await revenue.click({ button: "right" });
-  await menu.getByRole("menuitem", { name: "Copy Name" }).click();
+  await menu.getByRole("menuitem", { name: "Copy name" }).click();
   expect(await page.evaluate(() => (window as any).__nav.clipboard())).toBe(
     "revenue",
   );
 
   await revenue.click({ button: "right" });
-  await menu.getByRole("menuitem", { name: "Open Data" }).click();
+  await menu.getByRole("menuitem", { name: "Open data" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("marts.revenue");
   await expect
     .poll(async () => (await calls(page, "execute_query")).length)
@@ -620,7 +620,7 @@ test("⌘O goes to a table in any database open in the tree", async ({
   ).toContainText("Search covers analytics, reporting.");
 });
 
-test("Go to Table starts on the active connection with the sidebar hidden", async ({
+test("Go to table starts on the active connection with the sidebar hidden", async ({
   page,
 }) => {
   await native(page);
@@ -629,7 +629,7 @@ test("Go to Table starts on the active connection with the sidebar hidden", asyn
   await page.getByRole("menuitem", { name: "reporting" }).click();
   await page.keyboard.press("Shift+Meta+b");
   const sidebar = page.getByRole("complementary", {
-    name: "Database explorer",
+    name: "Connections",
   });
   await expect(sidebar).toBeHidden();
   await page.keyboard.press("Meta+o");
@@ -661,12 +661,12 @@ test("explorer actions insert and copy quoted table and column names", async ({
   const orders = tree(page).getByRole("treeitem", { name: /^orders$/ });
   await orders.locator(".explorer-twisty").click();
   await orders.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Insert into Editor" }).click();
+  await page.getByRole("menuitem", { name: "Insert into editor" }).click();
   await expect(editor(page)).toHaveText('"public"."orders"');
   await expect(editor(page)).toBeFocused();
   const column = tree(page).getByRole("treeitem", { name: /customer_id/ });
   await column.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Copy Qualified Name" }).click();
+  await page.getByRole("menuitem", { name: "Copy qualified name" }).click();
   expect(await page.evaluate(() => (window as any).__nav.clipboard())).toBe(
     '"public"."orders"."customer_id"',
   );
@@ -766,7 +766,7 @@ test("a tab is named for where it runs until it is renamed", async ({
     .click({ button: "right" });
   await page
     .getByRole("menu", { name: "Database reporting" })
-    .getByRole("menuitem", { name: "New Query Console" })
+    .getByRole("menuitem", { name: "New query console" })
     .click();
   await expect(activeTab(page)).toHaveAccessibleName("reporting — console 2");
 
@@ -838,7 +838,7 @@ test("⌘. cancels the statement the tab is running", async ({ page }) => {
     "■ Stop",
   );
   await editor(page).press("Meta+.");
-  await expect(page.locator(".output-status")).toContainText("Cancelled");
+  await expect(page.locator(".output-status")).toContainText("Canceled");
   expect(await calls(page, "cancel_query")).toHaveLength(1);
 });
 
@@ -849,14 +849,14 @@ test("SQL quick documentation shows keys without executing SQL and reveals the t
   await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM public.orders");
   await editor(page).press("Alt+Space");
-  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  const docs = page.getByRole("dialog", { name: "Quick documentation" });
   await expect(docs).toBeVisible();
   await expect(docs).toContainText("public.orders");
   await expect(docs).toContainText("bigint");
   await expect(docs).toContainText("PK");
   await expect(docs).toContainText("public.users");
   expect(await calls(page, "execute_query")).toEqual([]);
-  await docs.getByRole("button", { name: "Show in tree" }).click();
+  await docs.getByRole("button", { name: "Show in Connections" }).click();
   await expect(
     tree(page).getByRole("treeitem", { name: "orders", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
@@ -886,12 +886,12 @@ test("SQL documentation closes on editing and the context menu opens it", async 
   await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
   await editor(page).press("Alt+Space");
-  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  const docs = page.getByRole("dialog", { name: "Quick documentation" });
   await expect(docs).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(docs).toBeHidden();
   await editor(page).press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Quick Documentation" }).click();
+  await page.getByRole("menuitem", { name: "Quick documentation" }).click();
   await expect(docs).toBeVisible();
   await editor(page).press("ArrowLeft");
   await expect(docs).toBeHidden();
@@ -915,7 +915,7 @@ test("navigation ignores a catalog response after switching consoles", async ({
     (window as any).__nav.releaseMetadata();
   });
   await expect(
-    page.getByRole("dialog", { name: "Quick Documentation" }),
+    page.getByRole("dialog", { name: "Quick documentation" }),
   ).toBeHidden();
   await expect(activeTab(page)).toHaveAccessibleName("Query 2");
   expect(await calls(page, "execute_query")).toEqual([]);
@@ -934,7 +934,7 @@ test("SQL navigation uses the console database and offers a retry after an unres
   await editor(page).fill("SELECT * FROM marts.missing");
   await editor(page).press("Meta+b");
   await expect(
-    page.getByRole("dialog", { name: "Quick Documentation" }),
+    page.getByRole("dialog", { name: "Quick documentation" }),
   ).toContainText("could not be resolved");
   expect(await calls(page, "execute_query")).toEqual([]);
   await editor(page).fill("SELECT * FROM marts.revenue");
@@ -952,11 +952,11 @@ test("ClickHouse SQL documentation reads columns and opens the qualified table",
   await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM analytics.orders");
   await editor(page).press("Alt+Space");
-  const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+  const docs = page.getByRole("dialog", { name: "Quick documentation" });
   await expect(docs).toContainText("UInt64");
   expect(await calls(page, "metadata_relation")).toEqual([]);
   expect(await calls(page, "execute_query")).toEqual([]);
-  await docs.getByRole("button", { name: "Open Data" }).click();
+  await docs.getByRole("button", { name: "Open data" }).click();
   await expect(activeTab(page)).toHaveAccessibleName("analytics.orders");
   await expect
     .poll(async () => (await calls(page, "execute_query")).at(-1))
@@ -1015,8 +1015,8 @@ for (const scale of [100, 150]) {
     const keyboardBox = (await menu.boundingBox())!;
     expect(Math.abs(keyboardBox.x - word.right)).toBeLessThan(3);
     expect(Math.abs(keyboardBox.y - word.bottom)).toBeLessThan(5);
-    await menu.getByRole("menuitem", { name: "Quick Documentation" }).click();
-    const docs = page.getByRole("dialog", { name: "Quick Documentation" });
+    await menu.getByRole("menuitem", { name: "Quick documentation" }).click();
+    const docs = page.getByRole("dialog", { name: "Quick documentation" });
     await expect(docs).toContainText("bigint");
     const docBox = (await docs.boundingBox())!;
     expect(Math.abs(docBox.x - word.left)).toBeLessThan(3);

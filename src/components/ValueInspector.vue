@@ -458,13 +458,18 @@ async function copy() {
       </button>
       <button
         v-if="editable"
+        class="primary-button"
         :disabled="!editReady"
         @click="apply({ text: editText })"
       >
         Apply
       </button>
-      <button v-if="editable" @click="cancel">Cancel</button>
-      <button v-if="editable" @click="apply(null)">Set NULL</button>
+      <button v-if="editable" class="secondary-button" @click="cancel">
+        Cancel
+      </button>
+      <button v-if="editable" class="secondary-button" @click="apply(null)">
+        Set NULL
+      </button>
       <button
         class="secondary-button"
         v-if="showParts"

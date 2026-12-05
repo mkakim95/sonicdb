@@ -302,7 +302,7 @@ async function consoleOn(page: Page, database: string) {
     .click({ button: "right" });
   const menu = page.getByRole("menu", { name: `Database ${database}` });
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "New Query Console" }).click();
+  await menu.getByRole("menuitem", { name: "New query console" }).click();
   // Named for where it runs: the database, unless it is the connection's own.
   await expect(
     page.getByRole("tab", {
@@ -463,7 +463,7 @@ test("right-clicking a connection opens a console on its own database", async ({
     .click({ button: "right" });
   await page
     .getByRole("menu", { name: "Connection Warehouse" })
-    .getByRole("menuitem", { name: "New Query Console" })
+    .getByRole("menuitem", { name: "New query console" })
     .click();
   await expect(
     page.getByRole("tab", { name: "Warehouse — console" }),
@@ -581,9 +581,9 @@ test("palette database, transaction and export commands reuse toolbar workflows"
   }
   await run(page, "BEGIN");
   await expect(page.getByRole("button", { name: /^Tx: Open/ })).toBeVisible();
-  const palette = await searchFor("Switch Database");
+  const palette = await searchFor("Switch database");
   await palette
-    .getByRole("option", { name: "Switch Database" })
+    .getByRole("option", { name: "Switch database" })
     .click({ timeout: 2000 });
   const menu = page.getByRole("menu", { name: "Databases" });
   await expect(
@@ -596,8 +596,8 @@ test("palette database, transaction and export commands reuse toolbar workflows"
     page.getByRole("button", { name: "Query database" }),
   ).toContainText("analytics");
   for (const [label, sql] of [
-    ["Commit Transaction", "COMMIT"],
-    ["Roll Back Transaction", "ROLLBACK"],
+    ["Commit transaction", "COMMIT"],
+    ["Roll back transaction", "ROLLBACK"],
   ] as const) {
     await (
       await searchFor(label)
@@ -628,7 +628,7 @@ test("a dirty SQL file is saved before an open transaction can close", async ({
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await chooseConnection(page, profile.id);
   await run(page, "BEGIN");
   await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");

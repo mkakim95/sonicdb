@@ -14,6 +14,7 @@ export function menuOpener(event: MouseEvent | KeyboardEvent) {
 export function contextPosition(
   element: HTMLElement,
   at: { x: number; y: number },
+  margin = 4,
 ) {
   // Older WKWebView versions report zoomed DOM rectangles and innerWidth in
   // different units. Measure the viewport-sized root in the same units as the menu.
@@ -21,8 +22,12 @@ export function contextPosition(
   const box = element.getBoundingClientRect();
   const scale = box.width / element.offsetWidth || 1;
   return {
-    x: Math.max(4, Math.min(at.x, viewport.right - box.width - 4)) / scale,
-    y: Math.max(4, Math.min(at.y, viewport.bottom - box.height - 4)) / scale,
+    x:
+      Math.max(margin, Math.min(at.x, viewport.right - box.width - margin)) /
+      scale,
+    y:
+      Math.max(margin, Math.min(at.y, viewport.bottom - box.height - margin)) /
+      scale,
   };
 }
 /**

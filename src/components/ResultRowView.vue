@@ -154,13 +154,13 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog row-view-dialog"
-    aria-label="Row View"
+    class="modal-dialog row-view-dialog"
+    aria-label="Row view"
     @cancel.prevent="close"
   >
     <template v-if="row !== null">
       <div class="palette-heading">
-        <h2>Row View</h2>
+        <h2>Row view</h2>
         <button type="button" class="secondary-button" @click="close">
           Done
         </button>

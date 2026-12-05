@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-const CANCELLED: &str = "Connection test cancelled.";
+const CANCELLED: &str = "Connection test canceled.";
 
 #[derive(Default)]
 struct Registry {

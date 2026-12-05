@@ -70,7 +70,7 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog palette-dialog result-columns-dialog"
+    class="modal-dialog palette-dialog result-columns-dialog"
     aria-label="Result columns"
     @cancel.prevent="close"
   >
@@ -78,7 +78,7 @@ defineExpose({ open });
       <div class="palette-heading">
         <h2>Result columns</h2>
         <button class="secondary-button" @click="emit('fitAll')">
-          Auto-fit All
+          Auto-fit all
         </button>
         <button class="secondary-button" @click="close">Done</button>
       </div>

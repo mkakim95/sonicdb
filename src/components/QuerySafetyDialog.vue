@@ -34,7 +34,7 @@ defineExpose({ confirm });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog query-safety-dialog"
+    class="modal-dialog query-safety-dialog"
     aria-labelledby="query-safety-title"
     @cancel.prevent="resolve(false)"
     @close="resolve(false)"

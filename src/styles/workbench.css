@@ -13,12 +13,6 @@
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.sql-tabs {
-  display: flex;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  min-width: 0;
-}
 .tab-bar-actions {
   display: flex;
   align-items: center;
@@ -61,6 +55,9 @@
   position: fixed;
   z-index: 100;
   min-width: 170px;
+  max-width: calc(var(--ui-viewport-width) - 8px);
+  max-height: calc(var(--ui-viewport-height) - 8px);
+  overflow: auto;
 }
 .tab-context-menu button {
   display: block;
@@ -220,19 +217,7 @@
   display: flex;
 }
 .database-trigger {
-  display: flex;
-  align-items: center;
   max-width: 180px;
-  padding: 5px 7px;
-  background: var(--panel);
-  color: inherit;
-  border: 1px solid var(--control-border);
-  border-radius: 5px;
-  font-size: 12px;
-  font-weight: 400;
-}
-.database-trigger:disabled {
-  opacity: 0.6;
 }
 .database-menu .menu {
   max-height: 320px;
@@ -274,20 +259,6 @@
 .transaction-menu .menu-glyph {
   margin-inline-start: auto;
 }
-.transaction-trigger {
-  display: flex;
-  align-items: center;
-  border: 1px solid var(--control-border);
-  border-radius: 5px;
-  padding: 5px 7px;
-  background: var(--panel);
-  color: var(--secondary);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.transaction-trigger:disabled {
-  opacity: 0.6;
-}
 .transaction-trigger .menu-arrow {
   padding-left: 6px;
 }
@@ -296,17 +267,9 @@
   flex-shrink: 0;
   gap: 3px;
 }
-.transaction-action {
+.toolbar-button.transaction-action {
   min-width: 25px;
-  border: 1px solid var(--control-border);
-  border-radius: 5px;
-  background: var(--panel);
-  color: var(--secondary);
-  font-size: 15px;
-  line-height: 1;
-}
-.transaction-action:disabled {
-  opacity: 0.45;
+  padding-inline: 5px;
 }
 .result-tabs-row {
   display: flex;
@@ -495,15 +458,12 @@
 .toolbar-export .menu {
   left: auto;
   right: 0;
-  width: min(330px, calc(100vw - 32px));
+  width: min(330px, calc(var(--ui-viewport-width) - 32px));
 }
 .export-menu-heading {
   padding: 7px 9px;
   font-size: 11px;
   color: var(--secondary);
-}
-.query-controls .toolbar-right {
-  gap: 8px;
 }
 .output-header > .panel-action {
   flex-shrink: 0;
@@ -528,25 +488,28 @@
   justify-content: flex-end;
   gap: 6px;
 }
-.query-controls
-  :is(
-    .run-button,
-    .run-options-button,
-    .stop-button,
-    .database-trigger,
-    .transaction-trigger,
-    .transaction-action,
-    .toolbar-right > button,
-    .toolbar-export > button
-  ) {
+.query-controls :is(.toolbar-button, .run-group > button) {
   height: 28px;
   min-height: 28px;
   padding-block: 0;
   white-space: nowrap;
 }
-.query-controls .transaction-action {
+.toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-inline: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
   font-size: 12px;
-  padding-inline: 5px;
+}
+.toolbar-button:not(:disabled):hover,
+.toolbar-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .connection-trigger {
   gap: 5px;
@@ -559,7 +522,7 @@
 }
 .connection-menu .menu {
   min-width: 220px;
-  max-width: min(320px, 85vw);
+  max-width: min(320px, calc(var(--ui-viewport-width) * 0.85));
 }
 .connection-menu .menu-item .menu-hint {
   margin-left: auto;
@@ -572,8 +535,8 @@
   .query-controls .toolbar-right {
     gap: 4px;
   }
-  .query-controls .secondary-button {
-    padding-inline: 7px;
+  .toolbar-button {
+    padding-inline: 6px;
   }
   .query-controls .transaction-action span {
     display: none;
@@ -587,6 +550,9 @@
 }
 
 .sql-tabs {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   --left-edge: #000;
@@ -627,13 +593,6 @@
   font-size: 10px;
   font-weight: 650;
 }
-.tab-context-menu {
-  max-height: calc(var(--ui-viewport-height) - 4px);
-  overflow: auto;
-}
-.tab-context-menu button:disabled {
-  opacity: 0.45;
-}
 .workspace-tab-list {
   flex: none;
   position: relative;
@@ -642,7 +601,7 @@
 .workspace-tab-list .menu {
   right: 0;
   left: auto;
-  max-height: min(320px, 55vh);
+  max-height: min(320px, calc(var(--ui-viewport-height) * 0.55));
   overflow: auto;
   max-width: 280px;
 }

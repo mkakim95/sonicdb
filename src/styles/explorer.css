@@ -30,7 +30,9 @@
   padding: 0 8px 6px;
 }
 .explorer-hit {
-  display: block;
+  display: flex;
+  gap: 6px;
+  align-items: center;
   width: 100%;
   text-align: left;
   padding: 5px 8px;
@@ -78,7 +80,7 @@
   color: var(--syntax-number);
 }
 /* A folder groups connections without being one, so it is drawn in the tree's
-   own text colour and keeps the quieter outline mark. */
+   own text color and keeps the quieter outline mark. */
 .folder-node {
   color: var(--secondary);
 }
@@ -94,6 +96,8 @@
   color: var(--muted);
 }
 .explorer-name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -106,8 +110,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 1;
+  flex-shrink: 3;
   min-width: 0;
+  max-width: 40%;
 }
 .explorer-group .explorer-name {
   color: var(--secondary);
@@ -152,19 +157,6 @@
   font-size: 11px;
   color: var(--secondary);
   background: var(--surface);
-}
-.explorer-name {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.explorer-detail {
-  max-width: 40%;
-  flex-shrink: 3;
-}
-.explorer-hit {
-  display: flex;
-  gap: 6px;
-  align-items: center;
 }
 .explorer-hit:focus-visible,
 .explorer-node:focus-visible {

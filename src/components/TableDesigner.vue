@@ -225,7 +225,7 @@ function closed() {
 <template>
   <dialog
     ref="dialog"
-    class="table-designer"
+    class="modal-dialog table-designer"
     :class="{
       'add-column-dialog':
         mode.kind === 'addIndex' ||
@@ -476,7 +476,7 @@ function closed() {
     role="alertdialog"
     aria-labelledby="designer-discard-title"
     aria-describedby="designer-discard-description"
-    class="discard-dialog"
+    class="modal-dialog discard-dialog"
   >
     <h2 id="designer-discard-title">Discard changes?</h2>
     <p id="designer-discard-description">Discard your changes to this table?</p>

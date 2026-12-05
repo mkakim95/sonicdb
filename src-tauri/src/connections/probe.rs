@@ -105,7 +105,7 @@ fn pg_error(engine: &Engine, error: tokio_postgres::Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") => "Authentication failed. Check the username, password and server access rules.",
         Some("3D000") => "Database does not exist or is not accessible.",
-        Some("57014") => "Connection test query timed out or was cancelled by the server.",
+        Some("57014") => "Connection test query timed out or was canceled by the server.",
         Some(code) => return format!("{} rejected the connection test (SQLSTATE {code}). Check database permissions and server settings.", engine.display_name()),
         None => return format!("Could not connect to {}. Check the host, port, network and TLS certificate/hostname settings.", engine.display_name()),
     }.into()
@@ -266,7 +266,7 @@ mod tests {
         })
         .await
         .expect("cancelled HTTP test kept its transport open");
-        assert_eq!(result.unwrap_err(), "Connection test cancelled.");
+        assert_eq!(result.unwrap_err(), "Connection test canceled.");
     }
 
     #[tokio::test]

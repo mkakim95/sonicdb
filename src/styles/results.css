@@ -373,11 +373,6 @@
 .grid-cell.grid-cell-active[aria-selected="true"] {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-.result-match {
-  color: inherit;
-  background: var(--match);
-  border-radius: 2px;
-}
 .cell-loading {
   color: var(--muted);
 }
@@ -491,7 +486,7 @@
   border-radius: 4px;
 }
 .row-view-table {
-  max-height: min(360px, 45vh);
+  max-height: min(360px, calc(var(--ui-viewport-height) * 0.45));
   overflow: auto;
 }
 .row-view-table table {
@@ -587,10 +582,10 @@
   opacity: 1;
 }
 .sql-preview-dialog {
-  width: min(680px, 90vw);
+  width: min(680px, calc(var(--ui-viewport-width) * 0.9));
 }
 .sql-preview-dialog pre {
-  max-height: 52vh;
+  max-height: calc(var(--ui-viewport-height) * 0.52);
   overflow: auto;
   background: var(--editor);
   border: 1px solid var(--border);

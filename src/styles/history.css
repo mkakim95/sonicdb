@@ -95,7 +95,6 @@
 }
 .history-status {
   color: var(--accent);
-  text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 .history-status.status-failed,
@@ -108,8 +107,6 @@
 }
 .history-sql {
   margin: 8px 0 0;
-  max-height: 104px;
-  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -129,11 +126,6 @@
   color: var(--danger);
   overflow-wrap: anywhere;
 }
-.history-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
 .history-empty {
   margin: 16px 0 0;
   font-size: 12px;
@@ -145,26 +137,17 @@
 .history-dialog .dialog-actions {
   margin-top: 16px;
 }
-.history-sql {
-  max-height: none;
-  overflow: visible;
-}
 .history-sql.clamped {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.history-status {
-  text-transform: none;
-}
 .history-filters,
 .history-actions {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-}
-.history-filters {
   margin-top: 10px;
 }
 .history-filters button[aria-pressed="true"] {

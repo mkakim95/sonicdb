@@ -89,7 +89,7 @@ async function copy() {
     </div>
     <dialog
       ref="preview"
-      class="discard-dialog sql-preview-dialog"
+      class="modal-dialog sql-preview-dialog"
       aria-label="Pending changes as SQL"
     >
       <h2>Pending changes as SQL</h2>
@@ -114,14 +114,16 @@ async function copy() {
     </dialog>
     <dialog
       ref="confirmRevert"
-      class="discard-dialog"
+      class="modal-dialog discard-dialog"
       aria-label="Revert pending changes"
     >
       <h2>Revert all pending changes?</h2>
       <p>This discards all staged edits in this result.</p>
       <div class="dialog-actions">
-        <button @click="confirmRevert?.close()">Keep changes</button
+        <button class="secondary-button" @click="confirmRevert?.close()">
+          Keep changes</button
         ><button
+          class="danger-button"
           @click="
             confirmRevert?.close();
             edits.revertAll();

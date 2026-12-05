@@ -1,7 +1,7 @@
 import { ref } from "vue";
 
 /**
- * A connection's colour, the way DataGrip's `Set Color` marks a production
+ * A connection's color, the way DataGrip's `Set Color` marks a production
  * data source: the tabs that run on it and the toolbar above them take it, so
  * a statement is not typed into the wrong server by mistake.
  *
@@ -9,12 +9,12 @@ import { ref } from "vue";
  * no route and no secret, and saving a profile reconnects it.
  */
 export const CONNECTION_COLORS = [
-  { name: "red", label: "Red", value: "#e5484d" },
-  { name: "orange", label: "Orange", value: "#f76b15" },
-  { name: "yellow", label: "Yellow", value: "#d5ae39" },
-  { name: "green", label: "Green", value: "#30a46c" },
-  { name: "blue", label: "Blue", value: "#3e8ed0" },
-  { name: "violet", label: "Violet", value: "#8e4ec6" },
+  { name: "red", label: "Red", value: "var(--connection-red)" },
+  { name: "orange", label: "Orange", value: "var(--connection-orange)" },
+  { name: "yellow", label: "Yellow", value: "var(--connection-yellow)" },
+  { name: "green", label: "Green", value: "var(--connection-green)" },
+  { name: "blue", label: "Blue", value: "var(--connection-blue)" },
+  { name: "violet", label: "Violet", value: "var(--connection-violet)" },
 ] as const;
 export type ConnectionColor = (typeof CONNECTION_COLORS)[number]["name"];
 
@@ -35,7 +35,7 @@ export function readColors(storage: Store): Record<string, ConnectionColor> {
   }
 }
 
-/** The CSS colour for a connection, or an empty string for none. */
+/** The CSS color for a connection, or an empty string for none. */
 export function colorValue(name: ConnectionColor | undefined): string {
   return CONNECTION_COLORS.find((color) => color.name === name)?.value ?? "";
 }
@@ -44,7 +44,7 @@ const colors = ref<Record<string, ConnectionColor>>({});
 let loaded = false;
 
 /**
- * One map for the whole window, shared by the tree that sets a colour and the
+ * One map for the whole window, shared by the tree that sets a color and the
  * tabs that show it.
  */
 export function useConnectionColors(
@@ -69,7 +69,7 @@ export function useConnectionColors(
     try {
       storage?.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // A colour that is not remembered is still shown until the app closes.
+      // A color that is not remembered is still shown until the app closes.
     }
   }
   return {

@@ -55,10 +55,10 @@
   border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
-.edit-bar button {
+.edit-bar > button {
   padding: 4px 9px;
 }
-.edit-bar p {
+.edit-bar > p {
   margin: 0 0 0 8px;
   color: var(--danger);
 }

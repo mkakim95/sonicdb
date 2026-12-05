@@ -622,7 +622,7 @@ impl ExportSink for FormatSink {
     fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
         for chunk in bytes.chunks(16 * 1024) {
             if self.progress.is_cancelled() {
-                return Err(io::Error::other("Export cancelled."));
+                return Err(io::Error::other("Export canceled."));
             }
             for &byte in chunk {
                 if let Some(fields) = (if self.engine == Engine::ClickHouse {
@@ -643,7 +643,7 @@ impl ExportSink for FormatSink {
     }
     fn finish(&mut self) -> Result<(), String> {
         if self.progress.is_cancelled() {
-            return Err("Export cancelled.".into());
+            return Err("Export canceled.".into());
         }
         if !self.parser.complete() || !self.tsv.complete() {
             return Err("The export stream ended inside a data record.".into());
@@ -688,7 +688,7 @@ struct ProgressFile {
 impl Write for ProgressFile {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.progress.is_cancelled() {
-            return Err(io::Error::other("Export cancelled."));
+            return Err(io::Error::other("Export canceled."));
         }
         let n = self.file.write(bytes)?;
         self.progress.bytes.fetch_add(n as u64, Ordering::SeqCst);

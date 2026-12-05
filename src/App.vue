@@ -1105,11 +1105,7 @@ const paletteCommands = computed(() =>
     }"
   >
     <div class="workspace-body">
-      <aside
-        v-show="!sidebarHidden"
-        class="sidebar"
-        aria-label="Database explorer"
-      >
+      <aside v-show="!sidebarHidden" class="sidebar" aria-label="Connections">
         <ConnectionManager
           ref="connectionManager"
           :states="connectionStates"
@@ -1365,10 +1361,10 @@ const paletteCommands = computed(() =>
         <div class="panel-actions" role="group" aria-label="Workspace panels">
           <button
             class="panel-action"
-            :title="shortcutLabel('toggleTree', 'Toggle connection tree')"
+            :title="shortcutLabel('toggleTree', 'Toggle connections')"
             @click="toggleTree"
           >
-            {{ sidebarHidden ? "Show tree" : "Hide tree" }}
+            {{ sidebarHidden ? "Show connections" : "Hide connections" }}
           </button>
         </div>
         <button

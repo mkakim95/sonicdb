@@ -64,7 +64,7 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
                 .query_opt(sql, &[&pid, &started_at, &user]),
         )
         .await
-        .map_err(|_| "Cancelling the PostgreSQL query timed out.")?
+        .map_err(|_| "Canceling the PostgreSQL query timed out.")?
         .map_err(|error| {
             if error.code().is_some_and(|code| code.code() == "42501") {
                 "This account cannot cancel that PostgreSQL query.".to_string()

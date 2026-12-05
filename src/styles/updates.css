@@ -7,9 +7,8 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.updates-dialog {
-  max-height: calc(var(--ui-viewport-height) - 40px);
-  overflow: auto;
+.updates-dialog p + p {
+  margin-top: 8px;
 }
 .updates-dialog .update-version {
   color: var(--secondary);

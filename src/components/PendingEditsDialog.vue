@@ -73,7 +73,7 @@ defineExpose({ guarded });
 <template>
   <dialog
     ref="pendingDialog"
-    class="discard-dialog"
+    class="modal-dialog discard-dialog"
     aria-label="Unsaved changes"
     @cancel.prevent="resolvePending('cancel')"
   >

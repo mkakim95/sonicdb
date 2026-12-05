@@ -10,7 +10,7 @@ import {
 } from "vue";
 import type { TabSummary } from "../editor/useWorkspace";
 import { shortcutLabel } from "../platform/shortcutLabels";
-import { useMenu } from "./useMenu";
+import { contextPosition, useMenu } from "./useMenu";
 
 const props = defineProps<{
   tabs: TabSummary[];
@@ -76,7 +76,6 @@ const {
     `.tab-item[data-tab-id="${tabMenuId.value}"] [role="tab"]`,
   ),
 );
-void tabMenuRoot;
 void tabMenuItems;
 function viewportScale() {
   const width = parseFloat(
@@ -89,21 +88,10 @@ function viewportScale() {
 async function openTabMenu(event: MouseEvent | KeyboardEvent, id: string) {
   tabMenuId.value = id;
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const scale = viewportScale();
-  tabMenuPoint.value = { x: rect.left / scale, y: rect.bottom / scale };
+  const anchor = { x: rect.left, y: rect.bottom };
   await showTabMenu();
-  const box = tabMenuRoot.value?.getBoundingClientRect();
-  if (box)
-    tabMenuPoint.value = {
-      x: Math.max(
-        0,
-        Math.min(rect.left, window.innerWidth - box.width) / scale,
-      ),
-      y: Math.max(
-        0,
-        Math.min(rect.bottom, window.innerHeight - box.height) / scale,
-      ),
-    };
+  if (tabMenuRoot.value)
+    tabMenuPoint.value = contextPosition(tabMenuRoot.value, anchor, 0);
 }
 function editTab(action: "duplicate" | "rename") {
   const id = tabMenuId.value;
@@ -508,18 +496,18 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
     >
       <div ref="tabMenuItems" role="menu" aria-label="SQL tab actions">
         <button role="menuitem" @click="fileTabMenu('open')">
-          Open SQL File…
+          Open SQL file…
         </button>
         <button role="menuitem" @click="fileTabMenu('save')">
-          Save SQL File
+          Save SQL file
         </button>
         <button role="menuitem" @click="fileTabMenu('saveAs')">
-          Save SQL File As…
+          Save SQL file as…
         </button>
         <hr />
-        <button role="menuitem" @click="editTab('rename')">Rename Tab</button>
+        <button role="menuitem" @click="editTab('rename')">Rename tab</button>
         <button role="menuitem" @click="editTab('duplicate')">
-          Duplicate Tab
+          Duplicate tab
         </button>
         <hr />
         <button role="menuitem" @click="closeTabMenu('one')">Close</button>
@@ -528,16 +516,16 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
           :disabled="tabs.length < 2"
           @click="closeTabMenu('others')"
         >
-          Close Others
+          Close others
         </button>
         <button
           role="menuitem"
           :disabled="tabs[tabs.length - 1]?.id === tabMenuId"
           @click="closeTabMenu('right')"
         >
-          Close to the Right
+          Close to the right
         </button>
-        <button role="menuitem" @click="closeTabMenu('all')">Close All</button>
+        <button role="menuitem" @click="closeTabMenu('all')">Close all</button>
       </div>
     </div>
   </Teleport>

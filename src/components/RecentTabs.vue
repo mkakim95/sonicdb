@@ -78,10 +78,10 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog goto-dialog"
+    class="modal-dialog goto-dialog"
     aria-labelledby="RecentTabs-title"
     @cancel.prevent="close"
-    @click.self="close"
+    @click.self="modal.onBackdrop($event, close)"
   >
     <h2 hidden id="RecentTabs-title">Recent tabs</h2>
     <input

@@ -346,7 +346,7 @@ defineExpose({
             :disabled="cancellingTest"
             @click="cancelTest"
           >
-            {{ cancellingTest ? "Cancelling…" : "Cancel test" }}
+            {{ cancellingTest ? "Canceling…" : "Cancel test" }}
           </button>
           <span class="connection-actions-gap"></span>
           <button

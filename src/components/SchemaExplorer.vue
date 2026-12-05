@@ -210,9 +210,9 @@ const profileOf = (id: string) => props.profiles.find((item) => item.id === id);
 function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   const current = colors.value[profile.id];
   return [
-    { id: "console", label: "New Query Console", glyph: "›_" },
+    { id: "console", label: "New query console", glyph: "›_" },
     ...(desktop && !profile.redshiftDataApi
-      ? [{ id: "monitor", label: "Database monitor…", glyph: "◷" }]
+      ? [{ id: "monitor", label: "Session monitor…", glyph: "◷" }]
       : []),
     ...(desktop && !profile.redshiftDataApi
       ? [{ id: "refresh", label: "Refresh", glyph: "↻" }]
@@ -273,7 +273,7 @@ function objectItems(
       ...create,
       {
         id: "copy",
-        label: "Copy Name",
+        label: "Copy name",
         glyph: "⎘",
         separated: create.length > 0,
       },
@@ -303,10 +303,10 @@ function openNodeMenu(
   if (node.kind === "database") {
     menuTarget = { kind: "database", profile, database: node.name, node };
     void treeMenu.value?.openAt(event, `Database ${node.name}`, [
-      { id: "console", label: "New Query Console", glyph: "›_" },
+      { id: "console", label: "New query console", glyph: "›_" },
       ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
       ...containerMenu(node, profile.engine, profile.readOnly),
-      { id: "copy", label: "Copy Name", glyph: "⎘", separated: true },
+      { id: "copy", label: "Copy name", glyph: "⎘", separated: true },
     ]);
     return;
   }
@@ -317,11 +317,11 @@ function openNodeMenu(
     items.push(
       {
         id: "insert",
-        label: "Insert into Editor",
+        label: "Insert into editor",
         glyph: "›_",
         separated: true,
       },
-      { id: "copy-qualified", label: "Copy Qualified Name", glyph: "⎘" },
+      { id: "copy-qualified", label: "Copy qualified name", glyph: "⎘" },
     );
   if (!items.length) return;
   menuTarget = { kind: "object", profile, node };

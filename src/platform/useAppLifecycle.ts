@@ -246,7 +246,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
         ) {
           closeError.value =
             options.fileError?.value ||
-            "The SQL file was not saved. Quit was cancelled.";
+            "The SQL file was not saved. Quit was canceled.";
           return;
         }
       }

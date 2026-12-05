@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub(super) const CANCELLED: &str = "CSV import cancelled.";
+pub(super) const CANCELLED: &str = "CSV import canceled.";
 
 #[derive(Default, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

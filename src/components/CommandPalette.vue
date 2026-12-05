@@ -14,15 +14,16 @@ export interface PaletteCommand {
 import { shortcuts, keys, macKeyboard } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 import { rankCommands } from "../editor/commandSearch";
+import { useModalDialog } from "../platform/useModalDialog";
 
 const props = defineProps<{ commands: PaletteCommand[] }>();
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
+const modal = useModalDialog(dialog);
 const input = useTemplateRef<HTMLInputElement>("search");
 const query = ref("");
 const index = ref(0);
 const help = ref(false);
 const showing = ref(false);
-let opener: HTMLElement | null = null;
 const mac = macKeyboard();
 const filtered = computed(() =>
   showing.value ? rankCommands(props.commands, query.value) : [],
@@ -38,21 +39,18 @@ function open() {
     document.querySelector("dialog[open]")
   )
     return;
-  opener = document.activeElement as HTMLElement | null;
   query.value = "";
   help.value = false;
   index.value = 0;
-  dialog.value.showModal();
+  modal.open();
   showing.value = true;
   input.value?.focus();
 }
 
 function close() {
   showing.value = false;
-  dialog.value?.close();
+  modal.close();
   query.value = "";
-  if (opener?.isConnected) opener.focus({ preventScroll: true });
-  opener = null;
 }
 
 function choose(command: PaletteCommand | undefined) {
@@ -104,10 +102,10 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog palette-dialog command-palette-dialog"
+    class="modal-dialog palette-dialog command-palette-dialog"
     aria-label="Command palette"
     @cancel.prevent="close"
-    @click.self="close"
+    @click.self="modal.onBackdrop($event, close)"
     @keydown="move"
   >
     <div class="palette-heading">
@@ -150,7 +148,9 @@ defineExpose({ open });
             class="palette-group"
           >
             <template v-for="(part, j) in group" :key="j"
-              ><mark v-if="part.highlighted">{{ part.text }}</mark
+              ><mark v-if="part.highlighted" class="search-match">{{
+                part.text
+              }}</mark
               ><template v-else>{{ part.text }}</template></template
             >
           </li>
@@ -176,12 +176,16 @@ defineExpose({ open });
               >{{ command.current ? "✓ " : ""
               }}<span
                 ><template v-for="(part, j) in label" :key="j"
-                  ><mark v-if="part.highlighted">{{ part.text }}</mark
+                  ><mark v-if="part.highlighted" class="search-match">{{
+                    part.text
+                  }}</mark
                   ><template v-else>{{ part.text }}</template></template
                 ></span
               ><small v-if="command.detail"
                 ><template v-for="(part, j) in detail" :key="j"
-                  ><mark v-if="part.highlighted">{{ part.text }}</mark
+                  ><mark v-if="part.highlighted" class="search-match">{{
+                    part.text
+                  }}</mark
                   ><template v-else>{{ part.text }}</template></template
                 ></small
               ></span

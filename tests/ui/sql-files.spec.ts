@@ -150,7 +150,7 @@ test("Open, edit and Save use file commands without executing SQL", async ({
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
     "SELECT 1;",
@@ -171,7 +171,7 @@ test("native File menu actions leave another form's editable field alone", async
 }) => {
   await native(page);
   await page.getByRole("button", { name: "New", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Data Source" }).click();
+  await page.getByRole("menuitem", { name: "Connection", exact: true }).click();
   await page.getByRole("menuitem", { name: "PostgreSQL", exact: true }).click();
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await name.focus();
@@ -183,7 +183,7 @@ test("native File menu actions leave another form's editable field alone", async
   await page.getByRole("button", { name: "Cancel" }).click();
 });
 
-test("cancelled dialogs and a write error keep the SQL draft and file binding", async ({
+test("canceled dialogs and a write error keep the SQL draft and file binding", async ({
   page,
 }) => {
   await native(page);
@@ -191,10 +191,10 @@ test("cancelled dialogs and a write error keep the SQL draft and file binding", 
     (window as any).__fileMock.openResults.push({ status: "cancelled" });
   });
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await expect(page.getByRole("tab", { name: "Query 1" })).toHaveCount(1);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT draft;");
   await page.evaluate(() => ((window as any).__fileMock.saveResult = "error"));
   await page
@@ -208,7 +208,7 @@ test("cancelled dialogs and a write error keep the SQL draft and file binding", 
   await page
     .getByRole("tab", { name: "report.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Save SQL File As…" }).click();
+  await page.getByRole("menuitem", { name: "Save SQL file as…" }).click();
   await expect(page.getByRole("tab", { name: "report.sql" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
     "SELECT draft;",
@@ -227,7 +227,7 @@ test("reopening a file preserves its draft while another path with the same name
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT local;");
   await page.evaluate(() => {
     (window as any).__fileMock.openResults.push({
@@ -238,7 +238,7 @@ test("reopening a file preserves its draft while another path with the same name
   await page
     .getByRole("tab", { name: "report.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
     "SELECT local;",
   );
@@ -261,7 +261,7 @@ test("reopening a file preserves its draft while another path with the same name
   await page
     .getByRole("tab", { name: "report.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   expect(await page.getByRole("tab", { name: "report.sql" }).count()).toBe(2);
   await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
     "SELECT elsewhere;",
@@ -277,7 +277,7 @@ test("dirty file close offers Save, Don't Save and Cancel; a conflict keeps the 
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT 2;");
   await page.getByRole("button", { name: "Close report.sql" }).click();
   await expect(
@@ -305,12 +305,12 @@ test("dirty file close offers Save, Don't Save and Cancel; a conflict keeps the 
   );
 });
 
-test("Close All resolves dirty files in order and Cancel stops the remaining queue", async ({
+test("Close all resolves dirty files in order and Cancel stops the remaining queue", async ({
   page,
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page.getByRole("textbox", { name: "SQL editor" }).fill("SELECT first;");
   await page.evaluate(() => {
     (window as any).__fileMock.openResults.push({
@@ -329,14 +329,14 @@ test("Close All resolves dirty files in order and Cancel stops the remaining que
   await page
     .getByRole("tab", { name: "report.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT second;");
   await page
     .getByRole("tab", { name: "second.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close All" }).click();
+  await page.getByRole("menuitem", { name: "Close all" }).click();
   await expect(
     page.getByRole("heading", { name: "Save report.sql?" }),
   ).toBeVisible();
@@ -360,7 +360,7 @@ test("Save As on a background tab captures its own SQL and preserves the active 
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT from_file;");
@@ -371,7 +371,7 @@ test("Save As on a background tab captures its own SQL and preserves the active 
   await page
     .getByRole("tab", { name: "report.sql" })
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Save SQL File As…" }).click();
+  await page.getByRole("menuitem", { name: "Save SQL file as…" }).click();
   const state = await page.evaluate(() => (window as any).__fileMock);
   expect(state.saveAsTexts).toEqual(["SELECT from_file;"]);
   await expect(page.getByRole("textbox", { name: "SQL editor" })).toHaveText(
@@ -391,7 +391,7 @@ test("Quit can keep a dirty file as a workspace draft without writing the file",
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT changed;");
@@ -432,7 +432,7 @@ test("Quit waits for a successful file save before closing", async ({
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT changed;");
@@ -469,7 +469,7 @@ test("Quit does not offer Keep Drafts after workspace persistence fails", async 
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await refuseWorkspaceWrites(page);
   await page
     .getByRole("textbox", { name: "SQL editor" })

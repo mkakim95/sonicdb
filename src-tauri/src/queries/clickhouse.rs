@@ -340,7 +340,7 @@ impl ClickHouseSession {
         }
         let opened = tokio::select! {
             result=tokio::time::timeout(Duration::from_secs(self.draft.connect_timeout_seconds),self.open_session())=>result,
-            _=control.cancelled()=>return Err(summary(QueryStatus::Cancelled,"Cancelled before execution.",false)),
+            _=control.cancelled()=>return Err(summary(QueryStatus::Cancelled,"Canceled before execution.",false)),
         };
         match opened {
             Ok(Ok(streaming)) => {

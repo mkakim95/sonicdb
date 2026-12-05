@@ -70,7 +70,7 @@
 }
 .cm-query-error-tooltip {
   padding: 6px 9px;
-  max-width: min(420px, 70vw);
+  max-width: min(420px, calc(var(--ui-viewport-width) * 0.7));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

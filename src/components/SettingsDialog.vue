@@ -209,7 +209,7 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog settings-dialog"
+    class="modal-dialog settings-dialog"
     aria-label="Settings"
     @cancel.prevent="close({ discardInvalid: true })"
   >
@@ -297,7 +297,7 @@ defineExpose({ open });
         </select>
       </div>
       <p id="settings-page-size-note" class="settings-note">
-        Applies to new Open Data tabs.
+        Applies to new Open data tabs.
       </p>
     </fieldset>
     <fieldset class="settings-group" :disabled="finishing || confirming">
@@ -382,6 +382,9 @@ defineExpose({ open });
       >
         {{ errors.warning }}
       </p>
+    </fieldset>
+    <fieldset class="settings-group" :disabled="finishing || confirming">
+      <legend>Sessions</legend>
       <div class="settings-row settings-check">
         <input
           id="settings-auto-reconnect"

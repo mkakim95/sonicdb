@@ -85,14 +85,14 @@ function transfer(action: "import" | "export") {
         @keydown.right.prevent="openSub()"
       >
         <TreeIcon kind="source" />
-        <span class="menu-label">Data Source</span>
+        <span class="menu-label">Connection</span>
         <span class="menu-arrow" aria-hidden="true">›</span>
       </button>
       <div
         v-if="sub"
         class="menu submenu"
         role="menu"
-        aria-label="Data Source"
+        aria-label="Connection"
         @keydown.left.prevent="closeSub(dataSourceItem)"
       >
         <button
@@ -123,7 +123,7 @@ function transfer(action: "import" | "export") {
         @click="transfer('import')"
       >
         <span class="tree-icon menu-glyph" aria-hidden="true">↓</span
-        ><span class="menu-label">Import Connection Profiles…</span>
+        ><span class="menu-label">Import connection profiles…</span>
       </button>
       <button
         v-if="canExport"
@@ -133,7 +133,7 @@ function transfer(action: "import" | "export") {
         @click="transfer('export')"
       >
         <span class="tree-icon menu-glyph" aria-hidden="true">↑</span
-        ><span class="menu-label">Export Connection Profiles…</span>
+        ><span class="menu-label">Export connection profiles…</span>
       </button>
     </div>
   </div>

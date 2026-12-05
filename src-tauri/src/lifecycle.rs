@@ -167,21 +167,21 @@ pub fn create_protected_menu<R: tauri::Runtime>(
     let open = MenuItem::with_id(
         app,
         "sonicdb.file.open",
-        "Open SQL File…",
+        "Open SQL file…",
         true,
         Some("CmdOrCtrl+Shift+O"),
     )?;
     let save = MenuItem::with_id(
         app,
         "sonicdb.file.save",
-        "Save SQL File",
+        "Save SQL file",
         true,
         Some("CmdOrCtrl+S"),
     )?;
     let save_as = MenuItem::with_id(
         app,
         "sonicdb.file.save-as",
-        "Save SQL File As…",
+        "Save SQL file as…",
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
@@ -192,7 +192,7 @@ pub fn create_protected_menu<R: tauri::Runtime>(
         &command("settings", "Settings…", Some("CmdOrCtrl+Comma"))?,
         2,
     )?;
-    let new_tab = command("newTab", "New SQL Tab", Some("CmdOrCtrl+T"))?;
+    let new_tab = command("newTab", "New SQL tab", Some("CmdOrCtrl+T"))?;
     file_menu.insert_items(&[&new_tab, &open, &save, &save_as], 0)?;
     let view = menu
         .items()?
@@ -203,21 +203,21 @@ pub fn create_protected_menu<R: tauri::Runtime>(
     view.insert(
         &command(
             "toggleTree",
-            "Toggle Connection Tree",
+            "Toggle connections",
             Some("CmdOrCtrl+Shift+B"),
         )?,
         0,
     )?;
-    view.insert(&command("palette", "Command Palette…", None)?, 1)?;
+    view.insert(&command("palette", "Command palette…", None)?, 1)?;
     let query = Submenu::new(app, "Query", true)?;
     // Keep Enter with the webview, where it can also apply edits and submit fields.
     for (id, label, key) in [
-        ("run", "Run Current Query or Selection", None),
-        ("runAll", "Run Entire Script", None),
-        ("cancel", "Stop Query", None),
+        ("run", "Run query or selection", None),
+        ("runAll", "Run entire script", None),
+        ("cancel", "Stop query", None),
         ("format", "Format SQL", Some("Alt+CmdOrCtrl+L")),
-        ("queryHistory", "Query History…", Some("Alt+CmdOrCtrl+Y")),
-        ("savedQueries", "Saved Queries…", Some("Alt+CmdOrCtrl+S")),
+        ("queryHistory", "Query history…", Some("Alt+CmdOrCtrl+Y")),
+        ("savedQueries", "Saved queries…", Some("Alt+CmdOrCtrl+S")),
     ] {
         query.append(&command(id, label, key)?)?;
     }
@@ -225,15 +225,15 @@ pub fn create_protected_menu<R: tauri::Runtime>(
     for (id, label, key) in [
         (
             "previousTab",
-            "Previous Tab",
+            "Previous tab",
             Some("Shift+CmdOrCtrl+BracketLeft"),
         ),
-        ("nextTab", "Next Tab", Some("Shift+CmdOrCtrl+BracketRight")),
-        ("recentTabs", "Recent Tabs…", None),
-        ("goToTable", "Go to Table…", Some("CmdOrCtrl+O")),
+        ("nextTab", "Next tab", Some("Shift+CmdOrCtrl+BracketRight")),
+        ("recentTabs", "Recent tabs…", None),
+        ("goToTable", "Go to table…", Some("CmdOrCtrl+O")),
         (
             "focusSidebarSearch",
-            "Focus Explorer Search",
+            "Search connections and objects",
             Some("CmdOrCtrl+Shift+F"),
         ),
     ] {

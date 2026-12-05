@@ -270,12 +270,12 @@ async function openSection(page: Page, title: string) {
 }
 
 /**
- * The New menu's own path to the dialog: `+` ▸ Data Source ▸ an engine. The
+ * The New menu's own path to the dialog: `+` ▸ Connection ▸ an engine. The
  * engine is picked before the dialog opens, the way DataGrip picks a driver.
  */
 async function addDataSource(page: Page, engine = "PostgreSQL") {
   await page.getByRole("button", { name: "New", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Data Source" }).click();
+  await page.getByRole("menuitem", { name: "Connection", exact: true }).click();
   await page.getByRole("menuitem", { name: engine, exact: true }).click();
 }
 
@@ -1140,7 +1140,7 @@ test("the tested badge survives presentation edits and expires when the route ch
   await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
 });
 
-test("a pending Redshift connection test mentions a possible wake-up until cancelled", async ({
+test("a pending Redshift connection test mentions a possible wake-up until canceled", async ({
   page,
 }) => {
   await native(page, [{ ...profile, engine: "redshift", port: 5439 }]);
@@ -1155,7 +1155,7 @@ test("a pending Redshift connection test mentions a possible wake-up until cance
   await expect(hint).toBeVisible();
   await page.getByRole("button", { name: "Cancel test" }).click();
   await expect(hint).toHaveCount(0);
-  await expect(page.getByText("Connection test cancelled.")).toBeVisible();
+  await expect(page.getByText("Connection test canceled.")).toBeVisible();
 });
 
 test("test and save cannot be duplicated while a request is pending", async ({
@@ -1460,7 +1460,7 @@ test("folders group connections in the tree, and the form files one into them", 
   ).toHaveCSS("fill", "rgb(247, 206, 70)");
   await expect(
     tree.locator('[aria-level="2"]').last().locator(".tree-icon path"),
-  ).toHaveAttribute("fill", "#5090bf");
+  ).toHaveCSS("fill", "rgb(114, 175, 224)");
 
   // Closing a folder takes away what it holds and nothing else.
   await folder.click();
@@ -1505,17 +1505,20 @@ test("the New menu offers creation and profile import in an empty sidebar", asyn
   // The arrow that marks the submenu is decoration, and stays out of the name
   // a screen reader reads.
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /^Data Source/,
+    /^Connection/,
     "Folder",
-    /Import Connection Profiles…$/,
+    /Import connection profiles…$/,
   ]);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
 
-  // And the engines are behind Data Source, which is where a driver lives in
+  // And the engines are behind Connection, which is where a driver lives in
   // the reference.
-  const dataSource = page.getByRole("menuitem", { name: "Data Source" });
+  const dataSource = page.getByRole("menuitem", {
+    name: "Connection",
+    exact: true,
+  });
   await dataSource.click();
-  const engines = page.getByRole("menu", { name: "Data Source" });
+  const engines = page.getByRole("menu", { name: "Connection", exact: true });
   await expect(engines.getByRole("menuitem")).toHaveText([
     "PostgreSQL",
     "ClickHouse",
@@ -1665,7 +1668,7 @@ test("a folder can be made empty, filed into, and deleted while empty", async ({
 });
 
 test("a folder's own menu makes a data source inside it", async ({ page }) => {
-  // The reference opens `New ▸ Data Source ▸ PostgreSQL` on a folder row, and
+  // The reference opens `New ▸ Connection ▸ PostgreSQL` on a folder row, and
   // what it makes belongs to that folder. Here that is the only way to file a
   // connection without typing the folder's name into the form.
   await native(page, [
@@ -1678,12 +1681,12 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   // A folder holding connections is those connections: there is nothing to
   // delete, so the menu does not offer it.
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /^New Data Source/,
+    /^New connection/,
     /Rename folder$/,
   ]);
-  await page.getByRole("menuitem", { name: "New Data Source" }).click();
+  await page.getByRole("menuitem", { name: "New connection" }).click();
   await expect(
-    page.getByRole("menu", { name: "New Data Source" }).getByRole("menuitem"),
+    page.getByRole("menu", { name: "New connection" }).getByRole("menuitem"),
   ).toHaveText([
     "PostgreSQL",
     "ClickHouse",
@@ -1729,7 +1732,7 @@ test("a folder's own menu makes a data source inside it", async ({ page }) => {
   await empty.click({ button: "right" });
   await expect(
     page.getByRole("menu", { name: "Folder staging" }).getByRole("menuitem"),
-  ).toHaveText([/^New Data Source/, /Rename folder$/, /Delete folder$/]);
+  ).toHaveText([/^New connection/, /Rename folder$/, /Delete folder$/]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu", { name: "Folder staging" })).toHaveCount(
     0,
@@ -1995,7 +1998,7 @@ test("imports profiles from the connection menu and reports a successful export"
   const sidebar = page.locator(".connection-manager");
   await sidebar.getByRole("button", { name: "New", exact: true }).click();
   await page
-    .getByRole("menuitem", { name: "Import Connection Profiles…" })
+    .getByRole("menuitem", { name: "Import connection profiles…" })
     .click();
   await expect(
     sidebar
@@ -2011,7 +2014,7 @@ test("imports profiles from the connection menu and reports a successful export"
   ).toHaveClass(/colored/);
   await sidebar.getByRole("button", { name: "New", exact: true }).click();
   await page
-    .getByRole("menuitem", { name: "Export Connection Profiles…" })
+    .getByRole("menuitem", { name: "Export connection profiles…" })
     .click();
   await expect(
     sidebar
@@ -2145,7 +2148,7 @@ test("cancels only the active connection probe and discards its late success", a
   });
   await testButton.click();
   await page.getByRole("button", { name: "Cancel test", exact: true }).click();
-  await expect(page.getByText("Connection test cancelled.")).toBeVisible();
+  await expect(page.getByText("Connection test canceled.")).toBeVisible();
   await expect(page.getByText(/SELECT 1 completed/)).toHaveCount(0);
   expect(
     await page.evaluate(() => {
@@ -2158,7 +2161,7 @@ test("cancels only the active connection probe and discards its late success", a
   });
   await testButton.click();
   await expect(page.getByText(/SELECT 1 completed/)).toBeVisible();
-  await expect(page.getByText("Connection test cancelled.")).toHaveCount(0);
+  await expect(page.getByText("Connection test canceled.")).toHaveCount(0);
 });
 
 test("pasting a URL into Host updates the edited profile and keeps typed secrets masked until revealed", async ({

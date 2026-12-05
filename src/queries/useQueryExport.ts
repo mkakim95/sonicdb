@@ -95,7 +95,7 @@ export function useQueryExport(options: {
     if (!current.busy) return current.message;
     if (current.message) return current.message;
     if (current.cancelling)
-      return `Cancelling export… ${formatRows(current.rows)} written.`;
+      return `Canceling export… ${formatRows(current.rows)} written.`;
     if (current.stage === "choosing")
       return `Choose a ${current.formatLabel} destination…`;
     if (current.stage === "connecting") return "Connecting for full export…";
@@ -156,7 +156,7 @@ export function useQueryExport(options: {
         queryExport.value.message =
           outcome.status === "saved"
             ? `Exported ${formatRows(outcome.rowsExported)} to ${exportFormatLabels[exportOptions.format]}.`
-            : "Export cancelled.";
+            : "Export canceled.";
       }
     } catch (error) {
       if (queryExport.value?.id === id)

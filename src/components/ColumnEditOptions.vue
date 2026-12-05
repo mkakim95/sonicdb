@@ -57,7 +57,7 @@ function setIdentity(value: string) {
 <template>
   <div ref="optionsRoot" class="designer-detail column-edit-options">
     <p v-if="pg && isPrimaryColumn(draft, column)" class="add-column-help">
-      A primary key requires NOT NULL. Remove the key in Modify Table before
+      A primary key requires NOT NULL. Remove the key in Modify table before
       allowing NULL values.
     </p>
     <section

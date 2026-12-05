@@ -23,11 +23,17 @@ export function useModalDialog(
   function onBackdrop(event: MouseEvent, dismiss: () => void) {
     if (event.target !== dialog.value || !dialog.value) return;
     const bounds = dialog.value.getBoundingClientRect();
+    // Match the viewport units used by DOM rectangles when a WebView applies CSS zoom.
+    const viewport = document.documentElement.getBoundingClientRect();
+    const x =
+      viewport.left + event.clientX * (viewport.width / window.innerWidth);
+    const y =
+      viewport.top + event.clientY * (viewport.height / window.innerHeight);
     if (
-      event.clientX < bounds.left ||
-      event.clientX >= bounds.right ||
-      event.clientY < bounds.top ||
-      event.clientY >= bounds.bottom
+      x < bounds.left ||
+      x >= bounds.right ||
+      y < bounds.top ||
+      y >= bounds.bottom
     )
       dismiss();
   }

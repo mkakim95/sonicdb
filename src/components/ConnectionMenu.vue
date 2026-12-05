@@ -53,7 +53,7 @@ function choose(id: string) {
   >
     <button
       ref="trigger"
-      class="database-trigger connection-trigger"
+      class="toolbar-button database-trigger connection-trigger"
       aria-label="Query connection"
       :title="currentName"
       :aria-description="currentName"

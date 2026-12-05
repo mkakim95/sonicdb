@@ -616,12 +616,23 @@ test("result tabs show a recognizable query, per-set rows, duration, and partial
   await expect(limited).toContainText("Partial");
 });
 
-test("full query export writes separately from the retained result and can be cancelled", async ({
+test("full query export writes separately from the retained result and can be canceled", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ interfaceScale: 150 }),
+    );
+  });
   await fixture(page);
   await page.locator(".cm-content").fill("select * from million_rows;");
   await page.getByRole("button", { name: "Export", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Export scope" });
+  const menuBounds = (await menu.boundingBox())!;
+  expect(menuBounds.x).toBeGreaterThanOrEqual(0);
+  expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(900);
   await page
     .getByRole("menuitem", {
       name: "Execute query and export all rows…",
@@ -644,7 +655,7 @@ test("full query export writes separately from the retained result and can be ca
   });
   await page.getByRole("button", { name: "Cancel export" }).click();
   await expect(
-    page.getByRole("status").filter({ hasText: "Export cancelled." }),
+    page.getByRole("status").filter({ hasText: "Export canceled." }),
   ).toBeVisible();
 });
 
@@ -1224,7 +1235,7 @@ test("⌘F in the results finds a cell, and ⌘F in the editor still searches th
   await input.fill("needle");
   const found = page.locator(".result-find-status");
   await expect(found).toHaveText("2 of 7");
-  await expect(grid.locator(".result-match")).toHaveCount(2);
+  await expect(grid.locator("mark")).toHaveCount(2);
   // It starts from the cell the grid has, so typing stays where it is.
   const finds = () =>
     page.evaluate(() =>
@@ -1533,8 +1544,8 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   );
   await grid.press("Home");
   await expect(pinned).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Row View", exact: true }).click();
-  const row = page.getByRole("dialog", { name: "Row View" });
+  await page.getByRole("button", { name: "Row view", exact: true }).click();
+  const row = page.getByRole("dialog", { name: "Row view" });
   await row
     .getByRole("textbox", { name: "Filter row columns" })
     .fill("column_900");
@@ -1609,7 +1620,7 @@ test("auto-fit uses pinned data and leaves room for sortable header controls", a
     pinned.getByRole("img", { name: "Pinned column" }),
   ).toBeVisible();
   await openColumns.click();
-  await columns.getByRole("button", { name: "Auto-fit All" }).click();
+  await columns.getByRole("button", { name: "Auto-fit all" }).click();
   await columns.getByRole("button", { name: "Done" }).click();
   await expect
     .poll(() =>
@@ -1630,7 +1641,7 @@ test("auto-fit uses pinned data and leaves room for sortable header controls", a
 
   await page.setViewportSize({ width: 650, height: 800 });
   await openColumns.click();
-  await columns.getByRole("button", { name: "Auto-fit All" }).click();
+  await columns.getByRole("button", { name: "Auto-fit all" }).click();
   await columns.getByRole("button", { name: "Done" }).click();
   await expect
     .poll(() =>
@@ -1793,7 +1804,7 @@ test("column visibility and fitting preserve selection and keep the result usabl
   await dialog
     .getByRole("button", { name: "Hide exact_id", exact: true })
     .click();
-  await dialog.getByRole("button", { name: "Auto-fit All" }).click();
+  await dialog.getByRole("button", { name: "Auto-fit all" }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(page.locator(".column-picker-list li")).toHaveCount(0);
   await expect(
@@ -1901,7 +1912,7 @@ test("JSON node actions copy exact values and paths and highlight repeated text"
   await page.getByRole("button", { name: "Inspector", exact: true }).click();
   const inspector = page.getByLabel("Value inspector", { exact: true });
   await inspector
-    .getByRole("button", { name: "Expand All", exact: true })
+    .getByRole("button", { name: "Expand all", exact: true })
     .click();
   await inspector
     .getByRole("button", { name: "Actions for wide", exact: true })
@@ -1916,7 +1927,7 @@ test("JSON node actions copy exact values and paths and highlight repeated text"
   await expect
     .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
     .toBe("18446744073709551615");
-  await inspector.getByRole("button", { name: "Collapse All" }).click();
+  await inspector.getByRole("button", { name: "Collapse all" }).click();
   await expect(
     inspector.getByRole("button", { name: "Actions for wide", exact: true }),
   ).toHaveCount(0);

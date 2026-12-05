@@ -24,7 +24,7 @@ const profile = {
   targetKey: "route-1",
 };
 
-test("a connection's active query can be cancelled by its execution identity", async ({
+test("a connection's active query can be canceled by its execution identity", async ({
   page,
 }) => {
   await installNativeMock(
@@ -103,8 +103,8 @@ test("a connection's active query can be cancelled by its execution identity", a
   );
   await page.clock.install();
   await page.goto("/");
-  await connectionAction(page, "Warehouse", "Database monitor…");
-  const dialog = page.getByRole("dialog", { name: "Database monitor" });
+  await connectionAction(page, "Warehouse", "Session monitor…");
+  const dialog = page.getByRole("dialog", { name: "Session monitor" });
   await expect(dialog.getByText("SELECT pg_sleep(30)")).toBeVisible();
   await expect(dialog.getByText("1 active query (up to 200)")).toBeVisible();
   await dialog.getByLabel("Filter queries").fill("unmatched");
@@ -212,8 +212,8 @@ test("monitor expansion and copying identify the displayed SQL as a possible pre
     [{ ...profile, readOnly: true }, prefix] as const,
   );
   await page.goto("/");
-  await connectionAction(page, "Warehouse", "Database monitor…");
-  const dialog = page.getByRole("dialog", { name: "Database monitor" });
+  await connectionAction(page, "Warehouse", "Session monitor…");
+  const dialog = page.getByRole("dialog", { name: "Session monitor" });
   await expect(dialog.getByText(/SQL may be truncated/)).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Cancel query" }),

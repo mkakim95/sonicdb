@@ -328,8 +328,8 @@ async function setup(
     [engine, readOnly] as const,
   );
   await page.goto("/");
-  await connectionAction(page, "Warehouse", "Database monitor…");
-  return page.getByRole("dialog", { name: "Database monitor" });
+  await connectionAction(page, "Warehouse", "Session monitor…");
+  return page.getByRole("dialog", { name: "Session monitor" });
 }
 
 test("PostgreSQL diagnostics show blockers and idle long transactions, loading only the selected section", async ({
@@ -579,7 +579,7 @@ test("reopening the monitor on another connection ignores an old diagnostic resp
   await page.evaluate(() => {
     (window as any).__diagnosticsTest.holdSection = "";
   });
-  await connectionAction(page, "Secondary", "Database monitor…");
+  await connectionAction(page, "Secondary", "Session monitor…");
   await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
   await expect(
     dialog.getByText("SELECT 'second target'", { exact: true }),

@@ -198,10 +198,10 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog goto-dialog"
+    class="modal-dialog goto-dialog"
     aria-labelledby="GoToTable-title"
     @cancel.prevent="close"
-    @click.self="close"
+    @click.self="modal.onBackdrop($event, close)"
   >
     <h2 hidden id="GoToTable-title">Go to table</h2>
     <input

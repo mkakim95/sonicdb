@@ -6,8 +6,8 @@ const storage = (value: string | null) => ({
   setItem: () => {},
 });
 
-describe("connection colours", () => {
-  it("keeps only colours it knows, and survives what it cannot read", () => {
+describe("connection colors", () => {
+  it("keeps only colors it knows, and survives what it cannot read", () => {
     expect(
       readColors(storage('{"prod":"red","dev":"green","odd":"#123456"}')),
     ).toEqual({ prod: "red", dev: "green" });
@@ -15,8 +15,8 @@ describe("connection colours", () => {
     expect(readColors(storage(null))).toEqual({});
     expect(readColors(storage("[1]"))).toEqual({});
   });
-  it("draws a named colour and nothing for none", () => {
-    expect(colorValue("red")).toMatch(/^#[0-9a-f]{6}$/);
+  it("draws a named color and nothing for none", () => {
+    expect(colorValue("red")).toBe("var(--connection-red)");
     expect(colorValue(undefined)).toBe("");
   });
 });

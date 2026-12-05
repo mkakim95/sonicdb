@@ -27,7 +27,7 @@ defineExpose({ dialog, keepButton });
 <template>
   <dialog
     ref="discardDialog"
-    class="discard-dialog"
+    class="modal-dialog discard-dialog"
     @cancel.prevent="!fileSaving && !applyingClose && emit('keepEditing')"
   >
     <template v-if="pendingClose?.kind === 'file'">
@@ -106,10 +106,10 @@ defineExpose({ dialog, keepButton });
       <p>
         {{
           pendingClose?.kind === "tab"
-            ? `Active work will be cancelled and open transactions rolled back.${hasPendingEdits ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ${shortcutLabel("restoreTab")}.`
+            ? `Active work will be canceled and open transactions rolled back.${hasPendingEdits ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ${shortcutLabel("restoreTab")}.`
             : saveError
-              ? "SQL text could not be saved. Closing now may lose it. Active work will be cancelled and open transactions rolled back."
-              : "SQL tabs are saved locally. Active work will be cancelled, open transactions rolled back, and session state released."
+              ? "SQL text could not be saved. Closing now may lose it. Active work will be canceled and open transactions rolled back."
+              : "SQL tabs are saved locally. Active work will be canceled, open transactions rolled back, and session state released."
         }}
       </p>
       <p v-if="closeError" role="alert" class="query-error">

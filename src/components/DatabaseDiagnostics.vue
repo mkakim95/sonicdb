@@ -223,7 +223,7 @@ onBeforeUnmount(() => {
       ><button class="secondary-button" :disabled="cancelling" @click="escape">
         Keep running</button
       ><button class="danger-button" :disabled="cancelling" @click="confirm">
-        {{ cancelling ? "Cancelling…" : "Confirm cancellation" }}
+        {{ cancelling ? "Canceling…" : "Confirm cancellation" }}
       </button>
     </p>
     <p v-if="notice" role="status">{{ notice }}</p>

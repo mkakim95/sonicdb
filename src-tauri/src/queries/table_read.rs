@@ -32,7 +32,7 @@ impl TableRead {
             relation,
         } = NodeId::parse(&request.node_id)?
         else {
-            return Err("Open Data requires a PostgreSQL relation identifier.".into());
+            return Err("Open data requires a PostgreSQL relation identifier.".into());
         };
         if ![100, 500, 1000, 5000].contains(&request.size)
             || request.offset > 9_007_199_254_740_991
@@ -41,7 +41,7 @@ impl TableRead {
             || request.filter.contains('\0')
             || request.order.contains('\0')
         {
-            return Err("Invalid Open Data page parameters.".into());
+            return Err("Invalid Open data page parameters.".into());
         }
         let from = format!("{}.{}", quote(&namespace), quote(&relation));
         let suffix = format!(
@@ -64,7 +64,7 @@ impl TableRead {
             },
         );
         if visible_sql != format!("SELECT * FROM {from}{suffix}") {
-            return Err("Open Data page does not match the submitted SQL.".into());
+            return Err("Open data page does not match the submitted SQL.".into());
         }
         // Projection aliases must not shadow a legitimate user column in an
         // ORDER BY clause. A fresh suffix absent from the submitted SQL keeps

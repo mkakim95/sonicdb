@@ -66,7 +66,7 @@ function openSql() {
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog redshift-s3-dialog"
+    class="modal-dialog redshift-s3-dialog"
     aria-labelledby="redshift-s3-title"
     @close="emit('close')"
   >
@@ -76,14 +76,14 @@ function openSql() {
       <div class="field-row">
         <label>
           Operation
-          <select v-model="command">
+          <select class="form-control" v-model="command">
             <option value="unload">UNLOAD to S3</option>
             <option value="copy">COPY from S3</option>
           </select>
         </label>
         <label>
           Format
-          <select v-model="format">
+          <select class="form-control" v-model="format">
             <option value="parquet">Parquet</option>
             <option value="csv">CSV</option>
           </select>
@@ -92,6 +92,7 @@ function openSql() {
       <label v-if="command === 'unload'">
         SELECT query
         <textarea
+          class="form-control"
           v-model="query"
           rows="4"
           placeholder="SELECT * FROM orders"
@@ -101,16 +102,27 @@ function openSql() {
       <div v-else class="field-row">
         <label>
           Target schema (optional)
-          <input v-model="schema" placeholder="public" spellcheck="false" />
+          <input
+            class="form-control"
+            v-model="schema"
+            placeholder="public"
+            spellcheck="false"
+          />
         </label>
         <label>
           Target table
-          <input v-model="table" placeholder="orders" spellcheck="false" />
+          <input
+            class="form-control"
+            v-model="table"
+            placeholder="orders"
+            spellcheck="false"
+          />
         </label>
       </div>
       <label>
         {{ command === "unload" ? "S3 destination prefix" : "S3 source path" }}
         <input
+          class="form-control"
           v-model="s3Uri"
           placeholder="s3://bucket/path/"
           spellcheck="false"
@@ -120,19 +132,25 @@ function openSql() {
       <div class="field-row">
         <label>
           S3 access
-          <select v-model="role">
+          <select class="form-control" v-model="role">
             <option value="default">Default IAM role</option>
             <option value="arn">IAM role ARN</option>
           </select>
         </label>
         <label v-if="!sameRegionRequired">
           Bucket region (for cross-region transfers)
-          <input v-model="region" placeholder="us-east-1" spellcheck="false" />
+          <input
+            class="form-control"
+            v-model="region"
+            placeholder="us-east-1"
+            spellcheck="false"
+          />
         </label>
       </div>
       <label v-if="role === 'arn'">
         IAM role ARN
         <input
+          class="form-control"
           v-model="roleArn"
           placeholder="arn:aws:iam::123456789012:role/RedshiftS3"
           spellcheck="false"
@@ -151,7 +169,13 @@ function openSql() {
       </p>
       <label v-if="'sql' in preview">
         SQL preview
-        <textarea :value="preview.sql" rows="5" readonly spellcheck="false" />
+        <textarea
+          class="form-control"
+          :value="preview.sql"
+          rows="5"
+          readonly
+          spellcheck="false"
+        />
       </label>
       <p v-else class="note" role="status">{{ preview.problem }}</p>
       <p v-if="readOnly" class="note">
@@ -175,9 +199,7 @@ function openSql() {
 
 <style scoped>
 .redshift-s3-dialog {
-  box-sizing: border-box;
-  width: min(620px, calc(var(--ui-viewport-width) - 40px));
-  max-height: calc(var(--ui-viewport-height) - 40px);
+  width: 620px;
 }
 .field-row {
   display: flex;
@@ -195,7 +217,6 @@ label {
 input:not([type="checkbox"]),
 select,
 textarea {
-  box-sizing: border-box;
   width: 100%;
 }
 textarea {

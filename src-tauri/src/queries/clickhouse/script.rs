@@ -57,7 +57,7 @@ impl ClickHouseSession {
             if control.is_cancelled() {
                 result = summary(
                     QueryStatus::Cancelled,
-                    "Cancelled before the next statement.",
+                    "Canceled before the next statement.",
                     true,
                 );
             } else if control.is_limited() {

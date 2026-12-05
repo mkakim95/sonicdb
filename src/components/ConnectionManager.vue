@@ -189,8 +189,8 @@ onMounted(load);
         </button>
         <button
           class="icon-button"
-          aria-label="Go to Table"
-          :title="shortcutLabel('goToTable', 'Go to Table')"
+          aria-label="Go to table"
+          :title="shortcutLabel('goToTable', 'Go to table')"
           :disabled="!desktop"
           @click="explorer?.goToTable()"
         >

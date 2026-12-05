@@ -187,12 +187,12 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="history-dialog session-monitor-dialog"
+    class="modal-dialog history-dialog session-monitor-dialog"
     aria-labelledby="session-monitor-title"
     @click.self="modal.onBackdrop($event, escape)"
     @cancel.prevent="escape"
   >
-    <h2 id="session-monitor-title">Database monitor</h2>
+    <h2 id="session-monitor-title">Session monitor</h2>
     <button
       type="button"
       class="icon-button utility-close"
@@ -236,11 +236,15 @@ defineExpose({ open });
         <span v-if="refreshedAt">Last refreshed: {{ refreshedAt }}</span>
         <label
           >Filter queries
-          <input type="search" v-model="filter" :disabled="!!pending"
+          <input
+            class="form-control"
+            type="search"
+            v-model="filter"
+            :disabled="!!pending"
         /></label>
         <label
           >Sort by
-          <select v-model="sort" :disabled="!!pending">
+          <select class="form-control" v-model="sort" :disabled="!!pending">
             <option value="duration">Duration</option>
             <option value="user">User</option>
             <option value="database">Database</option>
@@ -312,7 +316,7 @@ defineExpose({ open });
                 :disabled="cancelling"
                 @click="confirmCancellation"
               >
-                {{ cancelling ? "Cancelling…" : "Confirm cancellation" }}
+                {{ cancelling ? "Canceling…" : "Confirm cancellation" }}
               </button>
             </div>
             <button

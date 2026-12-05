@@ -299,7 +299,7 @@ async function native(page: Page, connection = profile) {
                 await new Promise<void>((resolve) => {
                   state.stopUpload = resolve;
                 });
-                throw "CSV import cancelled. No rows from this import were saved.";
+                throw "CSV import canceled. No rows from this import were saved.";
               }
               state.imports.push(args);
               if (state.importFailure) throw state.importFailure;
@@ -1107,8 +1107,8 @@ test("the inspector edits a default into an empty value or NULL", async ({
   await inspector.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(value).toHaveText("(empty)");
   await expect(inserted.locator('[data-value-kind="empty"]')).toBeVisible();
-  await page.getByRole("button", { name: "Row View", exact: true }).click();
-  const row = page.getByRole("dialog", { name: "Row View" });
+  await page.getByRole("button", { name: "Row view", exact: true }).click();
+  const row = page.getByRole("dialog", { name: "Row view" });
   await expect(
     row
       .getByRole("button", { name: "Inspect name" })
@@ -1285,7 +1285,7 @@ test("foreign key cells and referenced rows open filtered target tabs", async ({
   await openTable(page, "orders");
   await expect(page.getByLabel("Foreign key to public.users")).toBeVisible();
   await cell(page, 1, "user_id").click({ button: "right" });
-  await page.getByRole("menuitem", { name: /Go to Referenced Row/ }).click();
+  await page.getByRole("menuitem", { name: /Go to referenced row/ }).click();
   await expect(page.getByLabel("SQL editor")).toContainText(
     `SELECT * FROM "public"."users" WHERE "id" = E'42' LIMIT 500`,
   );
@@ -1593,7 +1593,7 @@ test("the editable inspector keeps the bytea hex prefix", async ({ page }) => {
   });
   await openTable(page, "accounts");
   await cell(page, 1, "name").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Edit in Inspector" }).click();
+  await page.getByRole("menuitem", { name: "Edit in inspector" }).click();
   const editor = page.getByRole("textbox", { name: "Edit value" });
   await expect(editor).toHaveValue("\\x00ff");
   await editor.press("Meta+Enter");
@@ -2047,7 +2047,7 @@ test("protects inspector drafts and stages the displayed value with the keyboard
   await native(page);
   await openTable(page, "accounts");
   await cell(page, 1, "name").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Edit in Inspector" }).click();
+  await page.getByRole("menuitem", { name: "Edit in inspector" }).click();
   const inspector = page.getByLabel("Value inspector", { exact: true }),
     editor = inspector.getByLabel("Edit value");
   await expect(editor).toHaveValue("a");
@@ -2064,8 +2064,8 @@ test("protects inspector drafts and stages the displayed value with the keyboard
     .getByRole("button", { name: "Close value inspector" })
     .click();
   await expect(cell(page, 1, "name")).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Row View", exact: true }).click();
-  const rowView = page.getByRole("dialog", { name: "Row View" });
+  await page.getByRole("button", { name: "Row view", exact: true }).click();
+  const rowView = page.getByRole("dialog", { name: "Row view" });
   await expect(
     rowView.getByRole("button", { name: "Inspect name" }),
   ).toHaveText("kept");

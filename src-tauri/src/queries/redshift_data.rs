@@ -133,14 +133,14 @@ async fn run_with_client(
     if control.is_some_and(QueryControl::is_cancelled) {
         return summary(
             QueryStatus::Cancelled,
-            "Cancelled before execution.",
+            "Canceled before execution.",
             reusable,
         );
     }
     let deadline = Instant::now() + purpose.timeout(draft);
     let auth = tokio::select! {
         biased;
-        _ = cancelled(control) => return summary(QueryStatus::Cancelled, "Cancelled before execution.", reusable),
+        _ = cancelled(control) => return summary(QueryStatus::Cancelled, "Canceled before execution.", reusable),
         result = timeout_at(deadline, client.authorize()) => result,
     };
     match auth {
@@ -151,7 +151,7 @@ async fn run_with_client(
     if control.is_some_and(QueryControl::is_cancelled) {
         return summary(
             QueryStatus::Cancelled,
-            "Cancelled before execution.",
+            "Canceled before execution.",
             reusable,
         );
     }
@@ -196,7 +196,7 @@ async fn run_with_client(
     let done = tokio::select! {
         biased;
         _ = cancelled(control) => {
-            return stop(&mut client, &id, QueryStatus::Cancelled, "Query cancelled locally.", reusable).await;
+            return stop(&mut client, &id, QueryStatus::Cancelled, "Query canceled locally.", reusable).await;
         }
         result = timeout_at(deadline, wait(&mut client, &id)) => result,
     };
@@ -265,7 +265,7 @@ async fn run_with_client(
     let fetched = tokio::select! {
         biased;
         _ = control.cancelled() => {
-            return summary(QueryStatus::Cancelled, "Result retrieval cancelled. The Redshift statement completed.", true);
+            return summary(QueryStatus::Cancelled, "Result retrieval canceled. The Redshift statement completed.", true);
         }
         result = timeout_at(deadline, fetch(&mut client, &id, control)) => result,
     };

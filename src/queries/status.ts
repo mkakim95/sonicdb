@@ -20,7 +20,7 @@ const SESSION_LABELS: Record<SessionState, string> = {
   idle: "Idle",
   connecting: "Connecting",
   running: "Running",
-  cancelling: "Cancelling",
+  cancelling: "Canceling",
   draining: "Draining",
   disconnecting: "Disconnecting",
   lost: "Lost",

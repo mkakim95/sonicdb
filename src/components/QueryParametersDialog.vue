@@ -125,7 +125,7 @@ defineExpose({ open, forget: (id: string) => memory.delete(id) });
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog settings-dialog"
+    class="modal-dialog settings-dialog"
     aria-label="Query parameters"
     @cancel.prevent="finish(null)"
   >

@@ -824,7 +824,7 @@ export function useConnectionForm(options: {
     } finally {
       if (activeProbe === id) {
         if (cancellingTest.value && generation === formGeneration)
-          testNotice.value = "Connection test cancelled.";
+          testNotice.value = "Connection test canceled.";
         activeProbe = null;
         testing.value = false;
         cancellingTest.value = false;

@@ -100,14 +100,14 @@ defineExpose({ openAt });
         @keydown.right.prevent="openSub()"
       >
         <TreeIcon kind="source" />
-        <span class="menu-label">New Data Source</span>
+        <span class="menu-label">New connection</span>
         <span class="menu-arrow" aria-hidden="true">›</span>
       </button>
       <div
         v-if="sub"
         class="menu submenu"
         role="menu"
-        aria-label="New Data Source"
+        aria-label="New connection"
         @keydown.left.prevent="closeSub(newItem)"
       >
         <button

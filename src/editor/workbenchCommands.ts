@@ -69,21 +69,21 @@ export function workbenchCommands({
   return [
     ...inGroup("Navigate", [
       {
-        label: "Saved Queries",
+        label: "Saved queries",
         keys: shortcutRegistry.savedQueries.binding,
         run: actions.savedQueries,
       },
       ...(QUERY_HISTORY_VISIBLE
         ? [
             {
-              label: "Query History",
+              label: "Query history",
               keys: shortcutRegistry.queryHistory.binding,
               run: actions.queryHistory,
             },
           ]
         : []),
       {
-        label: "Go to Table",
+        label: "Go to table",
         keywords: "schema explorer",
         keys: shortcutRegistry.goToTable.binding,
         run: actions.goToTable,
@@ -95,60 +95,60 @@ export function workbenchCommands({
         run: actions.focusSidebarSearch,
       },
       {
-        label: "Recent Tabs",
+        label: "Recent tabs",
         keys: shortcutRegistry.recentTabs.binding,
         run: actions.recentTabs,
       },
     ]),
     ...inGroup("Tabs and files", [
       {
-        label: "New SQL Tab",
+        label: "New SQL tab",
         keys: shortcutRegistry.newTab.binding,
         run: actions.addTab,
       },
       {
-        label: "Reopen Closed Tab",
+        label: "Reopen closed tab",
         keys: shortcutRegistry.restoreTab.binding,
         run: actions.restoreTab,
       },
       {
-        label: "Close Tab",
+        label: "Close tab",
         keys: shortcutRegistry.closeTab.binding,
         run: actions.closeTab,
       },
-      { label: "Duplicate Tab", run: actions.duplicateTab },
-      { label: "Rename Tab", run: actions.renameTab },
+      { label: "Duplicate tab", run: actions.duplicateTab },
+      { label: "Rename tab", run: actions.renameTab },
       {
-        label: "Open SQL File",
+        label: "Open SQL file",
         keys: shortcutRegistry.openFile.binding,
         run: actions.openSqlFile,
       },
       {
-        label: "Save SQL File",
+        label: "Save SQL file",
         keys: shortcutRegistry.saveFile.binding,
         run: actions.saveSqlFile,
       },
       {
-        label: "Save SQL File As",
+        label: "Save SQL file as",
         keys: shortcutRegistry.saveFileAs.binding,
         run: actions.saveSqlFileAs,
       },
     ]),
     ...inGroup("Query", [
       {
-        label: "Run Query or Selection",
+        label: "Run query or selection",
         keys: shortcutRegistry.run.binding,
         run: () => actions.runQuery(false),
       },
       {
-        label: "Run Entire Script",
+        label: "Run entire script",
         keys: shortcutRegistry.runAll.binding,
         run: () => actions.runQuery(true),
       },
       ...(session.busy
         ? [
             {
-              label: "Cancel Query",
+              label: "Cancel query",
               keys: shortcutRegistry.cancel.binding,
               run: actions.cancelQuery,
             },
@@ -159,7 +159,7 @@ export function workbenchCommands({
         keys: shortcutRegistry.format.binding,
         run: actions.formatSql,
       },
-      { label: "Find in Results", run: actions.findInResults },
+      { label: "Find in results", run: actions.findInResults },
       ...(actions.exportResults
         ? [
             {
@@ -170,12 +170,12 @@ export function workbenchCommands({
           ]
         : []),
       ...(actions.commitTransaction
-        ? [{ label: "Commit Transaction", run: actions.commitTransaction }]
+        ? [{ label: "Commit transaction", run: actions.commitTransaction }]
         : []),
       ...(actions.rollBackTransaction
         ? [
             {
-              label: "Roll Back Transaction",
+              label: "Roll back transaction",
               keywords: "rollback",
               run: actions.rollBackTransaction,
             },
@@ -185,25 +185,23 @@ export function workbenchCommands({
     ...inGroup("View", [
       {
         keys: shortcutRegistry.toggleTree.binding,
-        label: sidebarHidden ? "Show Connection Tree" : "Hide Connection Tree",
+        label: sidebarHidden ? "Show connections" : "Hide connections",
+        keywords: "connection tree database explorer",
         run: actions.toggleTree,
       },
       {
-        label:
-          verticalMode === "editor"
-            ? "Restore Editor Panel"
-            : "Expand Editor Panel",
+        label: verticalMode === "editor" ? "Restore editor" : "Expand editor",
+        keywords: "editor panel",
         run: () => actions.toggleVertical("editor"),
       },
       {
         label:
-          verticalMode === "results"
-            ? "Restore Results Panel"
-            : "Expand Results Panel",
+          verticalMode === "results" ? "Restore results" : "Expand results",
+        keywords: "results panel",
         run: () => actions.toggleVertical("results"),
       },
       {
-        label: "Toggle Wrap",
+        label: "Toggle wrap",
         keywords: "editor line wrapping word wrap",
         detail: lineWrapping ? "Line wrapping is on" : "Line wrapping is off",
         run: actions.toggleWrap,
@@ -213,7 +211,7 @@ export function workbenchCommands({
       ...(actions.switchDatabase
         ? [
             {
-              label: "Switch Database",
+              label: "Switch database",
               keywords: "choose database",
               run: actions.switchDatabase,
             },
@@ -222,7 +220,7 @@ export function workbenchCommands({
       ...(desktop
         ? [
             {
-              label: "Import Connection Profiles",
+              label: "Import connection profiles",
               run: () => actions.transferProfiles("import"),
             },
           ]
@@ -230,7 +228,7 @@ export function workbenchCommands({
       ...(profiles.length
         ? [
             {
-              label: "Export Connection Profiles",
+              label: "Export connection profiles",
               run: () => actions.transferProfiles("export"),
             },
           ]
@@ -256,14 +254,15 @@ export function workbenchCommands({
         !session.closing
           ? [
               {
-                label: `Switch Connection · ${profile.name}`,
+                label: `Switch connection · ${profile.name}`,
                 detail: connectionAddress(profile),
                 run: () => actions.chooseConnection(profile.id),
               },
             ]
           : []),
         {
-          label: `Session Monitor · ${profile.name}`,
+          label: `Session monitor · ${profile.name}`,
+          keywords: "database monitor",
           detail: connectionAddress(profile),
           run: () => actions.openMonitor(profile),
         },

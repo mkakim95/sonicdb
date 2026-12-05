@@ -179,7 +179,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   await editor.fill("select sleep");
   await page.getByRole("button", { name: "Run query" }).click();
   await page.getByRole("button", { name: "Cancel query" }).click();
-  await expect(page.locator(".output-status")).toContainText("Cancelled");
+  await expect(page.locator(".output-status")).toContainText("Canceled");
   await editor.fill("");
   await page.getByRole("button", { name: "Close Local — console" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();

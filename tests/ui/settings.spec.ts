@@ -74,7 +74,7 @@ test("the footer opens one small dialog with the settings at their defaults", as
     "60",
   );
   await expect(
-    dialog.getByText("Applies to new Open Data tabs."),
+    dialog.getByText("Applies to new Open data tabs."),
   ).toBeVisible();
   await expect(
     dialog.getByText("Resets only the settings shown here."),
@@ -253,6 +253,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await dialog.getByLabel("Wrap long lines").check();
   await dialog.getByLabel("Default page size").selectOption("1000");
   await dialog
+    .getByRole("group", { name: "Sessions" })
     .getByLabel(
       "Reconnect dropped sessions on Run when no session state would be lost",
     )
@@ -746,14 +747,14 @@ test("the palette ranks fuzzy matches, highlights them, and searches groups", as
   const search = palette.getByRole("combobox", { name: "Search commands" });
   const commands = palette.getByRole("option");
   await search.fill("gtt");
-  const go = commands.getByText("Go to Table", { exact: true });
+  const go = commands.getByText("Go to table", { exact: true });
   await expect(go).toBeVisible({ timeout: 2000 });
-  await expect(commands.first().locator("mark")).toHaveText(["G", "t", "T"]);
+  await expect(commands.first().locator("mark")).toHaveText(["G", "t", "t"]);
   await search.fill("close tab");
-  await expect(commands.first()).toHaveAccessibleName("Close Tab ⌘W");
+  await expect(commands.first()).toHaveAccessibleName("Close tab ⌘W");
   await search.fill("tabs files");
   await expect(
-    commands.filter({ hasText: "Open SQL File" }).first(),
+    commands.filter({ hasText: "Open SQL file" }).first(),
   ).toBeVisible();
 });
 
@@ -773,12 +774,12 @@ test("palette tab actions duplicate SQL, rename the new tab, and toggle editor w
       .getByRole("option", { name: new RegExp(`^${label}`) })
       .click({ timeout: 2000 });
   }
-  await command("Duplicate Tab");
+  await command("Duplicate tab");
   await expect(
     page.getByRole("tab", { name: "Query 1 (copy)", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(editor).toHaveText("select 42;");
-  await command("Rename Tab");
+  await command("Rename tab");
   const name = page.getByRole("textbox", { name: "Tab name" });
   await expect(name).toBeFocused();
   await name.fill("Report");
@@ -787,7 +788,7 @@ test("palette tab actions duplicate SQL, rename the new tab, and toggle editor w
     page.getByRole("tab", { name: "Report", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(editor).not.toHaveClass(/cm-lineWrapping/);
-  await command("Toggle Wrap");
+  await command("Toggle wrap");
   await expect(editor).toHaveClass(/cm-lineWrapping/);
 });
 

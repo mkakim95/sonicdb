@@ -359,7 +359,7 @@ fn inspect(
     let mut sample = Vec::new();
     while let Some(record) = reader.record()? {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("CSV preview cancelled.".into());
+            return Err("CSV preview canceled.".into());
         }
         rows += 1;
         if record.fields.len() != width {

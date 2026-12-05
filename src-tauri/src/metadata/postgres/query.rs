@@ -8,7 +8,7 @@ pub(in crate::metadata) fn catalog_error(error: tokio_postgres::Error) -> String
             "Authentication failed. Check the username, password and server access rules."
         }
         Some("3D000") => "Database does not exist or is not accessible.",
-        Some("57014") => "Reading object metadata timed out or was cancelled by the server.",
+        Some("57014") => "Reading object metadata timed out or was canceled by the server.",
         Some("42501") => "The account is not allowed to read PostgreSQL catalog metadata.",
         Some(_) => "PostgreSQL rejected the metadata query. Check database permissions.",
         None => "Could not reach PostgreSQL to read object metadata. Check the host, network and TLS settings.",

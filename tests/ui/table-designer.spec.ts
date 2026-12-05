@@ -253,7 +253,7 @@ async function newTable(page: Page) {
   await native(page);
   await openSchema(page);
   await row(page, "designer_fixture").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "New Table…" }).click();
+  await page.getByRole("menuitem", { name: "New table…" }).click();
   return page.getByRole("dialog", { name: "New table in designer_fixture" });
 }
 
@@ -283,7 +283,7 @@ test("aligns the SQL preview title with its controls on wide and narrow screens"
   }
 });
 
-test("New Table starts at its name, edits the key in the grid and Open in Console runs nothing", async ({
+test("New table starts at its name, edits the key in the grid and Open in Console runs nothing", async ({
   page,
 }) => {
   const dialog = await newTable(page);
@@ -339,7 +339,7 @@ test("New Table starts at its name, edits the key in the grid and Open in Consol
   expect(await calls(page, "execute_query")).toEqual([]);
 });
 
-test("New Table flags a cleared name and Problems lead to their fields", async ({
+test("New table flags a cleared name and Problems lead to their fields", async ({
   page,
 }) => {
   const dialog = await newTable(page);
@@ -377,13 +377,13 @@ test("New Table flags a cleared name and Problems lead to their fields", async (
   await expect(name).toBeFocused();
 });
 
-test("Modify Table shows only the changes, keeping a rename a rename", async ({
+test("Modify table shows only the changes, keeping a rename a rename", async ({
   page,
 }) => {
   await native(page);
   await openSchema(page);
   await row(page, "orders").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await page.getByRole("menuitem", { name: "Modify table…" }).click();
   const dialog = page.getByRole("dialog", { name: "Modify table orders" });
   await expect(dialog.getByLabel("SQL preview")).toHaveText("-- No changes.");
   await expect(dialog.getByRole("button", { name: "Execute" })).toBeDisabled();
@@ -399,13 +399,13 @@ test("a read-only connection offers no designer", async ({ page }) => {
   await native(page);
   await openSchema(page, "Guarded");
   await row(page, "designer_fixture").click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "New Table…" })).toHaveCount(
+  await expect(page.getByRole("menuitem", { name: "New table…" })).toHaveCount(
     0,
   );
   await page.keyboard.press("Escape");
   await row(page, "orders").click({ button: "right" });
   await expect(
-    page.getByRole("menuitem", { name: "Modify Table…" }),
+    page.getByRole("menuitem", { name: "Modify table…" }),
   ).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "Add column…" })).toHaveCount(
     0,
@@ -416,7 +416,7 @@ async function modify(page: Page, options: Parameters<typeof native>[1] = {}) {
   await native(page, options);
   await openSchema(page);
   await row(page, "orders").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await page.getByRole("menuitem", { name: "Modify table…" }).click();
   return page.getByRole("dialog", { name: "Modify table orders" });
 }
 
@@ -431,7 +431,7 @@ function designerErrorColor(page: Page) {
   });
 }
 
-test("Modify Table only marks a generated column or constraint drop as dangerous", async ({
+test("Modify table only marks a generated column or constraint drop as dangerous", async ({
   page,
 }) => {
   const dialog = await modify(page);
@@ -682,7 +682,7 @@ test("opening another designer while execution is pending ignores the old failur
   await dialog.getByRole("button", { name: "Execute", exact: true }).click();
   await expect.poll(() => calls(page, "execute_query")).toHaveLength(1);
   await row(page, "orders").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await page.getByRole("menuitem", { name: "Modify table…" }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Table comment")).toHaveValue(
     "Customer orders",
@@ -793,7 +793,7 @@ test("closing with changes asks first; Escape without changes just closes", asyn
   await expect(dialog).not.toBeVisible();
   await row(page, "orders").focus();
   await page.keyboard.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Modify Table…" }).press("Enter");
+  await page.getByRole("menuitem", { name: "Modify table…" }).press("Enter");
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Table comment").fill("Mine");
   await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -917,7 +917,7 @@ test("ClickHouse locks key columns, places a new column and warns it is not atom
   await tree(page).locator(".connection-node").first().click();
   await row(page, "designer_fixture").click();
   await row(page, "events MergeTree").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await page.getByRole("menuitem", { name: "Modify table…" }).click();
   const dialog = page.getByRole("dialog", { name: "Modify table events" });
   await expect(dialog.getByLabel("Column 2 name")).toBeDisabled();
   await expect(dialog.getByLabel("Column 1 not null")).toHaveCount(0);
@@ -926,7 +926,7 @@ test("ClickHouse locks key columns, places a new column and warns it is not atom
   );
   await expect(dialog.getByText(/Use Nullable\(T\).*Engine tab/)).toBeVisible();
   await dialog.getByRole("tab", { name: "Engine" }).click();
-  await expect(dialog.getByText(/choose New Query Console/)).toBeVisible();
+  await expect(dialog.getByText(/choose New query console/)).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Open in Console" }),
   ).toBeDisabled();
@@ -951,13 +951,13 @@ test("ClickHouse locks key columns, places a new column and warns it is not atom
   );
 });
 
-test("New Table on a ClickHouse database previews CREATE TABLE with its engine", async ({
+test("New table on a ClickHouse database previews CREATE TABLE with its engine", async ({
   page,
 }) => {
   await nativeClickHouse(page);
   await tree(page).locator(".connection-node").first().click();
   await row(page, "designer_fixture").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "New Table…" }).click();
+  await page.getByRole("menuitem", { name: "New table…" }).click();
   const dialog = page.getByRole("dialog", {
     name: "New table in designer_fixture",
   });
@@ -992,7 +992,7 @@ test("ClickHouse requires an expression before executing an ALIAS or MATERIALIZE
   await tree(page).locator(".connection-node").first().click();
   await row(page, "designer_fixture").click();
   await row(page, "events MergeTree").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Modify Table…" }).click();
+  await page.getByRole("menuitem", { name: "Modify table…" }).click();
   const dialog = page.getByRole("dialog", { name: "Modify table events" });
   await dialog.getByRole("button", { name: "Add column" }).click();
   await dialog.getByLabel("Column 6 name").fill("computed_value");
@@ -1221,7 +1221,7 @@ test("ClickHouse Edit column separates codec metadata from explicit materializat
   ).toBeEnabled();
 });
 
-test("Modify Table makes conversion options reachable from the changed type", async ({
+test("Modify table makes conversion options reachable from the changed type", async ({
   page,
 }) => {
   const dialog = await modify(page);

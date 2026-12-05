@@ -303,13 +303,13 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
     event,
     "SQL table",
     [
-      { id: "open", label: "Open Data", hint: shortcutLabel("openData") },
+      { id: "open", label: "Open data", hint: shortcutLabel("openData") },
       {
         id: "docs",
-        label: "Quick Documentation",
+        label: "Quick documentation",
         hint: shortcutLabel("documentation"),
       },
-      { id: "reveal", label: "Show in tree" },
+      { id: "reveal", label: "Show in Connections" },
     ],
     view.contentDOM,
     caret ? { x: caret.left, y: caret.bottom } : undefined,
@@ -353,7 +353,7 @@ defineExpose({ keydown, contextmenu, close });
       class="sql-documentation"
       :style="position"
       role="dialog"
-      aria-label="Quick Documentation"
+      aria-label="Quick documentation"
       @keydown="keydown"
     >
       <header>
@@ -440,9 +440,9 @@ defineExpose({ keydown, contextmenu, close });
       >
       <footer v-if="target">
         <button class="primary-button" @click="openData">
-          Open Data <kbd>{{ shortcutLabel("openData") }}</kbd></button
+          Open data <kbd>{{ shortcutLabel("openData") }}</kbd></button
         ><button class="secondary-button" @click="showInTree">
-          Show in tree
+          Show in Connections
         </button>
       </footer>
     </div>

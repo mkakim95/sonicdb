@@ -102,18 +102,18 @@ test("checks at startup, shows an indicator, and installs only on request", asyn
   await expect(
     page
       .locator(".status-bar")
-      .getByRole("button", { name: "Check for Updates" }),
+      .getByRole("button", { name: "Check for updates" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("dialog", { name: "SonicDB Updates" }),
+    page.getByRole("dialog", { name: "SonicDB updates" }),
   ).toBeHidden();
   expect(
     await page.evaluate(() => (window as any).__updatesMock.installs),
   ).toBe(0);
   await button.click();
-  const dialog = page.getByRole("dialog", { name: "SonicDB Updates" });
+  const dialog = page.getByRole("dialog", { name: "SonicDB updates" });
   await expect(dialog.getByText("Improved SQL completion.")).toBeVisible();
-  await dialog.getByRole("button", { name: "Update and Restart" }).click();
+  await dialog.getByRole("button", { name: "Update and restart" }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__updatesMock.restarts))
     .toBe(1);
@@ -130,16 +130,16 @@ test("development and unbundled builds cannot check or install updates", async (
 }) => {
   await native(page, true, false);
   await page
-    .getByRole("button", { name: "Check for Updates", exact: true })
+    .getByRole("button", { name: "Check for updates", exact: true })
     .click();
-  const dialog = page.getByRole("dialog", { name: "SonicDB Updates" });
+  const dialog = page.getByRole("dialog", { name: "SonicDB updates" });
   await expect(
     dialog.getByText(
       "Updates are available in installed macOS release builds.",
     ),
   ).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: "Update and Restart" }),
+    dialog.getByRole("button", { name: "Update and restart" }),
   ).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__updatesMock.checks)).toBe(
     0,
@@ -151,14 +151,14 @@ test("an installed update still protects unsaved SQL files before restarting", a
 }) => {
   await native(page);
   await page.getByRole("tab", { name: "Query 1" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open SQL File…" }).click();
+  await page.getByRole("menuitem", { name: "Open SQL file…" }).click();
   await page
     .getByRole("textbox", { name: "SQL editor" })
     .fill("SELECT unsaved;");
   await page
     .getByRole("button", { name: "SonicDB 0.1.1 is available" })
     .click();
-  await page.getByRole("button", { name: "Update and Restart" }).click();
+  await page.getByRole("button", { name: "Update and restart" }).click();
   await expect(page.getByRole("button", { name: "Keep Drafts" })).toBeVisible();
   expect(
     await page.evaluate(() => (window as any).__updatesMock.restarts),
@@ -189,7 +189,7 @@ test("failed verification leaves the app running and offers a retry", async ({
   await page
     .getByRole("button", { name: "SonicDB 0.1.1 is available" })
     .click();
-  await page.getByRole("button", { name: "Update and Restart" }).click();
+  await page.getByRole("button", { name: "Update and restart" }).click();
   await expect(page.getByRole("alert")).toContainText(
     "Invalid update signature",
   );
@@ -202,7 +202,7 @@ test("failed verification leaves the app running and offers a retry", async ({
   await page.evaluate(
     () => ((window as any).__updatesMock.failDownload = false),
   );
-  await page.getByRole("button", { name: "Update and Restart" }).click();
+  await page.getByRole("button", { name: "Update and restart" }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__updatesMock.restarts))
     .toBe(1);
@@ -213,22 +213,22 @@ test("manual checks report the current version and recover from network errors",
 }) => {
   await native(page, false);
   await expect(
-    page.locator(".tab-bar").getByRole("button", { name: "Check for Updates" }),
+    page.locator(".tab-bar").getByRole("button", { name: "Check for updates" }),
   ).toHaveCount(0);
   await page
     .locator(".status-bar")
-    .getByRole("button", { name: "Check for Updates", exact: true })
+    .getByRole("button", { name: "Check for updates", exact: true })
     .click();
-  const dialog = page.getByRole("dialog", { name: "SonicDB Updates" });
+  const dialog = page.getByRole("dialog", { name: "SonicDB updates" });
   await expect(dialog.getByText("You're up to date.")).toBeVisible();
   await page.evaluate(() => ((window as any).__updatesMock.failCheck = true));
-  await dialog.getByRole("button", { name: "Check for Updates" }).click();
+  await dialog.getByRole("button", { name: "Check for updates" }).click();
   await expect(dialog.getByRole("alert")).toContainText("Network unavailable");
   await page.evaluate(() => ((window as any).__updatesMock.failCheck = false));
-  await dialog.getByRole("button", { name: "Check for Updates" }).click();
+  await dialog.getByRole("button", { name: "Check for updates" }).click();
   await expect(dialog.getByText("You're up to date.")).toBeVisible();
   await page.evaluate(() => ((window as any).__updatesMock.available = true));
-  await dialog.getByRole("button", { name: "Check for Updates" }).click();
+  await dialog.getByRole("button", { name: "Check for updates" }).click();
   await dialog.getByRole("button", { name: "Later", exact: true }).click();
   const ready = page
     .locator(".tab-bar")

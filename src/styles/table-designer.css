@@ -1,6 +1,6 @@
 .table-designer {
-  width: min(1100px, 96vw);
-  max-height: 92vh;
+  width: min(1100px, calc(var(--ui-viewport-width) * 0.96));
+  max-height: calc(var(--ui-viewport-height) * 0.92);
   overflow: hidden;
 }
 .table-designer[open] {
@@ -197,7 +197,7 @@ ul.designer-warnings {
 }
 
 .add-column-dialog {
-  width: min(680px, 96vw);
+  width: min(680px, calc(var(--ui-viewport-width) * 0.96));
 }
 .add-column-fields {
   display: grid;

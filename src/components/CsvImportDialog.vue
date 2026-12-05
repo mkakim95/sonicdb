@@ -190,7 +190,7 @@ async function submit() {
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog csv-import-dialog"
+    class="modal-dialog csv-import-dialog"
     :aria-label="`Import CSV into ${postgres ? 'PostgreSQL' : 'ClickHouse'}`"
     @close="emit('close')"
     @cancel="submitting && $event.preventDefault()"
@@ -206,7 +206,7 @@ async function submit() {
         <legend>File options</legend>
         <label
           >Delimiter
-          <select v-model="options.delimiter">
+          <select class="form-control" v-model="options.delimiter">
             <option value="comma">Comma (,)</option>
             <option value="semicolon">Semicolon (;)</option>
             <option value="tab">Tab</option>
@@ -232,6 +232,7 @@ async function submit() {
         <label v-if="options.nullToken !== null"
           >NULL token
           <input
+            class="form-control"
             type="text"
             v-model="options.nullToken"
             placeholder="(empty field)"
@@ -269,6 +270,7 @@ async function submit() {
                 <td>
                   <!-- Populate the native picker before the mouse-down default action. -->
                   <select
+                    class="form-control"
                     :aria-label="`Map CSV column ${header || index + 1}`"
                     :value="mapping[index] ?? ''"
                     :disabled="submitting"
@@ -349,8 +351,8 @@ async function submit() {
       <p class="csv-import-note">
         {{
           postgres
-            ? "PostgreSQL commits all rows together. Cancelling before commit saves no rows."
-            : "If an import fails or is cancelled, ClickHouse may keep rows it already inserted."
+            ? "PostgreSQL commits all rows together. Canceling before commit saves no rows."
+            : "If an import fails or is canceled, ClickHouse may keep rows it already inserted."
         }}
       </p>
     </div>
@@ -359,7 +361,7 @@ async function submit() {
       <p v-if="submitting && preview" role="status">
         {{
           cancelling
-            ? "Cancelling import…"
+            ? "Canceling import…"
             : csvProgressLabel(progress, preview.rows)
         }}
       </p>

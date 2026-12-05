@@ -33,21 +33,21 @@ const KIND_LABELS: Partial<Record<MetadataKind, string>> = {
   sequence: "Sequence",
   enum: "Enum",
   domain: "Domain",
-  compositeType: "Composite Type",
-  rangeType: "Range Type",
+  compositeType: "Composite type",
+  rangeType: "Range type",
   trigger: "Trigger",
   constraint: "Constraint",
   extension: "Extension",
   role: "Role",
   user: "User",
   dictionary: "Dictionary",
-  materializedView: "Materialized View",
-  foreignTable: "Foreign Table",
-  externalTable: "External Table",
+  materializedView: "Materialized view",
+  foreignTable: "Foreign table",
+  externalTable: "External table",
   table: "Table",
   view: "View",
   key: "Key",
-  foreignKey: "Foreign Key",
+  foreignKey: "Foreign key",
   index: "Index",
 };
 
@@ -61,7 +61,7 @@ function createItems(kinds: MetadataKind[]): TreeMenuItem[] {
     return [
       {
         id: `object:create:${known[0]}`,
-        label: `Create ${KIND_LABELS[known[0]]} SQL`,
+        label: `Create ${KIND_LABELS[known[0]]?.toLowerCase()} SQL`,
         glyph: "+",
       },
     ];
@@ -88,15 +88,15 @@ export function objectMenu(
   readOnly: boolean,
   parent?: MetadataNode,
 ): TreeMenuItem[] {
-  const copy: TreeMenuItem = { id: "copy", label: "Copy Name", glyph: "⎘" };
+  const copy: TreeMenuItem = { id: "copy", label: "Copy name", glyph: "⎘" };
   const caps = node.capabilities;
   if (node.kind === "group") {
     return caps && !readOnly ? createItems(caps.createKinds) : [];
   }
   if (isDataRelation(node.kind)) {
     const items: TreeMenuItem[] = [
-      { id: "open", label: "Open Data", glyph: "▦", hint: "double-click" },
-      { id: "select", label: "SELECT * in Console", glyph: "›_" },
+      { id: "open", label: "Open data", glyph: "▦", hint: "double-click" },
+      { id: "select", label: "SELECT * in console", glyph: "›_" },
       { id: "ddl", label: "Show DDL", glyph: "{}" },
     ];
     if (caps && !readOnly) {
@@ -104,7 +104,7 @@ export function objectMenu(
         items.push(
           { id: "design:add-column", label: "Add column…", glyph: "+" },
           { id: "design:add-index", label: "Add index…", glyph: "+" },
-          { id: "design:modify", label: "Modify Table…", glyph: "✎" },
+          { id: "design:modify", label: "Modify table…", glyph: "✎" },
         );
       if (caps.editSql)
         items.push({ id: "object:edit", label: "Edit SQL", glyph: "✎" });
@@ -173,14 +173,14 @@ export function containerMenu(
   if (readOnly) return [];
   if (engine === "postgresql" && node.kind === "namespace")
     return [
-      { id: "design:new", label: "New Table…", glyph: "+" },
+      { id: "design:new", label: "New table…", glyph: "+" },
       ...createItems(["table", "view", "materializedView", "foreignTable"]),
     ];
   if (engine === "redshift" && node.kind === "namespace")
     return createItems(node.capabilities?.createKinds ?? []);
   if (engine === "clickhouse" && node.kind === "database")
     return [
-      { id: "design:new", label: "New Table…", glyph: "+" },
+      { id: "design:new", label: "New table…", glyph: "+" },
       ...createItems(["table", "view", "materializedView"]),
     ];
   return [];

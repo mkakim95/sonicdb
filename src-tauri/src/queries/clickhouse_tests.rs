@@ -2447,7 +2447,7 @@ async fn live_csv_import_cancel_clickhouse_stops_an_active_insert() {
         .unwrap()
         .unwrap()
         .unwrap_err();
-    assert!(error.contains("CSV import cancelled."), "{error}");
+    assert!(error.contains("CSV import canceled."), "{error}");
     assert!(!active().await, "The cancelled INSERT is still running");
     observer
         .post(endpoint)

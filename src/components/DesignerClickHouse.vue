@@ -70,7 +70,7 @@ const fields = [
     <p>
       The engine, keys and settings are read-only here. To change a supported
       setting manually, close the designer, right-click its database and choose
-      New Query Console.
+      New query console.
     </p>
   </div>
 </template>

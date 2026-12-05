@@ -22,7 +22,7 @@ const TABLE_KIND: &str = "SELECT COALESCE(table_type::varchar, 'TABLE') FROM svv
 fn error(error: tokio_postgres::Error) -> String {
     match error.code().map(|code| code.code()) {
         Some("42501") => "The account does not have permission for this Redshift operation.",
-        Some("57014") => "The Redshift operation was cancelled or timed out.",
+        Some("57014") => "The Redshift operation was canceled or timed out.",
         Some(_) => {
             "Redshift rejected the catalog operation. Check object visibility and permissions."
         }
@@ -1286,7 +1286,7 @@ pub(super) fn create(
     };
     let namespace = ident(namespace);
     let (title, sql) = match kind {
-        Some(MetadataKind::Table) => ("New Table", format!("CREATE TABLE {namespace}.new_table (\n    id bigint NOT NULL\n) DISTSTYLE AUTO SORTKEY (id);")),
+        Some(MetadataKind::Table) => ("New table", format!("CREATE TABLE {namespace}.new_table (\n    id bigint NOT NULL\n) DISTSTYLE AUTO SORTKEY (id);")),
         Some(MetadataKind::View) => ("New View", format!("CREATE VIEW {namespace}.new_view AS\nSELECT 1 AS id\nWITH NO SCHEMA BINDING;")),
         Some(MetadataKind::MaterializedView) => ("New Materialized View", format!("CREATE MATERIALIZED VIEW {namespace}.new_view AS\nSELECT 1 AS id;")),
         Some(MetadataKind::ExternalTable) => ("New External Table", format!("CREATE EXTERNAL TABLE {namespace}.new_table (id bigint)\nSTORED AS PARQUET\nLOCATION 's3://bucket/prefix/';")),

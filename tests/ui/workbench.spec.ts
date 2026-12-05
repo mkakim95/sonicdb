@@ -74,7 +74,7 @@ test("tab menu closes neighbors and drag changes their order", async ({
     "SQLQuery 1No connection",
   ]);
   await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close to the Right" }).click();
+  await page.getByRole("menuitem", { name: "Close to the right" }).click();
   await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
   await expect(page.getByRole("tab", { name: "Query 2" })).toBeVisible();
 });
@@ -82,7 +82,8 @@ test("the tab context menu stays beside the clicked tab", async ({ page }) => {
   const tab = page.getByRole("tab", { name: "Query 1", exact: true });
   const menu = page.locator(".tab-context-menu");
   for (const hideTree of [false, true]) {
-    if (hideTree) await page.getByRole("button", { name: "Hide tree" }).click();
+    if (hideTree)
+      await page.getByRole("button", { name: "Hide connections" }).click();
     const tabBox = await tab.boundingBox();
     if (!tabBox) throw new Error("SQL tab is not visible");
     await page.mouse.click(tabBox.x + 40, tabBox.y + tabBox.height / 2, {
@@ -125,10 +126,10 @@ test("middle click closes a tab, and the menu closes others or all", async ({
   await editor(page).press(`${modifier}+Shift+t`);
   await expect(page.getByRole("tab", { name: "Query 2" })).toBeVisible();
   await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close Others" }).click();
+  await page.getByRole("menuitem", { name: "Close others" }).click();
   await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
   await page.getByRole("tab", { name: "Query 2" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close All" }).click();
+  await page.getByRole("menuitem", { name: "Close all" }).click();
   await expect(page.getByRole("tab", { name: "Query 2" })).toHaveCount(0);
   await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(1);
 });
@@ -284,7 +285,7 @@ test("hiding the tree restores its width and survives a reload", async ({
   page,
 }) => {
   const sidebar = page.getByRole("complementary", {
-    name: "Database explorer",
+    name: "Connections",
   });
   const handle = page.getByRole("separator", { name: "Resize sidebar" });
   await handle.press("ArrowRight");
@@ -292,13 +293,13 @@ test("hiding the tree restores its width and survives a reload", async ({
     (element) => element.getBoundingClientRect().width,
   );
 
-  await page.getByRole("button", { name: "Hide tree" }).click();
+  await page.getByRole("button", { name: "Hide connections" }).click();
   await expect(sidebar).toBeHidden();
   await expect(handle).toBeHidden();
   await page.reload();
   await expect(sidebar).toBeHidden();
 
-  await page.getByRole("button", { name: "Show tree" }).click();
+  await page.getByRole("button", { name: "Show connections" }).click();
   await expect(sidebar).toBeVisible();
   expect(
     await sidebar.evaluate((element) => element.getBoundingClientRect().width),
@@ -400,12 +401,12 @@ test("tab actions duplicate SQL independently and support keyboard navigation", 
   await editor(page).fill("select 42;");
   await first.press("Shift+F10");
   await expect(
-    page.getByRole("menuitem", { name: "Close Others" }),
+    page.getByRole("menuitem", { name: "Close others" }),
   ).toBeDisabled();
   await expect(
-    page.getByRole("menuitem", { name: "Close to the Right" }),
+    page.getByRole("menuitem", { name: "Close to the right" }),
   ).toBeDisabled();
-  await page.getByRole("menuitem", { name: "Duplicate Tab" }).click();
+  await page.getByRole("menuitem", { name: "Duplicate tab" }).click();
   const copy = page.getByRole("tab", { name: "Query 1 (copy)", exact: true });
   await expect(copy).toHaveAttribute("aria-selected", "true");
   await expect(editor(page)).toHaveText("select 42;");
@@ -416,7 +417,7 @@ test("tab actions duplicate SQL independently and support keyboard navigation", 
   await first.press("End");
   await expect(copy).toBeFocused();
   await copy.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Rename Tab" }).click();
+  await page.getByRole("menuitem", { name: "Rename tab" }).click();
   await page.getByLabel("Tab name").fill("Report");
   await page.getByLabel("Tab name").press("Enter");
   await expect(page).toHaveTitle("Report — No connection — SonicDB");

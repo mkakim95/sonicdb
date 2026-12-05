@@ -1,6 +1,32 @@
 import { expect, test } from "@playwright/test";
 const modifier = process.platform === "darwin" ? "Meta" : "Control";
 test.use({ viewport: { width: 900, height: 600 } });
+
+for (const scale of [90, 150]) {
+  test(`recent tabs stay open when clicking inside at ${scale}% interface scale`, async ({
+    page,
+  }) => {
+    await page.addInitScript((interfaceScale) => {
+      localStorage.setItem(
+        "sonicdb.preferences",
+        JSON.stringify({ interfaceScale }),
+      );
+    }, scale);
+    await page.goto("/");
+    await page
+      .getByRole("textbox", { name: "SQL editor" })
+      .press(`${modifier}+e`);
+    const dialog = page.getByRole("dialog", { name: "Recent tabs" });
+    await expect(dialog).toBeVisible();
+    const box = (await dialog.boundingBox())!;
+    expect(box.y).toBeCloseTo(72, 0);
+    await page.mouse.click(box.x + 4, box.y + 4);
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(5, 5);
+    await expect(dialog).toBeHidden();
+  });
+}
+
 for (const scale of [125, 150]) {
   test(`tab menu and navigation stay reachable at ${scale}% interface scale`, async ({
     page,
@@ -33,7 +59,7 @@ for (const scale of [125, 150]) {
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(901);
     expect(box.y + box.height).toBeLessThanOrEqual(601);
-    await menu.getByRole("menuitem", { name: "Duplicate Tab" }).click();
+    await menu.getByRole("menuitem", { name: "Duplicate tab" }).click();
     await expect(
       page.getByRole("tab", { name: "Query 8 (copy)" }),
     ).toHaveAttribute("aria-selected", "true");
@@ -67,9 +93,9 @@ test("temporarily narrowing the window preserves both panel sizes across a reloa
   await expect(results).toHaveAttribute("aria-valuenow", "230");
   await sidebar.press("ArrowRight");
   await results.press("ArrowUp");
-  await page.getByRole("button", { name: "Hide tree" }).click();
+  await page.getByRole("button", { name: "Hide connections" }).click();
   await page.reload();
-  await page.getByRole("button", { name: "Show tree" }).click();
+  await page.getByRole("button", { name: "Show connections" }).click();
   await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
   await expect(results).toHaveAttribute("aria-valuenow", "230");
 

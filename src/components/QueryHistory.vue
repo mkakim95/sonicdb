@@ -37,7 +37,7 @@ const labels: Record<string, string> = {
   completed: "Completed",
   failed: "Failed",
   timedOut: "Timed out",
-  cancelled: "Cancelled",
+  cancelled: "Canceled",
   truncated: "Truncated",
 };
 const shown = computed(() =>
@@ -176,7 +176,7 @@ defineExpose({ open });
 <template>
   <dialog
     ref="dialog"
-    class="history-dialog"
+    class="modal-dialog history-dialog"
     aria-labelledby="history-title"
     @click.self="modal.onBackdrop($event, escape)"
     @cancel.prevent="escape"

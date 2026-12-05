@@ -155,7 +155,7 @@ describe("per-tab session state", () => {
       "Disconnecting",
       "Connecting",
       "Running",
-      "Cancelling",
+      "Canceling",
       "Draining",
       "Idle",
       "Lost",

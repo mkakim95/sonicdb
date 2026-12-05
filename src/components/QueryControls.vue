@@ -500,7 +500,7 @@ defineExpose({
     >
       <button
         ref="transactionTrigger"
-        class="transaction-trigger"
+        class="toolbar-button transaction-trigger"
         :class="{
           'transaction-warning': transaction.warn,
           'transaction-failed': failedTransaction,
@@ -590,7 +590,7 @@ defineExpose({
       aria-label="Transaction actions"
     >
       <button
-        class="transaction-action"
+        class="toolbar-button transaction-action"
         aria-label="Commit transaction"
         title="Commit transaction"
         :disabled="!canCommit"
@@ -599,7 +599,7 @@ defineExpose({
         ✓ <span>Commit</span>
       </button>
       <button
-        class="transaction-action"
+        class="toolbar-button transaction-action"
         aria-label="Roll back transaction"
         title="Roll back transaction"
         :disabled="!canRollBack"
@@ -644,7 +644,7 @@ defineExpose({
       >
         <button
           ref="exportTrigger"
-          class="secondary-button"
+          class="toolbar-button"
           aria-label="Export"
           aria-haspopup="menu"
           :aria-expanded="exportMenuOpen"
@@ -704,14 +704,14 @@ defineExpose({
       >
       <button
         v-if="QUERY_HISTORY_VISIBLE"
-        class="secondary-button"
+        class="toolbar-button"
         :title="shortcutLabel('queryHistory', 'Query history')"
         @click="emit('history')"
       >
         History
       </button>
       <button
-        class="secondary-button"
+        class="toolbar-button"
         :title="shortcutLabel('savedQueries', 'Saved queries')"
         @click="emit('savedQueries')"
       >
@@ -719,7 +719,7 @@ defineExpose({
       </button>
       <button
         v-if="session.bound && session.snapshot?.connected === false"
-        class="secondary-button"
+        class="toolbar-button"
         :disabled="!desktop || session.checking || session.closing"
         @click="emit('reconnect')"
       >
@@ -731,7 +731,7 @@ defineExpose({
           session.snapshot?.connected === false &&
           (lostTabCount ?? 0) > 1
         "
-        class="secondary-button"
+        class="toolbar-button"
         :disabled="!desktop || session.checking || session.closing"
         @click="emit('reconnectAll')"
       >
@@ -739,7 +739,7 @@ defineExpose({
       </button>
       <button
         v-if="session.bound"
-        class="secondary-button"
+        class="toolbar-button"
         :disabled="session.closing || session.checking"
         @click="disconnectModal.open()"
       >
@@ -747,7 +747,7 @@ defineExpose({
       </button>
 
       <button
-        class="panel-action"
+        class="toolbar-button"
         :aria-pressed="editorExpanded"
         @click="emit('toggleEditor')"
       >
@@ -801,7 +801,7 @@ defineExpose({
   </template>
   <dialog
     ref="switchDialog"
-    class="discard-dialog"
+    class="modal-dialog discard-dialog"
     aria-labelledby="switch-connection-title"
     @cancel.prevent="cancelSwitch"
   >
@@ -821,7 +821,7 @@ defineExpose({
   </dialog>
   <dialog
     ref="disconnectDialog"
-    class="discard-dialog"
+    class="modal-dialog discard-dialog"
     aria-labelledby="disconnect-title"
     @cancel.prevent="disconnectModal.close()"
   >

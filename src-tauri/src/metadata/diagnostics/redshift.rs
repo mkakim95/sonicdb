@@ -119,7 +119,7 @@ impl ReadError {
         match self {
             Self::Unavailable => format!("This Redshift endpoint does not expose {view}."),
             Self::PermissionDenied => format!("This account cannot read {view}."),
-            Self::TimedOut => format!("Reading {view} timed out or was cancelled."),
+            Self::TimedOut => format!("Reading {view} timed out or was canceled."),
             Self::Failed => format!("Redshift could not read {view}."),
         }
     }

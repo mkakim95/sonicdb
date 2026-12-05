@@ -9,7 +9,7 @@
 }
 
 /* The tree's right-click menu. A separator sets Delete apart from the rest,
-   and Delete takes the danger colour, so it is never the item a hurried
+   and Delete takes the danger color, so it is never the item a hurried
    click lands on by accident. */
 .tree-menu {
   min-width: 210px;
@@ -42,7 +42,7 @@
   min-width: 140px;
 }
 
-/* A connection's colour, on each tab that runs on it and on the toolbar
+/* A connection's color, on each tab that runs on it and on the toolbar
    above the editor: a stripe that cannot be missed and a tint that does not
    fight the text. */
 .tab-item.colored {
@@ -103,7 +103,8 @@
    of the window as the reference's navigation popups are. */
 .goto-dialog {
   width: 560px;
-  margin-top: 12vh;
+  margin-top: var(--navigation-offset);
+  max-height: calc(var(--ui-viewport-height) - var(--navigation-offset) - 16px);
   padding: 10px;
 }
 .goto-input {
@@ -152,7 +153,7 @@
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
-  max-height: 50vh;
+  max-height: calc(var(--ui-viewport-height) * 0.5);
   overflow-y: auto;
 }
 .goto-result {

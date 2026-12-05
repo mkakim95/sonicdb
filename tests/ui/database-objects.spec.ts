@@ -393,7 +393,7 @@ test("a routine's menu prepares SQL for the overload it was opened on, and runs 
     /Show DDL/,
     /Edit SQL/,
     /Drop SQL/,
-    /Copy Name/,
+    /Copy name/,
   ]);
   await menu.getByRole("menuitem", { name: "Drop SQL" }).click();
   const [request] = await calls(page, "metadata_object_sql");
@@ -424,7 +424,7 @@ test("the keyboard menu key offers the same menu as the pointer", async ({
     /Show DDL/,
     /Edit SQL/,
     /Drop SQL/,
-    /Copy Name/,
+    /Copy name/,
   ]);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
@@ -438,9 +438,9 @@ test("a group offers Create, as a submenu when it holds two kinds", async ({
   await row(page, "functions").click({ button: "right" });
   const single = page.getByRole("menu", { name: "group functions" });
   await expect(single.getByRole("menuitem")).toHaveText([
-    /Create Function SQL/,
+    /Create function SQL/,
   ]);
-  await single.getByRole("menuitem", { name: "Create Function SQL" }).click();
+  await single.getByRole("menuitem", { name: "Create function SQL" }).click();
   const [create] = await calls(page, "metadata_object_sql");
   expect(create).toMatchObject({ action: "create", createKind: "function" });
 
@@ -449,10 +449,10 @@ test("a group offers Create, as a submenu when it holds two kinds", async ({
   await types.getByRole("menuitem", { name: "Create SQL" }).click();
   const kinds = page.getByRole("menu", { name: "Create SQL" });
   await expect(kinds.getByRole("menuitem")).toHaveText([
-    /Composite Type/,
-    /Range Type/,
+    /Composite type/,
+    /Range type/,
   ]);
-  await kinds.getByRole("menuitem", { name: "Range Type" }).click();
+  await kinds.getByRole("menuitem", { name: "Range type" }).click();
   expect(await calls(page, "metadata_object_sql")).toHaveLength(2);
   expect((await calls(page, "metadata_object_sql"))[1]).toMatchObject({
     action: "create",
@@ -495,14 +495,14 @@ test("a server role is routed by the backend and has no table actions", async ({
     /Show DDL/,
     /Edit SQL/,
     /Drop SQL/,
-    /Copy Name/,
+    /Copy name/,
   ]);
   await page.keyboard.press("Escape");
   // A predefined role is shown, but offers neither edit nor drop.
   await row(page, /^pg_monitor/, false).click({ button: "right" });
   await expect(
     page.getByRole("menu", { name: "role pg_monitor" }).getByRole("menuitem"),
-  ).toHaveText([/Show DDL/, /Copy Name/]);
+  ).toHaveText([/Show DDL/, /Copy name/]);
 });
 
 test("a read-only profile hides every script that changes an object", async ({
@@ -515,7 +515,7 @@ test("a read-only profile hides every script that changes an object", async ({
   await first.click({ button: "right" });
   await expect(
     page.getByRole("menu", { name: "function lookup" }).getByRole("menuitem"),
-  ).toHaveText([/Show DDL/, /Copy Name/]);
+  ).toHaveText([/Show DDL/, /Copy name/]);
   await page.keyboard.press("Escape");
   // A group has nothing left to offer, so it has no menu at all.
   await row(page, "sequences").click({ button: "right" });

@@ -62,7 +62,7 @@ function submit() {
 <template>
   <dialog
     ref="dialog"
-    class="discard-dialog query-export-dialog"
+    class="modal-dialog query-export-dialog"
     aria-label="Execute query and export all rows"
     @close="emit('close')"
   >
@@ -77,7 +77,12 @@ function submit() {
       </p>
       <pre class="history-sql clamped">{{ sql.slice(0, 500) }}</pre>
       <label for="query-export-format">Format</label>
-      <select id="query-export-format" v-model="format" autofocus>
+      <select
+        id="query-export-format"
+        class="form-control"
+        v-model="format"
+        autofocus
+      >
         <option value="csv">CSV</option>
         <option value="json">JSON</option>
         <option value="ndjson">NDJSON</option>
@@ -87,10 +92,15 @@ function submit() {
       </select>
       <template v-if="format === 'sql'">
         <label
-          >Target schema or database (optional)<input v-model="namespace"
+          >Target schema or database (optional)<input
+            class="form-control"
+            v-model="namespace"
         /></label>
         <label
-          >Target table<input v-model="table" placeholder="table_name"
+          >Target table<input
+            class="form-control"
+            v-model="table"
+            placeholder="table_name"
         /></label>
         <p>
           Enter literal names without SQL quotes. The file uses the source
@@ -129,15 +139,17 @@ function submit() {
 .query-export-dialog {
   width: min(480px, calc(var(--ui-viewport-width) - 40px));
 }
+form,
 label {
   display: grid;
   gap: 6px;
-  margin: 14px 0;
 }
-input,
-select {
-  width: 100%;
-  box-sizing: border-box;
+form {
+  gap: 10px;
+}
+form > h2,
+form > .history-sql {
+  margin: 0;
 }
 p {
   line-height: 1.5;

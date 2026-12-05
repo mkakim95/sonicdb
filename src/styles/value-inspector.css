@@ -55,6 +55,11 @@
   background: var(--panel);
   font-style: italic;
 }
+.grid-cell[aria-selected="true"]
+  .result-value-placeholder[data-value-kind="null"] {
+  color: var(--muted);
+  background: transparent;
+}
 .result-value-placeholder[data-value-kind="empty"] {
   text-decoration: underline dotted;
   text-underline-offset: 3px;
@@ -94,11 +99,8 @@
   background: var(--editor);
   color: var(--text);
 }
-.json-search button,
-.json-page-controls button {
+:is(.json-search, .json-page-controls, .json-commands) .secondary-button {
   padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
 }
 .json-tree {
   flex: 1;
@@ -156,11 +158,6 @@
 .json-summary {
   margin-left: 8px;
   color: var(--muted);
-}
-.json-row mark {
-  color: var(--text);
-  background: var(--match);
-  border-radius: 2px;
 }
 .json-page-controls {
   display: flex;

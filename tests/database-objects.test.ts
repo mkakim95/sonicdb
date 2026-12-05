@@ -112,7 +112,7 @@ describe("relation kinds", () => {
 });
 
 describe("object menus", () => {
-  it("opens SQL for a routine without exposing Open Data", () => {
+  it("opens SQL for a routine without exposing Open data", () => {
     const menu = objectMenu(
       node("function", {}, { id: "fixture-function", detail: "(integer)" }),
       false,
@@ -152,7 +152,7 @@ describe("object menus", () => {
       false,
     );
     expect(ids(single)).toEqual(["object:create:sequence"]);
-    expect(single[0].label).toBe("Create Sequence SQL");
+    expect(single[0].label).toBe("Create sequence SQL");
     const several = objectMenu(
       node("group", { createKinds: ["compositeType", "rangeType"] }),
       false,
@@ -163,8 +163,8 @@ describe("object menus", () => {
       "object:create:rangeType",
     ]);
     expect(several[0].children?.map((item) => item.label)).toEqual([
-      "Composite Type",
-      "Range Type",
+      "Composite type",
+      "Range type",
     ]);
     // A group without a create kind has no menu at all.
     expect(objectMenu(node("group", {}), false)).toEqual([]);
@@ -414,12 +414,12 @@ it("offers the designer on designable tables and containers, never read-only", (
   };
   expect(containerMenu(schema, "postgresql", false)[0]).toMatchObject({
     id: "design:new",
-    label: "New Table…",
+    label: "New table…",
   });
   expect(containerMenu(schema, "postgresql", true)).toEqual([]);
 });
 
-it("offers New Table on a writable ClickHouse database", () => {
+it("offers New table on a writable ClickHouse database", () => {
   const database = {
     id: "d",
     kind: "database" as const,
@@ -429,7 +429,7 @@ it("offers New Table on a writable ClickHouse database", () => {
   };
   expect(containerMenu(database, "clickhouse", false)[0]).toMatchObject({
     id: "design:new",
-    label: "New Table…",
+    label: "New table…",
   });
   expect(containerMenu(database, "clickhouse", true)).toEqual([]);
 });

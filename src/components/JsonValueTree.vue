@@ -231,6 +231,7 @@ function opening(node: JsonNode): string {
       }}
     </span>
     <button
+      class="secondary-button"
       aria-label="Previous match"
       :disabled="!matches.length"
       @click="moveMatch(-1)"
@@ -238,6 +239,7 @@ function opening(node: JsonNode): string {
       ↑
     </button>
     <button
+      class="secondary-button"
       aria-label="Next match"
       :disabled="!matches.length"
       @click="moveMatch(1)"
@@ -246,17 +248,21 @@ function opening(node: JsonNode): string {
     </button>
   </div>
   <div class="json-commands">
-    <button @click="expandAll">Expand All</button
+    <button class="secondary-button" @click="expandAll">Expand all</button
     ><button
+      class="secondary-button"
       @click="
         expanded = new Set();
         windowStart = 0;
       "
     >
-      Collapse All</button
+      Collapse all</button
     ><template v-if="selectedNode"
-      ><button @click="copyNode(false)">Copy value</button
-      ><button @click="copyNode(true)">Copy JSON path</button></template
+      ><button class="secondary-button" @click="copyNode(false)">
+        Copy value</button
+      ><button class="secondary-button" @click="copyNode(true)">
+        Copy JSON path
+      </button></template
     ><span role="status">{{ copyStatus }}</span>
   </div>
   <div
@@ -310,7 +316,7 @@ function opening(node: JsonNode): string {
             )"
             :key="index"
           >
-            <mark v-if="part.hit">{{ part.text }}</mark
+            <mark v-if="part.hit" class="search-match">{{ part.text }}</mark
             ><template v-else>{{ part.text }}</template>
           </template>
           <span class="json-punctuation">: </span>
@@ -328,7 +334,7 @@ function opening(node: JsonNode): string {
             )"
             :key="index"
           >
-            <mark v-if="part.hit">{{ part.text }}</mark
+            <mark v-if="part.hit" class="search-match">{{ part.text }}</mark
             ><template v-else>{{ part.text }}</template>
           </template>
         </span>
@@ -355,7 +361,11 @@ function opening(node: JsonNode): string {
     </div>
   </div>
   <div v-if="layout.total > PAGE_SIZE" class="json-page-controls">
-    <button :disabled="safeStart === 0" @click="pageLines(-1)">
+    <button
+      class="secondary-button"
+      :disabled="safeStart === 0"
+      @click="pageLines(-1)"
+    >
       Previous lines
     </button>
     <span class="inspector-meta"
@@ -365,6 +375,7 @@ function opening(node: JsonNode): string {
       of {{ layout.total }}</span
     >
     <button
+      class="secondary-button"
       :disabled="safeStart + PAGE_SIZE >= layout.total"
       @click="pageLines(1)"
     >

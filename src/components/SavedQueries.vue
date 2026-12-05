@@ -254,7 +254,7 @@ defineExpose({ open, openToSave });
 <template>
   <dialog
     ref="dialog"
-    class="history-dialog saved-queries-dialog"
+    class="modal-dialog history-dialog saved-queries-dialog"
     aria-labelledby="saved-queries-title"
     @click.self="modal.onBackdrop($event, escape)"
     @cancel.prevent="escape"

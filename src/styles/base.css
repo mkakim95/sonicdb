@@ -6,18 +6,30 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   color-scheme: dark;
+  --navigation-offset: calc(var(--ui-viewport-height) * 0.12);
+  --postgresql-mark: #72afe0;
   --clickhouse-mark: #f7ce46;
+  --clickhouse-accent: #ff695c;
+  --redshift-mark: #ba91ff;
+  --connection-red: #f2767b;
+  --connection-orange: #fb802f;
+  --connection-yellow: #d5ae39;
+  --connection-green: #46b783;
+  --connection-blue: #65a9e0;
+  --connection-violet: #b585e6;
+  --match-background: #edba60;
+  --match-text: #2c200e;
   --surface: #161b1d;
   --editor: #1b2224;
   --panel: #141a1c;
   --border: #2a3335;
   --text: #d8e3dd;
   --secondary: #afbeb6;
-  --muted: #96aa9f;
+  --muted: #a5b5ab;
   --accent: #78caaa;
   --accent-soft: #233f34;
   --active-line: #202a2a;
-  --selection: #334e46;
+  --selection: #30473f;
   --editor-active-line: #33464370;
   --editor-selection: #273d59;
   --syntax-keyword: #c9a4ed;
@@ -26,7 +38,7 @@
   --shadow: 0 18px 64px #0007;
   --danger: #e08a8a;
   /* Borders of the fields a user types into or chooses from. */
-  --control-border: #64766d;
+  --control-border: #708277;
   --menu-shadow: 0 8px 24px #0005;
   --backdrop: #07171491;
   --backdrop-soft: #0d191977;
@@ -34,26 +46,32 @@
   --danger-strong-hover: #883535;
   --on-danger: #fff;
   --danger-border: #b45151;
-  --error-text: #e08a8a;
+  --error-text: #eea2a2;
   --error-mark: #d16b6b;
-  --match: #d6a34580;
   --cell-changed: color-mix(in srgb, #2a4a7a 33%, var(--editor));
   --row-new: #274c3955;
 }
-/* The light palette. Every token above has a value here, so a rule written
-   against the tokens reads in both themes; text keeps 4.5:1 against the
-   surfaces it sits on and control borders 3:1. */
+/* Light surfaces need darker text, icons, and connection accents. */
 :root[data-theme="light"] {
   color-scheme: light;
+  --postgresql-mark: #336d98;
   --clickhouse-mark: #866500;
+  --clickhouse-accent: #b92c20;
+  --redshift-mark: #743fbb;
+  --connection-red: #b82d34;
+  --connection-orange: #a54208;
+  --connection-yellow: #856505;
+  --connection-green: #177347;
+  --connection-blue: #286a9e;
+  --connection-violet: #7539af;
   --surface: #f6f8f7;
   --editor: #ffffff;
   --panel: #eceff0;
   --border: #d3dad7;
   --text: #1d2a26;
   --secondary: #4c5d56;
-  --muted: #586960;
-  --accent: #157356;
+  --muted: #4e5f56;
+  --accent: #146b50;
   --accent-soft: #d7ece3;
   --active-line: #e6ecea;
   --selection: #c5e3d6;
@@ -64,7 +82,7 @@
   --syntax-number: #8a4f0e;
   --shadow: 0 18px 64px #1d2a2633;
   --danger: #b3261e;
-  --control-border: #7c8a84;
+  --control-border: #798780;
   --menu-shadow: 0 8px 24px #1d2a2626;
   --backdrop: #1d2a2659;
   --backdrop-soft: #1d2a2633;
@@ -74,7 +92,6 @@
   --danger-border: #c4453d;
   --error-text: #b3261e;
   --error-mark: #c0392b;
-  --match: #f2c14e99;
   --cell-changed: color-mix(in srgb, #3e7bd6 20%, var(--editor));
   --row-new: #2f9e6a2b;
 }
@@ -91,19 +108,19 @@
   --grid-even-bg: #24211f;
   --text: #e8e0da;
   --secondary: #c6b9ae;
-  --muted: #a99b90;
+  --muted: #bfb0a4;
   --accent: #e3ad79;
   --accent-soft: #3c2d23;
   --active-line: #302a26;
-  --selection: #584435;
+  --selection: #514032;
   --editor-active-line: #4a382a55;
-  --editor-selection: #654a37;
+  --editor-selection: #463327;
   --syntax-keyword: #cdb0e7;
   --syntax-string: #a9d0a0;
   --syntax-number: #e7b785;
   --shadow: 0 18px 64px #0009;
   --danger: #e6948a;
-  --control-border: #71645a;
+  --control-border: #86786d;
   --menu-shadow: 0 8px 24px #0008;
   --backdrop: #100c0a99;
   --backdrop-soft: #100c0a77;
@@ -111,11 +128,15 @@
   --danger-strong-hover: #883535;
   --on-danger: #fff;
   --danger-border: #b45151;
-  --error-text: #e6948a;
+  --error-text: #ee9e93;
   --error-mark: #d7786f;
-  --match: #d6a34580;
   --cell-changed: color-mix(in srgb, #725239 40%, var(--editor));
   --row-new: #37594766;
+}
+.search-match {
+  color: var(--match-text);
+  background: var(--match-background);
+  border-radius: 2px;
 }
 * {
   box-sizing: border-box;
@@ -132,8 +153,21 @@ body {
   font-size: 13px;
 }
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
+}
+input:is([type="checkbox"], [type="radio"]) {
+  accent-color: var(--accent);
+}
+.form-control {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--editor);
+  color: var(--text);
 }
 button {
   border: 0;
@@ -145,8 +179,7 @@ button:disabled {
   cursor: default;
   opacity: 0.45;
 }
-button:focus-visible,
-[tabindex]:focus-visible {
+:is(button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -170,7 +203,7 @@ button:focus-visible,
   margin-right: 5px;
   vertical-align: 1px;
 }
-/* Colour repeats what the label beside it already says; it never states
+/* Color repeats what the label beside it already says; it never states
    anything on its own. */
 .status-dot[data-state="connected"] {
   background: var(--accent);
@@ -338,6 +371,9 @@ p {
   border-radius: 6px;
   font-size: 12px;
 }
+.primary-button:focus-visible {
+  outline-color: var(--editor);
+}
 .primary-button:hover:not(:disabled) {
   filter: brightness(0.9);
   background: var(--accent);
@@ -357,6 +393,9 @@ p {
   color: var(--on-danger);
   border-color: var(--danger-strong);
 }
+.danger-button:focus-visible {
+  outline-color: var(--on-danger);
+}
 .danger-button:not(:disabled):hover {
   background: var(--danger-strong-hover);
 }
@@ -373,16 +412,14 @@ p {
   color: var(--secondary);
 }
 
-.discard-dialog,
-.history-dialog,
-.table-designer {
+.modal-dialog {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow);
 }
-:is(.discard-dialog, .history-dialog, .table-designer)::backdrop {
+.modal-dialog::backdrop {
   background: var(--backdrop-soft);
   backdrop-filter: blur(2px);
 }

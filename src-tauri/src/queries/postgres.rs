@@ -741,7 +741,7 @@ impl PostgresSession {
             _ = job.cancelled() => {
                 // This import owns its connection. Dropping it aborts the open
                 // transaction even when COPY is blocked waiting for a table lock.
-                return Err("CSV import cancelled. No rows from this import were saved.".into());
+                return Err("CSV import canceled. No rows from this import were saved.".into());
             }
             result = copy => result,
         };

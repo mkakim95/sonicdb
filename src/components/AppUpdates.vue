@@ -33,7 +33,7 @@ const label = computed(() =>
     ? "Restart to finish updating SonicDB"
     : release.value
       ? `SonicDB ${release.value.version} is available`
-      : "Check for Updates",
+      : "Check for updates",
 );
 function open() {
   dialog.value?.showModal();
@@ -85,12 +85,12 @@ onBeforeUnmount(() => void updates.dispose());
   </Teleport>
   <dialog
     ref="dialog"
-    class="discard-dialog updates-dialog"
+    class="modal-dialog updates-dialog"
     aria-labelledby="updates-title"
     @cancel.prevent="close"
     @close="button?.focus()"
   >
-    <h2 id="updates-title">SonicDB Updates</h2>
+    <h2 id="updates-title">SonicDB updates</h2>
     <p class="update-version">Current version: {{ version }}</p>
     <p v-if="phase === 'unavailable'">
       Updates are available in installed macOS release builds.
@@ -140,7 +140,7 @@ onBeforeUnmount(() => void updates.dispose());
         :disabled="busy"
         @click="install"
       >
-        Update and Restart
+        Update and restart
       </button>
       <button
         v-else-if="phase !== 'unavailable'"
@@ -148,7 +148,7 @@ onBeforeUnmount(() => void updates.dispose());
         :disabled="busy"
         @click="updates.check"
       >
-        Check for Updates
+        Check for updates
       </button>
     </div>
   </dialog>

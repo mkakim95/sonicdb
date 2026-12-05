@@ -1068,7 +1068,7 @@ defineExpose({
               }}</span>
               <span v-else>
                 <template v-for="(part, index) in preview.text" :key="index"
-                  ><mark v-if="part.match" class="result-match">{{
+                  ><mark v-if="part.match" class="search-match">{{
                     part.text
                   }}</mark
                   ><template v-else>{{ part.text }}</template></template
@@ -1137,13 +1137,16 @@ defineExpose({
     />
     <dialog
       ref="discardDialog"
-      class="discard-dialog"
+      class="modal-dialog discard-dialog"
       aria-label="Discard value changes"
     >
       <h2>Discard changes to this value?</h2>
       <div class="dialog-actions">
-        <button @click="discardDialog?.close()">Keep editing</button
-        ><button @click="discardAndSwitch">Discard changes</button>
+        <button class="secondary-button" @click="discardDialog?.close()">
+          Keep editing</button
+        ><button class="danger-button" @click="discardAndSwitch">
+          Discard changes
+        </button>
       </div>
     </dialog>
     <ResizeHandle
@@ -1204,7 +1207,7 @@ defineExpose({
         class="menu-item"
         @click="addNewRow"
       >
-        Add Row
+        Add row
       </button>
       <button
         v-if="
@@ -1217,7 +1220,7 @@ defineExpose({
         class="menu-item"
         @click="duplicateSelected"
       >
-        Duplicate Row
+        Duplicate row
       </button>
       <button
         v-if="
@@ -1230,7 +1233,7 @@ defineExpose({
         @click="deleteSelected"
       >
         {{
-          edits.deleted(selection.focus.row) ? "Restore Row" : "Delete Row(s)"
+          edits.deleted(selection.focus.row) ? "Restore row" : "Delete row(s)"
         }}
       </button>
       <template v-if="selection.mode === 'cells' && sortable"
@@ -1261,10 +1264,10 @@ defineExpose({
           (emit('openRow', referencedTarget), closeMenu(false))
         "
       >
-        Go to Referenced Row <span>{{ shortcutLabel("openData") }}</span>
+        Go to referenced row <span>{{ shortcutLabel("openData") }}</span>
       </button>
       <template v-if="selection.mode === 'rows' && referencingTargets.length"
-        ><span class="menu-label">Referencing Rows</span
+        ><span class="menu-label">Referencing rows</span
         ><button
           v-for="target in referencingTargets"
           :key="target.label"
@@ -1303,7 +1306,7 @@ defineExpose({
           );
         "
       >
-        Edit in Inspector
+        Edit in inspector
       </button>
       <button
         v-if="
@@ -1358,7 +1361,7 @@ defineExpose({
         class="menu-item"
         @click="openRowView"
       >
-        Row View
+        Row view
       </button>
       <button
         v-if="selection.mode === 'columns'"

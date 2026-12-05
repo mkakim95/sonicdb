@@ -432,12 +432,12 @@ impl SessionManager {
         let mut adapter = slot.adapter.lock().await;
         let execution = async {
             if control.is_cancelled() {
-                return summary(QueryStatus::Cancelled, "Cancelled before execution.", false);
+                return summary(QueryStatus::Cancelled, "Canceled before execution.", false);
             }
             if adapter.is_none() {
                 let credentials = tokio::select! {
                     result=load=>result,
-                    _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled before connection.",false),
+                    _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Canceled before connection.",false),
                 };
                 let (draft, password, tunnel) = match credentials {
                     Ok(value) => value,
@@ -447,7 +447,7 @@ impl SessionManager {
                     if draft.engine != Engine::PostgreSql || read.database != draft.database {
                         return summary(
                             QueryStatus::Failed,
-                            "Open Data relation does not match this PostgreSQL database.",
+                            "Open data relation does not match this PostgreSQL database.",
                             false,
                         );
                     }
@@ -501,7 +501,7 @@ impl SessionManager {
                                 "Connection timed out. Check host, network and TLS settings.",
                             ))).map_err(|error| summary(QueryStatus::Failed, &error, false))
                         },
-                        _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled while connecting.",false),
+                        _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Canceled while connecting.",false),
                     }
                 };
                 match connection {
@@ -546,7 +546,7 @@ impl SessionManager {
                 }
             }
             if control.is_cancelled() {
-                return summary(QueryStatus::Cancelled, "Cancelled before execution.", true);
+                return summary(QueryStatus::Cancelled, "Canceled before execution.", true);
             }
             if connect_only {
                 if let Some(Adapter::ClickHouse(ch)) = adapter.as_mut() {
@@ -563,7 +563,7 @@ impl SessionManager {
                 {
                     return summary(
                         QueryStatus::Failed,
-                        "Open Data relation does not match this PostgreSQL database.",
+                        "Open data relation does not match this PostgreSQL database.",
                         true,
                     );
                 }

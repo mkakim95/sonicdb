@@ -144,7 +144,7 @@ impl ClickHouseSession {
             biased;
             _ = job.cancelled() => {
                 Err(if self.kill(&query_id).await.is_ok() {
-                    "CSV import cancelled.".to_string()
+                    "CSV import canceled.".to_string()
                 } else {
                     "The upload stopped, but ClickHouse did not confirm cancellation.".to_string()
                 })

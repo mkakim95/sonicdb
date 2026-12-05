@@ -368,7 +368,7 @@ const outputStatus = computed(() => {
   if (outcome.status === "completed") return summary;
   if (outcome.status === "running") return `Running · ${rows}`;
   const state = {
-    cancelled: "Cancelled",
+    cancelled: "Canceled",
     timedOut: "Timed out",
     truncated: "Incomplete",
     failed: "Failed",
@@ -623,7 +623,7 @@ const outputStatus = computed(() => {
             "
             @click="grid?.openRowView()"
           >
-            Row View
+            Row view
           </button>
           <button
             class="secondary-button"
