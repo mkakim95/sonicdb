@@ -15,6 +15,7 @@ pub mod model;
 mod postgres;
 mod read_only;
 pub(crate) mod redact;
+pub(crate) mod redshift_data;
 #[cfg(test)]
 mod resilience_tests;
 pub mod results;
@@ -47,6 +48,7 @@ type WireAnalysisTarget = (String, ConnectionDraft, String, Option<Vec<String>>)
 enum Adapter {
     Postgres(Box<postgres::PostgresSession>),
     ClickHouse(Box<clickhouse::ClickHouseSession>),
+    RedshiftData(Box<redshift_data::Session>),
 }
 struct SessionSlot {
     state: Arc<Mutex<SessionSnapshot>>,
@@ -456,7 +458,9 @@ impl SessionManager {
                     state.search_path = None;
                     state.current_database = None;
                     state.capabilities = vec!["sessionState".into(), "cancellation".into()];
-                    if draft.engine.is_postgres_wire() {
+                    if draft.uses_redshift_data_api() {
+                        state.capabilities = vec!["redshiftDataApi".into(), "cancellation".into()];
+                    } else if draft.engine.is_postgres_wire() {
                         state.capabilities.push("manualTransactions".into());
                     }
                 }
@@ -486,15 +490,25 @@ impl SessionManager {
                         .map(|session| Adapter::ClickHouse(Box::new(session))),
                     }
                 };
-                let connection = tokio::select! {
-                    result=tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds),connect)=>match result {Ok(result)=>result,Err(_)=>Err("Connection timed out. Check host, network and TLS settings.".into())},
-                    _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled while connecting.",false),
+                let connection = if draft.uses_redshift_data_api() {
+                    redshift_data::Session::connect(&draft, &control)
+                        .await
+                        .map(|session| Adapter::RedshiftData(Box::new(session)))
+                } else {
+                    tokio::select! {
+                        result = tokio::time::timeout(Duration::from_secs(draft.connect_timeout_seconds), connect) => {
+                            result.unwrap_or_else(|_| Err(draft.connect_timeout_message(
+                                "Connection timed out. Check host, network and TLS settings.",
+                            ))).map_err(|error| summary(QueryStatus::Failed, &error, false))
+                        },
+                        _=control.cancelled()=>return summary(QueryStatus::Cancelled,"Cancelled while connecting.",false),
+                    }
                 };
                 match connection {
                     Ok(value) => {
                         let server = match &value {
                             Adapter::Postgres(pg) => pg.identity().cloned(),
-                            Adapter::ClickHouse(_) => None,
+                            Adapter::ClickHouse(_) | Adapter::RedshiftData(_) => None,
                         };
                         let warning = server.as_ref().and_then(|server| {
                             // Every database of a profile is one server, so
@@ -528,7 +542,7 @@ impl SessionManager {
                             );
                         }
                     }
-                    Err(error) => return summary(QueryStatus::Failed, &error, false),
+                    Err(outcome) => return outcome,
                 }
             }
             if control.is_cancelled() {
@@ -559,13 +573,15 @@ impl SessionManager {
             // panic or a lost connection mid-statement leaves it Unknown.
             let stays_clean = {
                 let mut state = slot.state.lock().unwrap();
-                let clean = state.affinity == Affinity::Clean
-                    && read_only::leaves_session_clean(&sql, &state.engine);
+                let clean = matches!(adapter.as_ref(), Some(Adapter::RedshiftData(_)))
+                    || state.affinity == Affinity::Clean
+                        && read_only::leaves_session_clean(&sql, &state.engine);
                 state.affinity = Affinity::Unknown;
                 clean
             };
             let result = match adapter.as_mut().unwrap() {
                 Adapter::Postgres(pg) => pg.execute(&sql, control.clone()).await,
+                Adapter::RedshiftData(data) => data.execute(&sql, &control).await,
                 Adapter::ClickHouse(ch) => {
                     // A ClickHouse session can be moved by `USE`, so where a
                     // statement ran is the adapter's answer and not the database
@@ -599,11 +615,16 @@ impl SessionManager {
         if !result.reusable {
             adapter.take();
         }
-        let (engine, search_path) = {
+        let (engine, search_path, data_api) = {
             let state = slot.state.lock().unwrap();
-            (state.engine.clone(), state.search_path.clone())
+            (
+                state.engine.clone(),
+                state.search_path.clone(),
+                matches!(adapter.as_ref(), Some(Adapter::RedshiftData(_))),
+            )
         };
         let analysis_available = !connect_only
+            && !data_api
             && result.reusable
             && matches!(
                 result.status,

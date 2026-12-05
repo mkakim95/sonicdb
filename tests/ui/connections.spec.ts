@@ -1060,6 +1060,24 @@ test("the tested badge survives presentation edits and expires when the route ch
   await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
 });
 
+test("a pending Redshift connection test mentions a possible wake-up until cancelled", async ({
+  page,
+}) => {
+  await native(page, [{ ...profile, engine: "redshift", port: 5439 }]);
+  await page.evaluate(() => {
+    (window as any).__connectionTest.holdProbe = true;
+  });
+  await connectionAction(page, "Warehouse", "Edit…");
+  await page.getByRole("button", { name: "Test connection" }).click();
+  const hint = page
+    .getByRole("status")
+    .filter({ hasText: /may be waking up/i });
+  await expect(hint).toBeVisible();
+  await page.getByRole("button", { name: "Cancel test" }).click();
+  await expect(hint).toHaveCount(0);
+  await expect(page.getByText("Connection test cancelled.")).toBeVisible();
+});
+
 test("test and save cannot be duplicated while a request is pending", async ({
   page,
 }) => {
@@ -2122,4 +2140,50 @@ test("signs in, discovers AWS endpoints, and tests with a secret reference", asy
       },
       password: { action: "forget" },
     });
+});
+
+test("a Redshift Data API profile can be tested and saved without a database endpoint", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page, "Amazon Redshift Serverless");
+  const dialog = page.getByRole("dialog");
+  await openSection(page, "Route & SSH");
+  await dialog
+    .getByRole("combobox", { name: "Connection route" })
+    .selectOption("redshiftDataApi");
+  await expect(dialog.getByLabel("Host", { exact: true })).toHaveCount(0);
+  await expect(
+    dialog.getByRole("combobox", { name: "Authentication", exact: true }),
+  ).toHaveValue("iam");
+  await dialog.getByLabel("Database", { exact: true }).fill("analytics");
+  await dialog.getByLabel("AWS region", { exact: true }).fill("us-east-1");
+  await dialog.getByLabel("Workgroup name").fill("warehouse");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
+    )
+    .toMatchObject({
+      command: "test_connection",
+      draft: {
+        redshiftDataApi: true,
+        host: "",
+        database: "analytics",
+        connectTimeoutSeconds: 60,
+        aws: {
+          service: "redshiftServerless",
+          auth: "iam",
+          workgroupName: "warehouse",
+        },
+      },
+      password: { action: "forget" },
+    });
+  await dialog.getByRole("button", { name: "Save connection" }).click();
+  await expect(dialog).toBeHidden();
+  await connectionAction(page, "warehouse", "Edit…");
+  await openSection(page, "Route & SSH");
+  await expect(
+    dialog.getByRole("combobox", { name: "Connection route" }),
+  ).toHaveValue("redshiftDataApi");
 });

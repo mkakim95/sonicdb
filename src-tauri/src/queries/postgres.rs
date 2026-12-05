@@ -1074,7 +1074,12 @@ impl PostgresSession {
             operation,
         )
         .await
-        .map_err(|_| format!("{} connection timed out.", draft.engine.display_name()))?
+        .map_err(|_| {
+            draft.connect_timeout_message(&format!(
+                "{} connection timed out.",
+                draft.engine.display_name(),
+            ))
+        })?
     }
 
     /// What the server says about itself, read once per connection. Every

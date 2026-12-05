@@ -7,7 +7,7 @@ import {
   useConnectionColors,
   type ConnectionColor,
 } from "../connections/colors";
-import { connectionLabel } from "../connections/aws";
+import { connectionLabel, REDSHIFT_WAKE_UP_HINT } from "../connections/aws";
 import { useConnectionAwsFields } from "../connections/useConnectionAwsFields";
 import { useConnectionForm } from "../connections/useConnectionForm";
 import type {
@@ -300,6 +300,12 @@ defineExpose({
           role="alert"
         >
           {{ formError }}
+        </p>
+        <p
+          v-if="testing && !cancellingTest && draft.engine === 'redshift'"
+          role="status"
+        >
+          {{ REDSHIFT_WAKE_UP_HINT }}
         </p>
         <p v-if="testNotice" role="status">{{ testNotice }}</p>
         <p v-if="tested" class="connection-test-result" role="status">

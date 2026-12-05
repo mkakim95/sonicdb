@@ -20,6 +20,9 @@ pub(super) const LIMIT: usize = 100;
 pub enum DiagnosticSection {
     Blocking,
     RedshiftLocks,
+    RedshiftTableHealth,
+    RedshiftPerformance,
+    RedshiftLoadErrors,
     Transactions,
     Mutations,
     Merges,
@@ -30,7 +33,13 @@ impl DiagnosticSection {
     fn validate(self, engine: &Engine) -> Result<(), String> {
         match (engine, self) {
             (Engine::PostgreSql, Self::Blocking | Self::Transactions)
-            | (Engine::Redshift, Self::RedshiftLocks)
+            | (
+                Engine::Redshift,
+                Self::RedshiftLocks
+                | Self::RedshiftTableHealth
+                | Self::RedshiftPerformance
+                | Self::RedshiftLoadErrors,
+            )
             | (Engine::ClickHouse, Self::Mutations | Self::Merges | Self::Replicas) => Ok(()),
             (Engine::PostgreSql, _) => {
                 Err("This diagnostic is not available for PostgreSQL.".into())
@@ -144,6 +153,9 @@ pub struct RedshiftLock {
 pub enum DiagnosticData {
     Blocking(Vec<PostgresDiagnosticSession>),
     RedshiftLocks(Vec<RedshiftLock>),
+    RedshiftTableHealth(Vec<redshift::RedshiftTableHealth>),
+    RedshiftPerformance(redshift::RedshiftPerformance),
+    RedshiftLoadErrors(redshift::RedshiftLoadErrors),
     Transactions(Vec<PostgresDiagnosticSession>),
     Mutations(Vec<ClickHouseMutation>),
     Merges(Vec<ClickHouseMerge>),
@@ -165,7 +177,7 @@ async fn read_catalog(
 ) -> Result<DatabaseDiagnostics, String> {
     match catalog {
         Catalog::Postgres(catalog) if catalog.draft.engine == Engine::Redshift => {
-            redshift::read(catalog).await
+            redshift::read(catalog, section).await
         }
         Catalog::Postgres(catalog) => postgres::read(catalog, section).await,
         Catalog::ClickHouse(catalog) => clickhouse::read(catalog, section).await,

@@ -88,6 +88,7 @@ export interface ConnectionDraft {
   aws?: AwsSettings | null;
   ssm?: SsmSettings | null;
   kube?: KubeSettings | null;
+  redshiftDataApi?: boolean | null;
   /** Identity files are read on connect and are never copied into a profile. */
   clientCertificatePath: string;
   clientKeyPath: string;

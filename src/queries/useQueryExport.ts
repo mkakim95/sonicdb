@@ -23,6 +23,7 @@ export function useQueryExport(options: {
   engine: () => Engine | undefined;
   targetKey: () => string | null;
   currentKey: (id: string) => string | null;
+  usesDataApi?: (id: string) => boolean;
   desktop: boolean;
 }) {
   type QueryExportState = FullExportProgress & {
@@ -55,6 +56,8 @@ export function useQueryExport(options: {
   });
   const exportProblem = computed(() => {
     const source = exportPreview.value;
+    if (options.usesDataApi?.(source.profileId))
+      return "For complete results over Redshift Data API, use UNLOAD to S3. You can also export the rows already loaded.";
     if (source.database === null)
       return "The current database is unknown. Reconnect or select a database before exporting.";
     if (

@@ -11,6 +11,7 @@ import {
 import { formatByteCount } from "../queries/analysis";
 import { formatCount } from "../formatCount";
 import MonitorTabs from "./MonitorTabs.vue";
+import RedshiftDiagnostics from "./RedshiftDiagnostics.vue";
 
 const props = defineProps<{ profile: ConnectionProfile }>();
 const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
@@ -21,7 +22,12 @@ const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
         { id: "transactions", label: "Long transactions" },
       ];
     case "redshift":
-      return [{ id: "redshiftLocks", label: "Lock contention" }];
+      return [
+        { id: "redshiftLocks", label: "Lock contention" },
+        { id: "redshiftTableHealth", label: "Table health" },
+        { id: "redshiftPerformance", label: "Query performance" },
+        { id: "redshiftLoadErrors", label: "Load errors" },
+      ];
     case "clickhouse":
       return [
         { id: "mutations", label: "Mutations" },
@@ -104,18 +110,25 @@ const sessions = computed(() =>
     ? data.value.rows
     : [],
 );
-const emptyText = computed(
-  () =>
-    ({
-      blocking: "No blocked sessions visible to this account.",
-      redshiftLocks: "No waiting locks visible to this account.",
-      transactions:
-        "No transactions older than one minute visible to this account.",
-      mutations: "No unfinished mutations.",
-      merges: "No running merges.",
-      replicas: "No replicated tables are visible on this server.",
-    })[section.value],
-);
+const emptyText: Partial<Record<DiagnosticSection, string>> = {
+  blocking: "No blocked sessions visible to this account.",
+  redshiftLocks: "No waiting locks visible to this account.",
+  transactions:
+    "No transactions older than one minute visible to this account.",
+  mutations: "No unfinished mutations.",
+  merges: "No running merges.",
+  replicas: "No replicated tables are visible on this server.",
+};
+const redshiftHint: Partial<Record<DiagnosticSection, string>> = {
+  redshiftLocks:
+    "Shows waiting locks and visible granted locks on the same relations.",
+  redshiftTableHealth:
+    "Shows non-empty tables and materialized views in this database, largest first. Row counts include rows marked for deletion until vacuumed.",
+  redshiftPerformance:
+    "Shows query timings and optimizer alerts from the last 24 hours in this database.",
+  redshiftLoadErrors:
+    "Shows COPY errors from the last 24 hours in this database.",
+};
 
 async function refresh() {
   if (loading.value || pending.value) return;
@@ -184,7 +197,7 @@ onBeforeUnmount(() => {
         profile.engine === "postgresql"
           ? "Server-wide sessions visible to this account. Long transactions have been open for at least one minute."
           : profile.engine === "redshift"
-            ? "Shows waiting locks and visible granted locks on the same relations."
+            ? redshiftHint[section]
             : "Reads system tables on this server. Visibility depends on this account’s privileges; cluster-wide coverage is not implied."
       }}
     </p>
@@ -220,8 +233,11 @@ onBeforeUnmount(() => {
       class="session-monitor-hint"
       role="status"
     >
-      Limited visibility: other users’ sessions may be hidden. Results cover
-      only sessions this account can inspect.
+      {{
+        section === "redshiftPerformance" || section === "redshiftLoadErrors"
+          ? "Limited visibility: Redshift may hide records from other users."
+          : "Limited visibility: other users’ sessions may be hidden. Results cover only sessions this account can inspect."
+      }}
     </p>
     <p v-if="snapshot?.truncated" class="session-monitor-hint" role="status">
       More rows are available. Showing the first 100.
@@ -231,7 +247,17 @@ onBeforeUnmount(() => {
         Loading diagnostics…
       </p>
       <template v-else-if="data && !error">
-        <p v-if="!data.rows.length" class="history-empty">{{ emptyText }}</p>
+        <RedshiftDiagnostics
+          v-if="
+            data.kind === 'redshiftTableHealth' ||
+            data.kind === 'redshiftPerformance' ||
+            data.kind === 'redshiftLoadErrors'
+          "
+          :data="data"
+        />
+        <p v-else-if="!data.rows.length" class="history-empty">
+          {{ emptyText[section] }}
+        </p>
         <ul
           v-else-if="data.kind === 'blocking' || data.kind === 'transactions'"
           class="session-monitor-list"

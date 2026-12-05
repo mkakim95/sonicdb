@@ -240,7 +240,7 @@ describe("connection URL parser", () => {
   });
 });
 
-it("imports a Redshift URL with verified TLS and the Redshift port", () => {
+it("imports a Redshift URL with Redshift connection defaults", () => {
   expect(
     parseConnectionUrl("redshift://analyst@warehouse.example.test/dev"),
   ).toMatchObject({
@@ -250,8 +250,17 @@ it("imports a Redshift URL with verified TLS and the Redshift port", () => {
       port: 5439,
       database: "dev",
       tlsMode: "verify-full",
+      connectTimeoutSeconds: 60,
     },
   });
+});
+
+it("keeps the explicit connect timeout from a Redshift URL", () => {
+  expect(
+    parseConnectionUrl(
+      "redshift://analyst@warehouse.example.test/dev?connect_timeout=18",
+    ),
+  ).toMatchObject({ ok: true, value: { connectTimeoutSeconds: 18 } });
 });
 
 it("warns about optional PostgreSQL client parameters without echoing their values", () => {

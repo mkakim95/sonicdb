@@ -78,6 +78,10 @@ pub struct ConnectionDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub kube: Option<crate::kube::model::KubeSettings>,
+    /// Use HTTPS to submit independent statements to Redshift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub redshift_data_api: Option<bool>,
     /// Empty in old profiles; identity files are read only when connecting.
     #[serde(default)]
     pub client_certificate_path: String,
@@ -174,6 +178,19 @@ impl ConnectionDraft {
         self.endpoint_hostname.as_deref().unwrap_or(&self.host)
     }
 
+    pub(crate) fn connect_timeout_message(&self, fallback: &str) -> String {
+        if self.engine != Engine::Redshift {
+            return fallback.into();
+        }
+        let seconds = self.connect_timeout_seconds;
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        format!(
+            "Redshift connection timed out after {seconds} {unit}. \
+             The cluster or workgroup may be waking up. If the cluster is paused, resume it in AWS. \
+             Check the endpoint, network and TLS settings if the database is already available."
+        )
+    }
+
     pub fn target_key(&self) -> String {
         let draft = self;
         let engine = match draft.engine {
@@ -254,6 +271,9 @@ impl ConnectionDraft {
         if let Some(port) = self.iam_endpoint_port {
             key.push_str(&format!("|iam-port|{port}"));
         }
+        if self.uses_redshift_data_api() {
+            key.push_str("|redshift-data-api");
+        }
         key
     }
 
@@ -273,7 +293,9 @@ impl ConnectionDraft {
         {
             validate_identity("Username", &self.username, 256)?;
         }
-        validate_host(&self.host)?;
+        if !self.uses_redshift_data_api() || !self.host.is_empty() {
+            validate_host(&self.host)?;
+        }
         if let Some(hostname) = &self.endpoint_hostname {
             if !self.engine.is_postgres_wire() {
                 return Err("An endpoint hostname requires PostgreSQL or Redshift.".into());
@@ -383,6 +405,10 @@ impl ConnectionDraft {
         self.engine == Engine::Redshift && self.uses_iam_auth()
     }
 
+    pub fn uses_redshift_data_api(&self) -> bool {
+        self.redshift_data_api == Some(true)
+    }
+
     pub fn uses_secrets_manager(&self) -> bool {
         self.aws
             .as_ref()
@@ -394,6 +420,12 @@ impl ConnectionDraft {
     }
 
     fn validate_aws(&self) -> Result<(), String> {
+        if self.uses_redshift_data_api() {
+            if self.ssh.is_some() || self.ssm.is_some() || self.kube.is_some() {
+                return Err("Choose one connection route for Redshift.".into());
+            }
+            crate::aws::data_api::Target::from_draft(self)?;
+        }
         if let Some(ssm) = &self.ssm {
             if self.ssh.is_some() {
                 return Err("Choose either an SSH tunnel or AWS SSM port forwarding.".into());
@@ -443,7 +475,7 @@ impl ConnectionDraft {
                 validate_identity("AWS secret ARN or name", id, 2048)?;
                 crate::aws::validate_secret_reference(id)?;
             }
-            if self.uses_iam_auth() {
+            if self.uses_iam_auth() && !self.uses_redshift_data_api() {
                 let has_explicit_ca = self.ca_certificate_pem.is_some()
                     || self.aws_ca_bundle.unwrap_or_default() != AwsCaBundle::None;
                 if self.tls_mode != TlsMode::VerifyFull
@@ -496,6 +528,7 @@ impl ConnectionDraft {
             && self.ssh == other.ssh
             && self.ssm == other.ssm
             && self.kube == other.kube
+            && self.uses_redshift_data_api() == other.uses_redshift_data_api()
             && self.aws == other.aws
             && self.aws_ca_bundle.unwrap_or_default() == other.aws_ca_bundle.unwrap_or_default()
     }
@@ -560,6 +593,7 @@ pub(crate) fn example() -> ConnectionDraft {
         aws: None,
         ssm: None,
         kube: None,
+        redshift_data_api: None,
         client_certificate_path: String::new(),
         client_key_path: String::new(),
         client_certificate_auth: false,

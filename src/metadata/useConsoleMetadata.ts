@@ -8,6 +8,8 @@ import {
   type Ref,
 } from "vue";
 import type { ConnectionProfile } from "../connections/types";
+import { listDatabases } from "../connections/api";
+import { draftFromProfile } from "../connections/form";
 import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
 import {
   CATALOG_TTL_MS,
@@ -153,6 +155,16 @@ export function useConsoleMetadata(options: {
     const profile = options.profile.value;
     if (!desktop || !profile) return;
     void ensure(databaseLists, routeKey(profile), async () => {
+      if (profile.redshiftDataApi) {
+        const names = await listDatabases(
+          draftFromProfile(profile),
+          { action: "forget" },
+          { action: "forget" },
+        );
+        return profile.databases.length
+          ? names.filter((name) => profile.databases.includes(name))
+          : names;
+      }
       const listing = await api.children(profile.id, null, false);
       return listing.nodes
         .filter((node) => node.kind === "database")
@@ -195,7 +207,8 @@ export function useConsoleMetadata(options: {
   const completionKey = computed(() => {
     const profile = options.profile.value;
     const database = options.database.value;
-    if (!desktop || !profile || !database) return null;
+    if (!desktop || !profile || profile.redshiftDataApi || !database)
+      return null;
     if (options.routeCurrent && !options.routeCurrent.value) return null;
     const path = options.searchPath?.value ?? null;
     const confirmed = options.sessionDatabase?.value;

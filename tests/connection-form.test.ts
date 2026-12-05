@@ -28,6 +28,26 @@ const original: ConnectionProfile = {
 };
 
 describe("connection form rules", () => {
+  it.each(["redshiftProvisioned", "redshiftServerless"] as const)(
+    "gives a new %s profile a 60-second connect timeout",
+    (preset) => {
+      expect(
+        connectionPayload(emptyDraft(preset), "forget", "").draft,
+      ).toMatchObject({ connectTimeoutSeconds: 60, queryTimeoutSeconds: 30 });
+    },
+  );
+
+  it("preserves a saved Redshift profile's connect timeout", () => {
+    const profile = {
+      ...original,
+      engine: "redshift" as const,
+      connectTimeoutSeconds: 18,
+    };
+    expect(
+      connectionPayload(draftFromProfile(profile), "keep", "").draft,
+    ).toMatchObject({ connectTimeoutSeconds: 18 });
+  });
+
   it("keeps read-only when editing a production profile and sends it on save", () => {
     const profile = { ...original, readOnly: true };
     const draft = draftFromProfile(profile);

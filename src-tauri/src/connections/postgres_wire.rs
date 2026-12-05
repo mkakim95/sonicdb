@@ -104,6 +104,9 @@ pub(crate) async fn open(
     draft: &ConnectionDraft,
     ssh: Option<&crate::ssh::SshLease>,
 ) -> Result<(Stream, Route), String> {
+    if draft.uses_redshift_data_api() {
+        return Err("This operation requires a Redshift database connection. The selected profile uses Redshift Data API.".into());
+    }
     if let Some(ssh) = ssh {
         let route = Route::Ssh(ssh.clone(), draft.host.clone(), draft.port);
         return Ok((route.open().await?, route));

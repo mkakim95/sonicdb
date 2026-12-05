@@ -222,13 +222,16 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
 
 // The sidebar shows each connection's session state; the query toolbar shows
 // only activity that needs attention.
-async function workbench(page: import("@playwright/test").Page) {
-  await installNativeMock(page, () => {
+async function workbench(
+  page: import("@playwright/test").Page,
+  engine: "postgresql" | "redshift" = "postgresql",
+) {
+  const setup = (engine: "postgresql" | "redshift") => {
     const profiles = ["Warehouse", "Analytics"].map((name, index) => ({
       ...window.__nativeProfileDefaults,
       id: `p${index + 1}`,
       name,
-      engine: "postgresql" as const,
+      engine,
       host: "localhost",
       port: 5432,
       database: "test",
@@ -257,6 +260,7 @@ async function workbench(page: import("@playwright/test").Page) {
             // `lose` reports a session the server no longer holds; `hold`
             // stays running until the test cancels or closes it.
             const lost = args.sql.includes("lose");
+            const connecting = args.sql.includes("hold_connection");
             // `begin` and `fail` open a block that outlives the statement;
             // `commit` ends it. The start is stamped when the block opens, the
             // way the ReadyForQuery observer stamps it.
@@ -274,14 +278,14 @@ async function workbench(page: import("@playwright/test").Page) {
               currentDatabase: null,
               searchPath: null,
               profileId: args.profileId,
-              engine: "postgresql" as const,
-              activity: "running",
+              engine,
+              activity: connecting ? "connecting" : "running",
               transaction,
               // A lost session held state unless the statement says it
               // was a state-free read the backend could prove clean.
               affinity:
                 lost && !args.sql.includes("clean") ? "unknown" : "clean",
-              connected: true,
+              connected: !connecting,
               queryId: args.queryId,
               transactionStartedAt:
                 transaction === "none"
@@ -375,7 +379,8 @@ async function workbench(page: import("@playwright/test").Page) {
         }),
       },
     });
-  });
+  };
+  await installNativeMock(page, setup, engine);
   await page.goto("/");
 }
 
@@ -495,6 +500,26 @@ test("each connection shows its own session state without a redundant header", a
     .click();
   await expect(page.locator(".query-controls [role='status']")).toHaveCount(0);
   await expect(row(page, "Analytics")).toContainText("Lost");
+});
+
+test("a Redshift query mentions a possible wake-up only while connecting", async ({
+  page,
+}) => {
+  await workbench(page, "redshift");
+  await runOn(page, "p1", "select 1 /* hold_connection */");
+  const hint = page
+    .getByRole("status")
+    .filter({ hasText: /may be waking up/i });
+  await expect(hint).toBeVisible();
+  await page.getByRole("button", { name: "Cancel query" }).click();
+  await expect(hint).toHaveCount(0);
+
+  await runOn(page, "p1", "select 1 /* hold */");
+  await expect(page.locator(".query-controls [role='status']")).toHaveText(
+    "Running",
+  );
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel query" }).click();
 });
 
 test("Reconnect preserves SQL and waits for a manual Run after session loss", async ({

@@ -56,6 +56,20 @@ pub(super) async fn response(
     ),
     String,
 > {
+    response_with_limit(request, 256 * 1024).await
+}
+
+async fn response_with_limit(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<
+    (
+        reqwest::StatusCode,
+        reqwest::header::HeaderMap,
+        Zeroizing<String>,
+    ),
+    String,
+> {
     let mut response = request
         .send()
         .await
@@ -67,7 +81,7 @@ pub(super) async fn response(
         .await
         .map_err(|_| "Could not read the AWS API response.")?
     {
-        if body.len() + chunk.len() > 256 * 1024 {
+        if body.len() + chunk.len() > limit {
             return Err("The AWS API response exceeds the size limit.".into());
         }
         body.extend_from_slice(&chunk);
@@ -77,7 +91,14 @@ pub(super) async fn response(
 }
 
 pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizing<String>, String> {
-    let (status, headers, text) = response(request).await?;
+    receive_with_limit(request, 256 * 1024).await
+}
+
+pub(super) async fn receive_with_limit(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<Zeroizing<String>, String> {
+    let (status, headers, text) = response_with_limit(request, limit).await?;
     if !status.is_success() {
         let json = serde_json::from_str::<serde_json::Value>(&text).ok();
         let fields = if text.trim_start().starts_with('<') {
@@ -154,6 +175,25 @@ pub(super) async fn signed(
     body: &str,
     credentials: &Credentials,
 ) -> Result<Zeroizing<String>, String> {
+    receive(signed_request(
+        client,
+        service,
+        region,
+        target,
+        body,
+        credentials,
+    )?)
+    .await
+}
+
+pub(super) fn signed_request(
+    client: &reqwest::Client,
+    service: &str,
+    region: &str,
+    target: Option<&str>,
+    body: &str,
+    credentials: &Credentials,
+) -> Result<reqwest::RequestBuilder, String> {
     let host = host(service, region)?;
     let mut headers = BTreeMap::new();
     if let Some(target) = target {
@@ -170,7 +210,7 @@ pub(super) async fn signed(
     for (name, value) in headers {
         request = request.header(name, value);
     }
-    receive(request).await
+    Ok(request)
 }
 
 pub(super) fn xml(body: &str) -> Result<BTreeMap<String, String>, String> {

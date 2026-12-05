@@ -22,6 +22,10 @@ iamEndpointPort?: number | null, database: string, username: string, tlsMode: Tl
  */
 kube?: KubeSettings | null,
 /**
+ * Use HTTPS to submit independent statements to Redshift.
+ */
+redshiftDataApi?: boolean | null,
+/**
  * Empty in old profiles; identity files are read only when connecting.
  */
 clientCertificatePath: string, clientKeyPath: string,

@@ -207,10 +207,12 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   const current = colors.value[profile.id];
   return [
     { id: "console", label: "New Query Console", glyph: "›_" },
-    ...(desktop
+    ...(desktop && !profile.redshiftDataApi
       ? [{ id: "monitor", label: "Database monitor…", glyph: "◷" }]
       : []),
-    ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+    ...(desktop && !profile.redshiftDataApi
+      ? [{ id: "refresh", label: "Refresh", glyph: "↻" }]
+      : []),
     { id: "edit", label: "Edit…", glyph: "✎", separated: true },
     { id: "duplicate", label: "Duplicate", glyph: "⧉" },
     {
@@ -515,7 +517,12 @@ const refreshProfile = computed(
 );
 defineExpose({
   collapseAll,
-  canRefresh: computed(() => desktop && !!refreshProfile.value),
+  canRefresh: computed(
+    () =>
+      desktop &&
+      !!refreshProfile.value &&
+      !refreshProfile.value.redshiftDataApi,
+  ),
   refreshCurrent: () => {
     if (refreshProfile.value) refresh(refreshProfile.value);
   },
@@ -819,7 +826,11 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               :style="indent(row.depth)"
               :title="`${row.profile.name} · ${connectionAddress(row.profile)} · ${engineLabel(row.profile)} · ${connectionLabel(stateOf(row.profileId))}`"
               :aria-level="row.depth + 1"
-              :aria-expanded="desktop ? opened(row.profileId) : undefined"
+              :aria-expanded="
+                desktop && !row.profile.redshiftDataApi
+                  ? opened(row.profileId)
+                  : undefined
+              "
               :aria-selected="selected(row)"
               :aria-busy="rootOf(row.profileId)?.loading || undefined"
               @click="toggleConnection(row.profile)"
@@ -832,7 +843,11 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               "
             >
               <span class="explorer-twisty" aria-hidden="true">{{
-                desktop ? (opened(row.profileId) ? "▼" : "▶") : ""
+                desktop && !row.profile.redshiftDataApi
+                  ? opened(row.profileId)
+                    ? "▼"
+                    : "▶"
+                  : ""
               }}</span>
               <TreeIcon :kind="row.profile.engine" />
               <span class="connection-item-main"

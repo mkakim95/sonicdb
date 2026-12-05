@@ -145,13 +145,15 @@ function changeIamEndpointPort(event: Event) {
   <ConnectionSection
     title="Route &amp; SSH"
     :detail="
-      route === 'ssh'
-        ? 'SSH tunnel'
-        : route === 'ssm'
-          ? 'AWS SSM'
-          : route === 'kube'
-            ? 'Kubernetes'
-            : 'Direct'
+      route === 'redshiftDataApi'
+        ? 'Redshift Data API'
+        : route === 'ssh'
+          ? 'SSH tunnel'
+          : route === 'ssm'
+            ? 'AWS SSM'
+            : route === 'kube'
+              ? 'Kubernetes'
+              : 'Direct'
     "
   >
     <ConnectionField
@@ -171,6 +173,9 @@ function changeIamEndpointPort(event: Event) {
           AWS SSM port forwarding
         </option>
         <option value="kube">Kubernetes port forwarding (kubectl)</option>
+        <option v-if="draft.engine === 'redshift'" value="redshiftDataApi">
+          Redshift Data API (HTTPS)
+        </option>
       </select>
     </ConnectionField>
     <template v-if="draft.kube">
@@ -509,7 +514,11 @@ function changeIamEndpointPort(event: Event) {
       Saving without the tunnel removes the saved SSH credential.
     </p>
   </ConnectionSection>
-  <ConnectionSection title="TLS / SSL" :detail="useSsl ? draft.tlsMode : 'Off'">
+  <ConnectionSection
+    v-if="!draft.redshiftDataApi"
+    title="TLS / SSL"
+    :detail="useSsl ? draft.tlsMode : 'Off'"
+  >
     <ConnectionField
       class="connection-wide"
       checkbox

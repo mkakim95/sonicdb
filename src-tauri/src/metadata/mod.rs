@@ -879,6 +879,15 @@ pub async fn list_databases(
     request: Option<crate::ssh::TunnelRequest>,
 ) -> Result<Vec<String>, String> {
     draft.validate_config()?;
+    if draft.uses_redshift_data_api() {
+        let mut client = crate::aws::data_api::Client::new(draft)?;
+        return tokio::time::timeout(
+            Duration::from_secs(draft.connect_timeout_seconds),
+            client.databases(),
+        )
+        .await
+        .map_err(|_| "Listing databases through Redshift Data API timed out.")?;
+    }
     if draft.ssh.is_some() && request.is_none() {
         return Err("The SSH tunnel was not opened.".into());
     }

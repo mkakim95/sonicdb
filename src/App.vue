@@ -29,6 +29,8 @@ import { kubeRouteLabel } from "./connections/kube";
 import { serverLabel } from "./queries/sessions";
 import { tableRouteMatches } from "./queries/tableRoute";
 import QueryExportDialog from "./components/QueryExportDialog.vue";
+import RedshiftS3Dialog from "./components/RedshiftS3Dialog.vue";
+import type { RedshiftS3Options } from "./queries/redshiftS3";
 import { useQueryExport } from "./queries/useQueryExport";
 import type { HistoryEntry } from "./queries/history";
 import {
@@ -687,6 +689,11 @@ async function doRun(mode: RunMode = "default") {
     )
       return;
     editor.value?.highlightExecution(range.from, range.from + range.sql.length);
+    if (
+      activeProfile.value?.redshiftDataApi &&
+      session.value.transactionMode === "manual"
+    )
+      sessions.setTransactionMode(id, "auto");
     try {
       await runQuery(
         fullDocument,
@@ -723,8 +730,54 @@ const {
   targetKey: () => getBinding(activeId.value)?.targetKey ?? null,
   currentKey: (id) =>
     profiles.value.find((p) => p.id === id)?.targetKey ?? null,
+  usesDataApi: (id) =>
+    Boolean(
+      profiles.value.find((profile) => profile.id === id)?.redshiftDataApi,
+    ),
   desktop,
 });
+const redshiftS3 = ref<{
+  query: string;
+  profileId: string;
+  targetKey: string;
+  database: string;
+  target: string;
+  readOnly: boolean;
+} | null>(null);
+function openRedshiftS3() {
+  const profile = activeProfile.value;
+  if (profile?.engine !== "redshift") return;
+  const database = activeDatabase.value;
+  const binding = getBinding(activeId.value);
+  redshiftS3.value = {
+    query: captureExecution(activeTab.value.state, "redshift").sql,
+    profileId: profile.id,
+    targetKey: binding?.targetKey ?? profile.targetKey ?? "",
+    database,
+    target: [profile.name, database].filter(Boolean).join(" · "),
+    readOnly: profile.readOnly,
+  };
+}
+function openRedshiftS3Sql(sql: string, command: RedshiftS3Options["command"]) {
+  const request = redshiftS3.value;
+  if (!request) return;
+  redshiftS3.value = null;
+  const profile = profiles.value.find((item) => item.id === request.profileId);
+  const title = command === "unload" ? "UNLOAD to S3" : "COPY from S3";
+  if (
+    profile?.engine === "redshift" &&
+    request.targetKey &&
+    profile.targetKey === request.targetKey
+  ) {
+    openConsole({ profile, database: request.database, sql, title });
+  } else {
+    editor.value?.captureScroll();
+    const tab = add(sql, title);
+    sessions.note(tab.id, "Choose the Redshift connection for this statement.");
+  }
+  if (verticalMode.value === "results") toggleVertical("results");
+  void nextTick(() => editor.value?.focus());
+}
 // Recall binds only to the route on which the statement actually ran.
 function recallIntoNewTab(sql: string, entry: HistoryEntry) {
   editor.value?.captureScroll();
@@ -1082,6 +1135,7 @@ const paletteCommands = computed(() =>
           @run="runFromKeyboard()"
           @run-mode="runWithMode($event)"
           @export-query="openQueryExport()"
+          @redshift-s3="openRedshiftS3"
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @reconnect="reconnect"
@@ -1379,6 +1433,14 @@ const paletteCommands = computed(() =>
       "
       @close="closeQueryExport()"
       @export="startQueryExport"
+    />
+    <RedshiftS3Dialog
+      v-if="redshiftS3"
+      :initial-query="redshiftS3.query"
+      :target="redshiftS3.target"
+      :read-only="redshiftS3.readOnly"
+      @open="openRedshiftS3Sql"
+      @close="redshiftS3 = null"
     />
   </main>
 </template>

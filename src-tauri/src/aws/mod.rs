@@ -1,5 +1,6 @@
 mod api;
 pub(crate) mod config;
+pub(crate) mod data_api;
 pub(crate) mod discovery;
 pub(crate) mod model;
 mod secrets;

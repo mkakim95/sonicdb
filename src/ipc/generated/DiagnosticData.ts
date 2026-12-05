@@ -3,6 +3,9 @@ import type { ClickHouseMerge } from "./ClickHouseMerge";
 import type { ClickHouseMutation } from "./ClickHouseMutation";
 import type { ClickHouseReplica } from "./ClickHouseReplica";
 import type { PostgresDiagnosticSession } from "./PostgresDiagnosticSession";
+import type { RedshiftLoadErrors } from "./RedshiftLoadErrors";
 import type { RedshiftLock } from "./RedshiftLock";
+import type { RedshiftPerformance } from "./RedshiftPerformance";
+import type { RedshiftTableHealth } from "./RedshiftTableHealth";
 
-export type DiagnosticData = { "kind": "blocking", "rows": Array<PostgresDiagnosticSession> } | { "kind": "redshiftLocks", "rows": Array<RedshiftLock> } | { "kind": "transactions", "rows": Array<PostgresDiagnosticSession> } | { "kind": "mutations", "rows": Array<ClickHouseMutation> } | { "kind": "merges", "rows": Array<ClickHouseMerge> } | { "kind": "replicas", "rows": Array<ClickHouseReplica> };
+export type DiagnosticData = { "kind": "blocking", "rows": Array<PostgresDiagnosticSession> } | { "kind": "redshiftLocks", "rows": Array<RedshiftLock> } | { "kind": "redshiftTableHealth", "rows": Array<RedshiftTableHealth> } | { "kind": "redshiftPerformance", "rows": RedshiftPerformance } | { "kind": "redshiftLoadErrors", "rows": RedshiftLoadErrors } | { "kind": "transactions", "rows": Array<PostgresDiagnosticSession> } | { "kind": "mutations", "rows": Array<ClickHouseMutation> } | { "kind": "merges", "rows": Array<ClickHouseMerge> } | { "kind": "replicas", "rows": Array<ClickHouseReplica> };

@@ -52,7 +52,11 @@ const ticked = (event: Event) =>
         </label>
         <label class="connection-wide"
           >Authentication
-          <select v-model="draft.aws.auth" @change="changeAwsAuth">
+          <select
+            v-model="draft.aws.auth"
+            :disabled="!!draft.redshiftDataApi"
+            @change="changeAwsAuth"
+          >
             <option value="password">Username &amp; password</option>
             <option value="iam">AWS IAM</option>
             <option value="secretsManager">AWS Secrets Manager</option>
@@ -66,7 +70,12 @@ const ticked = (event: Event) =>
           <input
             v-bind="inputAttrs"
             v-model.trim="draft.aws.region"
-            :placeholder="endpoint?.region ?? 'Use AWS profile or environment'"
+            :placeholder="
+              endpoint?.region ??
+              (draft.redshiftDataApi
+                ? 'us-east-1'
+                : 'Use AWS profile or environment')
+            "
             spellcheck="false"
           />
         </ConnectionField>
@@ -110,7 +119,14 @@ const ticked = (event: Event) =>
           password requires a database user.
         </p>
         <template v-if="iam">
-          <p class="connection-wide connection-help">
+          <p
+            v-if="draft.redshiftDataApi"
+            class="connection-wide connection-help"
+          >
+            Run individual SQL statements over HTTPS with the selected AWS
+            profile.
+          </p>
+          <p v-else class="connection-wide connection-help">
             IAM requires verified TLS. Temporary database credentials refresh
             automatically.
           </p>
@@ -132,11 +148,15 @@ const ticked = (event: Event) =>
               spellcheck="false"
             />
           </ConnectionField>
-          <label
+          <ConnectionField
             v-if="draft.aws.service === 'redshiftServerless'"
             class="connection-wide"
+            field="awsWorkgroup"
+            :issue="form.fieldIssue.value"
+            v-slot="{ inputAttrs }"
             >Workgroup name
             <input
+              v-bind="inputAttrs"
               v-model.trim="draft.aws.workgroupName"
               :placeholder="
                 endpoint?.service === 'redshiftServerless'
@@ -145,9 +165,10 @@ const ticked = (event: Event) =>
               "
               spellcheck="false"
             />
-          </label>
+          </ConnectionField>
           <template
             v-if="
+              !draft.redshiftDataApi &&
               draft.aws.service === 'redshiftProvisioned' &&
               draft.username.trim()
             "

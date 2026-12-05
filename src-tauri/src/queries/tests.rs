@@ -1,5 +1,44 @@
 use super::*;
 
+#[tokio::test]
+async fn stalled_redshift_query_connection_explains_a_possible_wake_up() {
+    use crate::connections::model::{example, TlsMode};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = example();
+    draft.engine = Engine::Redshift;
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    draft.tls_mode = TlsMode::Disable;
+    draft.connect_timeout_seconds = 1;
+    let manager = SessionManager::default();
+    let profile = uuid::Uuid::new_v4().to_string();
+    let query = uuid::Uuid::new_v4().to_string();
+    let (slot, control, _) = manager
+        .reserve("sql-1", &profile, "", &query, "SELECT 1")
+        .unwrap();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        manager.run(slot, control, query, "SELECT 1".into(), async {
+            Ok((draft, String::new(), None))
+        }),
+    )
+    .await
+    .expect("query connection should honor the connect timeout");
+    assert_eq!(outcome.status, QueryStatus::Failed);
+    assert!(
+        outcome
+            .message
+            .contains("Redshift connection timed out after 1 second"),
+        "{}",
+        outcome.message
+    );
+    assert!(
+        outcome.message.contains("may be waking up"),
+        "{}",
+        outcome.message
+    );
+}
+
 #[test]
 fn postgres_analysis_context_is_bound_to_the_selected_result_and_live_profile() {
     let manager = SessionManager::default();

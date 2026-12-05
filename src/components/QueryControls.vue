@@ -4,7 +4,7 @@ import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import ConnectionMenu from "./ConnectionMenu.vue";
 import AwsSessionStatus from "./AwsSessionStatus.vue";
-import { awsSessionProfiles } from "../connections/aws";
+import { awsSessionProfiles, REDSHIFT_WAKE_UP_HINT } from "../connections/aws";
 import { shortcutLabel } from "../platform/shortcutLabels";
 import DatabaseMenu from "./DatabaseMenu.vue";
 import { useMenu } from "./useMenu";
@@ -76,6 +76,7 @@ const emit = defineEmits<{
   runMode: [mode: "current" | "selection" | "all"];
   exportQuery: [];
   exportLoaded: [format: "csv" | "json"];
+  redshiftS3: [];
   toggleEditor: [];
   cancel: [];
   disconnect: [];
@@ -104,6 +105,10 @@ function chooseExport(format?: "csv" | "json") {
   closeExportMenu();
   if (format) emit("exportLoaded", format);
   else emit("exportQuery");
+}
+function chooseRedshiftS3() {
+  closeExportMenu();
+  emit("redshiftS3");
 }
 const disconnectDialog = ref<HTMLDialogElement | null>(null);
 const switchDialog = ref<HTMLDialogElement | null>(null);
@@ -208,6 +213,9 @@ const engine = computed(() =>
     : (props.profiles.find((p) => p.id === props.session.profileId)?.engine ??
       props.session.snapshot?.engine),
 );
+const canOpenRedshiftS3 = computed(
+  () => engine.value === "redshift" && props.desktop && !props.session.closing,
+);
 /**
  * Choosing another database reconnects a bound tab, which rolls back whatever
  * its session holds open — so that, and only that, is asked about first.
@@ -267,10 +275,16 @@ function cancelSwitch() {
   switchModal.close();
   pendingSwitch.value = null;
 }
+const usesDataApi = computed(
+  () =>
+    props.profiles.find((profile) => profile.id === props.session.profileId)
+      ?.redshiftDataApi,
+);
 const manualTransactions = computed(() =>
   established.value
     ? props.session.snapshot?.capabilities.includes("manualTransactions")
-    : engine.value === "postgresql" || engine.value === "redshift",
+    : (engine.value === "postgresql" || engine.value === "redshift") &&
+      !usesDataApi.value,
 );
 defineExpose({ chooseConnection });
 </script>
@@ -533,7 +547,11 @@ defineExpose({ chooseConnection });
           aria-label="Export"
           aria-haspopup="menu"
           :aria-expanded="exportMenuOpen"
-          :disabled="(!canRun || exportingQuery) && !canExportLoaded"
+          :disabled="
+            (!canRun || exportingQuery) &&
+            !canExportLoaded &&
+            !canOpenRedshiftS3
+          "
           @click="exportMenuOpen ? closeExportMenu() : openExportMenu()"
         >
           Export… <span aria-hidden="true">▾</span>
@@ -562,18 +580,26 @@ defineExpose({ chooseConnection });
           >
             Loaded rows as JSON…
           </button>
-          <hr class="menu-separator" />
-          <span class="export-menu-heading"
-            >Runs again on a separate read-only connection</span
-          >
-          <button
-            class="menu-item"
-            role="menuitem"
-            :disabled="!canRun || exportingQuery"
-            @click="chooseExport()"
-          >
-            Execute query and export all rows…
-          </button>
+          <template v-if="!usesDataApi">
+            <hr class="menu-separator" />
+            <span class="export-menu-heading"
+              >Runs again on a separate read-only connection</span
+            >
+            <button
+              class="menu-item"
+              role="menuitem"
+              :disabled="!canRun || exportingQuery"
+              @click="chooseExport()"
+            >
+              Execute query and export all rows…
+            </button>
+          </template>
+          <template v-if="canOpenRedshiftS3">
+            <hr class="menu-separator" />
+            <button class="menu-item" role="menuitem" @click="chooseRedshiftS3">
+              Redshift S3…
+            </button>
+          </template>
         </div>
       </div>
       <span v-if="!desktop" class="connection-hint"
@@ -632,7 +658,19 @@ defineExpose({ chooseConnection });
       </button>
     </div>
   </div>
-  <p v-if="lost && reopensOnRun" class="query-notice" role="status">
+  <p
+    v-if="
+      activity === 'connecting' &&
+      engine === 'redshift' &&
+      !session.snapshot?.connected &&
+      !session.cancelling
+    "
+    class="query-notice"
+    role="status"
+  >
+    {{ REDSHIFT_WAKE_UP_HINT }}
+  </p>
+  <p v-else-if="lost && reopensOnRun" class="query-notice" role="status">
     The connection dropped. This session held no transaction or session
     settings, so Run reconnects automatically.
   </p>

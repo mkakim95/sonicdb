@@ -270,7 +270,7 @@ async fn postgresql_startup_errors_report_sqlstate_without_server_details() {
 }
 
 #[tokio::test]
-async fn redshift_connect_timeout_names_the_selected_engine() {
+async fn redshift_connect_timeout_explains_a_possible_wake_up() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut draft = example();
     draft.engine = Engine::Redshift;
@@ -282,7 +282,11 @@ async fn redshift_connect_timeout_names_the_selected_engine() {
         .await
         .err()
         .unwrap();
-    assert_eq!(error, "Redshift connection timed out.");
+    assert!(
+        error.contains("Redshift connection timed out after 1 second"),
+        "{error}"
+    );
+    assert!(error.contains("may be waking up"), "{error}");
 }
 
 #[tokio::test]

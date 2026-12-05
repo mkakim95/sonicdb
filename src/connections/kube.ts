@@ -1,4 +1,5 @@
 import type { ConnectionDraft, KubeSettings } from "./types";
+import { redshiftDataApiWarehouse } from "./aws";
 
 // Mirrors `kube::model` in Rust, which has the final say.
 const kinds = new Set([
@@ -109,7 +110,12 @@ export function kubeRouteLabel(kube: KubeSettings): string {
 
 /** The address a profile is shown by in lists, menus and tab details. */
 export function connectionAddress(
-  profile: Pick<ConnectionDraft, "host" | "kube">,
+  profile: Pick<
+    ConnectionDraft,
+    "host" | "kube" | "aws" | "endpointHostname" | "redshiftDataApi"
+  >,
 ): string {
+  if (profile.redshiftDataApi)
+    return redshiftDataApiWarehouse(profile) || "Redshift Data API";
   return profile.kube ? `k8s ${kubeRouteLabel(profile.kube)}` : profile.host;
 }

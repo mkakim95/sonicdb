@@ -8,6 +8,9 @@ import type {
 import type { AwsDatabaseResource } from "../ipc/generated/AwsDatabaseResource";
 
 export const awsRegions = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+export const REDSHIFT_CONNECT_TIMEOUT_SECONDS = 60;
+export const REDSHIFT_WAKE_UP_HINT =
+  "The Redshift cluster or workgroup may be waking up.";
 
 export const connectionPresets: ReadonlyArray<{
   preset: ConnectionPreset;
@@ -87,6 +90,22 @@ export function awsSettings(service: AwsService): AwsSettings {
     autoCreateUser: false,
     dbGroups: "",
   };
+}
+
+export function redshiftDataApiWarehouse(
+  draft: Pick<ConnectionDraft, "aws" | "host" | "endpointHostname">,
+): string {
+  const aws = draft.aws;
+  const endpoint = awsEndpoint(databaseEndpointHostname(draft));
+  const identifier =
+    aws?.service === "redshiftServerless"
+      ? aws.workgroupName
+      : aws?.clusterIdentifier;
+  return (
+    identifier ||
+    (endpoint?.service === aws?.service ? endpoint?.identifier : "") ||
+    ""
+  );
 }
 
 export function usesIam(draft: ConnectionDraft) {

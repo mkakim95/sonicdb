@@ -545,6 +545,15 @@ pub async fn export_query(
     if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
         return Err("SQL must contain between 1 byte and 1 MiB, without NUL characters.".into());
     }
+    let current = connections::profile_target(
+        app.clone(),
+        app.state::<connections::ConnectionsState>().inner(),
+        profile_id.clone(),
+    )
+    .await?;
+    if current.uses_redshift_data_api() {
+        return Err("For complete results over Redshift Data API, use UNLOAD to S3. You can also export the rows already loaded.".into());
+    }
     let guard = export::ExportGuard::acquire(state.export_busy.clone())?;
     let progress = Arc::new(full_export::Progress::default());
     let registration = full_export::Registration::new(
@@ -583,6 +592,9 @@ pub async fn export_query(
         };
         if draft.target_key() != target_key {
             return Err("The connection route changed. Choose the intended connection and run the query again before exporting.".into());
+        }
+        if draft.uses_redshift_data_api() {
+            return Err("For complete results over Redshift Data API, use UNLOAD to S3.".into());
         }
         let wire_query = match draft.engine {
             Engine::PostgreSql | Engine::Redshift => {

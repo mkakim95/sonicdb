@@ -14,6 +14,8 @@ async function setup(
       const state = {
         calls: [] as string[],
         fail: false,
+        showAlerts: false,
+        rejectLoadErrors: false,
         rowCount: 1,
         limitedVisibility: false,
         holdSection: "",
@@ -133,6 +135,104 @@ async function setup(
                           granted: true,
                         },
                       ],
+                    },
+                    truncated: false,
+                    limitedVisibility: true,
+                  };
+                }
+                if (kind === "redshiftTableHealth") {
+                  return {
+                    data: {
+                      kind,
+                      rows: [
+                        {
+                          schema: "public",
+                          table: "events",
+                          tableId: "51",
+                          sizeMb: "128",
+                          rowCount: "9007199254740993",
+                          unsortedPercent: "12.50",
+                          statsOffPercent: null,
+                          rowSkew: "2.25",
+                          distributionStyle: "KEY(account_id)",
+                          firstSortKey: "account_id",
+                          sortKeyCount: "2",
+                          sortKeys: "account_id, created_at",
+                        },
+                      ],
+                    },
+                    truncated: false,
+                    limitedVisibility: false,
+                  };
+                }
+                if (kind === "redshiftPerformance") {
+                  return {
+                    data: {
+                      kind,
+                      rows: {
+                        queries: [
+                          {
+                            queryId: "9007199254740993",
+                            queryType: "SELECT",
+                            status: "success",
+                            startedAt: "2026-12-04 12:30:00",
+                            queueTimeUs: "1250000",
+                            executionTimeUs: "22100",
+                            spilledLocalBlocks: "7",
+                            spilledRemoteBlocks: "0",
+                            nestedLoopSteps: "1",
+                            broadcastSteps: "2",
+                            redistributionSteps: "3",
+                            query: "SELECT * FROM events",
+                          },
+                        ],
+                        alerts: state.showAlerts
+                          ? [
+                              {
+                                queryId: "611",
+                                occurredAt: "2026-12-04 12:30:00",
+                                event: "Nested Loop Join in the query plan",
+                                solution: "Review the join predicates.",
+                              },
+                            ]
+                          : [],
+                        stepNotice: null,
+                        alertsNotice: state.showAlerts
+                          ? null
+                          : "This Redshift endpoint does not expose STL_ALERT_EVENT_LOG.",
+                        alertsTruncated: false,
+                      },
+                    },
+                    truncated: false,
+                    limitedVisibility: true,
+                  };
+                }
+                if (kind === "redshiftLoadErrors") {
+                  if (state.rejectLoadErrors) {
+                    throw new Error(
+                      "This account cannot read SYS_LOAD_ERROR_DETAIL.",
+                    );
+                  }
+                  return {
+                    data: {
+                      kind,
+                      rows: {
+                        source: "stl",
+                        errors: [
+                          {
+                            queryId: "742",
+                            tableId: "51",
+                            startedAt: "2026-12-04 12:30:00",
+                            fileName: "s3://imports/events.csv",
+                            lineNumber: "9007199254740993",
+                            columnName: "id",
+                            columnType: "int4",
+                            position: "0",
+                            errorCode: "1207",
+                            message: "Invalid digit",
+                          },
+                        ],
+                      },
                     },
                     truncated: false,
                     limitedVisibility: true,
@@ -517,6 +617,93 @@ test("Redshift diagnostics show pending locks and visible holders on the same re
   expect(
     await page.evaluate(() => (window as any).__diagnosticsTest.calls),
   ).toEqual(["redshiftLocks"]);
+});
+
+test("Redshift diagnostics preserve large counts and separate query history from unavailable alerts", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "redshift");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Table health", exact: true }).click();
+  await expect(
+    dialog.getByText("9 007 199 254 740 993", { exact: false }),
+  ).toBeVisible();
+  await expect(dialog.getByText("Size: 128 MB", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByText("Stats off: Unavailable", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Sort keys: account_id, created_at", { exact: true }),
+  ).toBeVisible();
+
+  await dialog
+    .getByRole("tab", { name: "Query performance", exact: true })
+    .click();
+  await expect(
+    dialog.getByText("Queue time: 1.25 s", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Execution time: 22.1 ms", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Local spill: 7 blocks", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(
+      "This Redshift endpoint does not expose STL_ALERT_EVENT_LOG.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("No optimizer alerts visible to this account.", {
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.showAlerts = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  const alerts = dialog.getByRole("region", { name: "Optimizer alerts" });
+  await alerts.getByText("1 alert", { exact: true }).click();
+  await expect(
+    alerts.getByText("Nested Loop Join in the query plan"),
+  ).toBeVisible();
+  await expect(
+    alerts.getByText("Legacy query 611", { exact: true }),
+  ).toBeVisible();
+});
+
+test("Redshift load errors identify legacy coverage and surface denied access", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "redshift");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Load errors", exact: true }).click();
+  await expect(
+    dialog.getByText(
+      "STL_LOAD_ERRORS covers only the main provisioned cluster.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Invalid digit", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("s3://imports/events.csv", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Line 9 007 199 254 740 993", { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.rejectLoadErrors = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "This account cannot read SYS_LOAD_ERROR_DETAIL.",
+  );
+  await expect(dialog.getByText("Invalid digit", { exact: true })).toHaveCount(
+    0,
+  );
 });
 
 test("diagnostic cancellation retains the snapshot identity and an idle blocker has no cancel action", async ({

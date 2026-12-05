@@ -4,6 +4,8 @@ import {
   awsSettings,
   connectionPresets,
   databaseEndpointHostname,
+  redshiftDataApiWarehouse,
+  REDSHIFT_CONNECT_TIMEOUT_SECONDS,
   usesAwsDatabaseCredentials,
   usesIam,
   usesSecretsManager,
@@ -32,6 +34,7 @@ export function defaultPort(engine: Engine, tlsMode: TlsMode): number {
 /// What a connection is called when the user has not named it: `user@host`,
 /// the name DataGrip and psql both use for the same thing.
 export function derivedConnectionName(draft: ConnectionDraft): string {
+  if (draft.redshiftDataApi) return redshiftDataApiWarehouse(draft);
   const host = draft.host.trim();
   const username = draft.username.trim();
   if (!host) return "";
@@ -72,7 +75,8 @@ export function emptyDraft(preset: ConnectionPreset | Engine): ConnectionDraft {
     clientCertificatePath: "",
     clientKeyPath: "",
     clientCertificateAuth: false,
-    connectTimeoutSeconds: 10,
+    connectTimeoutSeconds:
+      engine === "redshift" ? REDSHIFT_CONNECT_TIMEOUT_SECONDS : 10,
     queryTimeoutSeconds: 30,
     ssh: null,
     historyEnabled: true,
@@ -118,6 +122,7 @@ export function draftFromProfile(
         ...(profile.awsCaBundle && { awsCaBundle: profile.awsCaBundle }),
         ...(profile.ssm && { ssm: { ...profile.ssm } }),
         ...(profile.kube && { kube: { ...profile.kube } }),
+        ...(profile.redshiftDataApi && { redshiftDataApi: true }),
         clientCertificatePath: profile.clientCertificatePath ?? "",
         clientKeyPath: profile.clientKeyPath ?? "",
         clientCertificateAuth: profile.clientCertificateAuth ?? false,
@@ -173,6 +178,7 @@ export function connectionTargetChanged(
     (draft.awsCaBundle ?? "none") !== (previous.awsCaBundle ?? "none") ||
     differentSettings(draft.aws, previous.aws) ||
     differentSettings(draft.ssm, previous.ssm) ||
+    Boolean(draft.redshiftDataApi) !== Boolean(previous.redshiftDataApi) ||
     differentSettings(draft.kube, previous.kube)
   );
 }
@@ -250,6 +256,7 @@ export type ConnectionField =
   | "iamEndpointPort"
   | "awsRegion"
   | "awsCluster"
+  | "awsWorkgroup"
   | "awsSecret"
   | "route"
   | "ssmTarget"
@@ -295,7 +302,8 @@ export function connectionFieldIssue(
   sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
 ): ConnectionFieldIssue | null {
-  if (!draft.host.trim()) return { field: "host", message: "Host is required" };
+  if (!draft.redshiftDataApi && !draft.host.trim())
+    return { field: "host", message: "Host is required" };
   if (
     !Number.isInteger(Number(draft.port)) ||
     Number(draft.port) < 1 ||
@@ -330,6 +338,37 @@ export function connectionFieldIssue(
   if (draft.aws?.region && !awsRegions.test(draft.aws.region)) {
     return { field: "awsRegion", message: "Enter a valid AWS region" };
   }
+  if (draft.redshiftDataApi) {
+    if (
+      draft.engine !== "redshift" ||
+      !draft.aws?.service.startsWith("redshift") ||
+      !usesIam(draft) ||
+      draft.kube ||
+      draft.ssh ||
+      draft.ssm
+    ) {
+      return {
+        field: "route",
+        message: "Redshift Data API requires the AWS IAM route",
+      };
+    }
+    if (!draft.aws?.region && inferred?.service !== draft.aws?.service) {
+      return {
+        field: "awsRegion",
+        message: "Enter an AWS region for Redshift Data API",
+      };
+    }
+    if (
+      draft.aws?.service === "redshiftServerless" &&
+      !draft.aws.workgroupName.trim() &&
+      inferred?.service !== draft.aws.service
+    ) {
+      return {
+        field: "awsWorkgroup",
+        message: "Enter the Redshift Serverless workgroup name",
+      };
+    }
+  }
   if (usesSecretsManager(draft)) {
     const secretId = draft.aws?.secretId?.trim();
     if (!secretId || new TextEncoder().encode(secretId).length > 2048) {
@@ -344,6 +383,7 @@ export function connectionFieldIssue(
       !!draft.caCertificatePem ||
       (!!draft.awsCaBundle && draft.awsCaBundle !== "none");
     if (
+      !draft.redshiftDataApi &&
       draft.tlsMode !== "verify-full" &&
       !(draft.tlsMode === "verify-ca" && hasExplicitCa)
     )

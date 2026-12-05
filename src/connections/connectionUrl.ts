@@ -1,3 +1,4 @@
+import { REDSHIFT_CONNECT_TIMEOUT_SECONDS } from "./aws";
 import type { Engine, TlsMode } from "./types";
 
 export interface ParsedConnectionUrl {
@@ -259,6 +260,8 @@ function parse(raw: string): ParsedConnectionUrl {
           : DEFAULT_TLS_NOTICE,
       );
     const timeout = params.get("connect_timeout");
+    const defaultTimeout =
+      engine === "redshift" ? REDSHIFT_CONNECT_TIMEOUT_SECONDS : 10;
     if (
       timeout !== undefined &&
       (!/^[0-9]+$/.test(timeout) ||
@@ -283,7 +286,8 @@ function parse(raw: string): ParsedConnectionUrl {
       username: auth.username ?? params.get("user") ?? "",
       password: auth.password ?? params.get("password") ?? null,
       tlsMode,
-      connectTimeoutSeconds: timeout === undefined ? 10 : Number(timeout),
+      connectTimeoutSeconds:
+        timeout === undefined ? defaultTimeout : Number(timeout),
       notices,
     };
   }

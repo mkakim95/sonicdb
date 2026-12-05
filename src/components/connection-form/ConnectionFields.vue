@@ -130,7 +130,7 @@ function pasteHost(event: ClipboardEvent) {
       <option value="clickhouse">ClickHouse</option>
     </select></label
   >
-  <div class="connection-wide connection-row">
+  <div v-if="!draft.redshiftDataApi" class="connection-wide connection-row">
     <ConnectionField
       class="connection-grow"
       field="host"

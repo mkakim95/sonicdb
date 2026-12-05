@@ -168,6 +168,12 @@ export function useConnectionForm(options: {
   // every other client prints it. A tunnel is part of the route, so it shows.
   const summary = computed(() => {
     const current = draft.value;
+    if (current.redshiftDataApi) {
+      const target = derivedConnectionName(current);
+      return target
+        ? `${target}${current.database ? ` / ${current.database}` : ""} through Redshift Data API`
+        : "";
+    }
     const host = current.host.trim();
     if (!host) return "";
     const scheme =
@@ -194,6 +200,7 @@ export function useConnectionForm(options: {
   // DESIGN section 11 forbids disabling verification silently. The tick box is
   // the choice; this line is the form saying out loud what the choice means.
   const transportNote = computed(() => {
+    if (draft.value.redshiftDataApi) return "";
     if (draft.value.ssm)
       return "AWS SSM requires certificate and hostname verification.";
     if (draft.value.kube && !useSsl.value)
@@ -222,15 +229,25 @@ export function useConnectionForm(options: {
   const ssmAside = ref<SsmSettings | null>(null);
   const kubeAside = ref<KubeSettings | null>(null);
   const route = computed(() =>
-    draft.value.ssm
-      ? "ssm"
-      : draft.value.kube
-        ? "kube"
-        : sshEnabled.value
-          ? "ssh"
-          : "direct",
+    draft.value.redshiftDataApi
+      ? "redshiftDataApi"
+      : draft.value.ssm
+        ? "ssm"
+        : draft.value.kube
+          ? "kube"
+          : sshEnabled.value
+            ? "ssh"
+            : "direct",
   );
   function setRoute(value: string) {
+    const dataApi =
+      value === "redshiftDataApi" && draft.value.engine === "redshift";
+    draft.value.redshiftDataApi = dataApi || undefined;
+    if (dataApi) {
+      if (!draft.value.aws) enableAws(true);
+      if (draft.value.aws) draft.value.aws.auth = "iam";
+      changeAwsAuth();
+    }
     enableSsh(value === "ssh");
     if (value === "kube") {
       draft.value.kube = kubeAside.value ?? emptyKubeSettings();
@@ -381,6 +398,8 @@ export function useConnectionForm(options: {
   }
 
   function changeEngine() {
+    if (draft.value.engine !== "redshift")
+      draft.value.redshiftDataApi = undefined;
     if (draft.value.engine !== "postgresql") draft.value.iamEndpointPort = null;
     if (draft.value.engine === "redshift") enableAws(true);
     else if (draft.value.engine === "clickhouse") {

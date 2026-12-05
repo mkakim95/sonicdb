@@ -269,6 +269,7 @@ export function useSchemaExplorer(
     selectedFolder.value = "";
     focused.value = profile.id;
     tree.select(profile.id, ROOT);
+    if (profile.redshiftDataApi) return void open.value.delete(profile.id);
     if (opened(profile.id)) return void open.value.delete(profile.id);
     open.value.add(profile.id);
     if (desktop && !paused(profile.id)) void tree.expand(profile.id, ROOT);
@@ -290,6 +291,7 @@ export function useSchemaExplorer(
   }
 
   function refresh(profile: ConnectionProfile) {
+    if (profile.redshiftDataApi) return;
     selectedFolder.value = "";
     focused.value = profile.id;
     pausedProfiles.value.delete(profile.id);

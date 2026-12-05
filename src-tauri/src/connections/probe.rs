@@ -34,6 +34,13 @@ pub async fn test_with_tunnel(
         return Err("The SSH tunnel was not opened.".into());
     }
     let started = std::time::Instant::now();
+    if draft.uses_redshift_data_api() {
+        crate::queries::redshift_data::probe(&draft).await?;
+        return Ok(ConnectionTestResult {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            message: "Connection test successful using Redshift Data API.".into(),
+        });
+    }
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(draft.connect_timeout_seconds);
     let tunnel = match &request {
@@ -69,7 +76,9 @@ async fn postgres(
         postgres_wire::connect_catalog(draft, password, tunnel, "SonicDB connection test", timeout),
     )
     .await
-    .map_err(|_| "Connection timed out. Check the host, port and network.")??;
+    .map_err(|_| {
+        draft.connect_timeout_message("Connection timed out. Check the host, port and network.")
+    })??;
     let row = tokio::time::timeout(
         Duration::from_secs(draft.query_timeout_seconds),
         client.simple_query("SELECT 1"),
@@ -317,6 +326,29 @@ mod tests {
         assert!(started.elapsed().as_secs_f64() >= 1.8);
         assert!(started.elapsed().as_secs_f64() < 2.5);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn stalled_redshift_probe_explains_a_possible_wake_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut draft = example();
+        draft.engine = Engine::Redshift;
+        draft.host = "127.0.0.1".into();
+        draft.port = listener.local_addr().unwrap().port();
+        draft.tls_mode = TlsMode::Disable;
+        draft.connect_timeout_seconds = 1;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            test(draft, String::new()),
+        )
+        .await
+        .expect("connection test should honor the connect timeout")
+        .unwrap_err();
+        assert!(
+            result.contains("Redshift connection timed out after 1 second"),
+            "{result}"
+        );
+        assert!(result.contains("may be waking up"), "{result}");
     }
 
     #[tokio::test]
