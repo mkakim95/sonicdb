@@ -357,17 +357,7 @@ impl ProfileStore {
         ssh_passphrase: PasswordChange,
     ) -> Result<SaveConnectionResult, String> {
         draft.validate()?;
-        let password = if draft.uses_iam_auth() {
-            if matches!(password, PasswordChange::Replace { .. }) {
-                return Err(
-                    "A database password cannot be saved or used with AWS IAM authentication."
-                        .into(),
-                );
-            }
-            PasswordChange::Forget
-        } else {
-            password
-        };
+        let password = password_change(&draft, password)?;
         // Serialize cross-instance edits before reading old credential references.
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(|_| STORAGE_ERROR)?;
@@ -506,7 +496,7 @@ impl ProfileStore {
             credential_ref,
             ssh_credential_ref,
         } = self.get(id)?;
-        let password = if draft.uses_iam_auth() {
+        let password = if draft.uses_aws_database_credentials() {
             PendingSecret::Absent
         } else {
             credential_ref.map_or(PendingSecret::Absent, PendingSecret::Stored)
@@ -526,7 +516,8 @@ impl ProfileStore {
         passphrase: PasswordChange,
     ) -> Result<PreparedCredentials, String> {
         draft.validate()?;
-        let old = if (!draft.uses_iam_auth() && matches!(password, PasswordChange::Keep))
+        let old = if (!draft.uses_aws_database_credentials()
+            && matches!(password, PasswordChange::Keep))
             || matches!(passphrase, PasswordChange::Keep)
         {
             draft.id.as_deref().map(|id| self.get(id)).transpose()?
@@ -548,18 +539,7 @@ impl ProfileStore {
         password: PasswordChange,
         old: Option<&StoredProfile>,
     ) -> Result<PendingSecret, String> {
-        let password = if draft.uses_iam_auth() {
-            if matches!(password, PasswordChange::Replace { .. }) {
-                return Err(
-                    "A database password cannot be saved or used with AWS IAM authentication."
-                        .into(),
-                );
-            }
-            PasswordChange::Forget
-        } else {
-            password
-        };
-        match password {
+        match password_change(draft, password)? {
             PasswordChange::Replace { value } => {
                 validate_password(&value)?;
                 Ok(PendingSecret::Provided(value))
@@ -648,6 +628,26 @@ fn copy_name(name: &str, taken: &[String]) -> String {
         })
         .find(|candidate| !taken.contains(candidate))
         .expect("an unused number exists")
+}
+
+fn password_change(
+    draft: &ConnectionDraft,
+    password: PasswordChange,
+) -> Result<PasswordChange, String> {
+    if !draft.uses_aws_database_credentials() {
+        return Ok(password);
+    }
+    if matches!(password, PasswordChange::Replace { .. }) {
+        let source = if draft.uses_iam_auth() {
+            "AWS IAM authentication"
+        } else {
+            "AWS Secrets Manager"
+        };
+        return Err(format!(
+            "A database password cannot be saved or used with {source}."
+        ));
+    }
+    Ok(PasswordChange::Forget)
 }
 
 fn validate_password(password: &str) -> Result<(), String> {
@@ -784,31 +784,67 @@ mod tests {
     }
 
     #[test]
-    fn saving_an_iam_profile_rejects_and_forgets_static_passwords() {
+    fn portable_profiles_require_a_local_secrets_manager_reference() {
         use crate::aws::model::{AwsAuthMode, AwsSettings};
+        use crate::connections::backup;
         let dir = tempfile::tempdir().unwrap();
         let store = ProfileStore::open(dir.path(), Arc::new(TestVault::default())).unwrap();
-        let draft = super::super::model::example();
-        let saved = store
-            .save(draft, replace("example-static-password"))
-            .unwrap();
-        let mut draft = saved.profile.draft;
+        let mut draft = example();
+        draft.username.clear();
         draft.aws = Some(AwsSettings {
-            auth: AwsAuthMode::Iam,
-            region: "us-east-1".into(),
+            auth: AwsAuthMode::SecretsManager,
+            secret_id: Some("prod/orders".into()),
             ..Default::default()
         });
-        assert!(store
-            .save(draft.clone(), replace("other-example-password"))
-            .is_err());
-        let saved = store.save(draft, PasswordChange::Keep).unwrap();
-        assert!(!saved.profile.has_password);
-        assert_eq!(
-            store
-                .resolve_password(&saved.profile.draft, PasswordChange::Keep)
-                .unwrap(),
-            ""
-        );
+        let encoded = backup::encode(vec![draft.clone()], vec![]).unwrap();
+        assert!(!String::from_utf8_lossy(&encoded).contains("prod/orders"));
+
+        let untrusted = serde_json::json!({"version": 1, "profiles": [draft]});
+        let imported = store
+            .import_profiles(backup::parse(untrusted.to_string().as_bytes()).unwrap())
+            .unwrap();
+        let imported = store.draft(&imported[0].id).unwrap();
+        assert!(imported.uses_secrets_manager());
+        assert!(imported.aws.unwrap().secret_id.is_none());
+    }
+
+    #[test]
+    fn aws_database_credentials_reject_and_forget_static_passwords() {
+        use crate::aws::model::{AwsAuthMode, AwsSettings};
+        for (auth, secret_id) in [
+            (AwsAuthMode::Iam, None),
+            (AwsAuthMode::SecretsManager, Some("prod/database".into())),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = Arc::new(TestVault::default());
+            let store = ProfileStore::open(dir.path(), vault.clone()).unwrap();
+            let saved = store
+                .save(example(), replace("example-static-password"))
+                .unwrap();
+            let mut draft = saved.profile.draft;
+            draft.aws = Some(AwsSettings {
+                auth,
+                region: "us-east-1".into(),
+                secret_id: secret_id.clone(),
+                ..Default::default()
+            });
+            assert!(store
+                .save(draft.clone(), replace("other-example-password"))
+                .is_err());
+            let saved = store.save(draft, PasswordChange::Keep).unwrap();
+            assert!(!saved.profile.has_password);
+            assert_eq!(
+                saved.profile.draft.aws.as_ref().unwrap().secret_id,
+                secret_id
+            );
+            assert_eq!(
+                store
+                    .resolve_password(&saved.profile.draft, PasswordChange::Keep)
+                    .unwrap(),
+                ""
+            );
+            assert_eq!(*vault.set_calls.lock().unwrap(), 1);
+        }
     }
 
     fn replace(value: &str) -> PasswordChange {

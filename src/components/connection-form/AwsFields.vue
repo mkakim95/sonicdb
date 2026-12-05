@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import ConnectionField from "./ConnectionField.vue";
+import AwsResourcePicker from "./AwsResourcePicker.vue";
+import AwsSessionStatus from "../AwsSessionStatus.vue";
+import { applyAwsDatabase } from "../../connections/aws";
 import type { useConnectionForm } from "../../connections/useConnectionForm";
 import type { useConnectionAwsFields } from "../../connections/useConnectionAwsFields";
 
 const props = defineProps<{
   form: ReturnType<typeof useConnectionForm>;
   awsFields: ReturnType<typeof useConnectionAwsFields>;
+  awsAvailable: boolean;
 }>();
 const { draft, enableAws, changeAwsAuth } = props.form;
-const { iam, endpoint } = props.awsFields;
+const { iam, secretsManager, endpoint } = props.awsFields;
 
 const ticked = (event: Event) =>
   (event.target as HTMLInputElement | null)?.checked ?? false;
@@ -51,34 +55,65 @@ const ticked = (event: Event) =>
           <select v-model="draft.aws.auth" @change="changeAwsAuth">
             <option value="password">Username &amp; password</option>
             <option value="iam">AWS IAM</option>
+            <option value="secretsManager">AWS Secrets Manager</option>
           </select>
         </label>
+        <ConnectionField
+          field="awsRegion"
+          :issue="form.fieldIssue.value"
+          v-slot="{ inputAttrs }"
+          >AWS region
+          <input
+            v-bind="inputAttrs"
+            v-model.trim="draft.aws.region"
+            :placeholder="endpoint?.region ?? 'Use AWS profile or environment'"
+            spellcheck="false"
+          />
+        </ConnectionField>
+        <label>
+          AWS profile
+          <input
+            v-model.trim="draft.aws.profile"
+            list="sonicdb-aws-profiles"
+            placeholder="Default credential chain"
+            spellcheck="false"
+          />
+        </label>
+        <AwsSessionStatus
+          v-if="awsAvailable"
+          class="connection-wide"
+          :profile="draft.aws.profile"
+        />
+        <AwsResourcePicker
+          v-if="awsAvailable"
+          :profile="draft.aws.profile"
+          :region="draft.aws.region || endpoint?.region || ''"
+          :service="draft.aws.service"
+          @database="applyAwsDatabase(draft, $event)"
+        />
+        <ConnectionField
+          v-if="secretsManager"
+          class="connection-wide"
+          field="awsSecret"
+          :issue="form.fieldIssue.value"
+          v-slot="{ inputAttrs }"
+          >AWS secret ARN or name
+          <input
+            v-bind="inputAttrs"
+            v-model.trim="draft.aws.secretId"
+            spellcheck="false"
+            autocomplete="off"
+          />
+        </ConnectionField>
+        <p v-if="secretsManager" class="connection-wide connection-help">
+          Leave Database user blank to use the secret's username. A plain-text
+          password requires a database user.
+        </p>
         <template v-if="iam">
           <p class="connection-wide connection-help">
             IAM requires verified TLS. Temporary database credentials refresh
             automatically.
           </p>
-          <ConnectionField
-            field="awsRegion"
-            :issue="form.fieldIssue.value"
-            v-slot="{ inputAttrs }"
-            >AWS region
-            <input
-              v-bind="inputAttrs"
-              v-model.trim="draft.aws.region"
-              :placeholder="endpoint?.region ?? 'us-east-1'"
-              spellcheck="false"
-            />
-          </ConnectionField>
-          <label
-            >AWS profile
-            <input
-              v-model.trim="draft.aws.profile"
-              list="sonicdb-aws-profiles"
-              placeholder="Default credential chain"
-              spellcheck="false"
-            />
-          </label>
           <ConnectionField
             v-if="draft.aws.service === 'redshiftProvisioned'"
             class="connection-wide"

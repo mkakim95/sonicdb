@@ -86,7 +86,9 @@ const formBusy = computed(() => props.busy || saving.value || testing.value);
 // heading says it back: the select below is there to correct the choice, not
 // to announce it.
 const engineLabel = computed(() => connectionLabel(draft.value));
-const awsFields = useConnectionAwsFields(draft, desktop);
+const formVisible = ref(false);
+const awsAvailable = computed(() => desktop.value && formVisible.value);
+const awsFields = useConnectionAwsFields(draft, awsAvailable);
 
 const session = ref(0);
 const advancedInitiallyOpen = ref(false);
@@ -115,6 +117,7 @@ async function openDialog(
   advancedInitiallyOpen.value = Boolean(profile?.folder || folder);
   awsFields.resetCa(Boolean(profile?.caCertificatePem));
   await open(profile, engine, folder);
+  formVisible.value = formDialog.value?.open ?? false;
 }
 
 defineExpose({
@@ -134,6 +137,7 @@ defineExpose({
     class="connection-dialog"
     aria-labelledby="connection-form-title"
     @cancel.prevent="closeForm"
+    @close="formVisible = formDialog?.open ?? false"
   >
     <form novalidate @submit.prevent="submit(save)">
       <h2 id="connection-form-title" class="connection-form-heading">
@@ -171,12 +175,17 @@ defineExpose({
                 {{ color.label }}
               </label>
             </fieldset>
-            <AwsFields :form="form" :aws-fields="awsFields" />
+            <AwsFields
+              :form="form"
+              :aws-fields="awsFields"
+              :aws-available="awsAvailable"
+            />
           </ConnectionSection>
           <TransportFields
             :form="form"
             :aws-fields="awsFields"
             :desktop="desktop"
+            :aws-available="awsAvailable"
             :busy="formBusy"
           />
 

@@ -268,7 +268,9 @@ impl ConnectionDraft {
         for (name, value, limit) in [("Name", &self.name, 128), ("Database", &self.database, 256)] {
             validate_identity(name, value, limit)?;
         }
-        if !self.username.is_empty() || !self.uses_dynamic_iam_username() {
+        if !self.username.is_empty()
+            || !(self.uses_dynamic_iam_username() || self.uses_secrets_manager())
+        {
             validate_identity("Username", &self.username, 256)?;
         }
         validate_host(&self.host)?;
@@ -381,6 +383,16 @@ impl ConnectionDraft {
         self.engine == Engine::Redshift && self.uses_iam_auth()
     }
 
+    pub fn uses_secrets_manager(&self) -> bool {
+        self.aws
+            .as_ref()
+            .is_some_and(|aws| aws.auth == AwsAuthMode::SecretsManager)
+    }
+
+    pub fn uses_aws_database_credentials(&self) -> bool {
+        self.uses_iam_auth() || self.uses_secrets_manager()
+    }
+
     fn validate_aws(&self) -> Result<(), String> {
         if let Some(ssm) = &self.ssm {
             if self.ssh.is_some() {
@@ -426,6 +438,10 @@ impl ConnectionDraft {
                 if !value.is_empty() {
                     validate_identity(name, value, max)?;
                 }
+            }
+            if let Some(id) = aws.secret_id.as_deref() {
+                validate_identity("AWS secret ARN or name", id, 2048)?;
+                crate::aws::validate_secret_reference(id)?;
             }
             if self.uses_iam_auth() {
                 let has_explicit_ca = self.ca_certificate_pem.is_some()

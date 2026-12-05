@@ -28,6 +28,7 @@ pub enum AwsAuthMode {
     #[default]
     Password,
     Iam,
+    SecretsManager,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,9 @@ pub struct AwsSettings {
     pub workgroup_name: String,
     pub auto_create_user: bool,
     pub db_groups: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub secret_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

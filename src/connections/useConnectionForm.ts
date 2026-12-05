@@ -10,6 +10,7 @@ import {
   awsEndpoint,
   awsSettings,
   databaseEndpointHostname,
+  usesAwsDatabaseCredentials,
   usesIam,
 } from "./aws";
 import { useDatabasePicker } from "./useDatabasePicker";
@@ -118,7 +119,7 @@ export function useConnectionForm(options: {
   // user can see: something typed replaces, a cleared field keeps what is
   // stored, and the Forget button removes it.
   const passwordMode = computed<PasswordMode>(() =>
-    usesIam(draft.value)
+    usesAwsDatabaseCredentials(draft.value)
       ? "forget"
       : passwordValue.value
         ? "replace"
@@ -274,11 +275,12 @@ export function useConnectionForm(options: {
         draft.value.engine === "redshift" ? "awsRedshift" : "awsRds";
   }
   function changeAwsAuth() {
-    if (usesIam(draft.value)) {
-      passwordValue.value = "";
-      if (!["verify-full", "verify-ca"].includes(draft.value.tlsMode))
-        enableSsl(true);
-    }
+    if (usesAwsDatabaseCredentials(draft.value)) passwordValue.value = "";
+    if (
+      usesIam(draft.value) &&
+      !["verify-full", "verify-ca"].includes(draft.value.tlsMode)
+    )
+      enableSsl(true);
   }
 
   async function loadCaCertificate() {

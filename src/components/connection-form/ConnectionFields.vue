@@ -25,7 +25,7 @@ const {
   targetChanged,
   changeEngine,
 } = props.form;
-const { iam, endpoint, endpointHostname } = props.awsFields;
+const { iam, secretsManager, endpoint, endpointHostname } = props.awsFields;
 
 const showPassword = ref(false);
 watch(passwordValue, (value) => {
@@ -166,7 +166,7 @@ function pasteHost(event: ClipboardEvent) {
     :issue="form.fieldIssue.value"
     v-slot="{ inputAttrs }"
     >{{
-      iam && draft.engine === "redshift"
+      secretsManager || (iam && draft.engine === "redshift")
         ? "Database user (optional)"
         : "Username"
     }}<input
@@ -192,7 +192,7 @@ function pasteHost(event: ClipboardEvent) {
       autocorrect="off"
       spellcheck="false"
   /></ConnectionField>
-  <div v-if="!iam" class="connection-wide connection-row">
+  <div v-if="!iam && !secretsManager" class="connection-wide connection-row">
     <ConnectionField
       class="connection-grow"
       field="password"
@@ -242,8 +242,11 @@ function pasteHost(event: ClipboardEvent) {
   >
     This Aurora reader endpoint serves read queries.
   </p>
-  <p v-if="iam && passwordSaved" class="connection-wide connection-help">
-    Saving with IAM removes the database password from Keychain.
+  <p
+    v-if="(iam || secretsManager) && passwordSaved"
+    class="connection-wide connection-help"
+  >
+    Saving removes the saved database password from Keychain.
   </p>
   <p
     v-if="targetChanged && passwordMode === 'keep'"

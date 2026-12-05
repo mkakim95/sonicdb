@@ -1,6 +1,11 @@
 import { computed, ref, watch, type Ref } from "vue";
 import { listAwsProfiles } from "./api";
-import { awsEndpoint, databaseEndpointHostname, usesIam } from "./aws";
+import {
+  awsEndpoint,
+  databaseEndpointHostname,
+  usesIam,
+  usesSecretsManager,
+} from "./aws";
 import type { AwsCaBundle, AwsProfileSummary, ConnectionDraft } from "./types";
 
 export function useConnectionAwsFields(
@@ -8,14 +13,15 @@ export function useConnectionAwsFields(
   desktop: Readonly<Ref<boolean>>,
 ) {
   const iam = computed(() => usesIam(draft.value));
+  const secretsManager = computed(() => usesSecretsManager(draft.value));
   const endpointHostname = computed(() =>
     databaseEndpointHostname(draft.value),
   );
   const endpoint = computed(() => awsEndpoint(endpointHostname.value));
   const awsProfiles = ref<AwsProfileSummary[]>([]);
   const profilesError = ref("");
-  const choosesAwsProfile = computed(
-    () => iam.value || Boolean(draft.value.ssm),
+  const choosesAwsProfile = computed(() =>
+    Boolean(draft.value.aws || draft.value.ssm),
   );
   let profileRequest = 0;
   async function loadProfiles() {
@@ -30,9 +36,9 @@ export function useConnectionAwsFields(
           typeof error === "string" ? error : "Could not read AWS profiles.";
     }
   }
-  watch(choosesAwsProfile, (enabled) => {
+  watch([choosesAwsProfile, desktop], ([enabled, available]) => {
     profilesError.value = "";
-    if (enabled) void loadProfiles();
+    if (enabled && available) void loadProfiles();
     else profileRequest++;
   });
 
@@ -54,6 +60,7 @@ export function useConnectionAwsFields(
 
   return {
     iam,
+    secretsManager,
     endpoint,
     endpointHostname,
     awsProfiles,

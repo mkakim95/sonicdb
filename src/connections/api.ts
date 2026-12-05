@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { invokeCommand as invoke } from "../ipc/commands";
 import type {
+  AwsService,
   ConnectionDraft,
   ConnectionProfile,
   ConnectionProfilePayload,
@@ -108,4 +109,28 @@ export function listKubeContexts(kubeconfig: string, kubectlPath: string) {
 export function readCaCertificateFile() {
   if (!isTauri()) return desktopOnly();
   return invoke("read_ca_certificate_file");
+}
+
+export function awsSsoStatus(profile: string) {
+  if (!isTauri()) return desktopOnly();
+  return invoke("aws_sso_status", { profile });
+}
+
+export function signInAwsSso(profile: string) {
+  if (!isTauri()) return desktopOnly();
+  return invoke("sign_in_aws_sso", { profile });
+}
+
+export function discoverAwsDatabases(
+  profile: string,
+  region: string,
+  service: AwsService,
+) {
+  if (!isTauri()) return desktopOnly();
+  return invoke("discover_aws_databases", { profile, region, service });
+}
+
+export function discoverSsmNodes(profile: string, region: string) {
+  if (!isTauri()) return desktopOnly();
+  return invoke("discover_ssm_nodes", { profile, region });
 }

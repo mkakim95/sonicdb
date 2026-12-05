@@ -5,7 +5,7 @@ export type AwsService =
   | "redshiftProvisioned"
   | "redshiftServerless";
 export type ConnectionPreset = Exclude<Engine, "redshift"> | AwsService;
-export type AwsAuthMode = "password" | "iam";
+export type AwsAuthMode = "password" | "iam" | "secretsManager";
 export type AwsCaBundle = "none" | "awsRds" | "awsRedshift";
 
 export interface AwsSettings {
@@ -17,6 +17,7 @@ export interface AwsSettings {
   workgroupName: string;
   autoCreateUser: boolean;
   dbGroups: string;
+  secretId?: string | null;
 }
 export interface SsmSettings {
   target: string;

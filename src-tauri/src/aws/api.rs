@@ -46,7 +46,16 @@ fn diagnostic_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizing<String>, String> {
+pub(super) async fn response(
+    request: reqwest::RequestBuilder,
+) -> Result<
+    (
+        reqwest::StatusCode,
+        reqwest::header::HeaderMap,
+        Zeroizing<String>,
+    ),
+    String,
+> {
     let mut response = request
         .send()
         .await
@@ -64,6 +73,11 @@ pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizin
         body.extend_from_slice(&chunk);
     }
     let text = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+    Ok((status, response.headers().clone(), text))
+}
+
+pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizing<String>, String> {
+    let (status, headers, text) = response(request).await?;
     if !status.is_success() {
         let json = serde_json::from_str::<serde_json::Value>(&text).ok();
         let fields = if text.trim_start().starts_with('<') {
@@ -73,7 +87,7 @@ pub(super) async fn receive(request: reqwest::RequestBuilder) -> Result<Zeroizin
         };
         let json_field = |name: &str| json.as_ref()?.get(name)?.as_str();
         let xml_field = |name: &str| fields.as_ref()?.get(name).map(String::as_str);
-        let header = |name: &str| response.headers().get(name)?.to_str().ok();
+        let header = |name: &str| headers.get(name)?.to_str().ok();
         let code = [
             header("x-amzn-errortype"),
             json_field("__type"),

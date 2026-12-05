@@ -2,4 +2,4 @@
 import type { AwsAuthMode } from "./AwsAuthMode";
 import type { AwsService } from "./AwsService";
 
-export type AwsSettings = { service: AwsService, auth: AwsAuthMode, region: string, profile: string, clusterIdentifier: string, workgroupName: string, autoCreateUser: boolean, dbGroups: string, };
+export type AwsSettings = { service: AwsService, auth: AwsAuthMode, region: string, profile: string, clusterIdentifier: string, workgroupName: string, autoCreateUser: boolean, dbGroups: string, secretId?: string | null, };

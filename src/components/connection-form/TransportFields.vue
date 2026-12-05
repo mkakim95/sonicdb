@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import ConnectionField from "./ConnectionField.vue";
+import AwsResourcePicker from "./AwsResourcePicker.vue";
+import AwsSessionStatus from "../AwsSessionStatus.vue";
+import type { AwsManagedNode } from "../../ipc/generated/AwsManagedNode";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import ConnectionSection from "./ConnectionSection.vue";
 import { listKubeContexts } from "../../connections/api";
@@ -12,6 +15,7 @@ const props = defineProps<{
   form: ReturnType<typeof useConnectionForm>;
   awsFields: ReturnType<typeof useConnectionAwsFields>;
   desktop: boolean;
+  awsAvailable: boolean;
   busy: boolean;
 }>();
 const {
@@ -48,6 +52,23 @@ const {
   caSelection,
   changeCa,
 } = props.awsFields;
+
+const ssmProfile = computed(
+  () => draft.value.ssm?.awsProfile || draft.value.aws?.profile || "",
+);
+const ssmRegion = computed(
+  () =>
+    draft.value.ssm?.region ||
+    draft.value.aws?.region ||
+    awsEndpoint(draft.value.host)?.region ||
+    endpoint.value?.region ||
+    "",
+);
+function chooseSsmNode(node: AwsManagedNode) {
+  if (!draft.value.ssm) return;
+  draft.value.ssm.target = node.id;
+  draft.value.ssm.region = node.region;
+}
 
 const showSecret = ref(false);
 watch(sshPassphraseValue, (value) => {
@@ -284,6 +305,17 @@ function changeIamEndpointPort(event: Event) {
           spellcheck="false"
         />
       </label>
+      <AwsSessionStatus
+        v-if="awsAvailable && (!draft.aws || ssmProfile !== draft.aws.profile)"
+        class="connection-wide"
+        :profile="ssmProfile"
+      />
+      <AwsResourcePicker
+        v-if="awsAvailable"
+        :profile="ssmProfile"
+        :region="ssmRegion"
+        @node="chooseSsmNode"
+      />
     </template>
     <datalist v-if="choosesAwsProfile" id="sonicdb-aws-profiles">
       <option

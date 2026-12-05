@@ -255,3 +255,71 @@ async fn ssm_termination_uses_the_identity_that_started_the_session() {
         .iter()
         .all(|request| request.contains("Credential=SSMKEY/")));
 }
+
+#[tokio::test]
+async fn aurora_discovery_paginates_and_labels_reader_and_writer_endpoints() {
+    let (endpoint, requests) = fixture(vec![
+        ("200 OK", r#"<DescribeDBClustersResponse><DescribeDBClustersResult><Marker>next+/</Marker><DBClusters><DBCluster><DBClusterIdentifier>orders</DBClusterIdentifier><Engine>aurora-postgresql</Engine><Endpoint>writer.example</Endpoint><ReaderEndpoint>reader.example</ReaderEndpoint><Port>5432</Port></DBCluster><DBCluster><DBClusterIdentifier>mysql</DBClusterIdentifier><Engine>aurora-mysql</Engine><Endpoint>mysql.example</Endpoint><Port>3306</Port></DBCluster></DBClusters></DescribeDBClustersResult></DescribeDBClustersResponse>"#),
+        ("200 OK", r#"<DescribeDBClustersResponse><DescribeDBClustersResult><DBClusters><DBCluster><DBClusterIdentifier>billing</DBClusterIdentifier><Engine>aurora-postgresql</Engine><Endpoint>billing.example</Endpoint><Port>6432</Port></DBCluster></DBClusters></DescribeDBClustersResult></DescribeDBClustersResponse>"#),
+    ]).await;
+    let client = api::client().unwrap();
+    let creds = Credentials::new("TESTKEY".into(), "test-secret".into(), None, None).unwrap();
+    let resources = api::TEST_ENDPOINT
+        .scope(
+            endpoint,
+            super::discovery::databases(&client, &creds, "us-east-1", AwsService::AuroraPostgres),
+        )
+        .await
+        .unwrap();
+    let endpoints: Vec<_> = resources
+        .resources
+        .iter()
+        .map(|r| (r.host.as_str(), r.port, r.role.as_str()))
+        .collect();
+    assert_eq!(
+        endpoints,
+        [
+            ("writer.example", 5432, "Writer"),
+            ("reader.example", 5432, "Reader"),
+            ("billing.example", 6432, "Writer")
+        ]
+    );
+    let requests = requests.await.unwrap();
+    assert!(requests[0].contains("Action=DescribeDBClusters"));
+    assert!(requests[1].contains("Marker=next%2B%2F"));
+}
+
+#[tokio::test]
+async fn secrets_manager_reads_current_password_each_time_in_the_arn_region() {
+    let (endpoint, requests) = fixture(vec![
+        (
+            "200 OK",
+            r#"{"SecretString":"{\"username\":\"db-user\",\"password\":\"first\"}"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"SecretString":"{\"username\":\"db-user\",\"password\":\"rotated\"}"}"#,
+        ),
+    ])
+    .await;
+    let client = api::client().unwrap();
+    let creds = Credentials::new("TESTKEY".into(), "test-secret".into(), None, None).unwrap();
+    let id = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:orders-a1b2c3";
+    let region = super::secrets::arn_region(id).unwrap().unwrap();
+    api::TEST_ENDPOINT
+        .scope(endpoint, async {
+            for expected in ["first", "rotated"] {
+                let auth = super::secrets::get(&client, &creds, region, id, "")
+                    .await
+                    .unwrap();
+                assert_eq!(auth.user, "db-user");
+                assert_eq!(auth.password.as_str(), expected);
+            }
+        })
+        .await;
+    for request in requests.await.unwrap() {
+        assert!(request.contains("x-amz-target: secretsmanager.GetSecretValue"));
+        assert!(request.contains("/eu-west-1/secretsmanager/aws4_request"));
+        assert!(request.contains(r#""VersionStage":"AWSCURRENT""#));
+    }
+}

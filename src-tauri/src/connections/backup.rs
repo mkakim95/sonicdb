@@ -70,6 +70,11 @@ fn portable(mut draft: ConnectionDraft) -> Result<ConnectionDraft, String> {
     if let Some(ssm) = &mut draft.ssm {
         ssm.plugin_path.clear();
     }
+    // Bind Secrets Manager credentials locally after import. A portable file
+    // can specify any database destination and must not select a password.
+    if let Some(aws) = &mut draft.aws {
+        aws.secret_id = None;
+    }
     if let Some(kube) = &mut draft.kube {
         kube.kubectl_path.clear();
     }

@@ -5,6 +5,7 @@ import type {
   ConnectionPreset,
   Engine,
 } from "./types";
+import type { AwsDatabaseResource } from "../ipc/generated/AwsDatabaseResource";
 
 export const awsRegions = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 
@@ -90,4 +91,51 @@ export function awsSettings(service: AwsService): AwsSettings {
 
 export function usesIam(draft: ConnectionDraft) {
   return draft.aws?.auth === "iam";
+}
+
+export function usesSecretsManager(draft: ConnectionDraft) {
+  return draft.aws?.auth === "secretsManager";
+}
+
+export function usesAwsDatabaseCredentials(draft: ConnectionDraft) {
+  return usesIam(draft) || usesSecretsManager(draft);
+}
+
+export function awsSessionProfiles(draft?: ConnectionDraft): string[] {
+  if (!draft) return [];
+  const database = draft.aws?.profile || "";
+  const profiles = new Set<string>();
+  if (usesAwsDatabaseCredentials(draft)) profiles.add(database);
+  if (draft.ssm) profiles.add(draft.ssm.awsProfile || database);
+  return [...profiles];
+}
+
+export function applyAwsDatabase(
+  draft: ConnectionDraft,
+  resource: AwsDatabaseResource,
+) {
+  const aws = draft.aws;
+  if (!aws) return;
+  const externalForward =
+    !draft.ssm &&
+    !draft.ssh &&
+    (Boolean(draft.endpointHostname?.trim()) ||
+      ["localhost", "127.0.0.1", "::1"].includes(
+        draft.host.trim().toLowerCase(),
+      ));
+  if (draft.kube || externalForward) {
+    draft.endpointHostname = resource.host;
+    if (draft.engine === "postgresql") draft.iamEndpointPort = resource.port;
+  } else {
+    draft.host = resource.host;
+    draft.port = resource.port;
+    draft.endpointHostname = null;
+    draft.iamEndpointPort = null;
+  }
+  aws.region = resource.region;
+  if (aws.service === "redshiftProvisioned")
+    aws.clusterIdentifier = resource.identifier;
+  if (aws.service === "redshiftServerless")
+    aws.workgroupName = resource.identifier;
+  if (resource.role === "Reader") draft.readOnly = true;
 }

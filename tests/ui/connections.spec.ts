@@ -75,6 +75,7 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
         pendingSave: false,
         chosenKeyPath: null as string | null,
         keyPickerFailure: "",
+        awsExpiresAt: "2000-01-01T00:00:00Z",
         databases: ["analytics", "demo-gen", "kcell-zoo", "reporting"],
         databasesFailure: "",
         databaseCalls: [] as { password: string; databases: string[] }[],
@@ -147,6 +148,44 @@ async function native(page: Page, initial: (typeof profile)[] = []) {
             ssoSession: "dev",
           },
         ],
+        aws_sso_status: ({ profile }) =>
+          profile === "dev-sso"
+            ? { profile, expiresAt: state.awsExpiresAt }
+            : null,
+        sign_in_aws_sso: ({ profile }) => {
+          state.awsExpiresAt = new Date(Date.now() + 3_600_000).toISOString();
+          return { profile, expiresAt: state.awsExpiresAt };
+        },
+        discover_aws_databases: ({ profile, region, service }) => ({
+          resources:
+            profile === "dev-sso" &&
+            region === "us-east-1" &&
+            service === "auroraPostgres"
+              ? [
+                  {
+                    identifier: "orders",
+                    role: "Reader",
+                    host: "orders.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+                    port: 6432,
+                    region,
+                  },
+                ]
+              : [],
+          warning: null,
+        }),
+        discover_ssm_nodes: ({ profile, region }) => ({
+          resources:
+            profile === "dev-sso" && region === "us-east-1"
+              ? [
+                  {
+                    id: "i-0123456789abcdef",
+                    name: "Analytics Bastion",
+                    region,
+                  },
+                ]
+              : [],
+          warning: null,
+        }),
         list_kube_contexts: () => [
           {
             name: "staging",
@@ -2017,4 +2056,70 @@ test("pasting a URL into Host updates the edited profile and keeps typed secrets
   const state = await page.evaluate(() => (window as any).__connectionTest);
   expect(state.calls.at(-1).draft.id).toBe(profile.id);
   expect(state.profiles).toHaveLength(1);
+});
+
+test("signs in, discovers AWS endpoints, and tests with a secret reference", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page, "Amazon Aurora PostgreSQL");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("AWS profile", { exact: true }).fill("dev-sso");
+  await expect(dialog.getByText("AWS SSO expired (dev-sso)")).toBeVisible();
+  await dialog.getByRole("button", { name: "Sign in with AWS SSO" }).click();
+  await expect(dialog.getByText(/AWS SSO \(dev-sso\) expires/)).toBeVisible();
+
+  await dialog.getByLabel("AWS region", { exact: true }).fill("us-east-1");
+  await dialog
+    .getByRole("button", { name: "Discover Aurora clusters" })
+    .click();
+  const clusters = dialog.getByRole("combobox", { name: "Aurora clusters" });
+  await expect(
+    clusters.getByRole("option", { name: /orders \(Reader\)/ }),
+  ).toHaveCount(1);
+  await clusters.selectOption("0");
+  await expect(dialog.getByLabel("Host", { exact: true })).toHaveValue(
+    "orders.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+  );
+  await expect(dialog.getByLabel("Port", { exact: true })).toHaveValue("6432");
+  await expect(dialog.getByLabel("Read-only connection")).toBeChecked();
+
+  await openSection(page, "Route & SSH");
+  await dialog.getByLabel("Connection route").selectOption("ssm");
+  await dialog
+    .getByRole("button", { name: "Discover SSM managed nodes" })
+    .click();
+  const nodes = dialog.getByRole("combobox", { name: "SSM managed nodes" });
+  await expect(
+    nodes.getByRole("option", { name: /Analytics Bastion/ }),
+  ).toHaveCount(1);
+  await nodes.selectOption("0");
+  await expect(
+    dialog.getByLabel("SSM managed node", { exact: true }),
+  ).toHaveValue("i-0123456789abcdef");
+
+  await dialog.getByLabel("Database", { exact: true }).fill("orders");
+  await dialog
+    .getByRole("combobox", { name: "Authentication", exact: true })
+    .selectOption("secretsManager");
+  await expect(dialog.getByLabel("Password", { exact: true })).toHaveCount(0);
+  await dialog.getByLabel("AWS secret ARN or name").fill("production/orders");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
+    )
+    .toMatchObject({
+      command: "test_connection",
+      draft: {
+        username: "",
+        aws: {
+          auth: "secretsManager",
+          secretId: "production/orders",
+          region: "us-east-1",
+        },
+        ssm: { target: "i-0123456789abcdef", region: "us-east-1" },
+      },
+      password: { action: "forget" },
+    });
 });

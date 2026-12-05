@@ -1,7 +1,10 @@
 mod api;
 pub(crate) mod config;
+pub(crate) mod discovery;
 pub(crate) mod model;
+mod secrets;
 mod sigv4;
+pub(crate) mod sso;
 #[cfg(test)]
 mod tests;
 
@@ -143,6 +146,21 @@ async fn credentials(
 }
 
 async fn db_auth(draft: &ConnectionDraft, password: &str) -> Result<DbAuth, String> {
+    if let Some(aws) = draft.aws.as_ref().filter(|_| draft.uses_secrets_manager()) {
+        let id = aws
+            .secret_id
+            .as_deref()
+            .ok_or("Enter the AWS secret ARN or name.")?;
+        let region = match secrets::arn_region(id)? {
+            Some(region) => region.to_owned(),
+            None => configured_region(&aws.profile, &aws.region, draft.endpoint_hostname())
+                .await?
+                .ok_or("Enter the AWS region for the secret name.")?,
+        };
+        let client = api::client()?;
+        let creds = credentials(draft.id.as_deref(), &aws.profile, &region, &client).await?;
+        return secrets::get(&client, &creds, &region, id, &draft.username).await;
+    }
     let Some(aws) = draft.aws.as_ref().filter(|_| draft.uses_iam_auth()) else {
         return Ok(DbAuth {
             user: draft.username.clone(),
@@ -202,6 +220,34 @@ async fn db_auth(draft: &ConnectionDraft, password: &str) -> Result<DbAuth, Stri
     Ok(auth)
 }
 
+pub(crate) fn validate_secret_reference(id: &str) -> Result<(), String> {
+    secrets::arn_region(id).map(|_| ())
+}
+
+async fn configured_region(
+    profile: &str,
+    region: &str,
+    endpoint: &str,
+) -> Result<Option<String>, String> {
+    if !region.is_empty() {
+        return Ok(Some(region.to_owned()));
+    }
+    if let Some((_, region, _)) = model::endpoint(&endpoint.to_ascii_lowercase()) {
+        return Ok(Some(region.to_owned()));
+    }
+    if let Some(region) = std::env::var("AWS_REGION")
+        .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+        .ok()
+        .filter(|region| !region.is_empty())
+    {
+        return Ok(Some(region));
+    }
+    let profile = config::selected_profile(profile);
+    tokio::task::spawn_blocking(move || Ok(config::Profiles::load()?.region(&profile)))
+        .await
+        .map_err(|_| "Could not read AWS profiles.")?
+}
+
 pub(crate) enum ConnectError {
     Transport(String),
     Database(tokio_postgres::Error),
@@ -255,6 +301,8 @@ fn wire_error(draft: &ConnectionDraft, error: ConnectError) -> String {
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") if draft.uses_iam_auth() =>
             "AWS IAM authentication failed. Check database IAM access, the AWS profile and its permissions.",
+        Some("28P01" | "28000") if draft.uses_secrets_manager() =>
+            "Database authentication failed. Check the database username and the current version of the AWS secret.",
         Some("28P01" | "28000") => "Authentication failed. Check the username, password and server access rules.",
         Some("3D000") => "Database does not exist or is not accessible.",
         Some("53300") => "The database rejected the connection because it has too many connections (SQLSTATE 53300).",
@@ -272,29 +320,19 @@ pub(crate) async fn ssm_region(
     profile: &str,
     override_region: &str,
 ) -> Result<String, String> {
-    let region = if !override_region.is_empty() {
-        override_region.to_owned()
-    } else if let Some(aws) = draft.aws.as_ref().filter(|aws| !aws.region.is_empty()) {
-        aws.region.clone()
+    let explicit = if !override_region.is_empty() {
+        override_region
     } else {
-        let host = draft.host.to_ascii_lowercase();
-        let endpoint = draft.endpoint_hostname().to_ascii_lowercase();
-        if let Some((_, region, _)) = model::endpoint(&host).or_else(|| model::endpoint(&endpoint))
-        {
-            region.to_owned()
-        } else if let Ok(region) =
-            std::env::var("AWS_REGION").or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
-        {
-            region
-        } else {
-            let profiles = tokio::task::spawn_blocking(config::Profiles::load)
-                .await
-                .map_err(|_| "Could not read AWS profiles.")??;
-            profiles
-                .region(&config::selected_profile(profile))
-                .ok_or("Enter the AWS region for the SSM managed node.")?
-        }
+        draft.aws.as_ref().map_or("", |aws| aws.region.as_str())
     };
+    let host = if model::endpoint(&draft.host.to_ascii_lowercase()).is_some() {
+        &draft.host
+    } else {
+        draft.endpoint_hostname()
+    };
+    let region = configured_region(profile, explicit, host)
+        .await?
+        .ok_or("Enter the AWS region for the SSM managed node.")?;
     if !model::valid_region(&region) {
         return Err("Enter a valid SSM AWS region.".into());
     }

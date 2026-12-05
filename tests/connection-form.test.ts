@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applyAwsDatabase } from "../src/connections/aws";
 import {
   connectionPayload,
   connectionFieldIssue,
@@ -649,5 +650,68 @@ it("validates paired client identity paths and includes them in the connection t
   draft.clientKeyPath = "relative.key";
   expect(validateConnectionForm(draft, "forget", "", null)).toBe(
     "Choose the client certificate and key by their full paths",
+  );
+});
+
+describe("AWS credentials and discovery", () => {
+  it("keeps only the secret reference and allows the secret to supply the username", () => {
+    const draft = {
+      ...emptyDraft("rdsPostgres"),
+      host: "orders.abc.us-east-1.rds.amazonaws.com",
+      database: "orders",
+    };
+    draft.aws = {
+      ...draft.aws!,
+      auth: "secretsManager",
+      secretId: "  production/orders  ",
+    };
+    expect(connectionFieldIssue(draft, "forget", "", null)).toBeNull();
+    const payload = connectionPayload(draft, "replace", "local-password");
+    expect(payload.password).toEqual({ action: "forget" });
+    expect(payload.draft.aws?.secretId).toBe("production/orders");
+    draft.aws.secretId = "";
+    expect(connectionFieldIssue(draft, "forget", "", null)?.field).toBe(
+      "awsSecret",
+    );
+  });
+
+  it.each([
+    ["external", null],
+    [
+      "Kubernetes",
+      {
+        context: "staging",
+        namespace: "data",
+        target: "svc/proxy",
+        kubeconfig: "",
+        kubectlPath: "",
+      },
+    ],
+  ])(
+    "preserves the %s forward when selecting a database endpoint",
+    (_route, kube) => {
+      const draft = {
+        kube,
+        ...emptyDraft("auroraPostgres"),
+        host: "localhost",
+        port: 15432,
+        endpointHostname: "previous.example",
+      };
+      applyAwsDatabase(draft, {
+        identifier: "orders",
+        host: "orders.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+        port: 5432,
+        role: "Reader",
+        region: "us-east-1",
+      });
+      expect(draft).toMatchObject({
+        host: "localhost",
+        port: 15432,
+        endpointHostname: "orders.cluster-ro-abc.us-east-1.rds.amazonaws.com",
+        iamEndpointPort: 5432,
+        readOnly: true,
+        aws: { region: "us-east-1" },
+      });
+    },
   );
 });

@@ -4,7 +4,9 @@ import {
   awsSettings,
   connectionPresets,
   databaseEndpointHostname,
+  usesAwsDatabaseCredentials,
   usesIam,
+  usesSecretsManager,
 } from "./aws";
 import { kubeFieldIssue } from "./kube";
 import type {
@@ -248,6 +250,7 @@ export type ConnectionField =
   | "iamEndpointPort"
   | "awsRegion"
   | "awsCluster"
+  | "awsSecret"
   | "route"
   | "ssmTarget"
   | "ssmRegion"
@@ -303,7 +306,8 @@ export function connectionFieldIssue(
     return { field: "database", message: "Database is required" };
   if (
     !draft.username.trim() &&
-    !(draft.engine === "redshift" && usesIam(draft))
+    !(draft.engine === "redshift" && usesIam(draft)) &&
+    !usesSecretsManager(draft)
   )
     return { field: "username", message: "Username is required" };
   const endpointHostname = draft.endpointHostname?.trim();
@@ -323,6 +327,18 @@ export function connectionFieldIssue(
       message: "IAM endpoint port must be between 1 and 65535",
     };
   const inferred = awsEndpoint(databaseEndpointHostname(draft));
+  if (draft.aws?.region && !awsRegions.test(draft.aws.region)) {
+    return { field: "awsRegion", message: "Enter a valid AWS region" };
+  }
+  if (usesSecretsManager(draft)) {
+    const secretId = draft.aws?.secretId?.trim();
+    if (!secretId || new TextEncoder().encode(secretId).length > 2048) {
+      return {
+        field: "awsSecret",
+        message: "Enter an AWS secret ARN or name up to 2048 bytes",
+      };
+    }
+  }
   if (usesIam(draft) && draft.aws) {
     const hasExplicitCa =
       !!draft.caCertificatePem ||
@@ -571,6 +587,9 @@ export function connectionPayload(
           profile: draft.aws.profile.trim(),
           clusterIdentifier: draft.aws.clusterIdentifier.trim(),
           workgroupName: draft.aws.workgroupName.trim(),
+          secretId: usesSecretsManager(draft)
+            ? draft.aws.secretId?.trim()
+            : undefined,
         },
       }),
       ...(draft.kube && {
@@ -597,7 +616,7 @@ export function connectionPayload(
       connectTimeoutSeconds: Number(draft.connectTimeoutSeconds),
       queryTimeoutSeconds: Number(draft.queryTimeoutSeconds),
     },
-    password: usesIam(draft)
+    password: usesAwsDatabaseCredentials(draft)
       ? { action: "forget" }
       : passwordMode === "replace"
         ? { action: "replace", value: passwordValue }

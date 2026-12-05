@@ -3,6 +3,8 @@ import { useModalDialog } from "../platform/useModalDialog";
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import ConnectionMenu from "./ConnectionMenu.vue";
+import AwsSessionStatus from "./AwsSessionStatus.vue";
+import { awsSessionProfiles } from "../connections/aws";
 import { shortcutLabel } from "../platform/shortcutLabels";
 import DatabaseMenu from "./DatabaseMenu.vue";
 import { useMenu } from "./useMenu";
@@ -42,6 +44,11 @@ const props = defineProps<{
   /** Whether Run reopens a lost session that held no state. */
   autoReconnect?: boolean;
 }>();
+const cloudProfiles = computed(() =>
+  awsSessionProfiles(
+    props.profiles.find((profile) => profile.id === props.session.profileId),
+  ),
+);
 const lost = computed(
   () =>
     props.session.bound &&
@@ -648,6 +655,15 @@ defineExpose({ chooseConnection });
   <p v-if="session.error" class="query-error" role="alert">
     {{ session.error }}
   </p>
+  <template v-if="desktop">
+    <AwsSessionStatus
+      v-for="profile in cloudProfiles"
+      :key="profile"
+      :profile="profile"
+      :sign-in-required="session.error?.startsWith('AWS SSO login is required')"
+      compact
+    />
+  </template>
   <dialog
     ref="switchDialog"
     class="discard-dialog"

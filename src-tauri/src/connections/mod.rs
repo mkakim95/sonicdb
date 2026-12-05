@@ -319,7 +319,8 @@ pub async fn test_connection<R: tauri::Runtime>(
             };
             let request = tunnel_request(manager.clone(), &draft, passphrase, test_id.clone());
             let mut draft = draft;
-            if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_iam_auth() {
+            if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_aws_database_credentials()
+            {
                 draft.id = None;
             }
             let _cleanup = fresh.then(|| TemporaryTestTunnel(manager, test_id));
@@ -376,7 +377,7 @@ pub async fn list_databases<R: tauri::Runtime>(
     };
     let request = tunnel_request(manager.clone(), &draft, passphrase, listing_id.clone());
     let mut draft = draft;
-    if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_iam_auth() {
+    if draft.ssm.is_some() || draft.kube.is_some() || draft.uses_aws_database_credentials() {
         draft.id = None;
     }
     let listed = crate::metadata::list_databases(&draft, &secret, request).await;

@@ -13,6 +13,65 @@ use zeroize::{Zeroize, Zeroizing};
 
 type Properties = BTreeMap<String, String>;
 
+pub(super) static SSO_CACHE_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) struct SsoEntry<'a> {
+    pub(super) region: &'a str,
+    pub(super) start_url: &'a str,
+    pub(super) scopes: &'a str,
+    pub(super) file: PathBuf,
+}
+
+impl SsoEntry<'_> {
+    pub(super) fn expiration(&self) -> Option<jiff::Timestamp> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CachedToken<'a> {
+            expires_at: &'a str,
+            access_token: &'a str,
+        }
+        let raw = Zeroizing::new(bounded_file(&self.file, 64 * 1024).ok()?);
+        let state: CachedToken<'_> = serde_json::from_str(&raw).ok()?;
+        (!state.access_token.is_empty())
+            .then(|| cache_expiration(state.expires_at))
+            .flatten()
+    }
+
+    pub(super) fn save(&self, token: &serde_json::Value) -> Result<(), String> {
+        let error = |_| "Could not write the AWS SSO login cache.".to_owned();
+        let folder = self
+            .file
+            .parent()
+            .ok_or("The AWS SSO cache path is invalid.")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(folder)
+                .map_err(error)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(folder).map_err(error)?;
+        // NamedTempFile uses private permissions and replaces the cache atomically.
+        let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(error)?;
+        serde_json::to_writer(&mut temp, token)
+            .map_err(|_| "Could not serialize the AWS SSO login cache.")?;
+        temp.persist(&self.file)
+            .map_err(|_| "Could not update the AWS SSO login cache.")?;
+        Ok(())
+    }
+}
+
+fn cache_expiration(value: &str) -> Option<jiff::Timestamp> {
+    if let Some(time) = value.strip_suffix("UTC") {
+        format!("{time}Z").parse().ok()
+    } else {
+        value.parse().ok()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Profiles {
     profiles: BTreeMap<String, Properties>,
@@ -127,6 +186,62 @@ impl Profiles {
         self.profiles.get(profile)?.get("region").cloned()
     }
 
+    fn sso_source(&self, profile: &str) -> Option<&Properties> {
+        let mut current = profile;
+        for _ in 0..=5 {
+            let props = self.profiles.get(current)?;
+            if props.contains_key("role_arn") {
+                if props.contains_key("mfa_serial") {
+                    return None;
+                }
+                let source = props.get("source_profile")?;
+                if source == current {
+                    return None;
+                }
+                current = source;
+                continue;
+            }
+            return (!props.contains_key("aws_access_key_id")
+                && (props.contains_key("sso_session") || props.contains_key("sso_start_url")))
+            .then_some(props);
+        }
+        None
+    }
+
+    pub(super) fn sso_entry(&self, profile: &str) -> Result<Option<SsoEntry<'_>>, String> {
+        self.sso_source(profile)
+            .map(|props| self.sso_cache_entry(props))
+            .transpose()
+    }
+
+    fn sso_cache_entry<'a>(&'a self, props: &'a Properties) -> Result<SsoEntry<'a>, String> {
+        let session = props.get("sso_session");
+        let sso = match session {
+            Some(name) => self
+                .sso
+                .get(name)
+                .ok_or("The AWS sso-session section was not found.")?,
+            None => props,
+        };
+        let region = required(sso, "sso_region")?;
+        let start_url = required(sso, "sso_start_url")?;
+        let key = session.map_or(start_url, String::as_str);
+        let file = self
+            .root
+            .as_ref()
+            .ok_or("Could not locate the AWS SSO login cache.")?
+            .join("sso/cache")
+            .join(format!("{}.json", super::sigv4::hex(&Sha1::digest(key))));
+        Ok(SsoEntry {
+            region,
+            start_url,
+            scopes: sso
+                .get("sso_registration_scopes")
+                .map_or("sso:account:access", String::as_str),
+            file,
+        })
+    }
+
     pub(super) async fn resolve(
         &self,
         profile: &str,
@@ -228,41 +343,20 @@ impl Profiles {
         profile: &str,
         props: &Properties,
     ) -> Result<Credentials, String> {
-        let session = props.get("sso_session");
-        let sso = match session {
-            Some(name) => self
-                .sso
-                .get(name)
-                .ok_or("The AWS sso-session section was not found.")?,
-            None => props,
-        };
-        let region = required(sso, "sso_region")?;
-        let start = required(sso, "sso_start_url")?;
-        let key = session.map_or(start, String::as_str);
+        let entry = self.sso_cache_entry(props)?;
+        let region = entry.region;
         let expired = || {
-            format!("AWS SSO login is required for profile '{profile}'. Run 'aws sso login --profile {profile}' and try again.")
+            format!("AWS SSO login is required for profile '{profile}'. Choose Sign in with AWS SSO in SonicDB and try again.")
         };
-        let file = self
-            .root
-            .as_ref()
-            .ok_or_else(expired)?
-            .join("sso/cache")
-            .join(format!("{}.json", super::sigv4::hex(&Sha1::digest(key))));
         // One refresh per process, including when multiple profiles use the same token.
-        static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let token = {
-            let _lock = REFRESH.lock().await;
-            let raw = Zeroizing::new(bounded_file(&file, 64 * 1024).map_err(|_| expired())?);
+            let _lock = SSO_CACHE_WRITE.lock().await;
+            let raw = Zeroizing::new(bounded_file(&entry.file, 64 * 1024).map_err(|_| expired())?);
             let mut cached: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|_| expired())?;
             let expires = cached["expiresAt"]
                 .as_str()
-                .and_then(|s| {
-                    s.strip_suffix("UTC")
-                        .map_or_else(|| s.to_owned(), |time| format!("{time}Z"))
-                        .parse::<jiff::Timestamp>()
-                        .ok()
-                })
+                .and_then(cache_expiration)
                 .ok_or_else(expired)?;
             let now = jiff::Timestamp::now();
             let refresh = expires.as_second() <= now.as_second() + 300;
@@ -303,15 +397,7 @@ impl Profiles {
                         if refreshed["refreshToken"].is_string() {
                             cached["refreshToken"] = refreshed["refreshToken"].clone();
                         }
-                        let mut temp =
-                            tempfile::NamedTempFile::new_in(file.parent().ok_or_else(expired)?)
-                                .map_err(|_| {
-                                    "Could not write the refreshed AWS SSO login cache."
-                                })?;
-                        serde_json::to_writer(&mut temp, &cached)
-                            .map_err(|_| "Could not write the refreshed AWS SSO login cache.")?;
-                        temp.persist(&file)
-                            .map_err(|_| "Could not update the AWS SSO login cache.")?;
+                        entry.save(&cached)?;
                     }
                     Err(_) if expires > now => {}
                     Err(_) => return Err(expired()),
@@ -322,6 +408,7 @@ impl Profiles {
             Zeroizing::new(
                 cached["accessToken"]
                     .as_str()
+                    .filter(|token| !token.is_empty())
                     .ok_or_else(expired)?
                     .to_owned(),
             )
@@ -335,7 +422,14 @@ impl Profiles {
                 .get(api::url(&host, &format!("/federation/credentials?{query}")))
                 .header("x-amz-sso_bearer_token", token.as_str()),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.starts_with("AWS API request failed (HTTP 401") {
+                expired()
+            } else {
+                error
+            }
+        })?;
         let response: serde_json::Value =
             serde_json::from_str(&body).map_err(|_| "Invalid AWS SSO credential response.")?;
         let fields = &response["roleCredentials"];
@@ -510,15 +604,19 @@ async fn credential_process_with_path(
 #[tauri::command]
 pub async fn list_aws_profiles() -> Result<Vec<AwsProfileSummary>, String> {
     tokio::task::spawn_blocking(|| {
-        Ok(Profiles::load()?
+        let profiles = Profiles::load()?;
+        Ok(profiles
             .profiles
             .iter()
-            .map(|(name, props)| AwsProfileSummary {
-                name: name.clone(),
-                region: props.get("region").cloned(),
-                is_sso: props.contains_key("sso_session") || props.contains_key("sso_start_url"),
-                has_role_arn: props.contains_key("role_arn"),
-                sso_session: props.get("sso_session").cloned(),
+            .map(|(name, props)| {
+                let source = profiles.sso_source(name);
+                AwsProfileSummary {
+                    name: name.clone(),
+                    region: props.get("region").cloned(),
+                    is_sso: source.is_some(),
+                    has_role_arn: props.contains_key("role_arn"),
+                    sso_session: source.and_then(|source| source.get("sso_session").cloned()),
+                }
             })
             .collect())
     })
@@ -675,4 +773,54 @@ mod credential_tests {
         let output = credential_process("/usr/bin/head -c 65537 /dev/zero").await;
         assert!(output.err().unwrap().contains("exceeds 64 KiB"));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn device_sign_in_writes_the_shared_cli_cache_for_a_source_profile() {
+    let mut profiles = Profiles::default();
+    profiles.parse("[profile role]\nrole_arn=arn:aws:iam::123456789012:role/Role\nsource_profile=work\n[profile work]\nsso_session=company\n[sso-session company]\nsso_region=us-east-1\nsso_start_url=https://example.awsapps.com/start", false);
+    let dir = tempfile::tempdir().unwrap();
+    profiles.root = Some(dir.path().into());
+    let entry = profiles.sso_entry("role").unwrap().unwrap();
+    let (endpoint, requests) = super::tests::fixture(vec![
+        ("200 OK", r#"{"clientId":"client","clientSecret":"client-secret","clientSecretExpiresAt":2147483647}"#),
+        ("200 OK", r#"{"deviceCode":"device","verificationUriComplete":"https://device.sso.us-east-1.amazonaws.com/?user_code=TEST","expiresIn":60,"interval":1}"#),
+        ("400 Bad Request", r#"{"error":"authorization_pending"}"#),
+        ("200 OK", r#"{"accessToken":"new-token","refreshToken":"new-refresh","expiresIn":3600}"#),
+    ]).await;
+    api::TEST_ENDPOINT
+        .scope(
+            endpoint,
+            super::sso::device_login(&entry, |url| async move {
+                assert_eq!(
+                    url,
+                    "https://device.sso.us-east-1.amazonaws.com/?user_code=TEST"
+                );
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+
+    let filename = format!("{}.json", super::sigv4::hex(&Sha1::digest("company")));
+    let file = dir.path().join("sso/cache").join(filename);
+    let cached: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(cached["accessToken"], "new-token");
+    assert_eq!(cached["refreshToken"], "new-refresh");
+    assert_eq!(cached["clientSecret"], "client-secret");
+    assert!(entry.expiration().unwrap() > jiff::Timestamp::now());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let requests = requests.await.unwrap();
+    assert!(requests[0].starts_with("POST /client/register "));
+    assert!(requests[1].contains(r#""startUrl":"https://example.awsapps.com/start""#));
+    assert!(requests[3].contains(r#""deviceCode":"device""#));
 }
