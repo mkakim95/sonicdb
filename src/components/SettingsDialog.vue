@@ -160,21 +160,25 @@ async function discardUnapplied() {
   readValues();
   saveError.value = "";
 }
-async function close() {
+async function close({ discardInvalid = false } = {}) {
   if (finishing.value) return;
   if (confirming.value) {
     await keepSettings();
     return;
   }
   commitWarning();
-  if (Object.keys(errors.value).length) {
+  const invalid = Object.keys(errors.value).length > 0;
+  if (invalid && !discardInvalid) {
     await nextTick();
     dialog.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
     return;
   }
   finishing.value = true;
   try {
-    if (await commitLimits()) modal.close();
+    if (invalid) {
+      await discardUnapplied();
+      modal.close();
+    } else if (await commitLimits()) modal.close();
   } finally {
     finishing.value = false;
   }
@@ -207,7 +211,7 @@ defineExpose({ open });
     ref="dialog"
     class="discard-dialog settings-dialog"
     aria-label="Settings"
-    @cancel.prevent="close"
+    @cancel.prevent="close({ discardInvalid: true })"
   >
     <h2>Settings</h2>
     <fieldset class="settings-group" :disabled="finishing || confirming">
@@ -441,7 +445,7 @@ defineExpose({ open });
       <span id="settings-reset-note" class="settings-note">
         Resets only the settings shown here.
       </span>
-      <button class="secondary-button" :disabled="finishing" @click="close">
+      <button class="secondary-button" :disabled="finishing" @click="close()">
         Done
       </button>
     </div>

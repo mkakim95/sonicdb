@@ -1459,8 +1459,11 @@ test("parameters run against the template's connection without rewriting the edi
   await run(page, sql);
   const dialog = page.getByRole("dialog", { name: "Query parameters" });
   await expect(dialog).toBeVisible();
+  const value = dialog.getByLabel(":id", { exact: true });
+  await expect.soft(value).toBeFocused();
+  await value.fill("42");
   await dialog.getByLabel("Type for :id").selectOption("number");
-  await dialog.getByLabel(":id", { exact: true }).fill("42");
+  await expect(value).toHaveValue("42");
   await dialog.getByLabel("Type for $1").selectOption("null");
   await dialog.getByRole("button", { name: "Run query" }).click();
   await expect(dialog).toBeHidden();

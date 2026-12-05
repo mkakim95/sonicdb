@@ -1,4 +1,11 @@
-import { nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
+import {
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  type Ref,
+} from "vue";
 import type { TabSummary } from "../editor/useWorkspace";
 import {
   confirmAppClose,
@@ -46,7 +53,9 @@ interface LifecycleOptions {
 export function useAppLifecycle(options: LifecycleOptions) {
   const { dialog, keepButton } = options;
   const pendingClose = ref<PendingClose | null>(null);
-  const platformError = ref("");
+  const platformFailure = shallowRef<{ text: string; tabId?: string } | null>(
+    null,
+  );
   const closeError = ref("");
   let closeQueue: string[] = [];
   const fileSkipped = new Set<string>();
@@ -150,7 +159,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
       if (restarting) await confirmAppRestart();
       else await confirmAppClose();
     } catch (error) {
-      platformError.value = `Could not close the app: ${error}`;
+      platformFailure.value = { text: `Could not close the app: ${error}` };
     } finally {
       closingApp.value = false;
     }
@@ -158,10 +167,13 @@ export function useAppLifecycle(options: LifecycleOptions) {
   async function finishTabClose(id: string, discard = false): Promise<boolean> {
     try {
       await options.closeTab(id, discard);
+      if (platformFailure.value?.tabId === id) platformFailure.value = null;
       return true;
     } catch {
-      platformError.value =
-        "Session cleanup failed. The tab remains open; retry closing.";
+      platformFailure.value = {
+        tabId: id,
+        text: "Session cleanup failed. The tab remains open; retry closing.",
+      };
       return false;
     }
   }
@@ -335,7 +347,9 @@ export function useAppLifecycle(options: LifecycleOptions) {
     try {
       await markEditorReady(options.tabs.value.length);
     } catch (error) {
-      platformError.value = `Startup diagnostics unavailable: ${error}`;
+      platformFailure.value = {
+        text: `Startup diagnostics unavailable: ${error}`,
+      };
     }
   }
   onMounted(async () => {
@@ -364,7 +378,9 @@ export function useAppLifecycle(options: LifecycleOptions) {
       nativeCloseReady.value = true;
       void sendReady();
     } catch (error) {
-      platformError.value = `Close protection could not be initialized: ${error}`;
+      platformFailure.value = {
+        text: `Close protection could not be initialized: ${error}`,
+      };
     }
   });
   onBeforeUnmount(() => {
@@ -377,7 +393,7 @@ export function useAppLifecycle(options: LifecycleOptions) {
 
   return {
     pendingClose,
-    platformError,
+    platformFailure,
     closeError,
     requestTabClose,
     requestTabsClose,

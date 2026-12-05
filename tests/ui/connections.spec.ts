@@ -1292,6 +1292,23 @@ test("chooses which databases the explorer shows, and saves the choice", async (
       () => (window as any).__connectionTest.databaseCalls.length,
     ),
   ).toBe(1);
+
+  await form.getByRole("button", { name: "Load from server" }).click();
+  await expect(list.getByRole("checkbox")).toHaveCount(4);
+  await list.getByRole("checkbox", { name: /analytics/ }).uncheck();
+  await list.getByRole("checkbox", { name: /kcell-zoo/ }).uncheck();
+  await expect(all).not.toBeChecked();
+  await list.getByRole("checkbox", { name: "reporting" }).check();
+  await form.getByRole("button", { name: "Save connection" }).click();
+  await expect(form).toBeHidden();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).__connectionTest.profiles.find(
+          (item: { id: string }) => item.id === "profile-1",
+        ).databases,
+    ),
+  ).toEqual(["reporting"]);
 });
 
 test("a database listing that fails is reported beside the list, not instead of the form", async ({
@@ -2142,12 +2159,18 @@ test("signs in, discovers AWS endpoints, and tests with a secret reference", asy
     });
 });
 
-test("a Redshift Data API profile can be tested and saved without a database endpoint", async ({
+test("a Redshift Data API profile can be tested and saved after editing database-wire fields", async ({
   page,
 }) => {
   await native(page);
   await addDataSource(page, "Amazon Redshift Serverless");
   const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Host", { exact: true }).fill("https://invalid/");
+  await dialog.getByLabel("Port", { exact: true }).fill("0");
+  await openSection(page, "TLS / SSL");
+  await dialog
+    .getByLabel("Endpoint hostname", { exact: true })
+    .fill("bad/path");
   await openSection(page, "Route & SSH");
   await dialog
     .getByRole("combobox", { name: "Connection route" })
@@ -2158,8 +2181,17 @@ test("a Redshift Data API profile can be tested and saved without a database end
   ).toHaveValue("iam");
   await dialog.getByLabel("Database", { exact: true }).fill("analytics");
   await dialog.getByLabel("AWS region", { exact: true }).fill("us-east-1");
-  await dialog.getByLabel("Workgroup name").fill("warehouse");
-  await dialog.getByRole("button", { name: "Test connection" }).click();
+  const testConnection = dialog.getByRole("button", {
+    name: "Test connection",
+  });
+  const workgroup = dialog.getByLabel("Workgroup name");
+  await testConnection.click();
+  await expect(
+    dialog.getByText("Enter the Redshift Serverless workgroup name"),
+  ).toBeVisible();
+  await expect(workgroup).toBeFocused();
+  await workgroup.fill("warehouse");
+  await testConnection.click();
   await expect
     .poll(() =>
       page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
@@ -2169,6 +2201,8 @@ test("a Redshift Data API profile can be tested and saved without a database end
       draft: {
         redshiftDataApi: true,
         host: "",
+        port: 5439,
+        endpointHostname: null,
         database: "analytics",
         connectTimeoutSeconds: 60,
         aws: {

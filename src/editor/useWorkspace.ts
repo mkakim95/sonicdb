@@ -42,7 +42,9 @@ export function useWorkspace(
   const indexed = storage && "snapshot" in storage ? storage : undefined;
   const legacy = storage && "getItem" in storage ? storage : undefined;
   const prior = readLegacyWorkspace(legacy);
-  const saveError = ref(indexed?.error ?? prior.error ?? "");
+  const initialError = indexed?.error ?? prior.error;
+  const saveFailure = shallowRef(initialError ? { text: initialError } : null);
+  const saveError = computed(() => saveFailure.value?.text ?? "");
   const saved = indexed?.snapshot ?? prior.snapshot;
   const recoveryNotice = indexed?.recoveryNotice ?? prior.recoveryNotice ?? "";
   const canOverwrite = indexed ? !!indexed.write : !prior.error;
@@ -158,15 +160,17 @@ export function useWorkspace(
           () => {
             savedRevision = current;
             autosaveBlocked = false;
-            saveError.value = "";
+            saveFailure.value = null;
             return true;
           },
           (error: unknown) => {
             autosaveBlocked = true;
-            saveError.value =
-              error instanceof WorkspaceConflict
-                ? error.message
-                : WORKSPACE_SAVE_ERROR;
+            saveFailure.value = {
+              text:
+                error instanceof WorkspaceConflict
+                  ? error.message
+                  : WORKSPACE_SAVE_ERROR,
+            };
             return false;
           },
         )
@@ -193,11 +197,12 @@ export function useWorkspace(
         legacy.setItem(LEGACY_WORKSPACE_KEY, next);
         lastSaved = next;
       }
-      saveError.value = "";
+      saveFailure.value = null;
       return true;
     } catch {
-      saveError.value =
-        "SQL text could not be saved to local storage. Keep the app open and free storage space.";
+      saveFailure.value = {
+        text: "SQL text could not be saved to local storage. Keep the app open and free storage space.",
+      };
       return false;
     }
   }
@@ -296,6 +301,7 @@ export function useWorkspace(
     hasSelection,
     hasText,
     saveError,
+    saveFailure,
     canRetrySave: computed(
       () => !!write && saveError.value === WORKSPACE_SAVE_ERROR,
     ),

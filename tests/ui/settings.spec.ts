@@ -771,15 +771,16 @@ test("invalid limits keep the draft visible and reset requires confirmation", as
   await expect(dialog).toBeVisible();
   await expect(total).toHaveValue("64.5");
   const seconds = dialog.getByLabel("Transaction warning seconds");
-  await seconds.fill("1.9");
-  await page.keyboard.press("Escape");
+  const savedSeconds = await seconds.inputValue();
+  await seconds.fill("0");
+  await seconds.blur();
   await expect(seconds).toHaveAttribute("aria-invalid", "true");
-  await expect(seconds).toHaveValue("1.9");
-  await dialog
-    .getByRole("button", { name: "Discard unapplied values" })
-    .click();
-  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(seconds).toHaveValue("0");
+  await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  await openFromFooter(page);
+  await expect(seconds).toHaveValue(savedSeconds);
+  await expect(total).toHaveValue("64.5");
 });
 
 test("a rejected native limit stays editable and preserves the last accepted sub-MiB budget", async ({

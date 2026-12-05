@@ -28,6 +28,7 @@ const desktop = savedQueriesAvailable();
 const dialog = ref<HTMLDialogElement | null>(null);
 const modal = useModalDialog(dialog);
 const nameInput = ref<HTMLInputElement | null>(null);
+const searchInput = ref<HTMLInputElement | null>(null);
 const name = ref("");
 const savingForm = ref(false);
 const updating = ref("");
@@ -78,7 +79,7 @@ async function openToSave(
   await nextTick();
   modal.open();
   if (desktop) {
-    nameInput.value?.focus();
+    (showForm ? nameInput.value : searchInput.value)?.focus();
     void reload();
   }
 }
@@ -206,6 +207,7 @@ function startRename(query: SavedQuerySummary) {
   renaming.value = query.id;
   newName.value = query.name;
   confirming.value = "";
+  updating.value = "";
 }
 function rename(query: SavedQuerySummary) {
   return act(async (current) => {
@@ -313,6 +315,7 @@ defineExpose({ open, openToSave });
         >
         <label class="history-search"
           >Search<input
+            ref="searchInput"
             type="search"
             aria-label="Search saved queries"
             autocapitalize="off"
@@ -462,6 +465,7 @@ defineExpose({ open, openToSave });
                 @click="
                   confirming = query.id;
                   renaming = '';
+                  updating = '';
                 "
               >
                 Delete

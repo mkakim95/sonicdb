@@ -215,6 +215,7 @@ defineExpose({ open });
           >Search<input
             type="search"
             aria-label="Search query history"
+            autofocus
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"

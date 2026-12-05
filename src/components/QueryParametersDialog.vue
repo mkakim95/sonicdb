@@ -69,9 +69,12 @@ function open(
   render = () =>
     bindSqlParameters(origin.sql, parameters, values.value, engine);
   dialog.value.showModal();
-  void nextTick(() =>
-    dialog.value?.querySelector<HTMLElement>("input, select")?.focus(),
-  );
+  void nextTick(() => {
+    const firstValue = dialog.value?.querySelector<HTMLElement>(
+      '[id^="query-param-"]:not(:disabled)',
+    );
+    (firstValue ?? dialog.value?.querySelector("select"))?.focus();
+  });
   return new Promise((resolve) => {
     pending = resolve;
   });
@@ -106,9 +109,14 @@ function submit() {
   }
 }
 
-function changeKind(name: string) {
-  values.value[name]!.text =
-    values.value[name]!.kind === "boolean" ? "true" : "";
+function changeKind(name: string, event: Event) {
+  const value = values.value[name]!;
+  const kind = (event.target as HTMLSelectElement)
+    .value as ParameterValue["kind"];
+  if (kind === "boolean") value.text = "true";
+  else if (kind === "null" || value.kind === "null" || value.kind === "boolean")
+    value.text = "";
+  value.kind = kind;
 }
 
 defineExpose({ open, forget: (id: string) => memory.delete(id) });
@@ -138,9 +146,9 @@ defineExpose({ open, forget: (id: string) => memory.delete(id) });
       >
         <label :for="`query-param-${index}`">{{ name }}</label>
         <select
-          v-model="values[name]!.kind"
+          :value="values[name]!.kind"
           :aria-label="`Type for ${name}`"
-          @change="changeKind(name)"
+          @change="changeKind(name, $event)"
         >
           <option value="text">Text</option>
           <option value="number">Number</option>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ConnectionField from "./connection-form/ConnectionField.vue";
 import { QUERY_HISTORY_VISIBLE } from "../features";
-import { nextTick, computed, ref, toRef } from "vue";
+import { nextTick, computed, ref, shallowRef, toRef, watch } from "vue";
 import {
   CONNECTION_COLORS,
   useConnectionColors,
@@ -64,6 +64,7 @@ const {
   draft,
   summary,
   formError,
+  fieldIssue,
   testing,
   saving,
   tested,
@@ -92,17 +93,20 @@ const awsFields = useConnectionAwsFields(draft, awsAvailable);
 
 const session = ref(0);
 const advancedInitiallyOpen = ref(false);
-async function submit(action: () => Promise<void>) {
-  await action();
-  if (!form.fieldIssue.value) return;
-  await nextTick();
-  const input = formDialog.value?.querySelector<HTMLElement>(
-    '[aria-invalid="true"]',
-  );
-  const section = input?.closest("details");
-  if (section) section.open = true;
-  input?.focus();
-}
+const inlineIssue = shallowRef<typeof fieldIssue.value>(null);
+watch(
+  fieldIssue,
+  (issue) => {
+    const input =
+      issue &&
+      formDialog.value?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    inlineIssue.value = input ? issue : null;
+    const section = input?.closest("details");
+    if (section) section.open = true;
+    input?.focus();
+  },
+  { flush: "post" },
+);
 
 const ticked = (event: Event) =>
   (event.target as HTMLInputElement | null)?.checked ?? false;
@@ -139,7 +143,7 @@ defineExpose({
     @cancel.prevent="closeForm"
     @close="formVisible = formDialog?.open ?? false"
   >
-    <form novalidate @submit.prevent="submit(save)">
+    <form novalidate @submit.prevent="save">
       <h2 id="connection-form-title" class="connection-form-heading">
         {{
           original ? `Edit ${original.name}` : `Add ${engineLabel} connection`
@@ -295,7 +299,7 @@ defineExpose({
       </div>
       <div class="connection-form-footer">
         <p
-          v-if="formError && !form.fieldIssue.value"
+          v-if="formError && (!fieldIssue || inlineIssue !== fieldIssue)"
           class="connection-form-error"
           role="alert"
         >
@@ -318,7 +322,7 @@ defineExpose({
             aria-label="Test connection"
             :disabled="formBusy || !desktop"
             :aria-busy="testing"
-            @click="submit(runTest)"
+            @click="runTest"
           >
             {{ testing ? "Testing…" : "Test connection" }}
           </button>

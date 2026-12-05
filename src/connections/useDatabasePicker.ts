@@ -10,6 +10,7 @@ export function useDatabasePicker(options: {
   listDatabases: () => Promise<string[] | undefined>;
 }) {
   const { draft } = options;
+  const choosingDatabases = ref(false);
   // A new profile can start choosing databases before the session database is typed.
   const followSession = ref(false);
   const offeredDatabases = ref<string[]>([]);
@@ -18,7 +19,7 @@ export function useDatabasePicker(options: {
   const databaseFilter = ref("");
   let requestGeneration = 0;
   const allDatabases = computed(
-    () => !followSession.value && draft.value.databases.length === 0,
+    () => !choosingDatabases.value && draft.value.databases.length === 0,
   );
   watch(
     () => draft.value.database.trim(),
@@ -35,8 +36,11 @@ export function useDatabasePicker(options: {
   const databaseChoices = computed(() => {
     const offered = offeredDatabases.value;
     const chosen = new Set(chosenDatabases(draft.value));
+    const session = draft.value.database.trim();
     const term = databaseFilter.value.trim().toLowerCase();
-    return [...new Set([...offered, ...chosen])]
+    const known = new Set([...offered, ...chosen]);
+    if (choosingDatabases.value && !known.size && session) known.add(session);
+    return [...known]
       .sort((a, b) => a.localeCompare(b))
       .filter((name) => !term || name.toLowerCase().includes(term))
       .map((name) => ({
@@ -45,7 +49,7 @@ export function useDatabasePicker(options: {
         // Only once a listing has actually been read: before that, nothing is
         // known to be missing.
         missing: offered.length > 0 && !offered.includes(name),
-        session: name === draft.value.database.trim(),
+        session: name === session,
       }));
   });
   // The list belongs to the server it was read from, so a route change takes
@@ -98,11 +102,11 @@ export function useDatabasePicker(options: {
   }
 
   /**
-   * Show every database, or start from the one queries run in. Unticking the
-   * last database empties the list, which is the same state again — the tree
-   * is never left with nothing in it.
+   * Show every database, or start from the one queries run in. Keep the
+   * picker open while the user moves between selections, including none.
    */
   function chooseAllDatabases(all: boolean) {
+    choosingDatabases.value = !all;
     followSession.value = !all && !draft.value.database.trim();
     if (all) {
       draft.value.databases = [];
@@ -113,6 +117,7 @@ export function useDatabasePicker(options: {
   }
 
   function chooseDatabase(name: string, chosen: boolean) {
+    choosingDatabases.value = true;
     followSession.value = false;
     const kept = chosenDatabases(draft.value).filter(
       (database) => database !== name,
@@ -121,6 +126,7 @@ export function useDatabasePicker(options: {
   }
 
   function resetDatabases({ resetLoading = false } = {}) {
+    choosingDatabases.value = false;
     followSession.value = false;
     requestGeneration++;
     offeredDatabases.value = [];

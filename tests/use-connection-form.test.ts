@@ -692,6 +692,14 @@ describe("choosing which databases the explorer shows", () => {
     view.chooseAllDatabases(false);
     expect(view.draft.value.databases).toEqual(["analytics"]);
 
+    view.chooseDatabase("analytics", false);
+    expect(view.databaseChoices.value).toContainEqual({
+      name: "analytics",
+      chosen: false,
+      session: true,
+      missing: false,
+    });
+    view.chooseDatabase("analytics", true);
     await view.loadDatabases();
     expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual(
       server,
@@ -702,10 +710,14 @@ describe("choosing which databases the explorer shows", () => {
 
     view.chooseDatabase("kcell-zoo", true);
     expect(view.draft.value.databases).toEqual(["analytics", "kcell-zoo"]);
-    // Unticking the last one is the same as showing all of them again, rather
-    // than an explorer with no databases in it.
+    // An empty draft can still select another database before it is saved.
     view.chooseDatabase("kcell-zoo", false);
     view.chooseDatabase("analytics", false);
+    expect(view.draft.value.databases).toEqual([]);
+    expect(view.allDatabases.value).toBe(false);
+    view.chooseDatabase("reporting", true);
+    expect(view.draft.value.databases).toEqual(["reporting"]);
+    view.chooseAllDatabases(true);
     expect(view.draft.value.databases).toEqual([]);
     expect(view.allDatabases.value).toBe(true);
   });

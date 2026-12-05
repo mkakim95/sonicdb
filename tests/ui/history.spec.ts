@@ -176,7 +176,9 @@ test("searches the server rather than the loaded page, and widens to every conne
 }) => {
   await native(page);
   await page.getByRole("button", { name: "History" }).click();
-  await dialog(page).getByLabel("Search query history").fill("orders");
+  const search = dialog(page).getByLabel("Search query history");
+  await expect(search).toBeFocused();
+  await search.fill("orders");
   await expect(dialog(page).getByText("SELECT * FROM ÄPFEL")).toHaveCount(0);
   await expect(dialog(page).getByText("SELECT * FROM orders")).toBeVisible();
 

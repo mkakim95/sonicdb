@@ -471,6 +471,7 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
         const result = sessions.get(id).outcome?.result;
         if (!result?.resultId)
           return "The table result is no longer available.";
+        let problem = "Could not prepare the selected rows for editing.";
         const ready = await withRowRead(id, () =>
           edits.prepareRows(
             id,
@@ -478,12 +479,12 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
             rows,
             result.sets[0]?.columns.map((item) => item.name) ?? [],
             wanted,
+            (message) => {
+              problem = message;
+            },
           ),
         );
-        return ready
-          ? null
-          : edits.tabs[id]?.error ||
-              "Could not prepare the selected rows for editing.";
+        return ready ? null : problem;
       },
       release: (row) => edits.release(id, row),
       reorderBlocked: reorderBlocked(),

@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import type { useWorkspace } from "./useWorkspace";
 import {
   sqlFileApi,
@@ -30,7 +30,8 @@ export function useSqlFiles(
   workspace: WorkspaceView,
   api: SqlFileApi = sqlFileApi,
 ) {
-  const error = ref("");
+  const failure = shallowRef<{ text: string } | null>(null);
+  const error = computed(() => failure.value?.text ?? "");
   const notice = ref("");
   const opening = ref(false);
   const saving = ref<Set<string>>(new Set());
@@ -39,7 +40,7 @@ export function useSqlFiles(
   async function open(): Promise<boolean> {
     if (opening.value) return false;
     opening.value = true;
-    error.value = "";
+    failure.value = null;
     notice.value = "";
     try {
       const occupied = workspace.tabs.value.flatMap((tab) =>
@@ -62,8 +63,9 @@ export function useSqlFiles(
         notice.value = "Mixed line endings were normalized to LF for saving.";
       return true;
     } catch {
-      error.value =
-        "The SQL file could not be opened. Choose a UTF-8 .sql file below 1 MiB.";
+      failure.value = {
+        text: "The SQL file could not be opened. Choose a UTF-8 .sql file below 1 MiB.",
+      };
       return false;
     } finally {
       opening.value = false;
@@ -88,12 +90,14 @@ export function useSqlFiles(
   ): boolean {
     if (result.status === "cancelled") return false;
     if (result.status === "conflict") {
-      error.value =
-        result.reason === "missing"
-          ? "The SQL file was removed from disk. Save As to a different file."
-          : result.reason === "notRegular"
-            ? "The SQL file is no longer a regular file. Save As to a different file."
-            : "The SQL file changed on disk. Save As to a different file.";
+      failure.value = {
+        text:
+          result.reason === "missing"
+            ? "The SQL file was removed from disk. Save As to a different file."
+            : result.reason === "notRegular"
+              ? "The SQL file is no longer a regular file. Save As to a different file."
+              : "The SQL file changed on disk. Save As to a different file.",
+      };
       return false;
     }
     if (copy) return true;
@@ -105,7 +109,7 @@ export function useSqlFiles(
   async function save(id = workspace.activeId.value): Promise<boolean> {
     const state = workspace.getState(id);
     if (!state || !acquire(id)) return false;
-    error.value = "";
+    failure.value = null;
     const text = state.doc.toString();
     const file = workspace.getFile(id);
     const copy = !!workspace.getTable(id);
@@ -126,8 +130,8 @@ export function useSqlFiles(
       }
       const result = await api.save(file, text);
       return applySave(id, text, result, false);
-    } catch (failure) {
-      error.value = safeSaveError(failure);
+    } catch (cause) {
+      failure.value = { text: safeSaveError(cause) };
       return false;
     } finally {
       release(id);
@@ -137,7 +141,7 @@ export function useSqlFiles(
   async function saveAs(id = workspace.activeId.value): Promise<boolean> {
     const state = workspace.getState(id);
     if (!state || !acquire(id)) return false;
-    error.value = "";
+    failure.value = null;
     const text = state.doc.toString();
     const file = workspace.getFile(id);
     const copy = !!workspace.getTable(id);
@@ -154,13 +158,13 @@ export function useSqlFiles(
         occupied,
       );
       return applySave(id, text, result, copy);
-    } catch (failure) {
-      error.value = safeSaveError(failure);
+    } catch (cause) {
+      failure.value = { text: safeSaveError(cause) };
       return false;
     } finally {
       release(id);
     }
   }
 
-  return { open, save, saveAs, error, notice, saving, opening, busy };
+  return { open, save, saveAs, error, failure, notice, saving, opening, busy };
 }

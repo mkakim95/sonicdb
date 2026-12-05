@@ -214,6 +214,9 @@ test("cancelled dialogs and a write error keep the SQL draft and file binding", 
     "SELECT draft;",
   );
   await expect(page.locator(".tab-item.active .file-dirty")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "Notifications" }),
+  ).toBeHidden();
   expect(
     (await page.evaluate(() => (window as any).__fileMock)).saveAsTexts,
   ).toEqual(["SELECT draft;"]);

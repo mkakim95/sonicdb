@@ -332,6 +332,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     rows: number[],
     columns: string[],
     wanted: string[],
+    onError?: (message: string) => void,
   ): Promise<boolean> {
     const tab = tabs[id];
     if (!tab?.table || tab.state !== "editable") return false;
@@ -443,8 +444,11 @@ export function useTableEdits(deps: TableEditsDeps) {
       }
       return true;
     } catch (error) {
-      if (current())
-        tab.error = `Could not prepare the selected rows: ${errorText(error)}`;
+      if (current()) {
+        const message = `Could not prepare the selected rows: ${errorText(error)}`;
+        if (onError) onError(message);
+        else tab.error = message;
+      }
       return false;
     }
   }

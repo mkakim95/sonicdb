@@ -963,7 +963,7 @@ test("the tab close shortcut protects text still in a grid cell editor", async (
   await expect(cell(page, 1, "name")).toHaveText("Ann");
 });
 
-test("Keep editing cancels Quit while a table save is in flight", async ({
+test("Keep editing is disabled while applying changes before Quit", async ({
   page,
 }) => {
   await native(page);
@@ -985,21 +985,17 @@ test("Keep editing cancels Quit while a table save is in flight", async ({
   await expect(
     dialog.getByRole("button", { name: "Applying…" }),
   ).toBeDisabled();
-  await dialog.getByRole("button", { name: "Keep editing" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(
+    dialog.getByRole("button", { name: "Keep editing" }),
+  ).toBeDisabled();
+  await expect(dialog).toBeVisible();
   await page.evaluate(() => (window as any).__editTest.releaseApply());
 
-  await expect(
-    page.getByRole("group", { name: "Pending changes" }),
-  ).toBeHidden();
+  await expect(dialog).toBeHidden();
   await expect.poll(() => sql(page)).toHaveLength(3);
-  await expect(
-    page.getByRole("button", { name: "Run query", exact: true }),
-  ).toBeEnabled();
-  await expect(page.getByRole("grid", { name: "Query results" })).toBeVisible();
-  expect(
-    await page.evaluate(() => (window as any).__editTest.confirmedQuits),
-  ).toBe(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__editTest.confirmedQuits))
+    .toBe(1);
 });
 
 test("row shortcuts add, delete, and duplicate without reusing a default key", async ({
@@ -1712,17 +1708,77 @@ test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
         }),
       );
   });
-  await expect(page.locator(".grid-error[role='alert']")).toContainText(
-    "version",
-  );
+  const pasteError = page.getByRole("alert").filter({ hasText: "version" });
+  await expect(pasteError).toBeVisible();
   await expect(cell(page, 1, "name")).toContainText("a");
   await expect(cell(page, 1, "name")).not.toHaveClass(/cell-changed/);
   await expect(
     page.getByRole("group", { name: "Pending changes" }),
-  ).toContainText("0 changes");
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Dismiss grid notice" }).click();
+  await expect(pasteError).toHaveCount(0);
+});
+
+test("grid clipboard feedback stays outside the scroller and clears on dismissal or selection changes", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const status = page.getByRole("status").filter({ hasText: "row pasted" });
+  const dismiss = page.getByRole("button", {
+    name: "Dismiss grid notice",
+  });
+  const paste = () =>
+    grid.evaluate((element) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "new name");
+      element.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: data,
+        }),
+      );
+    });
+
+  await cell(page, 1, "name").click();
+  await paste();
+  await expect(status).toBeVisible();
+  const gridBox = (await grid.boundingBox())!;
+  const statusBox = (await status.boundingBox())!;
+  expect(statusBox.y).toBeGreaterThanOrEqual(gridBox.y + gridBox.height);
+  await dismiss.click();
+  await expect(status).toHaveCount(0);
+  await expect(grid).toBeFocused();
+
+  await paste();
+  await expect(status).toBeVisible();
+  await grid.press("ArrowRight");
+  await expect(status).toHaveCount(0);
+
+  await paste();
+  await expect(status).toBeVisible();
+  await grid.press("Escape");
+  await expect(status).toHaveCount(0);
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        write: async (items: ClipboardItem[]) => {
+          await items[0]!.getType("text/plain");
+        },
+      },
+    });
+  });
+  await cell(page, 2, "name").click();
+  await paste();
+  await expect(status).toBeVisible();
+  await grid.press("Meta+c");
   await expect(
-    page.getByRole("button", { name: "Apply", exact: true }),
-  ).toBeDisabled();
+    page.getByRole("status").filter({ hasText: "Cells copied." }),
+  ).toBeVisible();
+  await expect(status).toHaveCount(0);
 });
 
 test("paste preserves later changes when the first cell is unchanged", async ({

@@ -339,7 +339,9 @@ test("renames and deletes only after row confirmation", async ({ page }) => {
 test("search sends its filter and narrows saved queries", async ({ page }) => {
   await native(page);
   await page.getByRole("button", { name: "Saved", exact: true }).click();
-  await dialog(page).getByLabel("Search saved queries").fill("users");
+  const search = dialog(page).getByLabel("Search saved queries");
+  await expect(search).toBeFocused();
+  await search.fill("users");
   await expect(row(page, "Daily count")).toHaveCount(0);
   await expect(row(page, "Recent users")).toBeVisible();
   expect(
@@ -646,6 +648,30 @@ test("the library starts collapsed and updating saved SQL preserves its original
     targetKey: "original-target",
     database: "analytics",
   });
+});
+
+test("rename and delete replace the update SQL panel", async ({ page }) => {
+  await native(page);
+  await page.locator(".cm-content").fill("SELECT revised;");
+  await page.getByRole("button", { name: "Saved", exact: true }).click();
+  const item = row(page, "Daily count");
+  const update = item.getByRole("button", { name: "Update SQL" });
+  const replace = item.getByRole("button", { name: "Replace SQL" });
+
+  await update.click();
+  await expect(replace).toBeVisible();
+  await item.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(item.getByLabel("New name")).toBeVisible();
+  await expect.soft(replace).toBeHidden();
+
+  await update.click();
+  await expect(item.getByLabel("New name")).toBeHidden();
+  await expect(replace).toBeVisible();
+  await item.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(
+    item.getByRole("button", { name: "Confirm delete" }),
+  ).toBeVisible();
+  await expect(replace).toBeHidden();
 });
 
 test("updating only the tail of a saved query refreshes its expanded SQL", async ({

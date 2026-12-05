@@ -5,6 +5,7 @@ import {
   onMounted,
   ref,
   shallowRef,
+  watch,
   type Ref,
 } from "vue";
 import type { Engine } from "../connections/types";
@@ -51,11 +52,9 @@ export function useResultGridSelection(
 ) {
   const selection = shallowRef<GridSelection | null>(null);
   const copying = ref(false);
-  const copyError = ref("");
-  const copied = ref("");
-  const pasteMessage = ref("");
-  const pasteError = ref("");
+  const clipboardNotice = ref<{ text: string; error: boolean } | null>(null);
   const pasting = ref(false);
+  let clipboardRevision = 0;
 
   let dragging = false;
   const bounds = computed(() =>
@@ -64,13 +63,18 @@ export function useResultGridSelection(
       : null,
   );
 
-  function clearCopyStatus() {
-    copyError.value = "";
-    copied.value = "";
+  function clearClipboardNotice() {
+    clipboardNotice.value = null;
+    return ++clipboardRevision;
   }
+  function showClipboardNotice(revision: number, text: string, error = false) {
+    if (revision === clipboardRevision) clipboardNotice.value = { text, error };
+  }
+  watch(selection, clearClipboardNotice, { flush: "sync" });
+
   function reset() {
     selection.value = null;
-    clearCopyStatus();
+    clearClipboardNotice();
   }
 
   const selectedColumns = computed(() => new Set(bounds.value?.columns));
@@ -94,7 +98,6 @@ export function useResultGridSelection(
         ? selection.value.anchor
         : { row, column };
     selection.value = { anchor, focus: { row, column }, mode };
-    clearCopyStatus();
   }
   function selectCell(
     row: number,
@@ -126,8 +129,7 @@ export function useResultGridSelection(
     const b = bounds.value;
     if (!b || copying.value || isSorting()) return;
     copying.value = true;
-    copyError.value = "";
-    copied.value = "";
+    const revision = clearClipboardNotice();
     const descriptors = b.columns.map((index) => columns.value[index]!);
     const headers = descriptors.map((column) => column.name);
     let exact: Promise<DisplayCopyCell[][]> | undefined;
@@ -157,7 +159,7 @@ export function useResultGridSelection(
         markdown: "Markdown",
       };
       const label = labels[format] ?? format.toUpperCase();
-      copied.value = `${label} copied.`;
+      showClipboardNotice(revision, `${label} copied.`);
     } catch (error) {
       // WebKit turns a rejected ClipboardItem promise into a generic abort.
       // Prefer the actual range-read error, such as the size limit, when one
@@ -169,7 +171,7 @@ export function useResultGridSelection(
           error = readError;
         }
       }
-      copyError.value = copyErrorText(error, "selection");
+      showClipboardNotice(revision, copyErrorText(error, "selection"), true);
     } finally {
       copying.value = false;
     }
@@ -191,8 +193,7 @@ export function useResultGridSelection(
     if (!content) return;
     event.preventDefault();
     if (pasting.value) return;
-    pasteError.value = "";
-    pasteMessage.value = "";
+    const revision = clearClipboardNotice();
     pasting.value = true;
     const edits = props.edits;
     const resultId = props.result.resultId;
@@ -266,15 +267,23 @@ export function useResultGridSelection(
         }
       });
       applied = true;
-      selection.value = {
-        anchor: { row: start.rowStart, column: destinations[0]! },
-        focus: { row: end - 1, column: destinations[width - 1]! },
-        mode: "cells",
-      };
-      pasteMessage.value = `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`;
+      if (revision === clipboardRevision) {
+        selection.value = {
+          anchor: { row: start.rowStart, column: destinations[0]! },
+          focus: { row: end - 1, column: destinations[width - 1]! },
+          mode: "cells",
+        };
+        clipboardNotice.value = {
+          text: `${rows.length} row${rows.length === 1 ? "" : "s"} pasted. Apply to save.`,
+          error: false,
+        };
+      }
     } catch (error) {
-      pasteError.value =
-        error instanceof Error ? error.message : "Could not paste the range.";
+      showClipboardNotice(
+        revision,
+        error instanceof Error ? error.message : "Could not paste the range.",
+        true,
+      );
     } finally {
       if (!applied) for (const row of preparedRows) edits.release(row);
       pasting.value = false;
@@ -291,11 +300,10 @@ export function useResultGridSelection(
     continueDrag,
     reset,
     copying,
-    copyError,
-    copied,
+    clipboardNotice,
+    clearClipboardNotice,
+    showClipboardNotice,
     copy,
-    pasteError,
-    pasteMessage,
     pasteRange,
   };
 }

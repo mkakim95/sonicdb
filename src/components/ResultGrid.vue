@@ -181,11 +181,10 @@ const {
   continueDrag,
   reset: resetSelection,
   copying,
-  copyError,
-  copied,
+  clipboardNotice,
+  clearClipboardNotice,
+  showClipboardNotice,
   copy,
-  pasteError,
-  pasteMessage,
   pasteRange,
 } = useResultGridSelection(props, {
   host,
@@ -197,6 +196,10 @@ const {
   isSorting,
   isEditing: () => editing.value !== null,
 });
+function dismissClipboardNotice() {
+  clearClipboardNotice();
+  host.value?.focus({ preventScroll: true });
+}
 const {
   widths,
 
@@ -321,6 +324,7 @@ async function filterCell(nullFilter: boolean) {
     emit("filterValue", name + " IS NULL");
     return;
   }
+  const revision = clearClipboardNotice();
   try {
     const staged =
       row >= rowCount.value
@@ -345,7 +349,11 @@ async function filterCell(nullFilter: boolean) {
               sqlValue(value, props.engine, columns.value[column]!.nativeType)),
       );
   } catch {
-    copyError.value = "Could not read the exact value for this filter.";
+    showClipboardNotice(
+      revision,
+      "Could not read the exact value for this filter.",
+      true,
+    );
   }
 }
 function valueLabel(v: ViewCell | undefined) {
@@ -689,7 +697,7 @@ function move(event: KeyboardEvent) {
     if (event.metaKey || event.ctrlKey)
       row = event.key === "Home" ? 0 : displayCount.value - 1;
   } else if (event.key === "Escape") {
-    selection.value = null;
+    resetSelection();
     return;
   } else return;
   event.preventDefault();
@@ -742,23 +750,6 @@ defineExpose({
     @keydown.esc="onEscape()"
     @focusout="onFocusOut"
   >
-    <div
-      v-if="error || localSort.error"
-      class="grid-error query-error"
-      role="alert"
-    >
-      {{ error || localSort.error }}
-    </div>
-    <div v-if="copyError" class="grid-error query-error" role="alert">
-      {{ copyError }}
-    </div>
-    <div v-if="pasteError" class="grid-error query-error" role="alert">
-      {{ pasteError }}
-    </div>
-    <div v-if="pasteMessage" class="grid-copy-status" role="status">
-      {{ pasteMessage }}
-    </div>
-    <div v-if="copied" class="grid-copy-status" role="status">{{ copied }}</div>
     <div v-if="!displayCount" class="result-empty">
       {{
         result.status === "running" ? "Waiting for rows…" : "No rows returned"
@@ -1269,6 +1260,26 @@ defineExpose({
       </button>
       <button role="menuitem" class="menu-item" @click="copyFromMenu('insert')">
         Copy as INSERT
+      </button>
+    </div>
+  </div>
+  <div v-if="error || localSort.error || clipboardNotice" class="grid-notices">
+    <p v-if="error || localSort.error" class="grid-error" role="alert">
+      {{ error || localSort.error }}
+    </p>
+    <div v-if="clipboardNotice" class="grid-clipboard-notice">
+      <span
+        :class="{ 'grid-error': clipboardNotice.error }"
+        :role="clipboardNotice.error ? 'alert' : 'status'"
+        >{{ clipboardNotice.text }}</span
+      >
+      <button
+        class="notice-dismiss"
+        type="button"
+        aria-label="Dismiss grid notice"
+        @click="dismissClipboardNotice"
+      >
+        ×
       </button>
     </div>
   </div>

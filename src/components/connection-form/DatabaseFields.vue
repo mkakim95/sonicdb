@@ -7,6 +7,7 @@ const props = defineProps<{
 }>();
 const {
   allDatabases,
+  draft,
   databaseChoices,
   databaseFilter,
   databasesError,
@@ -74,8 +75,17 @@ const ticked = (event: Event) => (event.target as HTMLInputElement).checked;
         >
       </label>
     </div>
-    <p v-else class="connection-wide connection-nested connection-help">
-      Load the list from the server, or keep all databases.
+    <p
+      v-if="!draft.databases.length"
+      class="connection-wide connection-nested connection-help"
+    >
+      Saving with no selection shows all databases in the explorer.
+    </p>
+    <p
+      v-else-if="!databaseChoices.length"
+      class="connection-wide connection-nested connection-help"
+    >
+      No databases match the filter.
     </p>
     <p
       v-if="databasesError"

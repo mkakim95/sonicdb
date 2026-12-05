@@ -292,8 +292,50 @@ function validEndpointHostname(hostname: string): boolean {
   }
 }
 
+/** Resolve endpoint defaults before dropping fields used by the database wire. */
+function draftForRoute(draft: ConnectionDraft): ConnectionDraft {
+  if (!draft.redshiftDataApi) return draft;
+
+  const hostname = databaseEndpointHostname(draft).trim();
+  const endpoint = validEndpointHostname(hostname)
+    ? awsEndpoint(hostname)
+    : null;
+  const aws = draft.aws;
+  const inferred = endpoint?.service === aws?.service ? endpoint : null;
+  return {
+    ...draft,
+    host: "",
+    port: defaultPort(draft.engine, "verify-full"),
+    username: aws?.service === "redshiftServerless" ? "" : draft.username,
+    endpointHostname: null,
+    iamEndpointPort: null,
+    tlsMode: "verify-full",
+    caCertificatePem: null,
+    awsCaBundle: "none",
+    clientCertificatePath: "",
+    clientKeyPath: "",
+    clientCertificateAuth: false,
+    ...(aws && {
+      aws: {
+        ...aws,
+        region: aws.region || inferred?.region || "",
+        clusterIdentifier:
+          aws.service === "redshiftProvisioned"
+            ? aws.clusterIdentifier.trim() || inferred?.identifier || ""
+            : "",
+        workgroupName:
+          aws.service === "redshiftServerless"
+            ? aws.workgroupName.trim() || inferred?.identifier || ""
+            : "",
+        autoCreateUser: false,
+        dbGroups: "",
+      },
+    }),
+  };
+}
+
 export function connectionFieldIssue(
-  draft: ConnectionDraft,
+  input: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
   original: ConnectionProfile | null,
@@ -302,6 +344,7 @@ export function connectionFieldIssue(
   sshPassphraseMode: PasswordMode = "keep",
   sshPassphraseValue: string = "",
 ): ConnectionFieldIssue | null {
+  const draft = draftForRoute(input);
   if (!draft.redshiftDataApi && !draft.host.trim())
     return { field: "host", message: "Host is required" };
   if (
@@ -574,7 +617,7 @@ export function validateConnectionForm(
 }
 
 export function connectionPayload(
-  draft: ConnectionDraft,
+  input: ConnectionDraft,
   passwordMode: PasswordMode,
   passwordValue: string,
   // An unstated decision is Keep, as the IPC contract says: saying nothing
@@ -586,6 +629,7 @@ export function connectionPayload(
   password: PasswordChange;
   sshPassphrase: PasswordChange;
 } {
+  const draft = draftForRoute(input);
   const ssh = draft.ssh
     ? ({
         ...draft.ssh,

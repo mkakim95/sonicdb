@@ -376,25 +376,25 @@
   color: var(--muted);
   font-size: 12px;
 }
-.grid-error {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  background: var(--surface);
-  z-index: 5;
-  padding: 8px;
-}
-.grid-copy-status {
-  position: absolute;
-  z-index: 5;
-  bottom: 4px;
-  left: 56px;
+.grid-notices {
+  flex-shrink: 0;
   padding: 4px 8px;
-  border-radius: 4px;
-  color: var(--text);
+  border-top: 1px solid var(--border);
   background: var(--surface);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.grid-notices p {
+  margin: 0;
+}
+.grid-error {
+  color: var(--error-text);
+}
+.grid-clipboard-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .clause-bar {

@@ -129,6 +129,7 @@ defineExpose({ dialog, keepButton });
         <button
           ref="keepButton"
           class="secondary-button"
+          :disabled="applyingClose"
           @click="emit('keepEditing')"
         >
           Keep editing

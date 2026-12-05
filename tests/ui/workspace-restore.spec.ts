@@ -611,6 +611,41 @@ test("autosaves large drafts by tab and restores them after reload", async ({
   ]);
 });
 
+test("a failed Retry Save announces the error again and recovery clears it", async ({
+  page,
+}) => {
+  await native(page);
+  const transaction = await page.evaluateHandle(
+    () => IDBDatabase.prototype.transaction,
+  );
+  await refuseWorkspaceWrites(page);
+  await editor(page).fill("SELECT retry_draft;");
+  const notifications = page.getByRole("complementary", {
+    name: "Notifications",
+  });
+  const error = notifications.getByRole("alert");
+  const retry = notifications.getByRole("button", { name: "Retry Save" });
+  await expect(error).toContainText("SQL text could not be saved");
+  const original = await error.elementHandle();
+  await retry.focus();
+  await retry.press("Enter");
+  await expect
+    .poll(() => original!.evaluate((node) => node.isConnected))
+    .toBe(false);
+  await expect(error).toHaveCount(1);
+  await expect(error).toContainText("SQL text could not be saved");
+  await expect(retry).toBeFocused();
+
+  await transaction.evaluate((originalTransaction) => {
+    IDBDatabase.prototype.transaction = originalTransaction;
+  });
+  await retry.click();
+  await expect(notifications).toBeHidden();
+  expect((await storedWorkspace(page))?.tabs[0]?.doc).toBe(
+    "SELECT retry_draft;",
+  );
+});
+
 test("an older window cannot replace a workspace saved by another window", async ({
   page,
   context,

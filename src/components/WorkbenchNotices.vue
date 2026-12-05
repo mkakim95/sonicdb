@@ -6,12 +6,15 @@ const props = defineProps<{
     key: string;
     text: string | null | undefined;
     severity: "info" | "error";
+    /** A new failure can have the same message as the previous one. */
+    occurrence?: object | null;
     action?: NoticeAction;
   }[];
 }>();
 const items = ref<
   {
     id: number;
+    source: string;
     text: string;
     severity: "info" | "error";
     action?: NoticeAction;
@@ -30,10 +33,37 @@ async function runAction(id: number, action: NoticeAction) {
 watch(
   () => props.sources,
   (sources, before) => {
-    for (const { key, text, severity, action } of sources) {
-      if (!text || before?.find((s) => s.key === key)?.text === text) continue;
+    for (const item of items.value) {
+      if (
+        item.severity === "error" &&
+        !sources.some(
+          (source) =>
+            source.key === item.source &&
+            source.severity === "error" &&
+            source.text,
+        )
+      )
+        dismiss(item.id);
+    }
+    for (const { key, text, severity, occurrence, action } of sources) {
+      const previous = before?.find((source) => source.key === key);
+      if (
+        !text ||
+        (previous?.text === text &&
+          previous.severity === severity &&
+          previous.occurrence === occurrence)
+      )
+        continue;
       const id = ++next;
-      items.value.push({ id, text, severity, action });
+      const item = { id, source: key, text, severity, action };
+      const index =
+        severity === "error"
+          ? items.value.findIndex(
+              (item) => item.source === key && item.severity === "error",
+            )
+          : -1;
+      if (index === -1) items.value.push(item);
+      else items.value[index] = item;
       if (severity === "info")
         timers.set(
           id,
@@ -53,11 +83,15 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
   >
     <div
       v-for="item in items"
-      :key="item.id"
+      :key="item.severity === 'error' ? item.source : item.id"
       :class="['workbench-notice', item.severity]"
-      :role="item.severity === 'error' ? 'alert' : 'status'"
+      :role="item.severity === 'info' ? 'status' : undefined"
     >
-      <span>{{ item.text }}</span>
+      <span
+        :key="item.id"
+        :role="item.severity === 'error' ? 'alert' : undefined"
+        >{{ item.text }}</span
+      >
       <button
         v-if="item.action"
         class="secondary-button"

@@ -96,6 +96,7 @@ const {
   hasSql,
   hasSelection,
   saveError,
+  saveFailure,
   canRetrySave,
   recoveryNotice,
   cursor,
@@ -124,6 +125,7 @@ const {
   save: saveSqlFile,
   saveAs: saveSqlFileAs,
   error: fileError,
+  failure: fileFailure,
   notice: fileNotice,
 } = useSqlFiles(workspace);
 const { colorOf } = useConnectionColors();
@@ -950,7 +952,7 @@ const shortcuts = {
 };
 const {
   pendingClose,
-  platformError,
+  platformFailure,
   closeError,
   requestTabClose,
   requestTabsClose,
@@ -1331,16 +1333,27 @@ const paletteCommands = computed(() =>
     </footer>
     <WorkbenchNotices
       :sources="[
-        { key: 'platform', text: platformError, severity: 'error' },
+        {
+          key: 'platform',
+          text: platformFailure?.text,
+          severity: 'error',
+          occurrence: platformFailure,
+        },
         {
           key: 'workspace',
           text: saveError,
           severity: 'error',
+          occurrence: saveFailure,
           action: canRetrySave
             ? { label: 'Retry Save', run: persist }
             : undefined,
         },
-        { key: 'file-error', text: fileError, severity: 'error' },
+        {
+          key: 'file-error',
+          text: fileError,
+          severity: 'error',
+          occurrence: fileFailure,
+        },
         { key: 'file-notice', text: fileNotice, severity: 'info' },
         { key: 'recovery', text: recoveryNotice, severity: 'info' },
       ]"
