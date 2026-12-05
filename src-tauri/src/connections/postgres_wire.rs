@@ -214,7 +214,10 @@ pub(crate) async fn connect_catalog(
                     .connect_raw(
                         socket,
                         RedshiftTls {
-                            inner: postgres_native_tls::TlsConnector::new(tls, &draft.host),
+                            inner: postgres_native_tls::TlsConnector::new(
+                                tls,
+                                draft.endpoint_hostname(),
+                            ),
                             password,
                         },
                     )

@@ -224,7 +224,7 @@ pub(super) async fn redshift(
     credentials: &Credentials,
 ) -> Result<DbAuth, String> {
     let aws = draft.aws.as_ref().expect("Redshift IAM settings");
-    let host = draft.host.to_ascii_lowercase();
+    let host = draft.endpoint_hostname().to_ascii_lowercase();
     let identifier = super::model::endpoint(&host)
         .filter(|(service, _, _)| *service == aws.service)
         .map_or("", |(_, _, id)| id);

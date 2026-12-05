@@ -223,6 +223,69 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn postgres_catalog_verifies_the_endpoint_hostname_over_loopback() {
+        use crate::connections::{model::example, postgres_wire};
+        use std::io::{Read, Write};
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let certificate = Localhost::generate();
+        let identity =
+            native_tls::Identity::from_pkcs8(certificate.certificate.as_bytes(), &certificate.key)
+                .unwrap();
+        let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
+        for (hostname, success) in [("localhost", true), ("wrong.example.test", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut draft = serde_json::to_value(example()).unwrap();
+            draft["host"] = "127.0.0.1".into();
+            draft["port"] = listener.local_addr().unwrap().port().into();
+            draft["endpointHostname"] = hostname.into();
+            draft["caCertificatePem"] = certificate.certificate.clone().into();
+            let draft = serde_json::from_value(draft).unwrap();
+            let acceptor = acceptor.clone();
+            let server = tokio::spawn(async move {
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut socket = socket.into_std().unwrap();
+                tokio::task::spawn_blocking(move || {
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut request = [0; 8];
+                    socket.read_exact(&mut request).unwrap();
+                    assert_eq!(request, [0, 0, 0, 8, 4, 210, 22, 47]);
+                    socket.write_all(b"S").unwrap();
+                    if let Ok(mut tls) = acceptor.accept(socket) {
+                        let mut length = [0; 4];
+                        if tls.read_exact(&mut length).is_ok() {
+                            let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+                            tls.read_exact(&mut startup).unwrap();
+                            tls.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").unwrap();
+                            let _ = tls.read(&mut [0; 16]);
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            let connection = postgres_wire::connect_catalog(
+                &draft,
+                "",
+                None,
+                "endpoint test",
+                Duration::from_secs(5),
+            )
+            .await;
+            assert_eq!(connection.is_ok(), success, "{hostname}");
+            drop(connection);
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn empty_garbage_and_malformed_bundles_are_rejected() {
         for pem in [

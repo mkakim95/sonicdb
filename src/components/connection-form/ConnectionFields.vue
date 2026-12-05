@@ -25,7 +25,7 @@ const {
   targetChanged,
   changeEngine,
 } = props.form;
-const { iam, endpoint } = props.awsFields;
+const { iam, endpoint, endpointHostname } = props.awsFields;
 
 const showPassword = ref(false);
 watch(passwordValue, (value) => {
@@ -235,7 +235,7 @@ function pasteHost(event: ClipboardEvent) {
   <p
     v-if="
       endpoint?.service === 'auroraPostgres' &&
-      draft.host.toLowerCase().includes('.cluster-ro-') &&
+      endpointHostname.toLowerCase().includes('.cluster-ro-') &&
       !draft.readOnly
     "
     class="connection-wide connection-help"

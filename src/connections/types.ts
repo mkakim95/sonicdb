@@ -75,6 +75,10 @@ export interface ConnectionDraft {
   engine: Engine;
   host: string;
   port: number;
+  /** PostgreSQL-wire TLS and AWS IAM hostname, defaulting to host. */
+  endpointHostname?: string | null;
+  /** RDS or Aurora IAM port, defaulting to port. */
+  iamEndpointPort?: number | null;
   database: string;
   username: string;
   tlsMode: TlsMode;

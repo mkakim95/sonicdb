@@ -188,6 +188,7 @@ pub(crate) async fn lease(draft: &ConnectionDraft) -> Result<SsmLease, String> {
     let route = serde_json::to_string(&(
         &draft.host,
         draft.port,
+        &draft.endpoint_hostname,
         &draft.ssm,
         draft.aws.as_ref().map(|aws| (&aws.region, &aws.profile)),
     ))

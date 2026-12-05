@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from "vue";
 import { listAwsProfiles } from "./api";
-import { awsEndpoint, usesIam } from "./aws";
+import { awsEndpoint, databaseEndpointHostname, usesIam } from "./aws";
 import type { AwsCaBundle, AwsProfileSummary, ConnectionDraft } from "./types";
 
 export function useConnectionAwsFields(
@@ -8,7 +8,10 @@ export function useConnectionAwsFields(
   desktop: Readonly<Ref<boolean>>,
 ) {
   const iam = computed(() => usesIam(draft.value));
-  const endpoint = computed(() => awsEndpoint(draft.value.host));
+  const endpointHostname = computed(() =>
+    databaseEndpointHostname(draft.value),
+  );
+  const endpoint = computed(() => awsEndpoint(endpointHostname.value));
   const awsProfiles = ref<AwsProfileSummary[]>([]);
   const profilesError = ref("");
   const choosesAwsProfile = computed(
@@ -52,6 +55,7 @@ export function useConnectionAwsFields(
   return {
     iam,
     endpoint,
+    endpointHostname,
     awsProfiles,
     profilesError,
     choosesAwsProfile,

@@ -3,6 +3,7 @@ import {
   awsRegions,
   awsSettings,
   connectionPresets,
+  databaseEndpointHostname,
   usesIam,
 } from "./aws";
 import { kubeFieldIssue } from "./kube";
@@ -101,6 +102,12 @@ export function draftFromProfile(
         engine: profile.engine,
         host: profile.host,
         port: profile.port,
+        ...(profile.endpointHostname && {
+          endpointHostname: profile.endpointHostname,
+        }),
+        ...(profile.iamEndpointPort != null && {
+          iamEndpointPort: profile.iamEndpointPort,
+        }),
         database: profile.database,
         username: profile.username,
         tlsMode: profile.tlsMode,
@@ -154,6 +161,9 @@ export function connectionTargetChanged(
         "caCertificatePem",
       ] as const
     ).some((key) => draft[key] !== previous[key]) ||
+    (draft.endpointHostname?.trim() || null) !==
+      (previous.endpointHostname || null) ||
+    (draft.iamEndpointPort ?? null) !== (previous.iamEndpointPort ?? null) ||
     draft.clientCertificatePath !== (previous.clientCertificatePath ?? "") ||
     draft.clientKeyPath !== (previous.clientKeyPath ?? "") ||
     draft.clientCertificateAuth !== (previous.clientCertificateAuth ?? false) ||
@@ -234,6 +244,8 @@ export type ConnectionField =
   | "database"
   | "username"
   | "tlsMode"
+  | "endpointHostname"
+  | "iamEndpointPort"
   | "awsRegion"
   | "awsCluster"
   | "route"
@@ -259,6 +271,17 @@ export type ConnectionField =
   | "password";
 export type ConnectionFieldIssue = { field: ConnectionField; message: string };
 
+function validEndpointHostname(hostname: string): boolean {
+  if (!hostname.includes(":"))
+    return /^[a-z0-9._-]{1,253}$/i.test(hostname) && /[a-z0-9]/i.test(hostname);
+  if (!/^[a-f0-9:.]+$/i.test(hostname)) return false;
+  try {
+    return Boolean(new URL(`http://[${hostname}]/`).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function connectionFieldIssue(
   draft: ConnectionDraft,
   passwordMode: PasswordMode,
@@ -283,7 +306,23 @@ export function connectionFieldIssue(
     !(draft.engine === "redshift" && usesIam(draft))
   )
     return { field: "username", message: "Username is required" };
-  const inferred = awsEndpoint(draft.host);
+  const endpointHostname = draft.endpointHostname?.trim();
+  if (endpointHostname && !validEndpointHostname(endpointHostname))
+    return {
+      field: "endpointHostname",
+      message: "Enter an endpoint hostname without a scheme, port or path",
+    };
+  if (
+    draft.iamEndpointPort != null &&
+    (!Number.isInteger(draft.iamEndpointPort) ||
+      draft.iamEndpointPort < 1 ||
+      draft.iamEndpointPort > 65535)
+  )
+    return {
+      field: "iamEndpointPort",
+      message: "IAM endpoint port must be between 1 and 65535",
+    };
+  const inferred = awsEndpoint(databaseEndpointHostname(draft));
   if (usesIam(draft) && draft.aws) {
     const hasExplicitCa =
       !!draft.caCertificatePem ||
@@ -521,6 +560,9 @@ export function connectionPayload(
       folder: (draft.folder ?? "").trim(),
       ssh,
       port: Number(draft.port),
+      ...(draft.endpointHostname != null && {
+        endpointHostname: draft.endpointHostname.trim() || null,
+      }),
       caCertificatePem: draft.caCertificatePem || null,
       ...(draft.aws && {
         aws: {

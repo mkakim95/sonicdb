@@ -716,9 +716,8 @@ test("no typed field in the connection form is subject to WebKit correction", as
   const fields = page.locator(
     ".connection-fields input:not([type='number']):not([type='radio']):not([type='checkbox']):not([type='password']), .connection-fields textarea",
   );
-  // The client certificate and key add two fields to the existing ten.
-  // Include the New folder dialog's name, even while that dialog is closed.
-  await expect(fields).toHaveCount(12);
+  // Include the endpoint hostname and the closed New folder dialog's name.
+  await expect(fields).toHaveCount(13);
   const unguarded = await fields.evaluateAll((nodes) =>
     nodes
       .filter(
@@ -1683,6 +1682,55 @@ test("a saved SSH password profile switches to agent without a hidden credential
   );
   expect(saved.ssh.auth).toBe("agent");
   expect(saved.hasSshPassphrase).toBe(false);
+});
+
+test("a Kubernetes proxy can use the Aurora hostname and database port for IAM", async ({
+  page,
+}) => {
+  await native(page);
+  await addDataSource(page, "Amazon Aurora PostgreSQL");
+  await openSection(page, "Route & SSH");
+  await openSection(page, "TLS / SSL");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Forwarded Aurora");
+  await dialog.getByLabel("Connection route").selectOption("kube");
+  await dialog
+    .getByLabel("Pod, service or label selector")
+    .fill("svc/database-proxy");
+  await dialog.getByLabel("Port", { exact: true }).fill("15432");
+  await dialog.getByLabel("Database", { exact: true }).fill("analytics");
+  await dialog.getByLabel("Username", { exact: true }).fill("analyst");
+  await dialog
+    .getByRole("combobox", { name: "Authentication", exact: true })
+    .selectOption("iam");
+  const hostname = "warehouse.cluster-abc.us-east-1.rds.amazonaws.com";
+  await dialog
+    .getByRole("textbox", { name: "Endpoint hostname", exact: true })
+    .fill(hostname);
+  await dialog.getByLabel("IAM endpoint port").fill("5432");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as any).__connectionTest.calls.at(-1)),
+    )
+    .toMatchObject({
+      draft: {
+        host: "localhost",
+        port: 15432,
+        endpointHostname: hostname,
+        iamEndpointPort: 5432,
+        tlsMode: "verify-full",
+        kube: { target: "svc/database-proxy" },
+      },
+    });
+  await dialog.getByRole("button", { name: "Save connection" }).click();
+  await expect(dialog).toBeHidden();
+  await connectionAction(page, "Forwarded Aurora", "Edit…");
+  await openSection(page, "TLS / SSL");
+  await expect(
+    dialog.getByRole("textbox", { name: "Endpoint hostname", exact: true }),
+  ).toHaveValue(hostname);
+  await expect(dialog.getByLabel("IAM endpoint port")).toHaveValue("5432");
 });
 
 for (const [preset, service, engine, host] of [

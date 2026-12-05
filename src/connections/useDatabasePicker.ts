@@ -56,6 +56,8 @@ export function useDatabasePicker(options: {
       draft.value.engine,
       draft.value.host,
       draft.value.port,
+      draft.value.endpointHostname?.trim() || null,
+      draft.value.iamEndpointPort ?? null,
       draft.value.username,
       draft.value.tlsMode,
       draft.value.ssh?.host,

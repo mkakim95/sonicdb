@@ -49,6 +49,12 @@ export function connectionLabel(
   );
 }
 
+export function databaseEndpointHostname(
+  draft: Pick<ConnectionDraft, "host" | "endpointHostname">,
+): string {
+  return draft.endpointHostname?.trim() || draft.host;
+}
+
 export function awsEndpoint(host: string) {
   const match =
     /^([^.]+)\.([^.]+)\.([^.]+)\.(rds|redshift|redshift-serverless)\.amazonaws\.com(?:\.cn)?$/i.exec(

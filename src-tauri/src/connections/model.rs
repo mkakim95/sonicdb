@@ -52,6 +52,14 @@ pub struct ConnectionDraft {
     pub engine: Engine,
     pub host: String,
     pub port: u16,
+    /// Database hostname for PostgreSQL-wire TLS and AWS IAM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub endpoint_hostname: Option<String>,
+    /// RDS or Aurora database port when a port forward remaps the port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub iam_endpoint_port: Option<u16>,
     pub database: String,
     pub username: String,
     pub tls_mode: TlsMode,
@@ -162,6 +170,10 @@ fn digest(value: &str) -> u64 {
 /// Identify the target a cache entry belongs to. Object visibility follows the
 /// role, so a different username must not read what the previous one could see.
 impl ConnectionDraft {
+    pub(crate) fn endpoint_hostname(&self) -> &str {
+        self.endpoint_hostname.as_deref().unwrap_or(&self.host)
+    }
+
     pub fn target_key(&self) -> String {
         let draft = self;
         let engine = match draft.engine {
@@ -236,6 +248,12 @@ impl ConnectionDraft {
                 .expect("Kubernetes settings contain only serializable values");
             key.push_str(&format!("|kube|{}", part(&route)));
         }
+        if let Some(hostname) = &self.endpoint_hostname {
+            key.push_str(&format!("|endpoint|{}", part(hostname)));
+        }
+        if let Some(port) = self.iam_endpoint_port {
+            key.push_str(&format!("|iam-port|{port}"));
+        }
         key
     }
 
@@ -253,8 +271,18 @@ impl ConnectionDraft {
         if !self.username.is_empty() || !self.uses_dynamic_iam_username() {
             validate_identity("Username", &self.username, 256)?;
         }
-        self.validate_aws()?;
         validate_host(&self.host)?;
+        if let Some(hostname) = &self.endpoint_hostname {
+            if !self.engine.is_postgres_wire() {
+                return Err("An endpoint hostname requires PostgreSQL or Redshift.".into());
+            }
+            validate_host(hostname)
+                .map_err(|_| "Enter an endpoint hostname without a scheme, port or path.")?;
+        }
+        if self.iam_endpoint_port == Some(0) {
+            return Err("IAM endpoint port must be between 1 and 65535.".into());
+        }
+        self.validate_aws()?;
         if self.port == 0 {
             return Err("Port must be between 1 and 65535.".into());
         }
@@ -410,7 +438,7 @@ impl ConnectionDraft {
                             .into(),
                     );
                 }
-                let endpoint = self.host.to_ascii_lowercase();
+                let endpoint = self.endpoint_hostname().to_ascii_lowercase();
                 let inferred = model::endpoint(&endpoint);
                 if aws.region.is_empty() && inferred.is_none() {
                     return Err("Enter the AWS region for IAM authentication.".into());
@@ -440,6 +468,8 @@ impl ConnectionDraft {
         self.engine == other.engine
             && self.host == other.host
             && self.port == other.port
+            && self.endpoint_hostname == other.endpoint_hostname
+            && self.iam_endpoint_port == other.iam_endpoint_port
             && self.database == other.database
             && self.username == other.username
             && self.tls_mode == other.tls_mode
@@ -504,6 +534,8 @@ pub(crate) fn example() -> ConnectionDraft {
         engine: Engine::PostgreSql,
         host: "localhost".into(),
         port: 5432,
+        endpoint_hostname: None,
+        iam_endpoint_port: None,
         database: "postgres".into(),
         username: "postgres".into(),
         tls_mode: TlsMode::VerifyFull,

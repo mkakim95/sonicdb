@@ -6,7 +6,12 @@ import {
   chooseClientTlsFile,
   readCaCertificateFile,
 } from "./api";
-import { awsEndpoint, awsSettings, usesIam } from "./aws";
+import {
+  awsEndpoint,
+  awsSettings,
+  databaseEndpointHostname,
+  usesIam,
+} from "./aws";
 import { useDatabasePicker } from "./useDatabasePicker";
 import { parseConnectionUrl } from "./connectionUrl";
 import { emptyKubeSettings, kubeRouteLabel } from "./kube";
@@ -228,7 +233,7 @@ export function useConnectionForm(options: {
     enableSsh(value === "ssh");
     if (value === "kube") {
       draft.value.kube = kubeAside.value ?? emptyKubeSettings();
-      // The forward ends on the user's machine; a fresh profile names it so.
+      // A fresh profile can use the loopback label until a TLS hostname is set.
       if (!draft.value.host.trim()) draft.value.host = "localhost";
     } else if (draft.value.kube) {
       kubeAside.value = { ...draft.value.kube };
@@ -252,7 +257,7 @@ export function useConnectionForm(options: {
       draft.value.aws = null;
       return;
     }
-    const inferred = awsEndpoint(draft.value.host);
+    const inferred = awsEndpoint(databaseEndpointHostname(draft.value));
     const service =
       draft.value.engine === "redshift"
         ? inferred?.service === "redshiftServerless"
@@ -374,8 +379,10 @@ export function useConnectionForm(options: {
   }
 
   function changeEngine() {
+    if (draft.value.engine !== "postgresql") draft.value.iamEndpointPort = null;
     if (draft.value.engine === "redshift") enableAws(true);
     else if (draft.value.engine === "clickhouse") {
+      draft.value.endpointHostname = null;
       setRoute(draft.value.ssh ? "ssh" : "direct");
       if (draft.value.aws) draft.value.aws = null;
       if (draft.value.awsCaBundle) draft.value.awsCaBundle = "none";

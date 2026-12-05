@@ -7,7 +7,15 @@ import type { SshSettings } from "./SshSettings";
 import type { SsmSettings } from "./SsmSettings";
 import type { TlsMode } from "./TlsMode";
 
-export type ConnectionProfile = { targetKey: string, hasPassword: boolean, hasSshPassphrase: boolean, id: string | null, name: string, engine: Engine, host: string, port: number, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, awsCaBundle?: AwsCaBundle | null, aws?: AwsSettings | null, ssm?: SsmSettings | null,
+export type ConnectionProfile = { targetKey: string, hasPassword: boolean, hasSshPassphrase: boolean, id: string | null, name: string, engine: Engine, host: string, port: number,
+/**
+ * Database hostname for PostgreSQL-wire TLS and AWS IAM.
+ */
+endpointHostname?: string | null,
+/**
+ * RDS or Aurora database port when a port forward remaps the port.
+ */
+iamEndpointPort?: number | null, database: string, username: string, tlsMode: TlsMode, caCertificatePem: string | null, awsCaBundle?: AwsCaBundle | null, aws?: AwsSettings | null, ssm?: SsmSettings | null,
 /**
  * A `kubectl port-forward` route. Absent in profiles stored before it
  * existed, which keep exactly the fingerprint they had.

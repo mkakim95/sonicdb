@@ -1097,7 +1097,8 @@ async fn live_postgres_truncation_and_connection_loss() {
 #[ignore = "requires TLS-enabled disposable PostgreSQL and SONICDB_TEST_CA"]
 async fn live_postgres_session_verified_tls_and_cancel() {
     let mut draft = draft();
-    draft.host = "localhost".into();
+    draft.host = "127.0.0.1".into();
+    draft.endpoint_hostname = Some("localhost".into());
     draft.tls_mode = TlsMode::VerifyFull;
     assert!(PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
@@ -1113,7 +1114,7 @@ async fn live_postgres_session_verified_tls_and_cancel() {
     assert_eq!(result.status, QueryStatus::TimedOut);
     assert!(result.reusable, "{result:?}");
     succeeds(&mut session, "ROLLBACK; SELECT 1").await;
-    draft.host = "127.0.0.1".into();
+    draft.endpoint_hostname = None;
     assert!(PostgresSession::connect(&draft, "sonicdb-test-only", None)
         .await
         .is_err());

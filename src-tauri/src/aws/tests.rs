@@ -113,6 +113,62 @@ fn expiration_uses_a_proactive_refresh_margin() {
 }
 
 #[tokio::test]
+async fn rds_iam_signs_for_the_database_endpoint_through_a_remapped_port() {
+    let mut draft_json = serde_json::to_value(example()).unwrap();
+    draft_json["endpointHostname"] = "warehouse.cluster-abc.us-east-1.rds.amazonaws.com".into();
+    draft_json["iamEndpointPort"] = 5432.into();
+    draft_json["port"] = 15432.into();
+    let mut draft: crate::connections::model::ConnectionDraft =
+        serde_json::from_value(draft_json).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    draft.id = Some(id.clone());
+    draft.aws = Some(AwsSettings {
+        service: AwsService::AuroraPostgres,
+        auth: AwsAuthMode::Iam,
+        profile: "test-endpoint".into(),
+        ..Default::default()
+    });
+    let slot = super::state()
+        .aws
+        .slot(&id, "us-east-1|test-endpoint".into())
+        .unwrap();
+    *slot.lock().await =
+        Some(Credentials::new("EXAMPLE".into(), "test-secret".into(), None, None).unwrap());
+
+    draft.validate().unwrap();
+    let auth = super::db_auth(&draft, "").await.unwrap();
+    assert!(auth
+        .password
+        .starts_with("warehouse.cluster-abc.us-east-1.rds.amazonaws.com:5432/?Action=connect&"));
+    assert!(auth.password.contains("%2Fus-east-1%2Frds-db%2F"));
+
+    // With the same saved profile, a changed signing endpoint needs a new token.
+    draft.endpoint_hostname = Some("reader.cluster-abc.us-east-1.rds.amazonaws.com".into());
+    draft.iam_endpoint_port = None;
+    let auth = super::db_auth(&draft, "").await.unwrap();
+    super::forget(&id);
+    assert!(auth
+        .password
+        .starts_with("reader.cluster-abc.us-east-1.rds.amazonaws.com:15432/"));
+}
+
+#[tokio::test]
+async fn ssm_region_prefers_the_route_host_then_uses_the_endpoint_hostname() {
+    let mut draft = example();
+    draft.host = "writer.cluster-abc.us-east-1.rds.amazonaws.com".into();
+    draft.endpoint_hostname = Some("writer.cluster-xyz.eu-west-2.rds.amazonaws.com".into());
+    assert_eq!(
+        super::ssm_region(&draft, "", "").await.unwrap(),
+        "us-east-1"
+    );
+    draft.host = "database.internal".into();
+    assert_eq!(
+        super::ssm_region(&draft, "", "").await.unwrap(),
+        "eu-west-2"
+    );
+}
+
+#[tokio::test]
 async fn redshift_iam_uses_the_correct_api_for_each_database_login() {
     const XML: &str = "<Response><DbUser>iam:analyst</DbUser><DbPassword>dbsecret</DbPassword><Expiration>2033-05-18T03:33:20Z</Expiration></Response>";
     const JSON: &str =

@@ -754,21 +754,28 @@ describe("choosing which databases the explorer shows", () => {
     expect(view.loadingDatabases.value).toBe(false);
   });
 
-  it("drops a list that belonged to another server", async () => {
-    const view = form(vi.fn().mockResolvedValue(server));
-    await view.open({ ...tunnelled, databases: ["analytics"] });
-    await view.loadDatabases();
-    expect(view.databaseChoices.value.length).toBe(server.length);
+  it.each([
+    { host: "elsewhere.internal" },
+    { endpointHostname: "database.example.test" },
+    { iamEndpointPort: 5433 },
+  ])(
+    "drops a list that belonged to another server after editing %j",
+    async (change) => {
+      const view = form(vi.fn().mockResolvedValue(server));
+      await view.open({ ...tunnelled, databases: ["analytics"] });
+      await view.loadDatabases();
+      expect(view.databaseChoices.value.length).toBe(server.length);
 
-    view.draft.value.host = "elsewhere.internal";
-    await nextTick();
-    // The offered list came from a server this draft no longer points at; the
-    // choice the user made is theirs and stays.
-    expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual([
-      "analytics",
-    ]);
-    expect(view.draft.value.databases).toEqual(["analytics"]);
-  });
+      Object.assign(view.draft.value, change);
+      await nextTick();
+      // The offered list came from a server this draft no longer points at; the
+      // choice the user made is theirs and stays.
+      expect(view.databaseChoices.value.map((choice) => choice.name)).toEqual([
+        "analytics",
+      ]);
+      expect(view.draft.value.databases).toEqual(["analytics"]);
+    },
+  );
 });
 
 describe("explicit TLS verification modes", () => {

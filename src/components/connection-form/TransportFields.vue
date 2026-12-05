@@ -3,6 +3,7 @@ import ConnectionField from "./ConnectionField.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import ConnectionSection from "./ConnectionSection.vue";
 import { listKubeContexts } from "../../connections/api";
+import { awsEndpoint } from "../../connections/aws";
 import type { AwsCaBundle, KubeContextSummary } from "../../connections/types";
 import type { useConnectionForm } from "../../connections/useConnectionForm";
 import type { useConnectionAwsFields } from "../../connections/useConnectionAwsFields";
@@ -111,6 +112,12 @@ const chosenKubeContext = computed(() => {
 
 const ticked = (event: Event) =>
   (event.target as HTMLInputElement | null)?.checked ?? false;
+
+function changeIamEndpointPort(event: Event) {
+  const input = event.target as HTMLInputElement;
+  draft.value.iamEndpointPort =
+    input.value === "" && !input.validity.badInput ? null : input.valueAsNumber;
+}
 </script>
 
 <template>
@@ -225,9 +232,9 @@ const ticked = (event: Event) =>
         />
       </ConnectionField>
       <p class="connection-wide connection-help">
-        Port is the remote port on the pod or service, and Host is used only for
-        TLS verification. SonicDB runs kubectl port-forward on a free local
-        port, shares it across this connection's tabs and stops it when idle.
+        Port is the remote port on the pod or service. Enter the database
+        hostname in Host to use it for TLS verification and AWS IAM. SonicDB
+        chooses a free local port and stops the forward when idle.
       </p>
       <p
         v-if="kubeContextsError"
@@ -260,7 +267,10 @@ const ticked = (event: Event) =>
           v-bind="inputAttrs"
           v-model.trim="draft.ssm.region"
           :placeholder="
-            draft.aws?.region || endpoint?.region || 'Optional override'
+            draft.aws?.region ||
+            awsEndpoint(draft.host)?.region ||
+            endpoint?.region ||
+            'Optional override'
           "
           spellcheck="false"
         />
@@ -508,6 +518,52 @@ const ticked = (event: Event) =>
         </option>
       </select>
     </ConnectionField>
+    <ConnectionField
+      v-if="draft.engine !== 'clickhouse' && (useSsl || draft.endpointHostname)"
+      class="connection-wide connection-nested"
+      field="endpointHostname"
+      :issue="form.fieldIssue.value"
+      v-slot="{ inputAttrs }"
+    >
+      Endpoint hostname
+      <input
+        v-bind="inputAttrs"
+        v-model.trim="draft.endpointHostname"
+        placeholder="Uses Host when blank"
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
+      />
+    </ConnectionField>
+    <ConnectionField
+      v-if="
+        draft.engine === 'postgresql' && (iam || draft.iamEndpointPort != null)
+      "
+      class="connection-wide connection-nested"
+      field="iamEndpointPort"
+      :issue="form.fieldIssue.value"
+      v-slot="{ inputAttrs }"
+    >
+      IAM endpoint port
+      <input
+        v-bind="inputAttrs"
+        type="number"
+        min="1"
+        max="65535"
+        :value="draft.iamEndpointPort ?? ''"
+        :placeholder="String(draft.port)"
+        @input="changeIamEndpointPort"
+      />
+    </ConnectionField>
+    <p
+      v-if="
+        draft.engine === 'postgresql' && (iam || draft.iamEndpointPort != null)
+      "
+      class="connection-wide connection-nested connection-help"
+    >
+      Enter the RDS or Aurora port if the forward uses a different port.
+    </p>
     <label
       v-if="
         useSsl && draft.tlsMode !== 'require' && draft.engine !== 'clickhouse'

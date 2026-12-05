@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   connectionPayload,
+  connectionFieldIssue,
   connectionSshTargetChanged,
   connectionTargetChanged,
   explorerTargetChanged,
@@ -32,6 +33,49 @@ describe("connection form rules", () => {
     expect(draft.readOnly).toBe(true);
     expect(connectionPayload(draft, "keep", "").draft.readOnly).toBe(true);
     expect(emptyDraft("postgresql").readOnly).toBe(false);
+  });
+  it("keeps the route address separate from the IAM endpoint when editing", () => {
+    const profile = {
+      ...original,
+      ...emptyDraft("auroraPostgres"),
+      id: original.id,
+      host: "localhost",
+      port: 15432,
+      endpointHostname: "warehouse.cluster-abc.us-east-1.rds.amazonaws.com",
+      iamEndpointPort: 5432,
+      database: "analytics",
+      username: "analyst",
+      hasPassword: false,
+    };
+    profile.aws!.auth = "iam";
+    const draft = draftFromProfile(profile);
+    expect(validateConnectionForm(draft, "forget", "", profile)).toBe("");
+    expect(connectionPayload(draft, "forget", "").draft).toMatchObject({
+      host: "localhost",
+      port: 15432,
+      endpointHostname: "warehouse.cluster-abc.us-east-1.rds.amazonaws.com",
+      iamEndpointPort: 5432,
+    });
+    expect(connectionTargetChanged(draft, profile)).toBe(false);
+    expect(
+      connectionTargetChanged({ ...draft, iamEndpointPort: 5433 }, profile),
+    ).toBe(true);
+    expect(
+      connectionFieldIssue(
+        { ...draft, endpointHostname: "db.example.test:5432" },
+        "forget",
+        "",
+        profile,
+      )?.field,
+    ).toBe("endpointHostname");
+    expect(
+      connectionFieldIssue(
+        { ...draft, iamEndpointPort: Number.NaN },
+        "forget",
+        "",
+        profile,
+      )?.field,
+    ).toBe("iamEndpointPort");
   });
   it("copies editable fields without leaking profile metadata into the IPC draft", () => {
     const draft = draftFromProfile(original);

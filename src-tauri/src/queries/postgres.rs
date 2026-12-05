@@ -488,7 +488,7 @@ pub struct PostgresSession {
     observer: Arc<Mutex<Observer>>,
     token: tokio_postgres::CancelToken,
     route: Route,
-    host: String,
+    endpoint_hostname: String,
     tls: Option<native_tls::TlsConnector>,
     timeout: Duration,
     path_observed_at: Option<Instant>,
@@ -999,7 +999,10 @@ impl PostgresSession {
                 let (socket, route) = postgres_wire::open(draft, tunnel).await?;
                 let (client, task) = if let Some(tls) = tls.clone() {
                     let connector = ObservedTls {
-                        connector: postgres_native_tls::TlsConnector::new(tls, &draft.host),
+                        connector: postgres_native_tls::TlsConnector::new(
+                            tls,
+                            draft.endpoint_hostname(),
+                        ),
                         observer: observer.clone(),
                     };
                     let (client, mut connection) = config
@@ -1050,7 +1053,7 @@ impl PostgresSession {
                     task,
                     observer,
                     route,
-                    host: draft.host.clone(),
+                    endpoint_hostname: draft.endpoint_hostname().to_owned(),
                     tls,
                     timeout,
                     path_observed_at: None,
@@ -1151,7 +1154,10 @@ impl PostgresSession {
             self.token
                 .cancel_query_raw(
                     socket,
-                    CancelTls(postgres_native_tls::TlsConnector::new(tls, &self.host)),
+                    CancelTls(postgres_native_tls::TlsConnector::new(
+                        tls,
+                        &self.endpoint_hostname,
+                    )),
                 )
                 .await
                 .map_err(|e| safe_error(&self.engine, e))

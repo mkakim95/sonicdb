@@ -150,7 +150,7 @@ async fn db_auth(draft: &ConnectionDraft, password: &str) -> Result<DbAuth, Stri
             expires: None,
         });
     };
-    let host = draft.host.to_ascii_lowercase();
+    let host = draft.endpoint_hostname().to_ascii_lowercase();
     let region = if aws.region.is_empty() {
         model::endpoint(&host)
             .map(|(_, region, _)| region)
@@ -183,7 +183,14 @@ async fn db_auth(draft: &ConnectionDraft, password: &str) -> Result<DbAuth, Stri
                 .map_err(|_| "Invalid IAM token expiration.")?;
             DbAuth {
                 user: draft.username.clone(),
-                password: sigv4::rds_token(&host, draft.port, &draft.username, region, &creds, now),
+                password: sigv4::rds_token(
+                    &host,
+                    draft.iam_endpoint_port.unwrap_or(draft.port),
+                    &draft.username,
+                    region,
+                    &creds,
+                    now,
+                ),
                 expires: Some(creds.expires.map_or(deadline, |time| time.min(deadline))),
             }
         }
@@ -271,7 +278,9 @@ pub(crate) async fn ssm_region(
         aws.region.clone()
     } else {
         let host = draft.host.to_ascii_lowercase();
-        if let Some((_, region, _)) = model::endpoint(&host) {
+        let endpoint = draft.endpoint_hostname().to_ascii_lowercase();
+        if let Some((_, region, _)) = model::endpoint(&host).or_else(|| model::endpoint(&endpoint))
+        {
             region.to_owned()
         } else if let Ok(region) =
             std::env::var("AWS_REGION").or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
