@@ -2,6 +2,7 @@
 import type { Activity } from "./Activity";
 import type { Affinity } from "./Affinity";
 import type { Engine } from "./Engine";
+import type { ServerIdentity } from "./ServerIdentity";
 import type { Transaction } from "./Transaction";
 
 export type SessionSnapshot = { profileId: string, engine: Engine, activity: Activity, transaction: Transaction, affinity: Affinity, connected: boolean, queryId: string | null, transactionStartedAt: number | null, capabilities: Array<string>,
@@ -16,4 +17,14 @@ searchPath: Array<string> | null,
  * after it is lost or closed, when the read-back failed, and always on
  * PostgreSQL. Not where a statement ran — history keeps that apart.
  */
-currentDatabase: string | null, };
+currentDatabase: string | null,
+/**
+ * The PostgreSQL server this session reached, shown so a forwarded
+ * `localhost` still says which cluster and role it is.
+ */
+server?: ServerIdentity | null,
+/**
+ * Set when this session reached a different server than the same
+ * connection reached earlier in this run of the app.
+ */
+serverWarning?: string | null, };

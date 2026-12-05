@@ -15,6 +15,7 @@ describe("preference normalization", () => {
       editorLineWrapping: false,
       defaultPageSize: 500,
       transactionWarningSeconds: 60,
+      autoReconnect: true,
     });
     expect(DEFAULT_PREFERENCES).toEqual(parsePreferences(null));
   });
@@ -27,6 +28,7 @@ describe("preference normalization", () => {
       editorLineWrapping: true,
       defaultPageSize: 5000,
       transactionWarningSeconds: 300,
+      autoReconnect: false,
     };
     expect(normalizePreferences(stored)).toEqual(stored);
     expect(parsePreferences(JSON.stringify(stored))).toEqual(stored);
@@ -121,6 +123,7 @@ describe("preference normalization", () => {
       editorLineWrapping: false,
       defaultPageSize: 1000,
       transactionWarningSeconds: 60,
+      autoReconnect: true,
     });
   });
 

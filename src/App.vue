@@ -26,6 +26,7 @@ import { useTableWorkspace } from "./queries/useTableWorkspace";
 import { captureExecution } from "./queries/errors";
 import type { ConnectionProfile } from "./connections/types";
 import { kubeRouteLabel } from "./connections/kube";
+import { serverLabel } from "./queries/sessions";
 import { tableRouteMatches } from "./queries/tableRoute";
 import QueryExportDialog from "./components/QueryExportDialog.vue";
 import { useQueryExport } from "./queries/useQueryExport";
@@ -191,6 +192,8 @@ const {
   runQuery: executeQuery,
   disconnect,
   reconnect,
+  reconnectAll,
+  lostTabCount,
   switchDatabase,
   switchConnection,
 } = useQueryExecution({
@@ -206,6 +209,7 @@ const {
       (profile) => profile.id === sessions.states[id]?.profileId,
     )?.engine,
   revealActiveError: (error) => editor.value?.revealError(error),
+  autoReconnect: computed(() => preferences.values.autoReconnect),
   confirmDangerous: (id, sql, warnings) => {
     const tab = sessions.get(id);
     const profile = profiles.value.find((item) => item.id === tab.profileId);
@@ -577,6 +581,10 @@ const tabDetail = (id: string) => {
     profile.name,
     profile.kube && `k8s ${kubeRouteLabel(profile.kube)}`,
     state?.database || profile.database,
+    // Where the open session really is: a forwarded localhost says nothing.
+    state?.snapshot?.connected &&
+      state.snapshot.server &&
+      serverLabel(state.snapshot.server),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -657,7 +665,14 @@ async function doRun(mode: RunMode = "default") {
         activeProfile.value?.engine ?? session.value.snapshot?.engine,
         mode === "current",
       );
-  if (canRunQuery(session.value, desktop, !!range.sql.trim())) {
+  if (
+    canRunQuery(
+      session.value,
+      desktop,
+      !!range.sql.trim(),
+      preferences.values.autoReconnect,
+    )
+  ) {
     const request =
       activePage.value && range.sql === state.doc.toString()
         ? undefined
@@ -1042,6 +1057,8 @@ const paletteCommands = computed(() =>
           :session="session"
           :color="colorOf(session.profileId)"
           :warn-after-seconds="preferences.values.transactionWarningSeconds"
+          :lost-tab-count="lostTabCount"
+          :auto-reconnect="preferences.values.autoReconnect"
           :profiles="profiles"
           :desktop="desktop"
           :has-sql="hasSql"
@@ -1068,6 +1085,7 @@ const paletteCommands = computed(() =>
           @cancel="sessions.cancel(activeId)"
           @disconnect="disconnect"
           @reconnect="reconnect"
+          @reconnect-all="reconnectAll"
           @history="historyDialog?.open()"
           @saved-queries="savedQueriesDialog?.open()"
           @settings="settingsDialog?.open()"

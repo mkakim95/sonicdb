@@ -50,6 +50,9 @@ pub(crate) fn clickhouse_client(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
+        // Same probe schedule as PostgreSQL sockets: idle pooled HTTP
+        // connections survive NAT and load-balancer idle timeouts.
+        .tcp_keepalive(Duration::from_secs(60))
         .pool_max_idle_per_host(pool_max_idle_per_host as usize);
 
     if let Some(timeout) = request_timeout {

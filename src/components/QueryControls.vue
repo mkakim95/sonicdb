@@ -7,7 +7,7 @@ import { shortcutLabel } from "../platform/shortcutLabels";
 import DatabaseMenu from "./DatabaseMenu.vue";
 import { useMenu } from "./useMenu";
 import type { ConnectionProfile } from "../connections/types";
-import type { QueryTab } from "../queries/sessions";
+import { revivable, type QueryTab } from "../queries/sessions";
 import {
   canRunQuery,
   sessionLabel,
@@ -37,7 +37,20 @@ const props = defineProps<{
   databaseLock?: string;
   /** The connection's colour, which the toolbar takes as a warning stripe. */
   color?: string;
+  /** Lost tabs on this tab's connection, this one included. */
+  lostTabCount?: number;
+  /** Whether Run reopens a lost session that held no state. */
+  autoReconnect?: boolean;
 }>();
+const lost = computed(
+  () =>
+    props.session.bound &&
+    !props.session.busy &&
+    props.session.snapshot?.connected === false,
+);
+const reopensOnRun = computed(
+  () => (props.autoReconnect ?? true) && revivable(props.session.snapshot),
+);
 /**
  * ClickHouse: where the open session is now, as the server confirmed it —
  * undefined when no ClickHouse session is open, null when it could not say.
@@ -60,6 +73,7 @@ const emit = defineEmits<{
   cancel: [];
   disconnect: [];
   reconnect: [];
+  reconnectAll: [];
   history: [];
   savedQueries: [];
   settings: [];
@@ -122,7 +136,12 @@ const pendingSwitch = ref<{
 // The same predicate the keyboard runs on, so the shortcut and the button are
 // available at exactly the same moments.
 const canRun = computed(() =>
-  canRunQuery(props.session, props.desktop, props.hasSql),
+  canRunQuery(
+    props.session,
+    props.desktop,
+    props.hasSql,
+    props.autoReconnect ?? true,
+  ),
 );
 const readOnly = computed(() =>
   props.profiles.some(
@@ -577,6 +596,18 @@ defineExpose({ chooseConnection });
         Reconnect
       </button>
       <button
+        v-if="
+          session.bound &&
+          session.snapshot?.connected === false &&
+          (lostTabCount ?? 0) > 1
+        "
+        class="secondary-button"
+        :disabled="!desktop || session.checking || session.closing"
+        @click="emit('reconnectAll')"
+      >
+        Reconnect all ({{ lostTabCount }})
+      </button>
+      <button
         v-if="session.bound"
         class="secondary-button"
         :disabled="session.closing || session.checking"
@@ -594,16 +625,22 @@ defineExpose({ chooseConnection });
       </button>
     </div>
   </div>
-  <p
-    v-if="
-      session.bound && !session.busy && session.snapshot?.connected === false
-    "
-    class="query-error"
-    role="alert"
-  >
+  <p v-if="lost && reopensOnRun" class="query-notice" role="status">
+    The connection dropped. This session held no transaction or session
+    settings, so Run reconnects automatically.
+  </p>
+  <p v-else-if="lost" class="query-error" role="alert">
     Session state was lost, including open transactions, temporary tables, and
     settings. Your SQL is preserved in this tab. Reconnect, then run it
     manually.
+  </p>
+  <p
+    v-if="session.snapshot?.connected && session.snapshot.serverWarning"
+    class="query-error"
+    role="alert"
+  >
+    {{ session.snapshot.serverWarning }} Check that this is the server you
+    expect before running SQL.
   </p>
   <p v-if="session.notice" class="query-notice" role="status">
     {{ session.notice }}

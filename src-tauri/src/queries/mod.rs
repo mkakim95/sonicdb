@@ -10,10 +10,13 @@ pub use commands::*;
 use completion::{cache_verdict, CacheVerdict};
 pub mod export;
 mod full_export;
+pub(crate) mod identity;
 pub mod model;
 mod postgres;
 mod read_only;
 pub(crate) mod redact;
+#[cfg(test)]
+mod resilience_tests;
 pub mod results;
 mod safety;
 mod simple_select;
@@ -100,7 +103,12 @@ pub struct SessionManager {
     sessions: Arc<Mutex<HashMap<String, Arc<SessionSlot>>>>,
     results: Arc<Mutex<results::ResultStore>>,
     result_search: Arc<results::ResultSearch>,
+    known_servers: Arc<Mutex<identity::KnownServers>>,
 }
+
+/// How often idle sessions on a forwarded route are pinged. AWS NLBs drop
+/// idle flows after 350 seconds and SSM sessions idle out after 20 minutes.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 
 impl SessionManager {
     /// The store a live test exports from. Production reaches it through the
@@ -179,6 +187,8 @@ impl SessionManager {
                         capabilities: vec![],
                         search_path: None,
                         current_database: None,
+                        server: None,
+                        server_warning: None,
                     })),
                     adapter: AsyncMutex::new(None),
                     control: Mutex::new(None),
@@ -482,9 +492,41 @@ impl SessionManager {
                 };
                 match connection {
                     Ok(value) => {
+                        let server = match &value {
+                            Adapter::Postgres(pg) => pg.identity().cloned(),
+                            Adapter::ClickHouse(_) => None,
+                        };
+                        let warning = server.as_ref().and_then(|server| {
+                            // Every database of a profile is one server, so
+                            // tabs on different databases compare with each
+                            // other rather than replacing each other.
+                            let mut target = draft.clone();
+                            target.database.clear();
+                            let profile = slot.state.lock().unwrap().profile_id.clone();
+                            self.known_servers.lock().unwrap().observe(
+                                &profile,
+                                &target.target_key(),
+                                server,
+                            )
+                        });
                         *adapter = Some(value);
                         *slot.database.lock().unwrap() = Some(draft.database.clone());
-                        slot.state.lock().unwrap().connected = true;
+                        {
+                            let mut state = slot.state.lock().unwrap();
+                            state.connected = true;
+                            state.affinity = Affinity::Clean;
+                            state.server = server;
+                            state.server_warning = warning.clone();
+                        }
+                        // A statement that arrived with the connection would
+                        // otherwise run before anyone saw the warning.
+                        if let Some(warning) = warning.filter(|_| !connect_only) {
+                            return summary(
+                                QueryStatus::Failed,
+                                &format!("{warning} Nothing was run. Check that this is the server you expect, then run the statement again."),
+                                true,
+                            );
+                        }
                     }
                     Err(error) => return summary(QueryStatus::Failed, &error, false),
                 }
@@ -513,7 +555,16 @@ impl SessionManager {
                 }
             }
             control.activity(Activity::Running);
-            match adapter.as_mut().unwrap() {
+            // Pessimistic until the statement is known to have finished: a
+            // panic or a lost connection mid-statement leaves it Unknown.
+            let stays_clean = {
+                let mut state = slot.state.lock().unwrap();
+                let clean = state.affinity == Affinity::Clean
+                    && read_only::leaves_session_clean(&sql, &state.engine);
+                state.affinity = Affinity::Unknown;
+                clean
+            };
+            let result = match adapter.as_mut().unwrap() {
                 Adapter::Postgres(pg) => pg.execute(&sql, control.clone()).await,
                 Adapter::ClickHouse(ch) => {
                     // A ClickHouse session can be moved by `USE`, so where a
@@ -527,7 +578,11 @@ impl SessionManager {
                     slot.state.lock().unwrap().current_database = ch.current_database();
                     result
                 }
+            };
+            if stays_clean {
+                slot.state.lock().unwrap().affinity = Affinity::Clean;
             }
+            result
         };
         // Keep terminal cleanup even if an adapter unexpectedly panics; no detached busy slot.
         use futures_util::FutureExt;
@@ -620,6 +675,74 @@ impl SessionManager {
     }
     pub async fn close(&self, tab: &str) -> Result<(), String> {
         self.close_with_results(tab, false).await
+    }
+
+    pub fn forget_server(&self, profile: &str) {
+        self.known_servers.lock().unwrap().forget(profile);
+    }
+
+    pub fn start_heartbeat<R: tauri::Runtime>(self, app: tauri::AppHandle<R>) {
+        use tauri::Emitter;
+        tauri::async_runtime::spawn(async move {
+            let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                for tab in self.heartbeat().await {
+                    let _ = app.emit("query-session-lost", &tab);
+                }
+            }
+        });
+    }
+
+    /// Ping idle PostgreSQL sessions on forwarded routes. Moving bytes keeps
+    /// the forward's remote leg from idling out, and a failed ping marks the
+    /// session lost now rather than when the user next runs SQL. Sessions in
+    /// a transaction are left alone so the server's idle-in-transaction
+    /// timeout keeps working. Returns the tabs whose session was lost.
+    async fn heartbeat(&self) -> Vec<String> {
+        let slots: Vec<(String, Arc<SessionSlot>)> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(tab, slot)| (tab.clone(), slot.clone()))
+            .collect();
+        let idle = |slot: &SessionSlot| {
+            let state = slot.state.lock().unwrap();
+            !slot.closing.load(Ordering::SeqCst)
+                && state.connected
+                && state.activity == Activity::Idle
+                && state.transaction == Transaction::None
+        };
+        let mut lost = Vec::new();
+        for (tab, slot) in slots {
+            if !idle(&slot) {
+                continue;
+            }
+            let Ok(mut adapter) = slot.adapter.try_lock() else {
+                continue;
+            };
+            let Some(Adapter::Postgres(pg)) = adapter.as_ref() else {
+                continue;
+            };
+            if !pg.forwarded() || pg.ping().await {
+                continue;
+            }
+            // A run reserves the tab under this lock before it waits for the
+            // adapter. Such a run finds the dead client itself; only a tab
+            // that is still idle is marked lost here.
+            let mut state = slot.state.lock().unwrap();
+            if state.activity == Activity::Idle && !slot.closing.load(Ordering::SeqCst) {
+                adapter.take();
+                state.connected = false;
+                state.search_path = None;
+                state.current_database = None;
+                lost.push(tab);
+            }
+        }
+        lost
     }
     pub async fn close_with_results(&self, tab: &str, keep_results: bool) -> Result<(), String> {
         let slot = {

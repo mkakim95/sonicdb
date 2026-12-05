@@ -58,6 +58,16 @@ pub struct SessionSnapshot {
     /// after it is lost or closed, when the read-back failed, and always on
     /// PostgreSQL. Not where a statement ran — history keeps that apart.
     pub current_database: Option<String>,
+    /// The PostgreSQL server this session reached, shown so a forwarded
+    /// `localhost` still says which cluster and role it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub server: Option<super::identity::ServerIdentity>,
+    /// Set when this session reached a different server than the same
+    /// connection reached earlier in this run of the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub server_warning: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

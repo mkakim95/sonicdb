@@ -14,6 +14,11 @@ export interface Preferences {
   editorLineWrapping: boolean;
   defaultPageSize: number;
   transactionWarningSeconds: number;
+  /**
+   * Reopen a dropped session on Run when it held no transaction, setting,
+   * temporary object or session lock, so nothing is lost by reopening it.
+   */
+  autoReconnect: boolean;
 }
 
 /** One key, one plain object, no version: there is one format. */
@@ -36,6 +41,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   editorLineWrapping: false,
   defaultPageSize: DEFAULT_PAGE_SIZE,
   transactionWarningSeconds: DEFAULT_WARN_AFTER_SECONDS,
+  autoReconnect: true,
 });
 
 const isFontSize = (value: unknown): value is number =>
@@ -75,6 +81,10 @@ export function normalizePreferences(value: unknown): Preferences {
       typeof saved.transactionWarningSeconds === "number"
         ? warnAfterSeconds(String(saved.transactionWarningSeconds))
         : DEFAULT_PREFERENCES.transactionWarningSeconds,
+    autoReconnect:
+      typeof saved.autoReconnect === "boolean"
+        ? saved.autoReconnect
+        : DEFAULT_PREFERENCES.autoReconnect,
   };
 }
 

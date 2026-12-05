@@ -53,6 +53,30 @@ impl AsyncWrite for Stream {
     }
 }
 
+/// Idle time before the first probe. NAT gateways, AWS NLBs and corporate
+/// firewalls drop silent flows after about 350 seconds; probing well inside
+/// that keeps an idle session's flow alive and detects a dead peer instead
+/// of waiting for the operating system's two-hour default.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+#[cfg(not(windows))]
+const KEEPALIVE_RETRIES: u32 = 4;
+
+/// Best effort: a socket that refuses the option still carries the session.
+pub(crate) fn keepalive(stream: &tokio::net::TcpStream) {
+    let settings = socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL);
+    #[cfg(not(windows))]
+    let settings = settings.with_retries(KEEPALIVE_RETRIES);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&settings);
+}
+
+fn tcp(stream: tokio::net::TcpStream) -> Stream {
+    keepalive(&stream);
+    Stream::Tcp(stream)
+}
+
 pub(crate) enum Route {
     Direct(SocketAddr),
     Ssh(crate::ssh::SshLease, String, u16),
@@ -65,11 +89,13 @@ impl Route {
         match self {
             Self::Direct(peer) => tokio::net::TcpStream::connect(peer)
                 .await
-                .map(Stream::Tcp)
+                .map(tcp)
                 .map_err(|_| "Could not reach the database.".into()),
             Self::Ssh(lease, host, port) => lease.open(host, *port).await.map(Stream::Tunnel),
-            Self::Ssm(lease) => lease.open().await.map(Stream::Tcp),
-            Self::Kube(lease) => lease.open().await.map(Stream::Tcp),
+            // Loopback to a local forwarder: the probe never crosses the
+            // forwarded leg, which the session heartbeat keeps alive instead.
+            Self::Ssm(lease) => lease.open().await.map(tcp),
+            Self::Kube(lease) => lease.open().await.map(tcp),
         }
     }
 }
@@ -99,7 +125,7 @@ pub(crate) async fn open(
     let peer = stream
         .peer_addr()
         .map_err(|_| "Could not identify the database connection.")?;
-    Ok((Stream::Tcp(stream), Route::Direct(peer)))
+    Ok((tcp(stream), Route::Direct(peer)))
 }
 
 pub(crate) fn config(
@@ -278,4 +304,28 @@ fn redshift_search_path_preserves_quoted_identifiers() {
         parse_search_path(r#""$user", "a,b", "a""b", public"#, "analyst"),
         ["analyst", "a,b", "a\"b", "public"]
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn direct_and_reopened_sockets_probe_idle_peers() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut draft = super::model::example();
+    draft.host = "127.0.0.1".into();
+    draft.port = listener.local_addr().unwrap().port();
+    let (stream, route) = open(&draft, None).await.unwrap();
+    let reopened = route.open().await.unwrap();
+    for stream in [stream, reopened] {
+        let Stream::Tcp(stream) = stream else {
+            panic!("a direct route is plain TCP");
+        };
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(socket.tcp_keepalive_time().unwrap(), KEEPALIVE_IDLE);
+            assert_eq!(socket.tcp_keepalive_interval().unwrap(), KEEPALIVE_INTERVAL);
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), KEEPALIVE_RETRIES);
+        }
+    }
 }

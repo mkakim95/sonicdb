@@ -277,7 +277,10 @@ async function workbench(page: import("@playwright/test").Page) {
               engine: "postgresql" as const,
               activity: "running",
               transaction,
-              affinity: "clean",
+              // A lost session held state unless the statement says it
+              // was a state-free read the backend could prove clean.
+              affinity:
+                lost && !args.sql.includes("clean") ? "unknown" : "clean",
               connected: true,
               queryId: args.queryId,
               transactionStartedAt:
@@ -517,6 +520,47 @@ test("Reconnect preserves SQL and waits for a manual Run after session loss", as
   await expect
     .poll(() => page.evaluate(() => (window as any).__statements))
     .toEqual(["select lose", "select lose"]);
+});
+
+test("Run reopens a dropped session that held no state", async ({ page }) => {
+  await workbench(page);
+  await runOn(page, "p2", "select lose clean");
+  await expect(row(page, "Analytics")).toContainText("Lost");
+  await expect(page.locator(".query-notice")).toContainText(
+    "Run reconnects automatically",
+  );
+  await expect(page.locator(".query-controls + .query-error")).toHaveCount(0);
+  await page.locator(".cm-content").fill("select 2");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect(row(page, "Analytics")).toContainText("Connected");
+  await expect(page.locator(".query-notice")).toContainText(
+    "reopened automatically",
+  );
+  expect(await page.evaluate(() => (window as any).__statements)).toEqual([
+    "select lose clean",
+    "select 2",
+  ]);
+});
+
+test("Reconnect all restores every lost tab of the connection", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p2", "select lose");
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await runOn(page, "p2", "select lose");
+  await expect(page.getByRole("button", { name: "Run query" })).toBeDisabled();
+  await page.getByRole("button", { name: "Reconnect all (2)" }).click();
+  await expect(row(page, "Analytics")).toContainText("Connected");
+  await expect(page.getByRole("button", { name: /Reconnect all/ })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
+  await page
+    .getByRole("tab", { name: /Analytics — console$/ })
+    .first()
+    .click();
+  await expect(page.getByRole("button", { name: "Run query" })).toBeEnabled();
 });
 
 test("failed Reconnect keeps SQL and offers another attempt", async ({

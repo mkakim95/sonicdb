@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { invokeCommand as invoke } from "../ipc/commands";
 import { resultApi } from "./results";
 import type { QueryApi } from "./sessions";
@@ -43,3 +44,13 @@ export const queryApi: QueryApi = {
     if (isTauri()) await invoke("close_all_sessions");
   },
 };
+
+/** A tab whose idle session the backend's heartbeat found dead. */
+export function onSessionLost(
+  callback: (tabId: string) => void,
+): Promise<() => void> {
+  if (!isTauri()) return Promise.resolve(() => {});
+  return listen<string>("query-session-lost", (event) =>
+    callback(event.payload),
+  );
+}

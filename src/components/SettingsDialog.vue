@@ -378,6 +378,22 @@ defineExpose({ open });
       >
         {{ errors.warning }}
       </p>
+      <div class="settings-row settings-check">
+        <input
+          id="settings-auto-reconnect"
+          type="checkbox"
+          :checked="values.autoReconnect"
+          @change="
+            preferences.update({
+              autoReconnect: ($event.target as HTMLInputElement).checked,
+            })
+          "
+        />
+        <label for="settings-auto-reconnect"
+          >Reconnect dropped sessions on Run when no session state would be
+          lost</label
+        >
+      </div>
     </fieldset>
     <p
       v-if="preferences.saveFailed.value"

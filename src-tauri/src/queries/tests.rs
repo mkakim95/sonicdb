@@ -362,6 +362,8 @@ fn left(transaction: Transaction, connected: bool) -> SessionSnapshot {
         capabilities: vec![],
         search_path: None,
         current_database: None,
+        server: None,
+        server_warning: None,
     }
 }
 

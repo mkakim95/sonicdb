@@ -12,7 +12,7 @@ import {
   type QueryMessage,
   type TableReadContext,
 } from "./sessions";
-import { queryApi, queriesAvailable } from "./api";
+import { onSessionLost, queryApi, queriesAvailable } from "./api";
 import { checkQuerySafety, type QueryWarning } from "./safety";
 
 export function useQueryExecution(options: {
@@ -22,6 +22,8 @@ export function useQueryExecution(options: {
   engineOf?: (id: string) => Engine | undefined;
   routeFor?: (tabId: string, profileId: string) => string | null;
   revealActiveError?: (error: EditorError) => void;
+  /** Reopen a lost session on Run when it provably held no state. */
+  autoReconnect?: Ref<boolean>;
   confirmDangerous?: (
     id: string,
     sql: string,
@@ -51,6 +53,15 @@ export function useQueryExecution(options: {
     },
     options.routeFor,
   );
+  sessions.autoReconnect = () => options.autoReconnect?.value ?? true;
+  let stopLostListener: (() => void) | undefined;
+  let unmounted = false;
+  void onSessionLost((tabId) => void sessions.markLost(tabId))
+    .then((stop) => {
+      if (unmounted) stop();
+      else stopLostListener = stop;
+    })
+    .catch(() => {});
   const desktop = queriesAvailable();
   const revealActiveError = options.revealActiveError ?? (() => {});
 
@@ -155,6 +166,17 @@ export function useQueryExecution(options: {
     return sessions.reconnect(activeId.value);
   }
 
+  /** Lost tabs on the active tab's connection, this one included. */
+  const lostTabCount = computed(() =>
+    session.value.profileId
+      ? sessions.lostTabs(session.value.profileId).length
+      : 0,
+  );
+  function reconnectAll() {
+    const profileId = session.value.profileId;
+    return profileId ? sessions.reconnectProfile(profileId) : 0;
+  }
+
   /**
    * Point the tab in front at another database of the same connection. A
    * PostgreSQL session cannot leave the database it connected to, so a bound
@@ -200,6 +222,8 @@ export function useQueryExecution(options: {
   }
 
   onBeforeUnmount(() => {
+    unmounted = true;
+    stopLostListener?.();
     clearInterval(poller);
     clearInterval(resultPoller);
   });
@@ -214,6 +238,8 @@ export function useQueryExecution(options: {
     runQuery,
     disconnect,
     reconnect,
+    reconnectAll,
+    lostTabCount,
     switchDatabase,
     switchConnection,
   };

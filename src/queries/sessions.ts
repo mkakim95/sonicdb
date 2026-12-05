@@ -22,7 +22,47 @@ export interface SessionSnapshot {
    * read back. Absent on PostgreSQL.
    */
   currentDatabase?: string | null;
+  /** The PostgreSQL server this session reached. Absent on other engines. */
+  server?: ServerIdentity | null;
+  /**
+   * Set when this session reached a different server than the same
+   * connection reached earlier in this run of the app.
+   */
+  serverWarning?: string | null;
 }
+export interface ServerIdentity {
+  systemIdentifier: string | null;
+  standby: boolean | null;
+  address: string | null;
+  database: string;
+}
+
+/** `10.0.0.5:5432 · primary · cluster …4821`, for status and tooltips. */
+export function serverLabel(server: ServerIdentity): string {
+  return [
+    server.address,
+    server.standby === null ? null : server.standby ? "standby" : "primary",
+    server.systemIdentifier && `cluster …${server.systemIdentifier.slice(-6)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * A lost session that held nothing a new connection would lack: no
+ * transaction, and only statements the backend proved left no setting,
+ * temporary object or session lock behind. Reopening it loses nothing.
+ */
+export function revivable(snapshot: SessionSnapshot | null): boolean {
+  return (
+    snapshot?.connected === false &&
+    snapshot.affinity === "clean" &&
+    snapshot.transaction === "none"
+  );
+}
+
+export const REVIVED_NOTICE =
+  "The connection had dropped and was reopened automatically. This session held no transaction or session settings, so nothing was lost.";
 export interface QueryMessage {
   kind: "notice" | "error" | "command";
   text: string;
@@ -199,6 +239,8 @@ export class QuerySessions {
     ) => Promise<"safe" | "confirmed" | false>,
     private routeFor?: (tabId: string, profileId: string) => string | null,
   ) {}
+  /** Reopen a lost session on Run when nothing would be lost by it. */
+  autoReconnect: () => boolean = () => true;
   activate(id: string): Promise<void> {
     this.activeId = id;
     return this.syncVisibility();
@@ -436,6 +478,16 @@ export class QuerySessions {
         s.checking = false;
       }
     }
+    let revived = false;
+    if (s.bound && revivable(s.snapshot) && this.autoReconnect()) {
+      if (!(await this.reconnect(id, true)) || !stillCurrent()) return;
+      // The forward may now reach another server; the statement waits.
+      if (s.snapshot?.serverWarning) {
+        s.error = `${s.snapshot.serverWarning} Nothing was run. Check that this is the server you expect, then run the statement again.`;
+        return;
+      }
+      revived = true;
+    }
     if (
       s.transactionMode === "manual" &&
       (!s.snapshot || s.snapshot.transaction === "none")
@@ -444,6 +496,7 @@ export class QuerySessions {
     }
     if (!stillCurrent() || s.busy) return;
     await this.submit(id, sql, origin, true, tableRead, confirmed);
+    if (revived && stillCurrent() && !s.notice) s.notice = REVIVED_NOTICE;
     if (stillCurrent()) return s.latestExecution ?? undefined;
   }
   private submit(
@@ -849,7 +902,46 @@ export class QuerySessions {
     Object.assign(this.get(id), saved);
     await this.syncVisibility();
   }
-  async reconnect(id: string): Promise<boolean> {
+  /** Bound tabs on this connection whose session was lost. */
+  lostTabs(profileId: string): string[] {
+    return Object.entries(this.states)
+      .filter(
+        ([, s]) =>
+          s.profileId === profileId &&
+          s.bound &&
+          s.snapshot?.connected === false &&
+          !s.busy &&
+          !s.checking &&
+          !s.closing,
+      )
+      .map(([id]) => id);
+  }
+  /**
+   * Reconnect every lost tab of one connection, one at a time: the first
+   * reopens the shared tunnel or forward and the rest reuse it.
+   */
+  async reconnectProfile(profileId: string): Promise<number> {
+    let reconnected = 0;
+    for (const id of this.lostTabs(profileId))
+      if (await this.reconnect(id)) reconnected++;
+    return reconnected;
+  }
+  /**
+   * The backend found an idle session dead (its heartbeat failed). Read the
+   * snapshot it left so the tab says so now, not on the next run.
+   */
+  async markLost(id: string) {
+    const s = this.states[id];
+    if (!s?.bound || s.busy || s.checking || s.closing) return;
+    try {
+      const snapshot = await this.api.snapshot(id);
+      if (this.states[id] === s && !s.busy && snapshot?.connected === false)
+        s.snapshot = snapshot;
+    } catch {
+      /* The next run reports the loss instead. */
+    }
+  }
+  async reconnect(id: string, automatic = false): Promise<boolean> {
     const s = this.get(id);
     if (
       !s.bound ||
@@ -874,8 +966,9 @@ export class QuerySessions {
       if (!snapshot.connected || snapshot.profileId !== s.profileId)
         throw new Error("The new session could not be confirmed.");
       s.snapshot = snapshot;
-      s.notice =
-        "Reconnected. Previous session state is gone. Review your SQL, then run it manually.";
+      if (!automatic)
+        s.notice =
+          "Reconnected. Previous session state is gone. Review your SQL, then run it manually.";
       return true;
     } catch (error) {
       if (this.states[id] === s && !s.closing)

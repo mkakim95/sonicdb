@@ -204,6 +204,8 @@ pub async fn delete_connection<R: tauri::Runtime>(
         .state::<crate::queries::SessionManager>()
         .close_profile(&forgotten)
         .await;
+    app.state::<crate::queries::SessionManager>()
+        .forget_server(&forgotten);
     app.state::<crate::ssh::SshManager>().forget(&forgotten);
     crate::ssm::forget(&forgotten);
     crate::kube::forget(&forgotten);

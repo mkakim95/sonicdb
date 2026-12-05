@@ -292,6 +292,12 @@ pub fn run_with_native_main_start(
                 .inner()
                 .clone()
                 .start_idle_sweeper();
+            // Forwarded sessions are pinged so an idle forward is not dropped
+            // by a load balancer, and a dead one is reported while idle.
+            app.state::<queries::SessionManager>()
+                .inner()
+                .clone()
+                .start_heartbeat(app.handle().clone());
             let window = app
                 .get_webview_window("main")
                 .ok_or("main webview window is missing")?;

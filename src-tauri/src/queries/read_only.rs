@@ -51,6 +51,50 @@ pub(super) fn allows_sql_for_engine(sql: &str, engine: &Engine) -> bool {
     true
 }
 
+/// Function name prefixes that leave state on the session after the statement
+/// ends: advisory locks held until disconnect, and sequence values that
+/// `currval`/`lastval` read back. A reconnect would silently lose them.
+const SESSION_STATE_FUNCTIONS: &[&str] = &[
+    "pg_advisory_lock",
+    "pg_advisory_lock_shared",
+    "pg_try_advisory_lock",
+    "pg_try_advisory_lock_shared",
+    "nextval",
+    "setval",
+    "dblink_connect",
+    "dblink_open",
+];
+
+/// Whether a submission leaves nothing on its session that a fresh connection
+/// would lack: no transaction, setting, temporary object, current database or
+/// session lock. Built on the read-only gate, which already refuses writes,
+/// `SET`, `set_config` and `SELECT INTO`, then narrowed further. Anything this
+/// cannot prove is treated as state.
+pub(super) fn leaves_session_clean(sql: &str, engine: &Engine) -> bool {
+    let single = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
+    if single.starts_with("BEGIN") || single == "COMMIT" || single == "ROLLBACK" {
+        return false;
+    }
+    if !allows_sql_for_engine(sql, engine) {
+        return false;
+    }
+    let Ok(tokens) = scan(sql, engine) else {
+        return false;
+    };
+    !tokens.iter().any(|token| match token {
+        Token::Word(word) | Token::Identifier(word) => {
+            // `INTO` covers `SELECT INTO` and ClickHouse `INTO OUTFILE`,
+            // whichever engine's gate let it through.
+            word.eq_ignore_ascii_case("USE")
+                || word.eq_ignore_ascii_case("INTO")
+                || SESSION_STATE_FUNCTIONS
+                    .iter()
+                    .any(|name| word.eq_ignore_ascii_case(name))
+        }
+        _ => false,
+    })
+}
+
 fn allows_tokens(tokens: &[Token<'_>], engine: &Engine) -> bool {
     if tokens.iter().any(|token| {
         matches!(token, Token::Word(word) | Token::Identifier(word)
@@ -316,5 +360,34 @@ fn postgres_read_only_blocks_unicode_escapes_dynamic_sql_cte_writes_and_legacy_s
         "WITH a AS (SELECT 1) SELECT * FROM a",
     ] {
         assert!(allows_sql_for_engine(sql, &Engine::PostgreSql), "{sql}");
+    }
+}
+
+#[test]
+fn only_state_free_reads_keep_a_session_clean() {
+    for engine in [Engine::PostgreSql, Engine::Redshift, Engine::ClickHouse] {
+        for sql in [
+            "SELECT 1",
+            "select * from orders where id = 7;",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+        ] {
+            assert!(leaves_session_clean(sql, &engine), "{sql} on {engine:?}");
+        }
+        for sql in [
+            "BEGIN",
+            "BEGIN READ ONLY",
+            "COMMIT",
+            "SET search_path TO app",
+            "CREATE TEMP TABLE t (id int)",
+            "SELECT 1 INTO TEMP t",
+            "UPDATE orders SET paid = true",
+            "SELECT set_config('search_path', 'app', false)",
+            "SELECT pg_advisory_lock(42)",
+            "SELECT nextval('orders_id_seq')",
+            "USE analytics",
+            "SELECT 1; SET x = 1",
+        ] {
+            assert!(!leaves_session_clean(sql, &engine), "{sql} on {engine:?}");
+        }
     }
 }

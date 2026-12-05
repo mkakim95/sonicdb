@@ -16,6 +16,8 @@ fn control() -> Arc<QueryControl> {
         capabilities: vec![],
         search_path: None,
         current_database: None,
+        server: None,
+        server_warning: None,
     }))))
 }
 fn conflict_schema() -> String {

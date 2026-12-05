@@ -27,6 +27,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["time", "net", "io-util", "macros", "rt-multi-thread", "sync", "process", "fs"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 futures-util = "0.3"
+# TCP keepalive on database sockets; already in the tree through tokio.
+socket2 = "0.6"
 bytes = "1"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
@@ -61,6 +63,8 @@ keyring = { version = "3.6", features = ["apple-native"] }
 security-framework = "3.7"
 
 [dev-dependencies]
+# Reads keepalive timings back in tests.
+socket2 = { version = "0.6", features = ["all"] }
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 # Enables tauri::test, which gives the metadata wiring tests a real AppHandle.
 # A dev-dependency feature, so a release build never carries it.

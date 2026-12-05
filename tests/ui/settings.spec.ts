@@ -10,6 +10,7 @@ const DEFAULTS = {
   editorLineWrapping: false,
   defaultPageSize: 500,
   transactionWarningSeconds: 60,
+  autoReconnect: true,
 };
 
 /** A desktop shell with one connection: enough for the Tx menu to open. */
@@ -251,6 +252,11 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await dialog.getByLabel("SQL font size").selectOption("16");
   await dialog.getByLabel("Wrap long lines").check();
   await dialog.getByLabel("Default page size").selectOption("1000");
+  await dialog
+    .getByLabel(
+      "Reconnect dropped sessions on Run when no session state would be lost",
+    )
+    .uncheck();
   await dialog.getByLabel("Transaction warning seconds").fill("9");
   // Closing straight after typing still takes the value.
   await page.keyboard.press("Escape");
@@ -261,6 +267,7 @@ test("every change applies at once and survives a reload", async ({ page }) => {
     editorLineWrapping: true,
     defaultPageSize: 1000,
     transactionWarningSeconds: 9,
+    autoReconnect: false,
   });
 
   await page.reload();
@@ -274,6 +281,11 @@ test("every change applies at once and survives a reload", async ({ page }) => {
   await expect(dialog.getByLabel("Transaction warning seconds")).toHaveValue(
     "9",
   );
+  await expect(
+    dialog.getByLabel(
+      "Reconnect dropped sessions on Run when no session state would be lost",
+    ),
+  ).not.toBeChecked();
 });
 
 test("Reset returns only the settings values, and leaves the layout alone", async ({

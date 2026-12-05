@@ -1,4 +1,4 @@
-import type { QueryTab } from "./sessions";
+import { revivable, type QueryTab } from "./sessions";
 
 // What one editor tab's session is doing. The first five are the backend's own
 // `Activity`, passed through; the rest are states only the frontend can see.
@@ -54,6 +54,8 @@ export function canRunQuery(
   tab: QueryTab,
   desktop: boolean,
   hasSql: boolean,
+  /** Run reopens a lost session that held no state before running. */
+  reopensLost = false,
 ): boolean {
   return (
     desktop &&
@@ -62,7 +64,11 @@ export function canRunQuery(
     !tab.busy &&
     !tab.checking &&
     !tab.closing &&
-    !(tab.bound && tab.snapshot?.connected === false)
+    !(
+      tab.bound &&
+      tab.snapshot?.connected === false &&
+      !(reopensLost && revivable(tab.snapshot))
+    )
   );
 }
 

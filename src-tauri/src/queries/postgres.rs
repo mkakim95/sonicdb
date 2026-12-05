@@ -492,6 +492,7 @@ pub struct PostgresSession {
     tls: Option<native_tls::TlsConnector>,
     timeout: Duration,
     path_observed_at: Option<Instant>,
+    identity: Option<super::identity::ServerIdentity>,
 }
 impl Drop for PostgresSession {
     fn drop(&mut self) {
@@ -1053,12 +1054,15 @@ impl PostgresSession {
                     tls,
                     timeout,
                     path_observed_at: None,
+                    identity: None,
                 };
                 postgres_wire::setup(&session.client, &draft.engine, timeout, draft.read_only)
                     .await?;
                 if draft.engine == Engine::Redshift {
                     session.load_redshift_types().await;
                 }
+                let mut session = session;
+                session.identity = session.read_identity().await;
                 Ok(session)
             }
         });
@@ -1068,6 +1072,73 @@ impl PostgresSession {
         )
         .await
         .map_err(|_| format!("{} connection timed out.", draft.engine.display_name()))?
+    }
+
+    /// What the server says about itself, read once per connection. Every
+    /// part is optional: a role that may not call `pg_control_system()`
+    /// still gets the address and role. Redshift has no equivalent.
+    async fn read_identity(&self) -> Option<super::identity::ServerIdentity> {
+        if self.engine != Engine::PostgreSql {
+            return None;
+        }
+        const BUDGET: Duration = Duration::from_secs(3);
+        let first_row = |messages: Vec<tokio_postgres::SimpleQueryMessage>| {
+            messages.into_iter().find_map(|message| match message {
+                tokio_postgres::SimpleQueryMessage::Row(row) => Some(row),
+                _ => None,
+            })
+        };
+        let row = tokio::time::timeout(
+            BUDGET,
+            self.client.simple_query(
+                "SELECT host(inet_server_addr()), inet_server_port()::text, \
+                 current_database(), pg_is_in_recovery()::text",
+            ),
+        )
+        .await
+        .ok()?
+        .ok()
+        .and_then(first_row)?;
+        let address = match (row.get(0), row.get(1)) {
+            (Some(host), Some(port)) if host.contains(':') => Some(format!("[{host}]:{port}")),
+            (Some(host), Some(port)) => Some(format!("{host}:{port}")),
+            _ => None,
+        };
+        let system_identifier = tokio::time::timeout(
+            BUDGET,
+            self.client
+                .simple_query("SELECT system_identifier::text FROM pg_catalog.pg_control_system()"),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(first_row)
+        .and_then(|row| row.get(0).map(str::to_owned));
+        Some(super::identity::ServerIdentity {
+            system_identifier,
+            standby: row.get(3).map(|value| value == "true"),
+            address,
+            database: row.get(2).unwrap_or_default().to_owned(),
+        })
+    }
+
+    pub(super) fn identity(&self) -> Option<&super::identity::ServerIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// Reached through a local forwarder whose remote leg TCP keepalive on
+    /// the loopback socket can never reach.
+    pub(super) fn forwarded(&self) -> bool {
+        matches!(self.route, Route::Ssm(_) | Route::Kube(_))
+    }
+
+    /// An empty query: no statement, no snapshot, no change to the session.
+    /// It moves bytes over the forwarded leg and proves the server answers.
+    pub(super) async fn ping(&self) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(10), self.client.batch_execute("")).await,
+            Ok(Ok(()))
+        ) && !self.client.is_closed()
     }
 
     async fn cancel(&self) -> Result<(), String> {
