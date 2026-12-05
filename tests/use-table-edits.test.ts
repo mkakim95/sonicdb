@@ -446,6 +446,82 @@ function harness(page: (string | null)[][], relationInfo: RelationInfo = info) {
 }
 
 describe("useTableEdits", () => {
+  it("undoes staged edits by row identity after changing pages", async () => {
+    const rows = [
+      ["1", "Ada", null],
+      ["2", "Ben", null],
+    ];
+    const h = harness(rows);
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    await h.edits.begin("t", "first", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "Ada draft" });
+    rows.reverse();
+    h.setCurrentResult("second");
+    await h.edits.relocate("t", "second", 2, COLUMNS);
+    await h.edits.begin("t", "second", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "Ben draft" });
+
+    await h.edits.undo("t", "second", 2, COLUMNS);
+    expect(h.edits.value("t", 0, "name")).toBeUndefined();
+    expect(h.edits.value("t", 1, "name")).toEqual({ text: "Ada draft" });
+    await h.edits.undo("t", "second", 2, COLUMNS);
+    expect(h.edits.count("t")).toBe(0);
+  });
+
+  it("undoes an entire selection revert after the result has been replaced", async () => {
+    const rows = [
+      ["1", "Ada", null],
+      ["2", "Ben", null],
+    ];
+    const h = harness(rows);
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    await h.edits.prepareRows("t", "first", [0, 1], COLUMNS, ["name"]);
+    h.edits.batch("t", () => {
+      h.edits.set("t", 0, "name", { text: "Ada draft" });
+      h.edits.set("t", 1, "name", { text: "Ben draft" });
+    });
+    h.edits.revertRange("t", {
+      rowStart: 0,
+      rowEnd: 2,
+      columns: ["name"],
+      storedRows: 2,
+    });
+    expect(h.edits.count("t")).toBe(0);
+
+    rows.reverse();
+    h.setCurrentResult("second");
+    await h.edits.undo("t", "second", 2, COLUMNS);
+    expect(h.edits.value("t", 0, "name")).toEqual({ text: "Ben draft" });
+    expect(h.edits.value("t", 1, "name")).toEqual({ text: "Ada draft" });
+    await h.edits.undo("t", "second", 2, COLUMNS);
+    expect(h.edits.count("t")).toBe(0);
+  });
+  it("relocates an undone revert beyond the native copy request limit", async () => {
+    const rows = Array.from({ length: 10_001 }, (_, key) => [
+      String(key),
+      `Name ${key}`,
+      null,
+    ]);
+    const h = harness(rows);
+    const copy = h.deps.copyRange;
+    h.deps.copyRange = async (...args) => {
+      if ((args[3] - args[2]) * (args[5] - args[4]) > 10_000)
+        throw new Error("Select at most 10,000 retained cells to copy.");
+      return copy(...args);
+    };
+    await h.edits.load("t", "p", "node", '"public"."accounts"');
+    await h.edits.begin("t", "first", 0, COLUMNS, ["name"]);
+    h.edits.set("t", 0, "name", { text: "First draft" });
+    h.edits.revertCell("t", 0, "name");
+    rows.reverse();
+    h.setCurrentResult("second");
+
+    await h.edits.undo("t", "second", rows.length, COLUMNS);
+
+    expect(h.edits.value("t", 10_000, "name")).toEqual({ text: "First draft" });
+    expect(h.edits.tabs.t!.elsewhere).toHaveLength(0);
+  });
+
   it("retains a draft when Revert is attempted during a failed Apply", async () => {
     const h = harness([["2", "b", null]]);
     await h.edits.load("t", "p", "node", '"public"."accounts"');
@@ -723,6 +799,8 @@ describe("useTableEdits", () => {
     );
     expect(h.edits.count("t")).toBe(0);
     expect(h.reloads()).toBe(1);
+    await h.edits.undo("t", "r", 1, COLUMNS);
+    expect(h.edits.count("t")).toBe(0);
   });
 
   it("keeps pending edits when safety preflight refuses a run with an older successful result", async () => {

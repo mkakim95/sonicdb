@@ -255,8 +255,22 @@ export function useResultViewport(
     return extra?.rows[row - extra.rowStart]?.[0];
   }
 
+  function cachedColumnValues(column: number) {
+    const cells = [];
+    for (const block of [data.value, pinnedCaches.get(column)?.data]) {
+      if (!block) continue;
+      const index = column - block.columnStart;
+      if (index < 0 || index >= (block.rows[0]?.length ?? 0)) continue;
+      for (const row of block.rows) {
+        const cell = row[index];
+        if (cell) cells.push(cell);
+      }
+    }
+    return cells;
+  }
+
   return {
-    data,
+    cachedColumnValues,
     error,
     rowStart,
     rows,

@@ -273,6 +273,20 @@ async function native(page: Page, rows: number) {
                 rows: cells,
               };
             },
+            result_cell: ({ resultId, rowIndex }) => {
+              const entry = results.get(resultId);
+              if (!entry)
+                throw new Error(`No pager fixture result: ${resultId}`);
+              const data = String(entry.from + rowIndex + 1);
+              return {
+                data,
+                isNull: false,
+                encoding: "utf8",
+                offset: 0,
+                nextOffset: data.length,
+                totalBytes: data.length,
+              };
+            },
           },
           {
             plugins: {
@@ -365,6 +379,25 @@ test("the last page counts the relation first, and the rows on screen are that p
   await expect(
     pager(page).getByRole("button", { name: "Count rows" }),
   ).toBeHidden();
+});
+
+test("the value inspector stays open at its chosen width while paging", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  const value = inspector.getByLabel("Exact cell value");
+  await expect(value).toHaveText("1");
+  const resize = page.getByRole("separator", {
+    name: "Resize value inspector",
+  });
+  await resize.press("ArrowLeft");
+  await expect(resize).toHaveAttribute("aria-valuenow", "366");
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(value).toHaveText("501");
+  await expect(resize).toHaveAttribute("aria-valuenow", "366");
 });
 
 test("counting leaves the page where it was, and a size change keeps its first row", async ({

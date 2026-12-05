@@ -21,6 +21,44 @@ import { copyErrorText } from "./resultError";
 import { type ColumnDescriptor, type ResultDescriptor } from "./results";
 import { parseSpreadsheetPaste } from "./spreadsheetPaste";
 import type { GridEdits } from "./useTableEdits";
+import { columnAt, HEADER_HEIGHT, ROW_HEIGHT, ROW_LABEL_WIDTH } from "./window";
+
+const DRAG_THRESHOLD = 4;
+const SCROLL_EDGE = 36;
+const SCROLL_STEP = 28;
+
+interface DragGeometry {
+  offsets: readonly number[];
+  widths: readonly number[];
+  pinnedOffsets: ReadonlyMap<number, number>;
+  pinnedWidth: number;
+}
+
+function edgeScroll(at: number, start: number, end: number) {
+  const edge = Math.min(SCROLL_EDGE, (end - start) / 2);
+  if (edge <= 0) return 0;
+  const near = Math.max(0, 1 - (at - start) / edge);
+  const far = Math.max(0, 1 - (end - at) / edge);
+  return Math.round(SCROLL_STEP * Math.max(-1, Math.min(1, far - near)));
+}
+
+function dragColumn(x: number, scrollLeft: number, geometry: DragGeometry) {
+  const { offsets, widths, pinnedOffsets, pinnedWidth } = geometry;
+  const pinnedEnd = ROW_LABEL_WIDTH + pinnedWidth;
+  const extent = offsets[offsets.length - 1] ?? 0;
+  if (!extent || (x >= ROW_LABEL_WIDTH && x < pinnedEnd)) {
+    let last: number | undefined;
+    for (const [column, left] of pinnedOffsets) {
+      if (x < ROW_LABEL_WIDTH + left + widths[column]!) return column;
+      last = column;
+    }
+    return last;
+  }
+  return columnAt(
+    offsets,
+    Math.min(extent - 1, scrollLeft + Math.max(0, x - pinnedEnd)),
+  );
+}
 
 export function useResultGridSelection(
   props: {
@@ -39,6 +77,8 @@ export function useResultGridSelection(
     displayCount,
     isSorting,
     isEditing,
+    dragGeometry,
+    isDragBlocked,
   }: {
     host: Readonly<Ref<HTMLElement | null>>;
     columnOrder: Readonly<Ref<readonly number[]>>;
@@ -48,6 +88,8 @@ export function useResultGridSelection(
     displayCount: Readonly<Ref<number>>;
     isSorting: () => boolean;
     isEditing: () => boolean;
+    dragGeometry: () => DragGeometry;
+    isDragBlocked: () => boolean;
   },
 ) {
   const selection = shallowRef<GridSelection | null>(null);
@@ -56,7 +98,15 @@ export function useResultGridSelection(
   const pasting = ref(false);
   let clipboardRevision = 0;
 
-  let dragging = false;
+  let drag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null = null;
+  let dragFrame = 0;
   const bounds = computed(() =>
     selection.value
       ? selectionBounds(selection.value, displayCount.value, columnOrder.value)
@@ -73,6 +123,7 @@ export function useResultGridSelection(
   watch(selection, clearClipboardNotice, { flush: "sync" });
 
   function reset() {
+    stopDrag();
     selection.value = null;
     clearClipboardNotice();
   }
@@ -87,6 +138,10 @@ export function useResultGridSelection(
       selectedColumns.value.has(column)
     );
   }
+  function focused(row: number, column: number) {
+    const cell = selection.value?.focus;
+    return cell?.row === row && cell.column === column;
+  }
   function select(
     row: number,
     column: number,
@@ -99,31 +154,115 @@ export function useResultGridSelection(
         : { row, column };
     selection.value = { anchor, focus: { row, column }, mode };
   }
-  function selectCell(
-    row: number,
-    column: number,
-    event: MouseEvent | PointerEvent,
-  ) {
-    select(row, column, event.shiftKey);
+  function clickCell(row: number, column: number, event: MouseEvent) {
+    // Pointer selection happens on press. A click after a drag must preserve
+    // the range, while keyboard activation still needs to select the cell.
+    if (event.detail === 0) select(row, column, event.shiftKey);
   }
   function startDrag(row: number, column: number, event: PointerEvent) {
-    if (event.button !== 0) return;
-    dragging = true;
-    selectCell(row, column, event);
+    if (event.button !== 0 || !event.isPrimary || isSorting()) return;
+    stopDrag();
+    const blocked = isDragBlocked();
+    select(row, column, event.shiftKey);
+    if (blocked || event.pointerType === "touch") return;
+    const { pointerId, clientX: x, clientY: y } = event;
+    drag = { pointerId, startX: x, startY: y, x, y, moved: false };
   }
-  function continueDrag(row: number, column: number, event: PointerEvent) {
-    if (dragging && event.buttons === 1 && selection.value)
-      selection.value = {
-        anchor: selection.value.anchor,
-        focus: { row, column },
-        mode: "cells",
-      };
+  function moveDrag(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!(event.buttons & 1)) return stopDrag();
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (!drag.moved) {
+      if (
+        Math.max(
+          Math.abs(drag.x - drag.startX),
+          Math.abs(drag.y - drag.startY),
+        ) < DRAG_THRESHOLD
+      )
+        return;
+      drag.moved = true;
+      const grid = host.value;
+      grid?.setPointerCapture(event.pointerId);
+      grid?.focus({ preventScroll: true });
+    }
+    if (!dragFrame) dragFrame = requestAnimationFrame(advanceDrag);
   }
   function stopDrag() {
-    dragging = false;
+    if (dragFrame) cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    const pointerId = drag?.pointerId;
+    drag = null;
+    if (pointerId !== undefined && host.value?.hasPointerCapture(pointerId))
+      host.value.releasePointerCapture(pointerId);
   }
-  onMounted(() => document.addEventListener("pointerup", stopDrag));
-  onBeforeUnmount(() => document.removeEventListener("pointerup", stopDrag));
+  function updateDrag(autoscroll: boolean) {
+    const grid = host.value;
+    if (!drag?.moved || !grid || !displayCount.value) return false;
+    if (isDragBlocked() || isSorting()) {
+      stopDrag();
+      return false;
+    }
+    const rect = grid.getBoundingClientRect();
+    const scale = rect.width / grid.offsetWidth || 1;
+    const x = (drag.x - rect.left) / scale;
+    const y = (drag.y - rect.top) / scale;
+    const geometry = dragGeometry();
+    const left = grid.scrollLeft;
+    const top = grid.scrollTop;
+    const scrollableLeft = ROW_LABEL_WIDTH + geometry.pinnedWidth;
+    if (autoscroll) {
+      // The pinned lane is stationary. Point beside it to scroll the rest
+      // left, or point outside the grid to keep extending in that direction.
+      if (x < ROW_LABEL_WIDTH || x >= scrollableLeft)
+        grid.scrollLeft += edgeScroll(x, scrollableLeft, grid.clientWidth);
+      grid.scrollTop += edgeScroll(y, HEADER_HEIGHT, grid.clientHeight);
+    }
+    const column = dragColumn(
+      Math.min(x, grid.clientWidth - 1),
+      grid.scrollLeft,
+      geometry,
+    );
+    const bodyY = Math.max(
+      0,
+      Math.min(grid.clientHeight - HEADER_HEIGHT - 1, y - HEADER_HEIGHT),
+    );
+    const row = Math.min(
+      displayCount.value - 1,
+      Math.floor((grid.scrollTop + bodyY) / ROW_HEIGHT),
+    );
+    if (column !== undefined && !focused(row, column))
+      select(row, column, true);
+    return left !== grid.scrollLeft || top !== grid.scrollTop;
+  }
+  function advanceDrag() {
+    dragFrame = 0;
+    if (updateDrag(true)) dragFrame = requestAnimationFrame(advanceDrag);
+  }
+  function finishDrag(event: PointerEvent) {
+    if (drag?.pointerId !== event.pointerId) return;
+    if (event.type === "pointerup") {
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      updateDrag(false);
+    }
+    stopDrag();
+  }
+  onMounted(() => {
+    window.addEventListener("pointermove", moveDrag);
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    window.addEventListener("lostpointercapture", finishDrag);
+    window.addEventListener("blur", stopDrag);
+  });
+  onBeforeUnmount(() => {
+    stopDrag();
+    window.removeEventListener("pointermove", moveDrag);
+    window.removeEventListener("pointerup", finishDrag);
+    window.removeEventListener("pointercancel", finishDrag);
+    window.removeEventListener("lostpointercapture", finishDrag);
+    window.removeEventListener("blur", stopDrag);
+  });
 
   async function copy(format: CopyFormat) {
     const b = bounds.value;
@@ -248,23 +387,29 @@ export function useResultGridSelection(
         throw new Error(
           "The column layout changed. Select the destination and paste again.",
         );
-      if (start.rowStart >= rowCount.value) {
-        while (rowCount.value + newRows.value.length < end) edits.addRow();
-      }
-      rows.forEach((values, rowIndex) => {
-        const row = start.rowStart + rowIndex;
-        if (row < rowCount.value) {
-          edits.setRow(
-            row,
-            Object.fromEntries(values.map((text, i) => [names[i]!, { text }])),
-          );
-        } else {
-          const insert = newRows.value[row - rowCount.value];
-          if (insert)
-            values.forEach((text, i) =>
-              edits.setNew(insert.id, names[i]!, { text }),
-            );
+      edits.batch(() => {
+        if (start.rowStart >= rowCount.value) {
+          while (rowCount.value + newRows.value.length < end) {
+            if (edits.addRow() < 0) break;
+          }
         }
+        rows.forEach((values, rowIndex) => {
+          const row = start.rowStart + rowIndex;
+          if (row < rowCount.value) {
+            edits.setRow(
+              row,
+              Object.fromEntries(
+                values.map((text, i) => [names[i]!, { text }]),
+              ),
+            );
+          } else {
+            const insert = newRows.value[row - rowCount.value];
+            if (insert)
+              values.forEach((text, i) =>
+                edits.setNew(insert.id, names[i]!, { text }),
+              );
+          }
+        });
       });
       applied = true;
       if (revision === clipboardRevision) {
@@ -294,10 +439,10 @@ export function useResultGridSelection(
     selection,
     bounds,
     selected,
+    focused,
     select,
-    selectCell,
+    clickCell,
     startDrag,
-    continueDrag,
     reset,
     copying,
     clipboardNotice,

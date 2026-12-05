@@ -26,6 +26,7 @@ interface ResultFixture {
   holdCells?: boolean;
   heldCells: (() => void)[];
   numericSummary?: boolean;
+  fitFixture?: boolean;
 }
 
 declare global {
@@ -113,7 +114,12 @@ async function fixture(page: Page) {
                   rowVersions: false,
                   rowCount: 100000,
                   columns: Array.from({ length: 1000 }, (_, i) => ({
-                    name: i === 0 ? "exact_id" : `column_${i}`,
+                    name:
+                      i === 0
+                        ? "exact_id"
+                        : i === 4 && state.fitFixture
+                          ? "x"
+                          : `column_${i}`,
                     nativeType:
                       i === 0
                         ? "UInt64"
@@ -121,7 +127,9 @@ async function fixture(page: Page) {
                           ? "Array(Int64)"
                           : i === 2 && state.jsonCell?.chunked
                             ? "jsonb"
-                            : "String",
+                            : i === 4 && state.fitFixture
+                              ? "Array(Tuple(UInt64, Nullable(String)))"
+                              : "String",
                     nativeTypeId: null,
                     typeModifier: null,
                     nullable: true,
@@ -211,18 +219,22 @@ async function fixture(page: Page) {
               rows: Array.from({ length: args.rowCount }, (_, r) =>
                 Array.from({ length: args.columnCount }, (_, c) => ({
                   text:
-                    args.rowStart + r === 5000 &&
-                    [3, 4].includes(args.columnStart + c)
-                      ? `needle ${args.columnStart + c}`
-                      : args.columnStart + c === 0
-                        ? "18446744073709551615"
-                        : args.rowStart + r === 0 && args.columnStart + c === 2
-                          ? "long prefix"
-                          : // A value no default column width can show, in the
-                            // script the user's own titles are written in.
-                            args.columnStart + c === 1 && args.rowStart + r > 0
-                            ? "Запрос на недавно зарегистрированные устройства"
-                            : `r${args.rowStart + r}c${args.columnStart + c}`,
+                    state.fitFixture && args.columnStart + c === 900
+                      ? "A wide value held only in the pinned column cache"
+                      : args.rowStart + r === 5000 &&
+                          [3, 4].includes(args.columnStart + c)
+                        ? `needle ${args.columnStart + c}`
+                        : args.columnStart + c === 0
+                          ? "18446744073709551615"
+                          : args.rowStart + r === 0 &&
+                              args.columnStart + c === 2
+                            ? "long prefix"
+                            : // A value no default column width can show, in the
+                              // script the user's own titles are written in.
+                              args.columnStart + c === 1 &&
+                                args.rowStart + r > 0
+                              ? "Запрос на недавно зарегистрированные устройства"
+                              : `r${args.rowStart + r}c${args.columnStart + c}`,
                   isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
                   truncated:
                     args.rowStart + r === 0 && args.columnStart + c === 2,
@@ -257,11 +269,14 @@ async function fixture(page: Page) {
             };
             if (!state.holdCells) return response;
             return new Promise((resolve) => {
+              const data = `column-${args.columnIndex}`;
               state.heldCells.push(() =>
                 resolve({
                   ...response,
                   isNull: false,
-                  data: `column-${args.columnIndex}`,
+                  data,
+                  nextOffset: data.length,
+                  totalBytes: data.length,
                 }),
               );
             });
@@ -424,6 +439,12 @@ test("result cells, rows and columns can be selected and copied in multiple form
     .getByRole("gridcell", { name: "Row 2, column_1" })
     .click({ modifiers: ["Shift"] });
   await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(4);
+  const focus = grid.getByRole("gridcell", { name: "Row 2, column_1" });
+  const anchor = grid.getByRole("gridcell", { name: "Row 1, exact_id" });
+  const selectionBorder = await anchor.evaluate(
+    (cell) => getComputedStyle(cell).boxShadow,
+  );
+  await expect(focus).not.toHaveCSS("box-shadow", selectionBorder);
   await page.keyboard.press("Meta+c");
   await expect
     .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
@@ -468,6 +489,61 @@ test("result cells, rows and columns can be selected and copied in multiple form
       hasText: "Select up to 10 000 cells to copy.",
     }),
   ).toBeVisible();
+});
+
+test("drag selection scrolls across virtual rows and columns until release", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  const columns = page.getByRole("dialog", { name: "Result columns" });
+  await columns
+    .getByRole("textbox", { name: "Search column names" })
+    .fill("column_900");
+  await columns.getByRole("button", { name: "Pin column_900" }).click();
+  await columns.getByRole("button", { name: "Done" }).click();
+
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const anchor = grid.getByRole("gridcell", {
+    name: "Row 1, column_900",
+    exact: true,
+  });
+  await expect(anchor).toHaveText("r0c900");
+  const box = (await anchor.boundingBox())!;
+  const edge = await grid.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      x: rect.left + element.clientWidth - 7,
+      y: rect.top + element.clientHeight - 7,
+    };
+  });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x, edge.y, { steps: 5 });
+  await expect
+    .poll(() => grid.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(56);
+  await expect
+    .poll(() => grid.evaluate((el) => el.scrollLeft))
+    .toBeGreaterThan(100);
+  const focus = grid.locator('.grid-cell[tabindex="0"]');
+  await expect(focus).toBeVisible();
+  await expect(focus).not.toHaveAccessibleName(/column_900/);
+  await page.mouse.up();
+  await expect(grid).toBeFocused();
+  const stopped = await grid.evaluate(async (el) => {
+    const offsets = () => [el.scrollLeft, el.scrollTop];
+    const start = offsets();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    return { start, end: offsets() };
+  });
+  expect(stopped.end).toEqual(stopped.start);
+  expect(
+    await grid.getByRole("gridcell", { selected: true }).count(),
+  ).toBeGreaterThan(1);
 });
 
 test("Umber gives the grid warm headers, cells and separate grid lines", async ({
@@ -997,6 +1073,16 @@ test("discards late inspector responses across cell changes and query replacemen
     .toBe(2);
   await page.evaluate(() => window.__resultFixture.heldCells[1]());
   await expect(page.getByLabel("Exact cell value")).toHaveText("column-1");
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  const resize = page.getByRole("separator", {
+    name: "Resize value inspector",
+  });
+  const width = () =>
+    inspector.evaluate((element) => element.getBoundingClientRect().width);
+  const defaultWidth = await width();
+  await resize.press("ArrowLeft");
+  await expect.poll(width).toBeGreaterThan(defaultWidth);
+  const resizedWidth = await width();
   await page.evaluate(() => window.__resultFixture.heldCells[0]());
   await expect(page.getByLabel("Exact cell value")).toHaveText("column-1");
   await page.getByRole("gridcell").nth(2).click();
@@ -1004,13 +1090,18 @@ test("discards late inspector responses across cell changes and query replacemen
     .poll(() => page.evaluate(() => window.__resultFixture.heldCells.length))
     .toBe(3);
   await page.getByRole("button", { name: "Run query" }).click();
-  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect
+    .poll(() => page.evaluate(() => window.__resultFixture.heldCells.length))
+    .toBe(4);
+  await expect(inspector).toBeVisible();
+  await expect.poll(width).toBe(resizedWidth);
   await page.evaluate(() => window.__resultFixture.heldCells[2]());
-  await expect(page.getByLabel("Value inspector", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(inspector.getByLabel("Exact cell value")).toHaveCount(0);
+  await page.evaluate(() => window.__resultFixture.heldCells[3]());
+  await expect(inspector.getByLabel("Exact cell value")).toHaveText("column-0");
+  await expect(
+    inspector.getByRole("button", { name: /(?:Previous|Next) part/ }),
+  ).toHaveCount(0);
   await expect(page.getByRole("gridcell").first()).toHaveText(
     "18446744073709551615",
   );
@@ -1456,6 +1547,132 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   ).toHaveText("r1c900");
 });
 
+test("local sort describes its scope only while a truncated result is sorted", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "select limited_result");
+  const notice = page.getByText("Local sort · Loaded rows only", {
+    exact: true,
+  });
+  const sort = page.getByRole("button", {
+    name: "Sort by exact_id",
+    exact: true,
+  });
+  await expect(notice).toHaveCount(0);
+  await sort.click();
+  await expect(notice).toBeVisible();
+  await sort.click();
+  await expect(
+    page.getByRole("columnheader", { name: "exact_id UInt64" }),
+  ).toHaveAttribute("aria-sort", "descending");
+  await sort.click();
+  await expect(notice).toHaveCount(0);
+  await run(page);
+  await sort.click();
+  await expect(
+    page.getByRole("columnheader", { name: "exact_id UInt64" }),
+  ).toHaveAttribute("aria-sort", "ascending");
+  await expect(notice).toHaveCount(0);
+});
+
+test("auto-fit uses pinned data and leaves room for sortable header controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await fixture(page);
+  await page.evaluate(() => {
+    window.__resultFixture.fitFixture = true;
+  });
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const openColumns = page.getByRole("button", {
+    name: "Columns",
+    exact: true,
+  });
+  const columns = page.getByRole("dialog", { name: "Result columns" });
+  await openColumns.click();
+  await columns
+    .getByRole("textbox", { name: "Search column names" })
+    .fill("column_900");
+  await columns.getByRole("button", { name: "Pin column_900" }).click();
+  await columns.getByRole("button", { name: "Done" }).click();
+  const cell = grid.getByRole("gridcell", {
+    name: "Row 1, column_900",
+    exact: true,
+  });
+  await expect(cell).toHaveText(
+    "A wide value held only in the pinned column cache",
+  );
+  const pinned = grid.getByRole("columnheader", { name: /column_900 String/ });
+  await expect(
+    pinned.getByRole("img", { name: "Pinned column" }),
+  ).toBeVisible();
+  await openColumns.click();
+  await columns.getByRole("button", { name: "Auto-fit All" }).click();
+  await columns.getByRole("button", { name: "Done" }).click();
+  await expect
+    .poll(() =>
+      cell.evaluate((element) => element.scrollWidth - element.clientWidth),
+    )
+    .toBeLessThanOrEqual(0);
+  await openColumns.click();
+  await columns.getByRole("textbox", { name: "Search column names" }).fill("x");
+  await columns.getByRole("button", { name: /^x Array/ }).click();
+  const fitType = grid
+    .getByRole("columnheader", { name: /^x Array/ })
+    .getByText("Array(Tuple(UInt64, Nullable(String)))", { exact: true });
+  await expect
+    .poll(() =>
+      fitType.evaluate((element) => element.scrollWidth - element.clientWidth),
+    )
+    .toBeLessThanOrEqual(0);
+
+  await page.setViewportSize({ width: 650, height: 800 });
+  await openColumns.click();
+  await columns.getByRole("button", { name: "Auto-fit All" }).click();
+  await columns.getByRole("button", { name: "Done" }).click();
+  await expect
+    .poll(() =>
+      pinned.evaluate((header) => {
+        const grid = header.closest<HTMLElement>(".grid-scroll")!;
+        const labels = grid.querySelector<HTMLElement>(".grid-corner")!;
+        return (
+          grid.clientWidth -
+          labels.offsetWidth -
+          (header as HTMLElement).offsetWidth
+        );
+      }),
+    )
+    .toBeGreaterThanOrEqual(112);
+});
+
+test("stacked result toolbars leave the vertical result scrolling to the grid", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 850, height: 800 });
+  await fixture(page);
+  await run(page, "select limited_result");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const handle = page.getByRole("separator", { name: "Resize results" });
+  for (let i = 0; i < 3; i++) await handle.press("ArrowDown");
+  const output = page.getByRole("region", { name: "Query output" });
+  const grid = output.getByRole("grid");
+  await expect
+    .poll(() => grid.evaluate((element) => element.clientHeight))
+    .toBeGreaterThan(60);
+  await expect
+    .poll(() =>
+      output.evaluate((element) => element.scrollHeight - element.clientHeight),
+    )
+    .toBeLessThanOrEqual(1);
+  await expect
+    .poll(() =>
+      grid.evaluate((element) => element.scrollHeight - element.clientHeight),
+    )
+    .toBeGreaterThan(100);
+});
+
 test("parameters run against the template's connection without rewriting the editor", async ({
   page,
 }) => {
@@ -1585,7 +1802,9 @@ test("column visibility and fitting preserve selection and keep the result usabl
   await expect(
     page.getByRole("gridcell", { name: "Row 1, column_1" }),
   ).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Columns", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Columns · 1 hidden", exact: true })
+    .click();
   await dialog
     .getByRole("button", { name: "Show exact_id", exact: true })
     .click();
@@ -1638,7 +1857,12 @@ test("cancels a queued selection summary when leaving the result grid", async ({
       '[role="gridcell"][aria-label="Row 1, exact_id"]',
     )!;
     cell.dispatchEvent(
-      new PointerEvent("pointerdown", { button: 0, bubbles: true }),
+      new PointerEvent("pointerdown", {
+        button: 0,
+        bubbles: true,
+        isPrimary: true,
+        pointerType: "mouse",
+      }),
     );
     await Promise.resolve();
     const count = document

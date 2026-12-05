@@ -1078,6 +1078,49 @@ test("Revert Cell on a new row restores DEFAULT after Set NULL", async ({
   await expect(inserted).toHaveText("<default>");
 });
 
+test("the inspector edits a default into an empty value or NULL", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await page
+    .locator("main")
+    .evaluate((main) => main.style.setProperty("--results-height", "480px"));
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.press("Meta+n");
+  await page.getByRole("textbox", { name: "Edit id" }).press("Escape");
+  const inserted = grid.getByRole("gridcell", { name: "New row 1, name" });
+  await inserted.click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  const value = inspector.getByLabel("Exact cell value");
+  await expect(value).toHaveText("<default>");
+  await expect(value.locator('[data-value-kind="default"]')).toBeVisible();
+  await expect(inserted.locator('[data-value-kind="default"]')).toBeVisible();
+  await inspector.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(
+    inspector.getByRole("textbox", { name: "Edit value" }),
+  ).toBeFocused();
+  await expect(
+    inspector.getByRole("button", { name: /(?:Previous|Next) part/ }),
+  ).toHaveCount(0);
+  await inspector.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(value).toHaveText("(empty)");
+  await expect(inserted.locator('[data-value-kind="empty"]')).toBeVisible();
+  await page.getByRole("button", { name: "Row View", exact: true }).click();
+  const row = page.getByRole("dialog", { name: "Row View" });
+  await expect(
+    row
+      .getByRole("button", { name: "Inspect name" })
+      .locator('[data-value-kind="empty"]'),
+  ).toHaveText("(empty)");
+  await row.getByRole("button", { name: "Done" }).click();
+  await inspector.getByRole("button", { name: "Edit", exact: true }).click();
+  await inspector.getByRole("button", { name: "Set NULL" }).click();
+  await expect(value.locator('[data-value-kind="null"]')).toHaveText("NULL");
+  await expect(inserted.locator('[data-value-kind="null"]')).toBeVisible();
+});
+
 test("deleting a selection of new rows removes every selected insert", async ({
   page,
 }) => {
@@ -1632,6 +1675,50 @@ test("Excel range paste stages a rectangle and leaves saving to Apply", async ({
   ).toHaveLength(0);
 });
 
+test("grid undo restores a reverted selection and treats a paste as one edit", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const first = cell(page, 1, "name");
+  const second = cell(page, 2, "name");
+  await first.click();
+  await first.evaluate((element) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Ann\nBee");
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  await expect(first).toHaveText("Ann");
+  await expect(second).toHaveText("Bee");
+  await expect(first).toHaveAccessibleDescription(/^Modified/);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await first.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Revert row" }).click();
+  await expect(first).toHaveText("a");
+  await expect(second).toHaveText("Bee");
+  await grid.press("Meta+z");
+  await expect(first).toHaveText("Ann");
+  await first.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Revert selection" }).click();
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+
+  await grid.press("Meta+z");
+  await expect(first).toHaveText("Ann");
+  await expect(second).toHaveText("Bee");
+  await grid.press("Control+z");
+  await expect(
+    page.getByRole("group", { name: "Pending changes" }),
+  ).toBeHidden();
+});
+
 test("deleting a row selection prepares it in one exact-value read", async ({
   page,
 }) => {
@@ -1983,10 +2070,40 @@ test("protects inspector drafts and stages the displayed value with the keyboard
     rowView.getByRole("button", { name: "Inspect name" }),
   ).toHaveText("kept");
   await expect(
-    rowView.getByRole("button", { name: "Inspect note" }),
-  ).toHaveClass(/null-value/);
+    rowView
+      .getByRole("button", { name: "Inspect note" })
+      .locator('[data-value-kind="null"]'),
+  ).toHaveText("NULL");
   await rowView.getByRole("button", { name: "Inspect name" }).click();
   await expect(rowView.getByLabel("Exact cell value")).toHaveText("kept");
+});
+
+test("rerunning a result guards the draft in an open inspector", async ({
+  page,
+}) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  const inspector = page.getByLabel("Value inspector", { exact: true });
+  await inspector.getByRole("button", { name: "Edit", exact: true }).click();
+  const value = inspector.getByLabel("Edit value");
+  await expect(value).toHaveValue("a");
+  await value.fill("Do not lose this draft");
+  const executionCount = () =>
+    page.evaluate(() => (window as any).__editTest.sql.length);
+  const before = await executionCount();
+  const run = page.getByRole("button", { name: "Run query", exact: true });
+  const guard = page.getByRole("dialog", { name: "Discard value changes" });
+  await run.click();
+  await guard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(value).toHaveValue("Do not lose this draft");
+  expect(await executionCount()).toBe(before);
+  await run.click();
+  await guard.getByRole("button", { name: "Discard changes" }).click();
+  await expect.poll(executionCount).toBe(before + 1);
+  await expect(inspector).toBeVisible();
+  await expect(value).toHaveCount(0);
 });
 
 test("copies staged and inserted values with exact types and confirms a bulk revert", async ({

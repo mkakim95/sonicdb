@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
+import {
+  computed,
+  nextTick,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+  onBeforeUnmount,
+} from "vue";
 import {
   copyCellText,
   resultApi,
@@ -9,6 +17,7 @@ import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { writeClipboardText } from "../platform/clipboard";
 import { formatCount } from "../formatCount";
 import type { CellValue } from "../queries/tableEdits";
+import { resultValuePlaceholder } from "../queries/resultValue";
 import { createJsonPreparer } from "../queries/jsonPreparation";
 import type { JsonTreeNode } from "../queries/jsonTreeSearch";
 import JsonValueTree from "./JsonValueTree.vue";
@@ -21,15 +30,30 @@ const props = defineProps<{
   name: string;
   nativeType: string;
   editable?: boolean;
+  canEdit?: boolean;
   local?: boolean;
   pending?: CellValue | undefined;
 }>();
 const emit = defineEmits<{
   close: [];
+  edit: [];
   cancel: [];
   apply: [value: CellValue];
 }>();
 const page = shallowRef<ExactCellChunk | null>(null);
+const placeholder = computed(() => {
+  const chunk = page.value;
+  if (!chunk) return;
+  return resultValuePlaceholder(
+    {
+      text: chunk.data,
+      isNull: chunk.isNull,
+      truncated: chunk.nextOffset < chunk.totalBytes,
+    },
+    props.local && props.pending === undefined,
+  );
+});
+const editInput = useTemplateRef<HTMLTextAreaElement>("editInput");
 const editText = ref("");
 const editReady = ref(false);
 let editReadGeneration = 0;
@@ -64,6 +88,16 @@ const loading = ref(false),
   copied = ref("");
 const copying = ref(false);
 const previous = ref<number[]>([]);
+const showParts = computed(() => {
+  const chunk = page.value;
+  return (
+    !props.editable &&
+    activeMode.value === "text" &&
+    !!chunk &&
+    !chunk.isNull &&
+    (previous.value.length > 0 || chunk.nextOffset < chunk.totalBytes)
+  );
+});
 const fullJsonText = ref<string | null>(null);
 const loadingJson = ref(false);
 const jsonError = ref("");
@@ -76,7 +110,7 @@ const jsonCandidate = computed(() => {
   const chunk = page.value;
   return Boolean(
     chunk &&
-    !chunk.isNull &&
+    !placeholder.value &&
     chunk.encoding === "utf8" &&
     chunk.offset === 0 &&
     (isJsonType.value || /^[\s]*[\[{]/.test(chunk.data)),
@@ -96,7 +130,7 @@ const jsonSource = computed(() => {
   if (fullJsonText.value !== null) return fullJsonText.value;
   const chunk = page.value;
   return chunk &&
-    !chunk.isNull &&
+    !placeholder.value &&
     chunk.encoding === "utf8" &&
     chunk.offset === 0 &&
     chunk.nextOffset === chunk.totalBytes
@@ -144,6 +178,14 @@ const activeMode = computed(() => {
   if (mode.value === "auto" && jsonNodes.value) return "json";
   return props.editable ? "edit" : "text";
 });
+watch(
+  activeMode,
+  (view) => {
+    if (view === "edit")
+      void nextTick(() => editInput.value?.focus({ preventScroll: true }));
+  },
+  { immediate: true },
+);
 let generation = 0;
 async function loadFullJson() {
   if (!canLoadJson.value || loadingJson.value) return;
@@ -374,6 +416,7 @@ async function copy() {
       :nodes="jsonNodes"
     />
     <textarea
+      ref="editInput"
       @keydown.meta.enter.prevent.stop="apply({ text: editText })"
       @keydown.ctrl.enter.prevent.stop="apply({ text: editText })"
       @keydown.esc.prevent.stop="cancel"
@@ -387,14 +430,16 @@ async function copy() {
     />
     <pre
       v-else-if="page && !preparingJson"
-      :class="{ 'null-value': page.isNull }"
       tabindex="0"
       aria-label="Exact cell value"
-      >{{
-        page.isNull ? "NULL" : page.data === "" ? "(empty string)" : page.data
-      }}</pre>
+    ><span
+      v-if="placeholder"
+      class="result-value-placeholder"
+      :data-value-kind="placeholder.kind"
+      >{{ placeholder.label }}</span
+    ><template v-else>{{ page.data }}</template></pre>
     <p v-if="loading" role="status">Loading value…</p>
-    <div v-if="page" class="inspector-meta">
+    <div v-if="page && !editable && !placeholder" class="inspector-meta">
       <template v-if="fullJsonText !== null && activeMode === 'json'">
         Full JSON · {{ formatBytes(page.totalBytes) }}
       </template>
@@ -404,6 +449,13 @@ async function copy() {
       </template>
     </div>
     <div class="inspector-actions">
+      <button
+        v-if="canEdit && !editable"
+        class="secondary-button"
+        @click="emit('edit')"
+      >
+        Edit
+      </button>
       <button
         v-if="editable"
         :disabled="!editReady"
@@ -415,7 +467,7 @@ async function copy() {
       <button v-if="editable" @click="apply(null)">Set NULL</button>
       <button
         class="secondary-button"
-        v-if="activeMode !== 'json'"
+        v-if="showParts"
         :disabled="loading || !previous.length"
         @click="back"
       >
@@ -423,7 +475,7 @@ async function copy() {
       </button>
       <button
         class="secondary-button"
-        v-if="activeMode !== 'json'"
+        v-if="showParts"
         :disabled="loading || !page || page.nextOffset >= page.totalBytes"
         @click="next"
       >

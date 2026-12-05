@@ -3,7 +3,14 @@ import { shortcutLabel } from "../platform/shortcutLabels";
 import { resultApi } from "../queries/results";
 import { numericType, sqlValue } from "../queries/gridCopy";
 import { quoteIdentifier } from "../metadata/tableData";
-import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from "vue";
 import type { ResultDescriptor, ViewCell } from "../queries/results";
 import { formatCount } from "../formatCount";
 import type {
@@ -35,6 +42,7 @@ import {
 import type { ColumnSort } from "../queries/paging";
 import ResizeHandle from "./ResizeHandle.vue";
 import ValueInspector from "./ValueInspector.vue";
+import { resultValuePlaceholder } from "../queries/resultValue";
 import { useMenu } from "./useMenu";
 import type { GridEdits } from "../queries/useTableEdits";
 import {
@@ -42,6 +50,8 @@ import {
   referencingRows,
   type RowTarget,
 } from "../queries/references";
+
+const PINNED_SCROLL_RESERVE = 112;
 const props = withDefaults(
   defineProps<{
     result: ResultDescriptor;
@@ -83,6 +93,9 @@ const canLocalSort = computed(
     rowCount.value > 0,
 );
 const canSort = computed(() => props.sortable || canLocalSort.value);
+const locallySorted = computed(
+  () => canLocalSort.value && !!localSort.value.direction,
+);
 const sortOf = (column: number) =>
   props.sortable
     ? props.sort?.column === columns.value[column]?.name
@@ -130,8 +143,10 @@ function toggleVisibility(column: number) {
       select(selection.value.focus.row, columnOrder.value[0]!);
   }
 }
-const inspectorOpen = ref(false),
-  inspectorWidth = ref(350);
+const inspectorOpen = defineModel<boolean>("inspectorOpen", { required: true });
+const inspectorWidth = defineModel<number>("inspectorWidth", {
+  required: true,
+});
 const inspector =
   useTemplateRef<InstanceType<typeof ValueInspector>>("inspector");
 let afterDiscard: (() => void) | null = null;
@@ -175,10 +190,10 @@ const {
   selection,
   bounds,
   selected,
+  focused,
   select,
-  selectCell,
+  clickCell,
   startDrag,
-  continueDrag,
   reset: resetSelection,
   copying,
   clipboardNotice,
@@ -195,6 +210,13 @@ const {
   displayCount,
   isSorting,
   isEditing: () => editing.value !== null,
+  isDragBlocked: () => !!inspector.value?.dirty,
+  dragGeometry: () => ({
+    offsets: offsets.value,
+    widths: widths.value,
+    pinnedOffsets: pinnedGeometry.value.offsets,
+    pinnedWidth: pinnedWidth.value,
+  }),
 });
 function dismissClipboardNotice() {
   clearClipboardNotice();
@@ -206,7 +228,13 @@ const {
   resize,
   fit: fitColumn,
   fitAll,
-} = useResultColumnSizing(columns, host, () => canSort.value);
+} = useResultColumnSizing(
+  columns,
+  host,
+  () => canSort.value,
+  (column) => pinned.value.includes(column) || !!foreignKey(column),
+  constrainFits,
+);
 const pinnedGeometry = computed(() => {
   let width = 0;
   const offsets = new Map<number, number>();
@@ -231,7 +259,7 @@ const offsets = computed(() => {
   return positions;
 });
 const {
-  data,
+  cachedColumnValues,
   error,
   rowStart,
   rows,
@@ -255,14 +283,15 @@ const {
   editing,
   inspectorEditing,
   columnName,
-  changed,
   startEdit,
   applyInspector,
   cancelInspector,
   commitEdit,
   cancelEdit,
   nextEdit,
-  menuEdit,
+  setNull,
+  canRevert,
+  revert,
   addNewRow,
   duplicateSelected,
   deleteSelected,
@@ -283,6 +312,33 @@ const {
 watch(inspectorEditing, (editing) => {
   if (editing) inspectorOpen.value = true;
 });
+const inspectedCell = computed(() => {
+  if (!inspectorOpen.value || props.previewing || !displayCount.value)
+    return null;
+  const focus = selection.value?.focus;
+  if (
+    focus &&
+    focus.row < displayCount.value &&
+    columnOrder.value.includes(focus.column)
+  )
+    return focus;
+  const column = columnOrder.value[0];
+  return column === undefined ? null : { row: 0, column };
+});
+const canEditInspected = computed(() => {
+  const focus = inspectedCell.value;
+  return !!(
+    focus &&
+    !editing.value &&
+    !isSorting() &&
+    props.edits?.editable(columnName(focus.column))
+  );
+});
+function editInspectedValue() {
+  const focus = inspectedCell.value;
+  if (focus && canEditInspected.value)
+    void startEdit(focus.row, focus.column, undefined, true);
+}
 const discardDialog = useTemplateRef<HTMLDialogElement>("discardDialog");
 let guarding = false;
 watch(
@@ -310,8 +366,8 @@ function discardAndSwitch() {
   cancelInspector();
   const action = afterDiscard;
   afterDiscard = null;
-  action?.();
   discardDialog.value?.close();
+  action?.();
 }
 async function filterCell(nullFilter: boolean) {
   const focus = selection.value?.focus;
@@ -357,11 +413,10 @@ async function filterCell(nullFilter: boolean) {
   }
 }
 function valueLabel(v: ViewCell | undefined) {
-  return !v
-    ? "…"
-    : v.isNull
-      ? "NULL"
-      : (v.text || "(empty)") + (v.truncated ? "…" : "");
+  return (
+    resultValuePlaceholder(v)?.label ??
+    (v ? v.text + (v.truncated ? "…" : "") : "…")
+  );
 }
 const { exactRow, foreignKey, goToReference } = useResultGridReferences(props, {
   columns,
@@ -402,8 +457,26 @@ function pinColumn(column: number) {
 function canPin(column: number) {
   if (pinnedGeometry.value.offsets.has(column)) return true;
   const available = viewportWidth.value - ROW_LABEL_WIDTH;
-  const reserve = pinned.value.length + 1 < columns.value.length ? 112 : 0;
+  const reserve = scrolledOrder.value.length > 1 ? PINNED_SCROLL_RESERVE : 0;
   return pinnedWidth.value + widths.value[column]! + reserve <= available;
+}
+function constrainFits(measured: Record<number, number>) {
+  const fitting = pinned.value.filter((column) => column in measured);
+  if (!fitting.length) return measured;
+  const reserve = scrolledOrder.value.length ? PINNED_SCROLL_RESERVE : 0;
+  let available =
+    (host.value?.clientWidth ?? viewportWidth.value) -
+    ROW_LABEL_WIDTH -
+    reserve;
+  for (const column of pinned.value)
+    if (!(column in measured)) available -= widths.value[column]!;
+  fitting.forEach((column, index) => {
+    const later = (fitting.length - index - 1) * MIN_COLUMN_WIDTH;
+    const maximum = Math.max(MIN_COLUMN_WIDTH, Math.floor(available - later));
+    measured[column] = Math.min(measured[column]!, maximum);
+    available -= measured[column]!;
+  });
+  return measured;
 }
 function jumpToColumn(column: number) {
   if (hidden.value.includes(column)) toggleVisibility(column);
@@ -435,7 +508,7 @@ watch(
   },
 );
 function fit(column: number) {
-  fitColumn(column, data.value);
+  fitColumn(column, cachedColumnValues(column));
 }
 watch(bounds, (value) => emit("selection", value), { immediate: true });
 function flattenLines(text: string) {
@@ -503,7 +576,7 @@ const visibleRows = computed(() => {
         return {
           column,
           label: `${label}, ${name}`,
-          isDefault,
+          placeholder: resultValuePlaceholder(value, isDefault),
           value,
           text:
             value?.text && !value.isNull
@@ -511,6 +584,7 @@ const visibleRows = computed(() => {
               : "",
           loading: !insert && !original,
           changed: !!insert || pending !== undefined,
+          modified: pending !== undefined,
           numeric: numericColumns.value[column],
           title:
             !insert && pending !== undefined
@@ -521,6 +595,12 @@ const visibleRows = computed(() => {
     };
   });
 });
+const menuPosition = shallowRef<GridPosition>();
+function revertFromMenu(target: Parameters<typeof revert>[0]) {
+  const position = menuPosition.value;
+  const action = () => revert(target, position);
+  if (!deferDiscard(action)) action();
+}
 async function contextMenu(
   event: MouseEvent,
   position?: GridPosition,
@@ -559,6 +639,7 @@ async function contextMenu(
     }
   }
   if (localSort.value.busy || localSort.value.revision !== revision) return;
+  menuPosition.value = position;
   at.value = { x: event.clientX, y: event.clientY };
   await openMenu();
   await nextTick();
@@ -605,6 +686,19 @@ function scrollToCell(row: number, column: number) {
 function move(event: KeyboardEvent) {
   if (localSort.value.busy) return;
   if (editing.value) return;
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.shiftKey &&
+    !event.altKey &&
+    (event.code === "KeyZ" || event.key.toLowerCase() === "z") &&
+    props.edits?.canUndo
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    const undo = () => props.edits?.undo();
+    if (!deferDiscard(undo)) undo();
+    return;
+  }
   if (
     props.edits?.state === "editable" &&
     props.edits.canModifyRows !== false &&
@@ -732,11 +826,15 @@ function reveal(row: number, column: number) {
 }
 defineExpose({
   toggleInspector,
-  inspectorOpen,
   reveal,
   addNewRow,
   commitCellEdit: commitEdit,
+  deferInspectorDiscard: deferDiscard,
   openColumns: () => columnsDialog.value?.open(),
+  hiddenColumnCount: computed(
+    () => hidden.value.filter((column) => column < columns.value.length).length,
+  ),
+  locallySorted,
   openRowView,
   /** The cell the selection ends at, which a search starts from. */
   focusedCell: () => selection.value?.focus ?? null,
@@ -848,19 +946,44 @@ defineExpose({
               "
             >
               <strong>{{ columns[column]!.name }}</strong
-              ><span>{{ columns[column]!.nativeType }}</span
-              ><span
+              ><span>{{ columns[column]!.nativeType }}</span>
+            </button>
+            <span
+              v-if="
+                columnGeometry[column]!.pinned ||
+                foreignKey(column) ||
+                sortOf(column)
+              "
+              class="grid-column-indicators"
+            >
+              <svg
+                v-if="columnGeometry[column]!.pinned"
+                class="grid-column-pin"
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                role="img"
+                aria-label="Pinned column"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="m9 2 5 5-2 1-2 3-5-5 3-2z M7.5 8.5 3 13" />
+              </svg>
+              <span
                 v-if="foreignKey(column)"
                 class="grid-fk"
                 :aria-label="`Foreign key to ${foreignKey(column)!.targetNamespace}.${foreignKey(column)!.targetRelation}`"
                 >↗</span
-              ><span
+              >
+              <span
                 v-if="sortOf(column)"
                 class="grid-sort-arrow"
                 aria-hidden="true"
                 >{{ sortOf(column) === "asc" ? "▲" : "▼" }}</span
               >
-            </button>
+            </span>
             <ResizeHandle
               axis="x"
               class="column-grip"
@@ -906,42 +1029,41 @@ defineExpose({
             :aria-colindex="preview.column + 1"
             :aria-selected="selected(row.index, preview.column)"
             :aria-label="preview.label"
-            :tabindex="
-              selection?.focus.row === row.index &&
-              selection.focus.column === preview.column
-                ? 0
-                : -1
+            :aria-description="
+              preview.modified
+                ? preview.title
+                  ? `Modified. ${preview.title}`
+                  : 'Modified'
+                : undefined
             "
+            :data-modified="preview.modified || undefined"
+            :tabindex="focused(row.index, preview.column) ? 0 : -1"
             class="grid-cell"
             :class="{
-              'null-value': preview.value?.isNull,
               'cell-loading': preview.loading,
               'cell-number': preview.numeric,
               'cell-hex': preview.value?.encoding === 'hex',
               'cell-changed': preview.changed,
               'grid-pinned': columnGeometry[preview.column]!.pinned,
+              'grid-cell-active': focused(row.index, preview.column),
             }"
             :style="columnGeometry[preview.column]!.style"
             :title="preview.title"
             @pointerdown="startDrag(row.index, preview.column, $event)"
-            @pointerenter="continueDrag(row.index, preview.column, $event)"
-            @click="selectCell(row.index, preview.column, $event)"
+            @click="clickCell(row.index, preview.column, $event)"
             @dblclick.stop="startEdit(row.index, preview.column)"
             @contextmenu.stop="
               contextMenu($event, { row: row.index, column: preview.column })
             "
           >
-            <span v-if="preview.isDefault" class="null-value"
-              >&lt;default&gt;</span
+            <span
+              v-if="preview.placeholder"
+              class="result-value-placeholder"
+              :data-value-kind="preview.placeholder.kind"
+              >{{ preview.placeholder.label }}</span
             >
             <template v-else-if="preview.value">
-              <span v-if="preview.value.isNull">NULL</span>
-              <span
-                v-else-if="!preview.value.text"
-                :class="{ 'null-value': !row.inserted }"
-                >(empty)</span
-              >
-              <span v-else-if="typeof preview.text === 'string'">{{
+              <span v-if="typeof preview.text === 'string'">{{
                 preview.text
               }}</span>
               <span v-else>
@@ -997,7 +1119,7 @@ defineExpose({
       :columns="columns"
       :hidden="hidden"
       @visibility="toggleVisibility"
-      @fit-all="fitAll(data)"
+      @fit-all="fitAll(cachedColumnValues)"
       :pinned="pinned"
       :can-pin="canPin"
       @jump="jumpToColumn"
@@ -1025,7 +1147,7 @@ defineExpose({
       </div>
     </dialog>
     <ResizeHandle
-      v-if="inspectorOpen && selection"
+      v-if="inspectedCell"
       axis="x"
       reverse
       label="Resize value inspector"
@@ -1037,27 +1159,26 @@ defineExpose({
     />
     <ValueInspector
       ref="inspector"
-      v-if="inspectorOpen && selection && selection.focus.row < displayCount"
+      v-if="inspectedCell"
       :style="{ flexBasis: inspectorWidth + 'px' }"
-      :local="selection.focus.row >= rowCount"
+      :local="inspectedCell.row >= rowCount"
       :result-id="result.resultId"
       :set-index="setIndex"
-      :row="selection.focus.row"
+      :row="inspectedCell.row"
       :row-offset="rowOffset"
-      :column="selection.focus.column"
-      :name="columns[selection.focus.column]!.name"
-      :native-type="columns[selection.focus.column]!.nativeType"
+      :column="inspectedCell.column"
+      :name="columns[inspectedCell.column]!.name"
+      :native-type="columns[inspectedCell.column]!.nativeType"
       :editable="inspectorEditing"
+      :can-edit="canEditInspected"
       :pending="
-        selection.focus.row >= rowCount
-          ? newRows[selection.focus.row - rowCount]?.values[
-              columnName(selection.focus.column)
+        inspectedCell.row >= rowCount
+          ? newRows[inspectedCell.row - rowCount]?.values[
+              columnName(inspectedCell.column)
             ]
-          : edits?.value(
-              selection.focus.row,
-              columnName(selection.focus.column),
-            )
+          : edits?.value(inspectedCell.row, columnName(inspectedCell.column))
       "
+      @edit="editInspectedValue"
       @apply="applyInspector"
       @cancel="cancelInspector"
       @close="toggleInspector"
@@ -1192,7 +1313,7 @@ defineExpose({
         "
         role="menuitem"
         class="menu-item"
-        @click="menuEdit('null')"
+        @click="setNull"
       >
         Set NULL
       </button>
@@ -1200,14 +1321,36 @@ defineExpose({
         v-if="
           edits?.state === 'editable' &&
           selection.mode === 'cells' &&
-          changed(selection.focus.row, selection.focus.column)
+          canRevert('cell', menuPosition)
         "
         role="menuitem"
         class="menu-item"
-        :disabled="edits.preparingText && selection.focus.row < rowCount"
-        @click="menuEdit('revert')"
+        :disabled="edits.submitting || edits.preparingText"
+        @click="revertFromMenu('cell')"
       >
         Revert cell
+      </button>
+      <button
+        v-if="
+          edits?.state === 'editable' &&
+          selection.mode !== 'columns' &&
+          canRevert('row', menuPosition)
+        "
+        role="menuitem"
+        class="menu-item"
+        :disabled="edits.submitting || edits.preparingText"
+        @click="revertFromMenu('row')"
+      >
+        Revert row
+      </button>
+      <button
+        v-if="edits?.state === 'editable' && canRevert('selection')"
+        role="menuitem"
+        class="menu-item"
+        :disabled="edits.submitting || edits.preparingText"
+        @click="revertFromMenu('selection')"
+      >
+        Revert selection
       </button>
       <button
         v-if="selection.mode !== 'columns'"

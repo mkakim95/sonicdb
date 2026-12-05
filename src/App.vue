@@ -150,6 +150,12 @@ async function guarded(
   action: () => void | Promise<void>,
   closesSession = false,
 ) {
+  if (
+    resultOutput.value?.deferInspectorDiscard(
+      () => void guarded(action, closesSession),
+    )
+  )
+    return;
   const id = activeId.value;
   const title = tabs.value.find((tab) => tab.id === id)?.title;
   if (pendingEditsDialog.value) {
@@ -728,8 +734,7 @@ function runFromKeyboard(fullDocument = false) {
   runWithMode(fullDocument ? "all" : "default");
 }
 function runWithMode(mode: RunMode) {
-  if (edits.count(activeId.value)) void guarded(() => doRun(mode));
-  else void doRun(mode);
+  void guarded(() => doRun(mode));
 }
 function updateEditor(
   state: EditorState,

@@ -50,6 +50,12 @@
   font-size: 12px;
   padding: 5px 9px;
 }
+.result-sort-scope {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--accent);
+}
 /* The clause boxes above the grid, as DataGrip's data editor has them: the
    keyword stands to the left of the field it belongs to, and the two share
    the row. */
@@ -190,6 +196,10 @@
   flex: 1;
 }
 .grid-scroll {
+  --grid-header-start: 9px;
+  --grid-header-control-start: 24px;
+  --grid-header-end: 9px;
+  --grid-header-indicator-end: 18px;
   position: relative;
   overflow: auto;
   flex: 1;
@@ -238,13 +248,17 @@
   gap: 1px;
   width: 100%;
   height: 100%;
-  padding: 3px 9px;
+  padding-block: 3px;
+  padding-inline: var(--grid-header-start) var(--grid-header-end);
   overflow: hidden;
   text-align: left;
 }
 .grid-select-column + button.grid-column-label {
-  padding-right: 18px;
-  padding-left: 24px;
+  padding-inline-start: var(--grid-header-control-start);
+}
+.grid-select-column + button.grid-column-label,
+.grid-column:has(.grid-column-indicators) .grid-column-label {
+  padding-inline-end: var(--grid-header-indicator-end);
 }
 .grid-select-column {
   position: absolute;
@@ -261,19 +275,28 @@
   color: var(--accent);
   background: var(--active-line);
 }
-.grid-sort-arrow {
+.grid-column .grid-column-indicators {
   position: absolute;
-  right: 6px;
+  inset-inline-end: 4px;
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--accent);
+}
+.grid-column .grid-sort-arrow {
   font-size: 8px;
-  color: var(--accent) !important;
+  line-height: 8px;
+  color: var(--accent);
 }
 .grid-column .grid-fk {
-  position: absolute;
-  right: 5px;
-  top: 1px;
   font-size: 11px;
+  line-height: 10px;
   color: var(--accent);
 }
 .grid-column strong {
@@ -347,14 +370,13 @@
   background: var(--selection);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+.grid-cell.grid-cell-active[aria-selected="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
 .result-match {
   color: inherit;
   background: var(--match);
   border-radius: 2px;
-}
-.null-value {
-  color: var(--muted);
-  font-style: italic;
 }
 .cell-loading {
   color: var(--muted);
@@ -496,9 +518,6 @@
   display: block;
   color: var(--muted);
 }
-.row-view-value.null-value {
-  color: var(--muted);
-}
 .row-view-value {
   width: 100%;
   color: var(--text);
@@ -579,8 +598,7 @@
 }
 
 .result-region:has(.grid-panel) {
+  /* Keep controls reachable if they fill a very short results pane. The grid
+     takes the remaining space and owns row scrolling. */
   overflow-y: auto;
-}
-.result-region .grid-panel {
-  min-height: 96px;
 }

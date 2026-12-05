@@ -145,6 +145,8 @@ const {
   panel,
 });
 const setIndex = ref(0);
+const inspectorOpen = ref(false);
+const inspectorWidth = ref(350);
 const result = computed(() => props.outcome?.result);
 const previewing = computed(() => props.outcome?.status === "running");
 const exportTrigger = ref<HTMLButtonElement | null>(null);
@@ -180,6 +182,14 @@ const {
 void exportRoot;
 void exportMenu;
 const grid = useTemplateRef<InstanceType<typeof ResultGrid>>("grid");
+const hiddenColumnCount = computed(() => grid.value?.hiddenColumnCount ?? 0);
+const limitedLocalSort = computed(
+  () =>
+    !!grid.value?.locallySorted &&
+    (result.value?.status === "truncated" ||
+      !!result.value?.limitReason ||
+      props.outcome?.status === "truncated"),
+);
 const findInput = useTemplateRef<HTMLInputElement>("findInput");
 const {
   findOpen,
@@ -256,6 +266,8 @@ function selectedRange(bounds: GridBounds | null) {
 defineExpose({
   openFind,
   commitCellEdit: () => grid.value?.commitCellEdit(),
+  deferInspectorDiscard: (action: () => void) =>
+    grid.value?.deferInspectorDiscard(action) ?? false,
   exportLoaded: chooseExport,
   get canExportLoaded() {
     return hasData.value && !previewing.value && !busyAction.value;
@@ -580,6 +592,9 @@ const outputStatus = computed(() => {
           <span>{{
             formatColumns(result.sets[setIndex]?.columns.length ?? 0)
           }}</span>
+          <span v-if="limitedLocalSort" class="result-sort-scope" role="status"
+            >Local sort · Loaded rows only</span
+          >
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
           <span v-if="importMessage" role="status">{{ importMessage }}</span>
           <button
@@ -596,7 +611,9 @@ const outputStatus = computed(() => {
             :disabled="previewing"
             @click="grid?.openColumns()"
           >
-            Columns
+            Columns<template v-if="hiddenColumnCount">
+              · {{ formatCount(hiddenColumnCount) }} hidden</template
+            >
           </button>
           <button
             class="secondary-button"
@@ -610,10 +627,11 @@ const outputStatus = computed(() => {
           </button>
           <button
             class="secondary-button"
-            :aria-pressed="!!grid?.inspectorOpen"
+            :aria-pressed="inspectorOpen"
             :disabled="
-              previewing ||
-              (!result.sets[setIndex]?.rowCount && !edits?.inserts.length)
+              !inspectorOpen &&
+              (previewing ||
+                (!result.sets[setIndex]?.rowCount && !edits?.inserts.length))
             "
             @click="grid?.toggleInspector()"
           >
@@ -766,6 +784,8 @@ const outputStatus = computed(() => {
           <ResultGrid
             ref="grid"
             :key="`${result.resultId}:${setIndex}`"
+            v-model:inspector-open="inspectorOpen"
+            v-model:inspector-width="inspectorWidth"
             :result="result"
             :outcome-key="outcome!"
             :pin-key="page && setIndex === 0 ? page.source : outcome!"

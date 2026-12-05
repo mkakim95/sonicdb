@@ -1,5 +1,5 @@
 import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
-import type { GridBounds, GridSelection } from "./gridCopy";
+import type { GridBounds, GridPosition, GridSelection } from "./gridCopy";
 import type { ColumnDescriptor } from "./results";
 import type { CellValue } from "./tableEdits";
 import type { GridEdits } from "./useTableEdits";
@@ -66,10 +66,6 @@ export function useResultGridEditing(
 
   function columnName(column: number) {
     return columns.value[column]?.name ?? "";
-  }
-  function changed(row: number, column: number) {
-    if (row >= rowCount.value) return true;
-    return props.edits?.value(row, columnName(column)) !== undefined;
   }
   async function startEdit(
     row: number,
@@ -193,22 +189,70 @@ export function useResultGridEditing(
       }
     }
   }
-  async function menuEdit(value: "null" | "revert") {
+  async function setNull() {
     const focus = selection.value?.focus;
+    const edits = props.edits;
     closeMenu(false);
-    if (!focus || !props.edits || isSorting()) return;
+    if (!focus || !edits || isSorting()) return;
     const name = columnName(focus.column);
     if (focus.row >= rowCount.value) {
       const insert = newRows.value[focus.row - rowCount.value];
-      if (insert)
-        props.edits.setNew(
-          insert.id,
-          name,
-          value === "revert" ? undefined : null,
-        );
-    } else if (value === "revert") props.edits.revertCell(focus.row, name);
-    else if ((await props.edits.begin(focus.row, name)) !== undefined)
-      props.edits.set(focus.row, name, null);
+      if (insert) edits.setNew(insert.id, name, null);
+    } else {
+      const token = ++opening;
+      if (
+        (await edits.begin(focus.row, name)) !== undefined &&
+        opening === token
+      )
+        edits.set(focus.row, name, null);
+    }
+    host.value?.focus({ preventScroll: true });
+  }
+  function revertTarget(
+    target: "cell" | "row" | "selection",
+    position?: GridPosition,
+  ) {
+    const selected = selection.value;
+    if (!selected) return null;
+    const storedRows = rowCount.value;
+    if (target === "selection") {
+      const range = bounds.value;
+      if (!range) return null;
+      if (
+        range.rowEnd - range.rowStart === 1 &&
+        (selected.mode === "rows" ||
+          (selected.mode === "cells" && range.columns.length <= 1))
+      )
+        return null;
+      return {
+        ...range,
+        columns:
+          selected.mode === "rows" ? null : range.columns.map(columnName),
+        storedRows,
+      };
+    }
+    const { row, column } = position ?? selected.focus;
+    return {
+      rowStart: row,
+      rowEnd: row + 1,
+      columns: target === "row" ? null : [columnName(column)],
+      storedRows,
+    };
+  }
+  function canRevert(
+    target: "cell" | "row" | "selection",
+    position?: GridPosition,
+  ) {
+    const range = revertTarget(target, position);
+    return !!range && !!props.edits?.hasRevert(range);
+  }
+  function revert(
+    target: "cell" | "row" | "selection",
+    position?: GridPosition,
+  ) {
+    const range = revertTarget(target, position);
+    closeMenu(false);
+    if (range && !isSorting()) props.edits?.revertRange(range);
     host.value?.focus({ preventScroll: true });
   }
   async function addNewRow() {
@@ -247,6 +291,7 @@ export function useResultGridEditing(
   }
   async function deleteSelected() {
     closeMenu(false);
+    host.value?.focus({ preventScroll: true });
     const selectionNow = selection.value;
     const edits = props.edits;
     if (!selectionNow || !edits) return;
@@ -262,20 +307,16 @@ export function useResultGridEditing(
       .filter((row) => row >= rowCount.value)
       .map((row) => newRows.value[row - rowCount.value]?.id)
       .filter((id): id is number => id !== undefined);
-    const existing = targets.filter((row) => row < rowCount.value);
-    const toDelete = existing.filter((row) => !edits.deleted(row));
-    for (const row of existing) {
-      if (edits.deleted(row)) edits.restoreRow(row);
-    }
-    if (toDelete.length) await edits.deleteRows(toDelete);
-    edits.removeInserts(insertIds);
+    await edits.toggleRows(
+      targets.filter((row) => row < rowCount.value),
+      insertIds,
+    );
   }
 
   return {
     editing,
     inspectorEditing,
     columnName,
-    changed,
     startEdit,
     cancelInspector: () => {
       if (inspectorCell.value) releaseRow(inspectorCell.value.row);
@@ -285,7 +326,9 @@ export function useResultGridEditing(
     commitEdit,
     cancelEdit,
     nextEdit,
-    menuEdit,
+    setNull,
+    canRevert,
+    revert,
     addNewRow,
     duplicateSelected,
     deleteSelected,

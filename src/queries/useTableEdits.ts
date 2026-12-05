@@ -75,6 +75,32 @@ export interface TabEdits {
    */
   resultId: string | null;
   nodeId: string;
+  undo: UndoStep[];
+  undoBytes: number;
+  rowOrder: number;
+}
+interface UndoRow {
+  row: number;
+  resultId: string | null;
+  rowOrder: number;
+  previous: PendingRow | null;
+  deleted: boolean;
+}
+interface UndoInsert {
+  at: number;
+  previous: PendingInsert | null;
+}
+interface UndoStep {
+  rows: Map<string, UndoRow>;
+  inserts: Map<number, UndoInsert>;
+  bytes: number;
+}
+interface RevertRange {
+  rowStart: number;
+  rowEnd: number;
+  /** Null means the complete row, including hidden columns and deletions. */
+  columns: readonly string[] | null;
+  storedRows: number;
 }
 /** What the active table grid and its toolbar need of the tab state. */
 export interface GridEdits {
@@ -89,13 +115,14 @@ export interface GridEdits {
   inserts: PendingInsert[];
   /** SQL result editing updates existing cells; Open Data also changes rows. */
   canModifyRows?: boolean;
+  canUndo: boolean;
+  undo(): void;
+  batch(change: () => void): void;
   deleted(row: number): boolean;
   addRow(): number;
   duplicate(row: number): Promise<number | null>;
-  deleteRows(rows: number[]): Promise<void>;
-  restoreRow(row: number): void;
+  toggleRows(rows: number[], insertIds: number[]): Promise<void>;
   setNew(insertId: number, column: string, value: CellValue | undefined): void;
-  removeInserts(insertIds: readonly number[]): void;
   editable(column: string): boolean;
   value(row: number, column: string): CellValue | undefined;
   begin(row: number, column: string): Promise<string | null | undefined>;
@@ -108,7 +135,8 @@ export interface GridEdits {
   set(row: number, column: string, value: CellValue): void;
   setRow(row: number, values: Record<string, CellValue>): void;
   replaceText(row: number, column: string, text: string): void;
-  revertCell(row: number, column: string): void;
+  hasRevert(range: RevertRange): boolean;
+  revertRange(range: RevertRange): void;
   revertAll(): void;
   submit(): Promise<boolean>;
   script(): string;
@@ -131,6 +159,9 @@ const empty = (): TabEdits => ({
   relocating: false,
   resultId: null,
   nodeId: "",
+  undo: [],
+  undoBytes: 0,
+  rowOrder: 0,
 });
 const changed = (row: PendingRow) => Object.keys(row.changes).length > 0;
 const keyId = (key: string[]) => JSON.stringify(key);
@@ -144,10 +175,165 @@ function indexRows(rows: PendingRow[]): Map<string, PendingRow> {
 }
 const cell = (value: CopyCell): string | null =>
   value.isNull ? null : copyCellText(value);
+const sameCell = (left: CellValue | undefined, right: CellValue | undefined) =>
+  left === right || (!!left && !!right && left.text === right.text);
+const MAX_UNDO_STEPS = 100;
+const MAX_UNDO_BYTES = 32 * 1024 * 1024;
+const COPY_CELL_LIMIT = 10_000;
+function snapshotBytes(values: Record<string, string | CellValue>) {
+  return Object.entries(values).reduce(
+    (bytes, [name, value]) =>
+      bytes +
+      32 +
+      2 *
+        (name.length +
+          (typeof value === "string"
+            ? value.length
+            : (value?.text.length ?? 0))),
+    0,
+  );
+}
 
 export function useTableEdits(deps: TableEditsDeps) {
   const tabs = reactive<Record<string, TabEdits>>({});
+  const batches = new WeakMap<TabEdits, UndoStep>();
   let nextInsertId = 1;
+
+  function batch(id: string, change: () => void) {
+    const tab = tabs[id];
+    if (!tab || batches.has(tab)) return change();
+    const step: UndoStep = { rows: new Map(), inserts: new Map(), bytes: 0 };
+    batches.set(tab, step);
+    try {
+      change();
+    } finally {
+      batches.delete(tab);
+      if (step.rows.size || step.inserts.size) {
+        tab.undo.push(step);
+        tab.undoBytes += step.bytes;
+        // A bulk operation must still be reversible in one step.
+        while (
+          tab.undo.length > 1 &&
+          (tab.undo.length > MAX_UNDO_STEPS || tab.undoBytes > MAX_UNDO_BYTES)
+        )
+          tab.undoBytes -= tab.undo.shift()!.bytes;
+      }
+    }
+  }
+
+  function rememberRow(tab: TabEdits, row: number, draft: PendingRow) {
+    const step = batches.get(tab)!;
+    const key = keyId(draft.key);
+    if (step.rows.has(key)) return;
+    const deleted = !!tab.deletes[row];
+    const previous =
+      deleted || changed(draft)
+        ? {
+            ...draft,
+            original: { ...draft.original },
+            changes: { ...draft.changes },
+          }
+        : null;
+    step.bytes += 64 + 2 * key.length;
+    if (previous)
+      step.bytes +=
+        snapshotBytes(previous.original) + snapshotBytes(previous.changes);
+    step.rows.set(key, {
+      row,
+      resultId: tab.resultId,
+      rowOrder: tab.rowOrder,
+      previous,
+      deleted,
+    });
+  }
+
+  function rememberInsert(tab: TabEdits, id: number, at: number) {
+    const step = batches.get(tab)!;
+    if (step.inserts.has(id)) return;
+    const insert = tab.insertsById.get(id);
+    step.bytes += 64 + (insert ? snapshotBytes(insert.values) : 0);
+    step.inserts.set(id, {
+      at,
+      previous: insert ? { ...insert, values: { ...insert.values } } : null,
+    });
+  }
+
+  async function undo(
+    id: string,
+    resultId: string,
+    rowCount: number,
+    columns: string[],
+  ) {
+    const tab = tabs[id];
+    if (!tab || tab.submitting || tab.relocating) return;
+    while (tab.textQueue) {
+      await tab.textQueue.done;
+      if (tabs[id] !== tab || tab.submitting || tab.relocating) return;
+    }
+    if (
+      (deps.canEdit && !deps.canEdit(id)) ||
+      (deps.currentResult?.(id) && deps.currentResult(id) !== resultId)
+    )
+      return;
+    const step = tab.undo.pop();
+    if (!step) return;
+    tab.undoBytes -= step.bytes;
+    adopt(tab, resultId);
+    let needsRelocation = false;
+    if (step.rows.size) {
+      const locations = new Map<string, number>();
+      for (const [index, row] of Object.entries({
+        ...tab.rows,
+        ...tab.deletes,
+      }))
+        locations.set(keyId(row.key), Number(index));
+      tab.elsewhere = tab.elsewhere.filter(
+        (row) => !step.rows.has(keyId(row.key)),
+      );
+      tab.deletedElsewhere = tab.deletedElsewhere.filter(
+        (row) => !step.rows.has(keyId(row.key)),
+      );
+      for (const [key, change] of step.rows) {
+        const placed = locations.get(key);
+        if (placed !== undefined) {
+          delete tab.rows[placed];
+          delete tab.deletes[placed];
+        }
+        if (!change.previous) continue;
+        const originalPlace =
+          change.resultId === resultId &&
+          change.rowOrder === tab.rowOrder &&
+          change.row < rowCount &&
+          !tab.rows[change.row] &&
+          !tab.deletes[change.row]
+            ? change.row
+            : undefined;
+        const target = placed ?? originalPlace;
+        if (target !== undefined)
+          (change.deleted ? tab.deletes : tab.rows)[target] = change.previous;
+        else {
+          (change.deleted ? tab.deletedElsewhere : tab.elsewhere).push(
+            change.previous,
+          );
+          needsRelocation = true;
+        }
+      }
+    }
+    if (step.inserts.size) {
+      const kept = tab.newRows.filter(({ id }) => !step.inserts.has(id));
+      const restored = [...step.inserts]
+        .filter(([, change]) => change.previous)
+        .sort(([, a], [, b]) => a.at - b.at);
+      for (const insertId of step.inserts.keys())
+        tab.insertsById.delete(insertId);
+      for (const [insertId, { at, previous }] of restored) {
+        kept.splice(at, 0, previous!);
+        tab.insertsById.set(insertId, previous!);
+      }
+      tab.newRows = kept;
+    }
+    if (needsRelocation) await relocate(id, resultId, rowCount, columns);
+  }
   async function load(
     id: string,
     profileId: string,
@@ -378,7 +564,10 @@ export function useTableEdits(deps: TableEditsDeps) {
           if (index < 0) throw new Error(`${name} is not in this result.`);
           return index;
         });
-        const size = Math.min(256, Math.floor(10_000 / indexes.length));
+        const size = Math.min(
+          256,
+          Math.floor(COPY_CELL_LIMIT / indexes.length),
+        );
         if (!size)
           throw new Error("Read at most 10,000 exact cells per edit request.");
         for (let start = 0; start < group.rows.length; start += size) {
@@ -457,15 +646,23 @@ export function useTableEdits(deps: TableEditsDeps) {
     if (pending && !changed(pending)) delete tabs[id]!.rows[row];
   }
   function setRow(id: string, row: number, values: Record<string, CellValue>) {
-    const pending = tabs[id]?.rows[row];
-    if (!pending) return;
-    for (const [column, value] of Object.entries(values)) {
-      if (!editable(id, column)) continue;
-      if (pending.original[column] === (value === null ? null : value.text))
-        delete pending.changes[column];
-      else pending.changes[column] = value;
-    }
-    release(id, row);
+    const tab = tabs[id];
+    const pending = tab?.rows[row];
+    if (!tab || !pending || tab.submitting) return;
+    batch(id, () => {
+      for (const [column, value] of Object.entries(values)) {
+        if (!editable(id, column)) continue;
+        const staged =
+          pending.original[column] === (value === null ? null : value.text)
+            ? undefined
+            : value;
+        if (sameCell(pending.changes[column], staged)) continue;
+        rememberRow(tab, row, pending);
+        if (staged === undefined) delete pending.changes[column];
+        else pending.changes[column] = staged;
+      }
+      release(id, row);
+    });
   }
   function set(id: string, row: number, column: string, value: CellValue) {
     setRow(id, row, { [column]: value });
@@ -503,12 +700,69 @@ export function useTableEdits(deps: TableEditsDeps) {
     });
   }
   function revertCell(id: string, row: number, column: string) {
+    revertRange(id, {
+      rowStart: row,
+      rowEnd: row + 1,
+      columns: [column],
+      storedRows: Infinity,
+    });
+  }
+  function rangeTargets(tab: TabEdits, range: RevertRange) {
+    const inRange = (row: number) =>
+      row >= range.rowStart && row < range.rowEnd;
+    const selected = range.columns && new Set(range.columns);
+    const containsChanges = (values: Record<string, CellValue>) =>
+      Object.keys(values).some((name) => !selected || selected.has(name));
+    return {
+      rows: Object.entries(tab.rows).filter(
+        ([row, draft]) =>
+          inRange(Number(row)) && containsChanges(draft.changes),
+      ),
+      deletes: range.columns
+        ? []
+        : Object.entries(tab.deletes).filter(([row]) => inRange(Number(row))),
+      inserts: tab.newRows
+        .slice(
+          Math.max(0, range.rowStart - range.storedRows),
+          Math.max(0, range.rowEnd - range.storedRows),
+        )
+        .filter((insert) => !range.columns || containsChanges(insert.values)),
+    };
+  }
+  function hasRevert(id: string, range: RevertRange) {
     const tab = tabs[id];
-    if (!tab || tab.submitting || tab.textQueue) return;
-    const pending = tab.rows[row];
-    if (!pending) return;
-    delete pending.changes[column];
-    if (!Object.keys(pending.changes).length) delete tab.rows[row];
+    if (!tab) return false;
+    const { rows, deletes, inserts } = rangeTargets(tab, range);
+    return !!(rows.length || deletes.length || inserts.length);
+  }
+  function revertRange(id: string, range: RevertRange) {
+    const tab = tabs[id];
+    if (!tab || tab.submitting || tab.textQueue || tab.relocating) return;
+    const { rows, deletes, inserts } = rangeTargets(tab, range);
+    batch(id, () => {
+      for (const [index, draft] of rows) {
+        const row = Number(index);
+        rememberRow(tab, row, draft);
+        if (range.columns) {
+          for (const name of range.columns) delete draft.changes[name];
+        } else draft.changes = {};
+        release(id, row);
+      }
+      for (const [index, draft] of deletes) {
+        const row = Number(index);
+        rememberRow(tab, row, draft);
+        delete tab.deletes[row];
+      }
+      if (range.columns) {
+        for (const insert of inserts)
+          for (const name of range.columns)
+            setNew(id, insert.id, name, undefined);
+      } else
+        removeInserts(
+          id,
+          inserts.map(({ id }) => id),
+        );
+    });
   }
   function revertAll(id: string) {
     const tab = tabs[id];
@@ -523,6 +777,8 @@ export function useTableEdits(deps: TableEditsDeps) {
     tab.deletedElsewhere = [];
     tab.insertsById.clear();
     tab.newRows = [];
+    tab.undo = [];
+    tab.undoBytes = 0;
     tab.error = "";
   }
   function allRows(id: string): PendingRow[] {
@@ -558,13 +814,15 @@ export function useTableEdits(deps: TableEditsDeps) {
       .join(" · ");
   }
   function addRow(id: string) {
-    const insertId = nextInsertId++;
     const tab = tabs[id];
-    if (tab?.table) {
+    if (!tab?.table || tab.submitting || tab.relocating) return -1;
+    const insertId = nextInsertId++;
+    batch(id, () => {
+      rememberInsert(tab, insertId, tab.newRows.length);
       const insert: PendingInsert = { id: insertId, values: {} };
       tab.insertsById.set(insertId, insert);
       tab.newRows.push(insert);
-    }
+    });
     return insertId;
   }
   function inserts(id: string): PendingInsert[] {
@@ -572,12 +830,16 @@ export function useTableEdits(deps: TableEditsDeps) {
   }
   function removeInserts(id: string, insertIds: readonly number[]) {
     const tab = tabs[id];
-    if (!tab || !insertIds.length) return;
-    const removed = new Set(
-      insertIds.filter((insertId) => tab.insertsById.delete(insertId)),
-    );
-    if (removed.size)
-      tab.newRows = tab.newRows.filter((insert) => !removed.has(insert.id));
+    if (!tab || tab.submitting || tab.relocating || !insertIds.length) return;
+    const removed = new Set(insertIds);
+    batch(id, () => {
+      tab.newRows = tab.newRows.filter((insert, at) => {
+        if (!removed.has(insert.id)) return true;
+        rememberInsert(tab, insert.id, at);
+        tab.insertsById.delete(insert.id);
+        return false;
+      });
+    });
   }
   function setNew(
     id: string,
@@ -587,9 +849,25 @@ export function useTableEdits(deps: TableEditsDeps) {
   ) {
     const tab = tabs[id];
     const insert = tab?.insertsById.get(insertId);
-    if (!insert || !editable(id, column)) return;
-    if (value === undefined) delete insert.values[column];
-    else insert.values[column] = value;
+    if (
+      !tab ||
+      !insert ||
+      tab.submitting ||
+      tab.relocating ||
+      !editable(id, column) ||
+      sameCell(insert.values[column], value)
+    )
+      return;
+    batch(id, () => {
+      if (!batches.get(tab)!.inserts.has(insertId))
+        rememberInsert(
+          tab,
+          insertId,
+          tab.newRows.findIndex((item) => item.id === insertId),
+        );
+      if (value === undefined) delete insert.values[column];
+      else insert.values[column] = value;
+    });
   }
   async function duplicateRow(
     id: string,
@@ -626,12 +904,15 @@ export function useTableEdits(deps: TableEditsDeps) {
     const original = tab.rows[row];
     if (!original) return null;
     if (!had) release(id, row);
-    const insertId = addRow(id);
-    for (const name of fields) {
-      const value = original.original[name];
-      if (value !== undefined)
-        setNew(id, insertId, name, value === null ? null : { text: value });
-    }
+    let insertId = -1;
+    batch(id, () => {
+      insertId = addRow(id);
+      for (const name of fields) {
+        const value = original.original[name];
+        if (value !== undefined)
+          setNew(id, insertId, name, value === null ? null : { text: value });
+      }
+    });
     return insertId;
   }
   async function deleteRows(
@@ -639,27 +920,35 @@ export function useTableEdits(deps: TableEditsDeps) {
     resultId: string,
     rows: number[],
     columns: string[],
+    toggle?: { inserts: number[] },
   ) {
     const tab = tabs[id];
-    if (!tab?.table) return;
-    const targets = [...new Set(rows)].filter((row) => !tab.deletes[row]);
+    if (!tab?.table || tab.submitting || tab.relocating) return;
+    const unique = [...new Set(rows)];
+    const targets = unique.filter((row) => !tab.deletes[row]);
+    const restored = toggle ? unique.filter((row) => tab.deletes[row]) : [];
     if (!(await prepareRows(id, resultId, targets, columns, []))) return;
     if (
       tabs[id] !== tab ||
       tab.resultId !== resultId ||
       tab.state !== "editable" ||
+      tab.submitting ||
       tab.relocating ||
       (deps.canEdit && !deps.canEdit(id)) ||
       (deps.currentResult?.(id) && deps.currentResult(id) !== resultId) ||
       targets.some((row) => !tab.rows[row] || tab.deletes[row])
     )
       return;
-    for (const row of targets) {
-      const pending = tab.rows[row];
-      if (!pending) continue;
-      tab.deletes[row] = pending;
-      delete tab.rows[row];
-    }
+    batch(id, () => {
+      for (const row of targets) {
+        const pending = tab.rows[row]!;
+        rememberRow(tab, row, pending);
+        tab.deletes[row] = pending;
+        delete tab.rows[row];
+      }
+      for (const row of restored) restoreRow(id, row);
+      if (toggle) removeInserts(id, toggle.inserts);
+    });
   }
   function deleted(id: string, row: number) {
     return !!tabs[id]?.deletes[row];
@@ -667,9 +956,12 @@ export function useTableEdits(deps: TableEditsDeps) {
   function restoreRow(id: string, row: number) {
     const tab = tabs[id];
     const pending = tab?.deletes[row];
-    if (!tab || !pending) return;
-    delete tab.deletes[row];
-    if (Object.keys(pending.changes).length) tab.rows[row] = pending;
+    if (!tab || !pending || tab.submitting || tab.relocating) return;
+    batch(id, () => {
+      rememberRow(tab, row, pending);
+      delete tab.deletes[row];
+      if (changed(pending)) tab.rows[row] = pending;
+    });
   }
   function script(id: string) {
     const tab = tabs[id];
@@ -767,6 +1059,41 @@ export function useTableEdits(deps: TableEditsDeps) {
       tab.submitting = false;
     }
   }
+  async function copyKeys(
+    resultId: string,
+    column: number,
+    start: number,
+    end: number,
+    current: () => boolean,
+  ): Promise<(string | null)[]> {
+    try {
+      const rows = await deps.copyRange(
+        resultId,
+        0,
+        start,
+        end,
+        column,
+        column + 1,
+      );
+      return rows.map(([value]) => cell(value!));
+    } catch (error) {
+      if (
+        !current() ||
+        end - start <= 1 ||
+        !errorText(error).startsWith(
+          "Copy is limited to 1 MiB of exact values.",
+        )
+      )
+        throw error;
+      const middle = start + Math.floor((end - start) / 2);
+      return [
+        ...(await copyKeys(resultId, column, start, middle, current)),
+        ...(current()
+          ? await copyKeys(resultId, column, middle, end, current)
+          : []),
+      ];
+    }
+  }
   async function relocate(
     id: string,
     resultId: string,
@@ -776,6 +1103,7 @@ export function useTableEdits(deps: TableEditsDeps) {
     const tab = tabs[id];
     if (!tab?.table || !count(id)) return;
     const token = ++tab.relocationToken;
+    const current = () => tabs[id] === tab && tab.relocationToken === token;
     tab.relocating = true;
     try {
       const indexes = tab.table.key.map((name) => columns.indexOf(name));
@@ -784,12 +1112,18 @@ export function useTableEdits(deps: TableEditsDeps) {
       const found = new Set<string>();
       const foundDeletes = new Set<string>();
       if (indexes.every((index) => index >= 0) && rowCount > 0) {
-        const parts = await Promise.all(
-          indexes.map((index) =>
-            deps.copyRange(resultId, 0, 0, rowCount, index, index + 1),
-          ),
-        );
-        if (tabs[id] !== tab || tab.relocationToken !== token) return;
+        const parts = indexes.map((): (string | null)[] => []);
+        for (let start = 0; start < rowCount; start += COPY_CELL_LIMIT) {
+          const end = Math.min(start + COPY_CELL_LIMIT, rowCount);
+          const chunk = await Promise.all(
+            indexes.map((index) =>
+              copyKeys(resultId, index, start, end, current),
+            ),
+          );
+          if (!current()) return;
+          for (let column = 0; column < chunk.length; column++)
+            parts[column]!.push(...chunk[column]!);
+        }
         const pending = allRows(id);
         const pendingDeletes = [
           ...Object.values(tab.deletes),
@@ -798,7 +1132,7 @@ export function useTableEdits(deps: TableEditsDeps) {
         const pendingByKey = indexRows(pending);
         const deletedByKey = indexRows(pendingDeletes);
         for (let row = 0; row < rowCount; row++) {
-          const key = parts.map((cells) => cell(cells[row]![0]!));
+          const key = parts.map((values) => values[row] ?? null);
           if (key.some((part) => part === null)) continue;
           const encodedKey = keyId(key as string[]);
           const match = pendingByKey.get(encodedKey);
@@ -821,7 +1155,7 @@ export function useTableEdits(deps: TableEditsDeps) {
         );
         return;
       }
-      if (tabs[id] !== tab || tab.relocationToken !== token) return;
+      if (!current()) return;
       tab.resultId = resultId;
       tab.elsewhere = [...allRows(id)];
       tab.deletedElsewhere = [
@@ -831,7 +1165,7 @@ export function useTableEdits(deps: TableEditsDeps) {
       tab.rows = {};
       tab.deletes = {};
     } catch (error) {
-      if (tabs[id] === tab && tab.relocationToken === token) {
+      if (current()) {
         tab.resultId = resultId;
         tab.elsewhere = [...allRows(id)];
         tab.deletedElsewhere = [
@@ -846,8 +1180,7 @@ export function useTableEdits(deps: TableEditsDeps) {
           : relocationError;
       }
     } finally {
-      if (tabs[id] === tab && tab.relocationToken === token)
-        tab.relocating = false;
+      if (current()) tab.relocating = false;
     }
   }
   function forget(id: string) {
@@ -865,7 +1198,11 @@ export function useTableEdits(deps: TableEditsDeps) {
     set,
     setRow,
     replaceText,
+    undo,
+    batch,
     revertCell,
+    hasRevert,
+    revertRange,
     revertAll,
     count,
     summary,

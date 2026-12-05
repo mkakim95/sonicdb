@@ -15,6 +15,7 @@ import {
 } from "../queries/results";
 import { resultErrorText } from "../queries/resultError";
 import type { GridEdits } from "../queries/useTableEdits";
+import { resultValuePlaceholder } from "../queries/resultValue";
 import ValueInspector from "./ValueInspector.vue";
 
 const props = defineProps<{
@@ -58,16 +59,27 @@ function pending(index: number, column: number) {
     ? props.edits?.inserts[index - props.storedCount]?.values[name]
     : props.edits?.value(index, name);
 }
-function shown(index: number, column: number) {
-  const v = pending(index, column);
-  if (v !== undefined || index >= props.storedCount)
+const fields = computed(() => {
+  const index = row.value;
+  if (index === null) return [];
+  const local = index >= props.storedCount;
+  return visible.value.map((column) => {
+    const staged = pending(index, column);
+    const value =
+      staged === undefined
+        ? data.value.get(column)
+        : {
+            isNull: staged === null,
+            text: staged?.text ?? "",
+            truncated: false,
+          };
     return {
-      isNull: v === null,
-      text: v?.text ?? (v === undefined ? "<default>" : ""),
-      truncated: false,
+      column,
+      value,
+      placeholder: resultValuePlaceholder(value, local && staged === undefined),
     };
-  return data.value.get(column);
-}
+  });
+});
 function open(index: number) {
   if (!dialog.value || index < 0 || index >= props.rowCount) return;
   opener = document.activeElement as HTMLElement | null;
@@ -187,7 +199,7 @@ defineExpose({ open });
             </tr>
           </thead>
           <tbody>
-            <tr v-for="column in visible" :key="column">
+            <tr v-for="{ column, value, placeholder } in fields" :key="column">
               <th scope="row">
                 {{ columns[column]!.name
                 }}<small>{{ columns[column]!.nativeType }}</small>
@@ -195,16 +207,17 @@ defineExpose({ open });
               <td>
                 <button
                   class="row-view-value"
-                  :class="{ 'null-value': shown(row, column)?.isNull }"
                   :aria-label="`Inspect ${columns[column]!.name}`"
                   @click="field = column"
                 >
-                  <template v-if="shown(row, column)"
-                    >{{
-                      shown(row, column)!.isNull
-                        ? "NULL"
-                        : shown(row, column)!.text
-                    }}{{ shown(row, column)!.truncated ? "…" : "" }}</template
+                  <span
+                    v-if="placeholder"
+                    class="result-value-placeholder"
+                    :data-value-kind="placeholder.kind"
+                    >{{ placeholder.label }}</span
+                  >
+                  <template v-else-if="value"
+                    >{{ value.text }}{{ value.truncated ? "…" : "" }}</template
                   >
                   <span v-else>…</span>
                 </button>

@@ -416,6 +416,25 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       info: ownsResult ? tab.info : null,
       inserts: ownsResult ? edits.inserts(id) : [],
       canModifyRows,
+      canUndo:
+        versioned &&
+        !readOnly &&
+        !tab.submitting &&
+        !tab.relocating &&
+        !rowReads.has(id) &&
+        (tab.undo.length > 0 || !!tab.textQueue),
+      undo: () => {
+        const result = sessions.get(id).outcome?.result;
+        const set = result?.sets[0];
+        if (result && set && !rowReads.has(id))
+          void edits.undo(
+            id,
+            result.resultId,
+            set.rowCount,
+            set.columns.map(({ name }) => name),
+          );
+      },
+      batch: (change) => edits.batch(id, change),
       deleted: (row) => ownsDrafts && edits.deleted(id, row),
       addRow: () => (canModifyRows ? edits.addRow(id) : -1),
       duplicate: async (row) => {
@@ -430,21 +449,22 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
             )
           : null;
       },
-      deleteRows: async (rows) => {
+      toggleRows: async (rows, insertIds) => {
         if (!canModifyRows) return;
         const result = sessions.get(id).outcome?.result;
         if (result?.resultId)
-          await edits.deleteRows(
-            id,
-            result.resultId,
-            rows,
-            result.sets[0]?.columns.map((item) => item.name) ?? [],
+          await withRowRead(id, () =>
+            edits.deleteRows(
+              id,
+              result.resultId,
+              rows,
+              result.sets[0]?.columns.map((item) => item.name) ?? [],
+              { inserts: insertIds },
+            ),
           );
       },
-      restoreRow: (row) => edits.restoreRow(id, row),
       setNew: (insertId, column, value) =>
         edits.setNew(id, insertId, column, value),
-      removeInserts: (insertIds) => edits.removeInserts(id, insertIds),
       editable: (column) =>
         versioned && !readOnly && !tab.relocating && edits.editable(id, column),
       value: (row, column) =>
@@ -490,7 +510,10 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
       reorderBlocked: reorderBlocked(),
       beforeReorder: () => {
         if (reorderBlocked()) return false;
-        if (ownsDrafts) tab.rows = {};
+        if (ownsDrafts) {
+          tab.rows = {};
+          tab.rowOrder++;
+        }
         return true;
       },
       set: (row, column, value) => edits.set(id, row, column, value),
@@ -506,7 +529,10 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
             text,
           );
       },
-      revertCell: (row, column) => edits.revertCell(id, row, column),
+      hasRevert: (range) => ownsDrafts && edits.hasRevert(id, range),
+      revertRange: (range) => {
+        if (ownsDrafts) edits.revertRange(id, range);
+      },
       revertAll: () => edits.revertAll(id),
       submit: () => edits.submit(id),
       script: () => edits.script(id),

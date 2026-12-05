@@ -1,7 +1,9 @@
 import { computed, ref, watch, type Ref } from "vue";
-import type { ResultViewport } from "./results";
+import type { ViewCell } from "./results";
+import { resultValuePlaceholder } from "./resultValue";
 import {
   columnWidths,
+  CELL_PADDING,
   drawnWidths,
   fitWidth,
   shapeKey,
@@ -14,6 +16,8 @@ export function useResultColumnSizing(
   columns: Readonly<Ref<readonly ColumnShape[]>>,
   host: Readonly<Ref<HTMLElement | null>>,
   sortable: () => boolean,
+  hasIndicator: (column: number) => boolean,
+  constrainFits: (measured: Record<number, number>) => Record<number, number>,
 ) {
   /** Widths the user set for the shape on screen, read back from the store
    *  whenever the shape changes — which is how a dragged column is still that
@@ -53,6 +57,9 @@ export function useResultColumnSizing(
    *  because it has not been read. */
   function fonts() {
     const head = host.value?.querySelector(".grid-column");
+    const style = host.value && getComputedStyle(host.value);
+    const inset = (property: string, fallback: number) =>
+      parseFloat(style?.getPropertyValue(property) ?? "") || fallback;
     return {
       name: fontOf(head?.querySelector("strong"), "600 11px sans-serif"),
       type: fontOf(
@@ -60,43 +67,57 @@ export function useResultColumnSizing(
         "10px sans-serif",
       ),
       value: fontOf(host.value?.querySelector(".grid-cell"), "12px monospace"),
+      start: inset("--grid-header-start", 9),
+      control: inset("--grid-header-control-start", 24),
+      end: inset("--grid-header-end", 9),
+      indicator: inset("--grid-header-indicator-end", 18),
     };
   }
   function fitted(
     column: number,
-    block: ResultViewport | null,
+    cells: readonly ViewCell[],
     font: ReturnType<typeof fonts>,
   ) {
     const info = columns.value[column]!;
-    const header = Math.max(
-      measure(info.name, font.name) + (sortable() ? 18 : 0),
-      measure(info.nativeType, font.type),
+    const hasControls = sortable();
+    const padding =
+      (hasControls ? font.control : font.start) +
+      (hasControls || hasIndicator(column) ? font.indicator : font.end);
+    const header =
+      Math.max(
+        measure(info.name, font.name),
+        measure(info.nativeType, font.type),
+      ) +
+      padding +
+      1 -
+      CELL_PADDING;
+    const values = cells.map(
+      (value) =>
+        measure(
+          resultValuePlaceholder(value)?.label ??
+            value.text.replace(/\r\n|\r|\n/g, " ↵ "),
+          font.value,
+        ) +
+        // Keep room for the indicator that the value continues off-screen.
+        (value.truncated ? 12 : 0) +
+        (value.encoding === "hex" ? 28 : 0),
     );
-    const index = block ? column - block.columnStart : -1;
-    const values: number[] = [];
-    if (block && index >= 0)
-      for (const row of block.rows) {
-        const value = row[index];
-        if (!value) continue;
-        values.push(
-          measure(value.isNull ? "NULL" : value.text || "(empty)", font.value) +
-            // Room for the markers drawn beside a value, so fitting a column
-            // does not clip the very sign that the value continues.
-            (value.truncated ? 12 : 0) +
-            (value.encoding === "hex" ? 28 : 0),
-        );
-      }
     return fitWidth(header, values);
   }
 
-  function fit(column: number, block: ResultViewport | null) {
-    resize(column, fitted(column, block, fonts()));
+  function fit(column: number, cells: readonly ViewCell[]) {
+    sized.value = columnWidths.writeMany(
+      shape.value,
+      constrainFits({ [column]: fitted(column, cells, fonts()) }),
+    );
   }
-  function fitAll(block: ResultViewport | null) {
+  function fitAll(cachedColumnValues: (column: number) => readonly ViewCell[]) {
     const measured: Record<number, number> = {},
       font = fonts();
-    columns.value.forEach((_, i) => (measured[i] = fitted(i, block, font)));
-    sized.value = columnWidths.writeMany(shape.value, measured);
+    columns.value.forEach(
+      (_, i) => (measured[i] = fitted(i, cachedColumnValues(i), font)),
+    );
+    sized.value = columnWidths.writeMany(shape.value, constrainFits(measured));
   }
   return { widths, resize, fit, fitAll };
 }

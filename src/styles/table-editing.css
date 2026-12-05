@@ -1,6 +1,15 @@
 .grid-cell.cell-changed:not([aria-selected="true"]) {
   background: var(--cell-changed);
 }
+.grid-cell[data-modified]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  border-block-start: 6px solid currentColor;
+  border-inline-start: 6px solid transparent;
+  pointer-events: none;
+}
 .row-new {
   background: var(--row-new);
 }

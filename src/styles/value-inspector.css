@@ -43,6 +43,25 @@
   border: 1px solid var(--border);
   font-size: 12px;
 }
+.result-value-placeholder {
+  display: inline-block;
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.result-value-placeholder[data-value-kind="null"] {
+  background: var(--panel);
+  font-style: italic;
+}
+.result-value-placeholder[data-value-kind="empty"] {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.result-value-placeholder[data-value-kind="default"] {
+  border: 1px dashed var(--control-border);
+}
 .inspector-view-switch {
   display: flex;
   width: fit-content;
