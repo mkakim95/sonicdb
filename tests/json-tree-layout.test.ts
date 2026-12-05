@@ -70,4 +70,22 @@ describe("JSON visible tree layout", () => {
     expect(rows[399]!.node.id).toBe(49_801);
     expect(accesses).toBeLessThan(depth + 2_000);
   });
+  it("finds nodes on either side of pages containing only closing punctuation", () => {
+    const depth = 1_000;
+    const nodes = tree("[".repeat(depth) + "0" + "]".repeat(depth - 1) + ",1]");
+    const layout = createJsonTreeLayout(
+      nodes,
+      new Set(
+        nodes.filter((node) => node.children.length).map((node) => node.id),
+      ),
+    );
+    expect(layout.rows(1_200, 400).every((row) => row.kind === "close")).toBe(
+      true,
+    );
+    const before = layout.nodeNearLine(1_599, -1);
+    const after = layout.nodeNearLine(1_200, 1);
+    expect(nodes[before!]?.literal).toBe("0");
+    expect(nodes[after!]?.literal).toBe("1");
+    expect(layout.nodeNearLine(layout.total - 1, 1)).toBeUndefined();
+  });
 });

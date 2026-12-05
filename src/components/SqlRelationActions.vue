@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { shortcutLabel } from "../platform/shortcutLabels";
+import { macKeyboard, shortcutLabel } from "../platform/shortcutLabels";
 import {
   nextTick,
   onBeforeUnmount,
@@ -254,7 +254,6 @@ function showInTree() {
   props.getView()?.focus();
 }
 function keydown(event: KeyboardEvent) {
-  const mod = event.metaKey || event.ctrlKey;
   if (event.key === "Escape" && visible.value) {
     event.preventDefault();
     event.stopPropagation();
@@ -263,7 +262,9 @@ function keydown(event: KeyboardEvent) {
     return;
   }
   if (
-    mod &&
+    (macKeyboard()
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey) &&
     !event.altKey &&
     !event.shiftKey &&
     event.key.toLowerCase() === "b"
@@ -273,7 +274,8 @@ function keydown(event: KeyboardEvent) {
     void act("open");
   } else if (
     event.altKey &&
-    !mod &&
+    !event.metaKey &&
+    !event.ctrlKey &&
     !event.shiftKey &&
     event.code === "Space"
   ) {

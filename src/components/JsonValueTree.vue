@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   ref,
   shallowRef,
+  useId,
   watch,
 } from "vue";
 import { writeClipboardText } from "../platform/clipboard";
@@ -25,7 +26,11 @@ const matches = shallowRef<number[]>([]);
 const searching = ref(false);
 const activeIndex = ref(0);
 const windowStart = ref(0);
+const focusedNodeId = ref(0);
 const tree = ref<HTMLElement | null>(null);
+const copyValueButton = ref<HTMLButtonElement | null>(null);
+const treeId = useId();
+const keyboardHelpId = `${treeId}-keyboard-help`;
 let searchGeneration = 0;
 let focusGeneration = 0;
 let searchController: AbortController | undefined;
@@ -52,6 +57,7 @@ watch(
     searching.value = false;
     activeIndex.value = 0;
     windowStart.value = 0;
+    focusedNodeId.value = 0;
   },
   { flush: "sync" },
 );
@@ -79,24 +85,116 @@ const safeStart = computed(() =>
 const visibleRows = computed(() =>
   layout.value.rows(safeStart.value, PAGE_SIZE),
 );
+const focusedRowIndex = computed(() => {
+  const index = visibleRows.value.findIndex(
+    (row) => row.kind === "node" && row.node.id === focusedNodeId.value,
+  );
+  return index < 0
+    ? visibleRows.value.findIndex((row) => row.kind === "node")
+    : index;
+});
+const focusedId = computed(
+  () => visibleRows.value[focusedRowIndex.value]?.node.id,
+);
 
-async function focusMatch() {
-  const id = activeId.value;
-  if (id === null) return;
+function rowId(id: number) {
+  return `${treeId}-node-${id}`;
+}
+async function focusNode(id: number, revealMatch = false) {
+  if (
+    !visibleRows.value.some((row) => row.kind === "node" && row.node.id === id)
+  ) {
+    const position = layout.value.position(id);
+    if (position < 0) return;
+    windowStart.value = Math.floor(position / PAGE_SIZE) * PAGE_SIZE;
+  }
+  focusedNodeId.value = id;
   const token = ++focusGeneration;
-  expanded.value = expandJsonAncestors(nodes.value, id, expanded.value);
-  await nextTick();
-  if (token !== focusGeneration) return;
-  const position = layout.value.position(id);
-  if (position < 0) return;
-  windowStart.value = Math.floor(position / PAGE_SIZE) * PAGE_SIZE;
   await nextTick();
   if (token !== focusGeneration) return;
   const row = tree.value?.querySelector(`[data-json-node="${id}"]`);
-  (row?.querySelector("mark") ?? row)?.scrollIntoView({
+  const target = revealMatch
+    ? row?.querySelector("mark")
+    : row?.firstElementChild;
+  (target ?? row)?.scrollIntoView({
     block: "nearest",
     inline: "nearest",
   });
+}
+function focusMatch() {
+  const id = activeId.value;
+  if (id === null) return;
+  expanded.value = expandJsonAncestors(nodes.value, id, expanded.value);
+  void focusNode(id, true);
+}
+function focusCurrentNode() {
+  const id = focusedId.value;
+  if (id !== undefined) void focusNode(id, id === activeId.value);
+}
+function adjacentNode(direction: -1 | 1): number | undefined {
+  const rows = visibleRows.value;
+  if (focusedRowIndex.value < 0) {
+    const line = safeStart.value + (direction > 0 ? 0 : rows.length - 1);
+    return layout.value.nodeNearLine(line, direction);
+  }
+  let index = focusedRowIndex.value + direction;
+  while (index >= 0 && index < rows.length) {
+    const row = rows[index]!;
+    if (row.kind === "node") return row.node.id;
+    index += direction;
+  }
+  return layout.value.nodeNearLine(safeStart.value + index, direction);
+}
+function onTreeKeyDown(event: KeyboardEvent) {
+  if (
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return;
+  const id = focusedId.value;
+  const node = id === undefined ? undefined : nodes.value[id];
+  let target: number | undefined;
+  switch (event.key) {
+    case "ArrowUp":
+      target = adjacentNode(-1);
+      break;
+    case "ArrowDown":
+      target = adjacentNode(1);
+      break;
+    case "Home":
+      target = nodes.value[0]?.id;
+      break;
+    case "End":
+      target = layout.value.nodeNearLine(layout.value.total - 1, -1);
+      break;
+    case "ArrowRight":
+      if (node?.children.length) {
+        if (isExpanded(node)) target = node.children[0];
+        else {
+          toggle(node);
+          target = node.id;
+        }
+      }
+      break;
+    case "ArrowLeft":
+      if (node?.children.length && isExpanded(node)) {
+        toggle(node);
+        target = node.id;
+      } else target = node?.parent ?? undefined;
+      break;
+    case "Enter":
+    case " ":
+      if (node) void focusNodeActions(node);
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (target !== undefined) void focusNode(target);
 }
 watch(
   query,
@@ -126,7 +224,7 @@ watch(
         return;
       matches.value = found;
       searching.value = false;
-      void focusMatch();
+      focusMatch();
     };
     // Coalesce rapid typing in large documents; small values respond immediately.
     if (indexedNodes.length > 32_768)
@@ -139,9 +237,10 @@ function moveMatch(by: number) {
   if (!matches.value.length) return;
   activeIndex.value =
     (activeIndex.value + by + matches.value.length) % matches.value.length;
-  void focusMatch();
+  focusMatch();
 }
 function pageLines(by: number) {
+  focusGeneration++;
   windowStart.value = Math.max(0, safeStart.value + by * PAGE_SIZE);
   tree.value?.scrollTo({ top: 0 });
 }
@@ -164,6 +263,21 @@ function highlighted(
 }
 const selectedNode = ref<JsonNode | null>(null),
   copyStatus = ref("");
+function selectNode(node: JsonNode) {
+  selectedNode.value = node;
+  copyStatus.value = "";
+}
+async function focusNodeActions(node: JsonNode) {
+  selectNode(node);
+  await nextTick();
+  copyValueButton.value?.focus();
+}
+function clickNodeControl(node: JsonNode, control: "actions" | "toggle") {
+  if (control === "actions") selectNode(node);
+  else toggle(node);
+  void focusNode(node.id);
+  tree.value?.focus({ preventScroll: true });
+}
 function expandAll() {
   expanded.value = new Set(
     nodes.value.filter((n) => n.children.length).map((n) => n.id),
@@ -211,6 +325,18 @@ function opening(node: JsonNode): string {
   if (!node.children.length) return `${open}${close}`;
   return isExpanded(node) ? open : `${open}…${close}`;
 }
+function containerLabel(node: JsonNode): string | undefined {
+  if (node.kind !== "object" && node.kind !== "array") return;
+  const key = node.keyText || "Root";
+  const count = node.children.length;
+  const unit = node.kind === "array" ? "item" : "key";
+  return `${key}, ${node.kind}, ${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+function scalarLabelledBy(node: JsonNode): string | undefined {
+  if (node.kind === "object" || node.kind === "array") return;
+  const id = rowId(node.id);
+  return node.key === null ? `${id}-value` : `${id}-key ${id}-value`;
+}
 </script>
 
 <template>
@@ -257,27 +383,66 @@ function opening(node: JsonNode): string {
       "
     >
       Collapse all</button
-    ><template v-if="selectedNode"
-      ><button class="secondary-button" @click="copyNode(false)">
-        Copy value</button
-      ><button class="secondary-button" @click="copyNode(true)">
+    ><template v-if="selectedNode">
+      <button
+        ref="copyValueButton"
+        class="secondary-button"
+        @click="copyNode(false)"
+        @keydown.esc.stop.prevent="tree?.focus()"
+      >
+        Copy value
+      </button>
+      <button
+        class="secondary-button"
+        @click="copyNode(true)"
+        @keydown.esc.stop.prevent="tree?.focus()"
+      >
         Copy JSON path
       </button></template
     ><span role="status">{{ copyStatus }}</span>
   </div>
+  <p :id="keyboardHelpId" class="inspector-meta">
+    Use the arrow keys, Home, and End to navigate. Press Enter for copy actions.
+  </p>
   <div
     ref="tree"
     class="json-tree"
+    role="tree"
     aria-label="Formatted JSON"
+    :aria-describedby="keyboardHelpId"
     :aria-busy="searching"
+    :aria-activedescendant="
+      focusedId === undefined ? undefined : rowId(focusedId)
+    "
     tabindex="0"
+    @focus="focusCurrentNode"
+    @keydown.self="onTreeKeyDown"
   >
     <div
       v-for="row in visibleRows"
       :key="`${row.kind}-${row.node.id}`"
       class="json-row"
+      :id="row.kind === 'node' ? rowId(row.node.id) : undefined"
+      :role="row.kind === 'node' ? 'treeitem' : undefined"
+      :aria-hidden="row.kind === 'close' ? true : undefined"
+      :aria-level="row.kind === 'node' ? row.node.depth + 1 : undefined"
+      :aria-posinset="row.kind === 'node' ? row.positionInSet : undefined"
+      :aria-setsize="row.kind === 'node' ? row.setSize : undefined"
+      :aria-expanded="
+        row.kind === 'node' && row.node.children.length
+          ? isExpanded(row.node)
+          : undefined
+      "
+      :aria-selected="
+        row.kind === 'node' ? selectedNode?.id === row.node.id : undefined
+      "
+      :aria-label="row.kind === 'node' ? containerLabel(row.node) : undefined"
+      :aria-labelledby="
+        row.kind === 'node' ? scalarLabelledBy(row.node) : undefined
+      "
       :data-json-node="row.kind === 'node' ? row.node.id : undefined"
       :data-active="row.kind === 'node' && row.node.id === activeId"
+      :data-focused="row.kind === 'node' && row.node.id === focusedId"
       :style="{ paddingLeft: `${row.node.depth * 15 + 6}px` }"
     >
       <template v-if="row.kind === 'close'">
@@ -290,25 +455,28 @@ function opening(node: JsonNode): string {
       <template v-else>
         <button
           class="json-node-actions"
+          tabindex="-1"
           :aria-label="`Actions for ${row.node.path}`"
           title="Select node for copying"
           :aria-pressed="selectedNode?.id === row.node.id"
-          @click="
-            selectedNode = row.node;
-            copyStatus = '';
-          "
+          @click="clickNodeControl(row.node, 'actions')"
         ></button>
         <button
-          v-if="row.node.kind === 'object' || row.node.kind === 'array'"
+          v-if="row.node.children.length"
           class="json-toggle"
+          tabindex="-1"
           :aria-label="`${isExpanded(row.node) ? 'Collapse' : 'Expand'} ${row.node.path}`"
           :aria-expanded="isExpanded(row.node)"
-          @click="toggle(row.node)"
+          @click="clickNodeControl(row.node, 'toggle')"
         >
           {{ isExpanded(row.node) ? "▾" : "▸" }}
         </button>
         <span v-else class="json-toggle-spacer"></span>
-        <span v-if="row.node.key !== null" class="json-key">
+        <span
+          v-if="row.node.key !== null"
+          :id="`${rowId(row.node.id)}-key`"
+          class="json-key"
+        >
           <template
             v-for="(part, index) in highlighted(
               row.node.keyText,
@@ -326,7 +494,11 @@ function opening(node: JsonNode): string {
           class="json-punctuation"
           >{{ opening(row.node) }}</span
         >
-        <span v-else :class="`json-${row.node.kind}`">
+        <span
+          v-else
+          :id="`${rowId(row.node.id)}-value`"
+          :class="`json-${row.node.kind}`"
+        >
           <template
             v-for="(part, index) in highlighted(
               row.node.literal,
@@ -349,10 +521,7 @@ function opening(node: JsonNode): string {
           >,</span
         >
         <span
-          v-if="
-            (row.node.kind === 'object' || row.node.kind === 'array') &&
-            !isExpanded(row.node)
-          "
+          v-if="row.node.children.length && !isExpanded(row.node)"
           class="json-summary"
           >{{ row.node.children.length }}
           {{ row.node.kind === "array" ? "items" : "keys" }}</span

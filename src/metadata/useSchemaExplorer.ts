@@ -257,9 +257,13 @@ export function useSchemaExplorer(
     onBeforeUnmount(stop);
   }
 
+  function selectFolder(name: string) {
+    selectedFolder.value = name;
+  }
+
   /** Open or close a folder. Nothing under it is forgotten by closing it. */
   function toggleFolder(name: string) {
-    selectedFolder.value = name;
+    selectFolder(name);
     if (closedFolders.value.has(name)) closedFolders.value.delete(name);
     else closedFolders.value.add(name);
   }
@@ -361,6 +365,7 @@ export function useSchemaExplorer(
     folderOpen,
     rootOf,
     selected,
+    selectFolder,
     selectConnection,
     start,
     stop,

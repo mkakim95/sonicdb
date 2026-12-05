@@ -118,6 +118,7 @@ const {
   folderOpen,
   rootOf,
   selected,
+  selectFolder,
   selectConnection,
   collapseAll,
   toggleFolder,
@@ -673,11 +674,16 @@ function toggleRow(row: SidebarRow) {
   else if (row.kind === "connection") toggleConnection(row.profile);
   else if (row.row.kind === "node") activate(row.profileId, row.row);
 }
-const { focusKey, tabStop, treeKey } = useTreeKeyboard({
+const { onRowFocus, itemPositions, tabStop, treeKey } = useTreeKeyboard({
   rows,
   drawn,
   host: treeElement,
   scrollToIndex,
+  selectRow(row) {
+    if (row.kind === "folder") selectFolder(row.name);
+    else if (row.kind === "connection") selectConnection(row.profileId);
+    else if (row.row.kind === "node") activate(row.profileId, row.row, false);
+  },
   toggleRow,
   openRow(row) {
     if (
@@ -901,7 +907,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
           <button
             role="treeitem"
             :tabindex="row.key === tabStop ? 0 : -1"
-            @focus="focusKey = row.key"
+            @focus="onRowFocus(row, $event)"
             class="explorer-node folder-node"
             :style="indent(0)"
             :aria-selected="selected(row)"
@@ -912,6 +918,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             }"
             :title="row.name"
             :aria-level="1"
+            :aria-setsize="itemPositions[index]?.siblings.size"
+            :aria-posinset="itemPositions[index]?.position"
             :aria-expanded="folderOpen(row.name)"
             @dragover="moveOverFolder($event, row.name)"
             @drop="dropConnection($event, row.name)"
@@ -937,7 +945,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             <button
               role="treeitem"
               :tabindex="row.key === tabStop ? 0 : -1"
-              @focus="focusKey = row.key"
+              @focus="onRowFocus(row, $event)"
               class="explorer-node connection-node"
               :class="{
                 selected: selected(row),
@@ -946,6 +954,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               :style="indent(row.depth)"
               :title="`${row.profile.name} · ${connectionAddress(row.profile)} · ${engineLabel(row.profile)} · ${connectionLabel(stateOf(row.profileId))}`"
               :aria-level="row.depth + 1"
+              :aria-setsize="itemPositions[index]?.siblings.size"
+              :aria-posinset="itemPositions[index]?.position"
               :aria-expanded="
                 desktop && !row.profile.redshiftDataApi
                   ? opened(row.profileId)
@@ -1048,7 +1058,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             v-if="row.row.kind === 'node'"
             role="treeitem"
             :tabindex="row.key === tabStop ? 0 : -1"
-            @focus="focusKey = row.key"
+            @focus="onRowFocus(row, $event)"
             class="explorer-node"
             :class="{
               selected: selected(row),
@@ -1056,6 +1066,8 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
             }"
             :style="indent(row.row.depth)"
             :aria-level="row.row.depth + 1"
+            :aria-setsize="itemPositions[index]?.siblings.size"
+            :aria-posinset="itemPositions[index]?.position"
             :aria-expanded="
               row.row.node.expandable ? row.row.state.expanded : undefined
             "

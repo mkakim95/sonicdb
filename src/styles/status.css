@@ -98,6 +98,11 @@
 .status-bar > div:last-child {
   flex: none;
 }
+.connection-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
 .status-detail {
   overflow: hidden;
   text-overflow: ellipsis;

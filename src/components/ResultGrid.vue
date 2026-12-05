@@ -8,6 +8,7 @@ import {
   nextTick,
   ref,
   shallowRef,
+  useId,
   useTemplateRef,
   watch,
 } from "vue";
@@ -165,6 +166,10 @@ function toggleInspector() {
 }
 
 const host = useTemplateRef<HTMLDivElement>("scroller");
+const gridId = useId();
+function cellId(row: number, column: number) {
+  return `${gridId}-cell-${row}-${column}`;
+}
 const editInput = useTemplateRef<HTMLInputElement>("editInput");
 const referencedTarget = ref<RowTarget | null>(null);
 const referencingTargets = ref<RowTarget[]>([]);
@@ -190,7 +195,6 @@ const {
   selection,
   bounds,
   selected,
-  focused,
   select,
   clickCell,
   startDrag,
@@ -437,6 +441,23 @@ const visibleColumns = computed(() => [
   ...pinned.value,
   ...scrolledColumns.value,
 ]);
+const activeCell = computed(() => {
+  const focus = selection.value?.focus;
+  if (
+    focus &&
+    rows.value.includes(focus.row) &&
+    visibleColumns.value.includes(focus.column)
+  )
+    return focus;
+  // Scrolling can unmount a selected cell while the grid still has focus.
+  const row = rows.value[0];
+  const column = scrolledColumns.value[0] ?? visibleColumns.value[0];
+  if (row !== undefined && column !== undefined) return { row, column };
+});
+const activeCellId = computed(() => {
+  const cell = activeCell.value;
+  return cell && cellId(cell.row, cell.column);
+});
 const columnGeometry = computed(() =>
   widths.value.map((width, column) => {
     const pin = pinnedGeometry.value.offsets.get(column);
@@ -573,10 +594,16 @@ const visibleRows = computed(() => {
                 truncated: false,
                 encoding: "utf8" as const,
               };
+        const placeholder = resultValuePlaceholder(value, isDefault);
+        const spokenValue =
+          placeholder?.label ??
+          (value
+            ? `${value.text}${value.encoding === "hex" ? ", hexadecimal" : ""}${value.truncated ? ", truncated" : ""}`
+            : "Loading value");
         return {
           column,
-          label: `${label}, ${name}`,
-          placeholder: resultValuePlaceholder(value, isDefault),
+          label: `${label}, ${name}: ${spokenValue}`,
+          placeholder,
           value,
           text:
             value?.text && !value.isNull
@@ -746,11 +773,8 @@ function move(event: KeyboardEvent) {
     selectAll();
     return;
   }
-  if (!displayCount.value || !columns.value.length) return;
-  const current = selection.value?.focus ?? {
-    row: rowStart.value,
-    column: scrolledColumns.value[0] ?? columnOrder.value[0] ?? 0,
-  };
+  const current = activeCell.value;
+  if (!current) return;
   let { row, column } = current;
   if (props.edits?.state === "editable") {
     if (event.key === "Enter" || event.key === "F2") {
@@ -837,7 +861,7 @@ defineExpose({
   locallySorted,
   openRowView,
   /** The cell the selection ends at, which a search starts from. */
-  focusedCell: () => selection.value?.focus ?? null,
+  focusedCell: () => (selection.value ? (activeCell.value ?? null) : null),
   focus: () => host.value?.focus({ preventScroll: true }),
 });
 </script>
@@ -860,6 +884,7 @@ defineExpose({
       :aria-busy="localSort.busy"
       role="grid"
       aria-label="Query results"
+      :aria-activedescendant="activeCellId"
       :aria-rowcount="displayCount + 1"
       :aria-colcount="columns.length"
       tabindex="0"
@@ -1015,9 +1040,15 @@ defineExpose({
             class="grid-row-number"
             role="rowheader"
             :aria-label="row.label"
-            @click="select(row.index, 0, $event.shiftKey, 'rows')"
+            @click="
+              select(row.index, columnOrder[0] ?? 0, $event.shiftKey, 'rows')
+            "
             @contextmenu.stop="
-              contextMenu($event, { row: row.index, column: 0 }, 'rows')
+              contextMenu(
+                $event,
+                { row: row.index, column: columnOrder[0] ?? 0 },
+                'rows',
+              )
             "
           >
             {{ row.number }}
@@ -1025,6 +1056,7 @@ defineExpose({
           <button
             v-for="preview in row.cells"
             :key="preview.column"
+            :id="cellId(row.index, preview.column)"
             role="gridcell"
             :aria-colindex="preview.column + 1"
             :aria-selected="selected(row.index, preview.column)"
@@ -1037,7 +1069,7 @@ defineExpose({
                 : undefined
             "
             :data-modified="preview.modified || undefined"
-            :tabindex="focused(row.index, preview.column) ? 0 : -1"
+            tabindex="-1"
             class="grid-cell"
             :class="{
               'cell-loading': preview.loading,
@@ -1045,12 +1077,17 @@ defineExpose({
               'cell-hex': preview.value?.encoding === 'hex',
               'cell-changed': preview.changed,
               'grid-pinned': columnGeometry[preview.column]!.pinned,
-              'grid-cell-active': focused(row.index, preview.column),
+              'grid-cell-active':
+                activeCell?.row === row.index &&
+                activeCell.column === preview.column,
             }"
             :style="columnGeometry[preview.column]!.style"
             :title="preview.title"
             @pointerdown="startDrag(row.index, preview.column, $event)"
-            @click="clickCell(row.index, preview.column, $event)"
+            @click="
+              clickCell(row.index, preview.column, $event);
+              host?.focus({ preventScroll: true });
+            "
             @dblclick.stop="startEdit(row.index, preview.column)"
             @contextmenu.stop="
               contextMenu($event, { row: row.index, column: preview.column })

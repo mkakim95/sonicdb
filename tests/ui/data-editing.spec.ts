@@ -1492,7 +1492,9 @@ test("CSV preview maps columns, imports rows, and refreshes the table", async ({
   await expect(dialog.getByLabel("Map CSV column extra")).toHaveValue("");
   await dialog.getByRole("button", { name: "Import 2 rows" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("status")).toContainText("2 rows imported");
+  await expect(
+    page.locator(".result-actions").getByRole("status"),
+  ).toContainText("2 rows imported");
   await expect(cell(page, 3, "name")).toContainText("Cara");
   const imported = await page.evaluate(
     () => (window as any).__editTest.imports,
@@ -1543,7 +1545,9 @@ test("ClickHouse CSV import maps writable columns and refreshes the table", asyn
   ]);
   await dialog.getByRole("button", { name: "Import 2 rows" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("status")).toContainText("2 rows imported");
+  await expect(
+    page.locator(".result-actions").getByRole("status"),
+  ).toContainText("2 rows imported");
   await expect(cell(page, 3, "name")).toContainText("Cara");
   const imported = await page.evaluate(
     () => (window as any).__editTest.imports,
@@ -1653,7 +1657,7 @@ test("Excel range paste stages a rectangle and leaves saving to Apply", async ({
     const data = new DataTransfer();
     data.setData("text/plain", "Ann\tfirst\r\nBee\tsecond\r\n");
     document
-      .querySelector('[role="gridcell"][aria-label="Row 1, name"]')!
+      .querySelector('[role="gridcell"][aria-label^="Row 1, name: "]')!
       .dispatchEvent(
         new ClipboardEvent("paste", {
           bubbles: true,
@@ -1757,7 +1761,7 @@ test("Excel range paste can fill newly added PostgreSQL rows", async ({
     const data = new DataTransfer();
     data.setData("text/plain", "Eva\tmemo\nFinn\tmore\n");
     document
-      .querySelector('[role="gridcell"][aria-label="New row 1, name"]')!
+      .querySelector('[role="gridcell"][aria-label^="New row 1, name: "]')!
       .dispatchEvent(
         new ClipboardEvent("paste", {
           bubbles: true,
@@ -1786,7 +1790,7 @@ test("a failed row read leaves an Excel paste unapplied", async ({ page }) => {
     const data = new DataTransfer();
     data.setData("text/plain", "Ann\tfirst\nBee\tsecond\n");
     document
-      .querySelector('[role="gridcell"][aria-label="Row 1, name"]')!
+      .querySelector('[role="gridcell"][aria-label^="Row 1, name: "]')!
       .dispatchEvent(
         new ClipboardEvent("paste", {
           bubbles: true,
@@ -1986,10 +1990,10 @@ test("adding a row to an empty table focuses its editor and exposes its selectio
     .click({ modifiers: ["Shift"] });
   await expect(page.getByRole("gridcell", { selected: true })).toHaveCount(3);
   const first = (await page
-    .getByRole("gridcell", { name: "New row 1, id", exact: true })
+    .getByRole("gridcell", { name: /^New row 1, id: / })
     .boundingBox())!;
   const second = (await page
-    .getByRole("gridcell", { name: "New row 1, name", exact: true })
+    .getByRole("gridcell", { name: /^New row 1, name: / })
     .boundingBox())!;
   await page.mouse.move(first.x + 10, first.y + first.height / 2);
   await page.mouse.down();

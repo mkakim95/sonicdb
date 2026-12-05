@@ -698,6 +698,12 @@ test("connection and database menus filter choices and retry database listing", 
     connections.getByRole("menuitemradio", { name: /Staging/ }),
   ).toHaveCount(0);
   await connections.getByRole("menuitemradio", { name: /Warehouse/ }).click();
+  await expect(
+    page.getByRole("button", {
+      name: "Query connection: Warehouse",
+      exact: true,
+    }),
+  ).toBeVisible();
   await page.evaluate(() => {
     (window as any).__nav.failDatabaseList = true;
   });
@@ -719,7 +725,7 @@ test("connection and database menus filter choices and retry database listing", 
   await databaseMenu.getByRole("menuitem", { name: "reporting" }).click();
   await expect(
     page.getByRole("button", { name: "Query database" }),
-  ).toContainText("reporting");
+  ).toHaveAccessibleName("Query database: reporting");
 });
 
 test("a long hostname leaves the connection status visible inside the explorer row", async ({
@@ -869,6 +875,14 @@ test("Cmd+B opens table data from SQL using its connection and database", async 
   await native(page);
   await chooseConnection(page, "profile-1");
   await editor(page).fill("SELECT * FROM orders");
+  if (process.platform === "darwin") {
+    const cursor = page.locator(".status-cursor");
+    await expect(cursor).toHaveText("Ln 1, Col 21");
+    await editor(page).press("Control+b");
+    await expect(cursor).toHaveText("Ln 1, Col 20");
+    await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");
+    expect(await calls(page, "execute_query")).toEqual([]);
+  }
   await editor(page).press("Meta+b");
   await expect(activeTab(page)).toHaveAccessibleName("public.orders");
   await expect

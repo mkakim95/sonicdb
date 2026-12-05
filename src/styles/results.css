@@ -370,7 +370,8 @@
   background: var(--selection);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.grid-cell.grid-cell-active[aria-selected="true"] {
+.grid-cell.grid-cell-active[aria-selected="true"],
+.grid-scroll:focus-visible .grid-cell-active {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .cell-loading {

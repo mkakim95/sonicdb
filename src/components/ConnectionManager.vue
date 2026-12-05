@@ -176,7 +176,9 @@ onMounted(load);
           :disabled="!explorer?.canRefresh"
           @click="explorer?.refreshCurrent()"
         >
-          ↻
+          <svg aria-hidden="true" viewBox="0 0 16 16">
+            <path d="M13 2.5v4H9M13 6.5a5.5 5.5 0 1 0-.7 5.3" />
+          </svg>
         </button>
         <button
           class="icon-button"
@@ -185,7 +187,10 @@ onMounted(load);
           :disabled="!folders.length && !profiles.length"
           @click="explorer?.collapseAll()"
         >
-          ⊟
+          <svg aria-hidden="true" viewBox="0 0 16 16">
+            <path d="M5 3h8a1 1 0 0 1 1 1v6M5 9h4" />
+            <rect x="2" y="5" width="10" height="8" rx="1.5" />
+          </svg>
         </button>
         <button
           class="icon-button"
@@ -194,7 +199,10 @@ onMounted(load);
           :disabled="!desktop"
           @click="explorer?.goToTable()"
         >
-          ⌕
+          <svg aria-hidden="true" viewBox="0 0 16 16">
+            <circle cx="7" cy="7" r="4" />
+            <path d="m10 10 3 3" />
+          </svg>
         </button>
         <SidebarAddMenu
           @data-source="openForm(undefined, $event)"

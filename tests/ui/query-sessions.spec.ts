@@ -688,6 +688,9 @@ test("no status indicator carries its state in colour alone", async ({
     "data-state",
     "connected",
   );
+  await expect(
+    page.getByRole("status", { name: "Connection status" }),
+  ).toHaveText("Connected");
   const dots = await page
     .locator("[data-status-row] .status-dot")
     .evaluateAll((nodes) =>

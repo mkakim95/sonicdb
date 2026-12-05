@@ -329,6 +329,30 @@ test("hover keeps the selected tree row highlighted", async ({ page }) => {
   await expect(row).toHaveCSS("background-color", selected);
 });
 
+test("sidebar header actions keep 24-pixel targets and SVG icons at 90% scale", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ interfaceScale: 90 }),
+    );
+  });
+  await native(page);
+  for (const name of [
+    "Refresh objects",
+    "Collapse all",
+    "Go to table",
+    "New",
+  ]) {
+    const button = page.getByRole("button", { name, exact: true });
+    const size = await button.boundingBox();
+    expect(size?.width).toBeGreaterThanOrEqual(24);
+    expect(size?.height).toBeGreaterThanOrEqual(24);
+    await expect(button.locator('svg[aria-hidden="true"]')).toBeVisible();
+  }
+});
+
 test("double-clicking a table opens its first 500 rows in a tab of its own", async ({
   page,
 }) => {
@@ -1138,6 +1162,34 @@ test("each connection holds its own databases and is read only once opened", asy
   ]);
 });
 
+test("moving through the tree selects the focused row and updates search scope", async ({
+  page,
+}) => {
+  await pair(page);
+  const objects = tree(page);
+  const primary = objects.getByRole("treeitem", { name: "Primary" });
+  const secondary = objects.getByRole("treeitem", { name: "Secondary" });
+  await primary.focus();
+  await expect(primary).toHaveAttribute("aria-selected", "true");
+  await primary.press("ArrowRight");
+  const analytics = objects.getByRole("treeitem", { name: "analytics" });
+  await expect(analytics).toBeVisible();
+  await primary.press("ArrowRight");
+  await expect(analytics).toBeFocused();
+  await expect(analytics).toHaveAttribute("aria-selected", "true");
+  await expect(analytics).toHaveAttribute("aria-expanded", "false");
+
+  await page.keyboard.press("ArrowDown");
+  await expect(secondary).toBeFocused();
+  await expect(secondary).toHaveAttribute("aria-selected", "true");
+  await expect(analytics).toHaveAttribute("aria-selected", "false");
+  await expect(secondary).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    page.getByText("Search in Secondary", { exact: true }),
+  ).toBeVisible();
+  expect(await calls(page)).toEqual([{ profileId: "primary", parentId: null }]);
+});
+
 test("search explains short and empty terms, navigates hits, and clears with Escape", async ({
   page,
 }) => {
@@ -1184,12 +1236,40 @@ test("tree navigation reaches virtual rows with a single tab stop", async ({
   await expect(objects.locator('[role=treeitem][tabindex="0"]')).toHaveCount(1);
 });
 
+test("virtual tree rows report their position among siblings outside the viewport", async ({
+  page,
+}) => {
+  await huge(page);
+  await openDatabase(page);
+  const objects = tree(page);
+  await objects.getByRole("treeitem", { name: "public", exact: true }).click();
+  const table = objects.getByRole("treeitem", { name: "table_0", exact: true });
+  await table.press("ArrowRight");
+  const firstColumn = objects.getByRole("treeitem", { name: /^column_0 / });
+  await expect(firstColumn).toHaveAttribute("aria-setsize", "1000");
+  await expect(firstColumn).toHaveAttribute("aria-posinset", "1");
+  await expect(
+    objects.getByRole("treeitem", { name: /^column_999 / }),
+  ).toHaveCount(0);
+
+  await table.press("End");
+  const lastTable = objects.getByRole("treeitem", {
+    name: "table_9",
+    exact: true,
+  });
+  await expect(lastTable).toHaveAttribute("aria-setsize", "10");
+  await expect(lastTable).toHaveAttribute("aria-posinset", "10");
+  await lastTable.press("ArrowRight");
+  await expect(firstColumn).toHaveAttribute("aria-setsize", "1000");
+  await expect(firstColumn).toHaveAttribute("aria-posinset", "1");
+});
+
 test("arrowing into the database menu focuses its current database when the list arrives", async ({
   page,
 }) => {
   await native(page);
   const trigger = page.getByRole("button", {
-    name: "Query database",
+    name: "Query database: analytics",
     exact: true,
   });
   await trigger.press("ArrowDown");

@@ -105,7 +105,7 @@ defineExpose({ openSearch: () => show(true) });
     <button
       ref="trigger"
       class="toolbar-button database-trigger"
-      aria-label="Query database"
+      :aria-label="`Query database: ${shown || 'No database selected'}`"
       aria-haspopup="menu"
       :aria-expanded="open"
       :title="lock || note || 'Database this tab runs in'"

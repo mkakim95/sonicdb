@@ -491,6 +491,60 @@ test("result cells, rows and columns can be selected and copied in multiple form
   ).toBeVisible();
 });
 
+test("result grid exposes cell values and keeps the accessible focus on the active cell", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  const first = grid.getByRole("gridcell", {
+    name: "Row 1, exact_id: 18446744073709551615",
+    exact: true,
+  });
+  await grid.focus();
+  await expect(first).toBeVisible();
+  await expect(grid).toHaveAttribute(
+    "aria-activedescendant",
+    (await first.getAttribute("id"))!,
+  );
+  await page.keyboard.press("ArrowRight");
+  const nullCell = grid.getByRole("gridcell", {
+    name: "Row 1, column_1: NULL",
+    exact: true,
+  });
+  await expect(grid).toBeFocused();
+  await expect(nullCell).toHaveAttribute("aria-selected", "true");
+  await expect(grid).toHaveAttribute(
+    "aria-activedescendant",
+    (await nullCell.getAttribute("id"))!,
+  );
+  await page.keyboard.press("Control+End");
+  await expect(grid.locator(".grid-cell-active")).toHaveAccessibleName(
+    /^Row 100 000, column_999: r99999c999$/,
+  );
+  await expect
+    .poll(() =>
+      grid.evaluate((element) => {
+        const id = element.getAttribute("aria-activedescendant");
+        return (
+          id !== null &&
+          document.getElementById(id) ===
+            element.querySelector(".grid-cell-active")
+        );
+      }),
+    )
+    .toBe(true);
+
+  // Scrolling keeps the selection but gives keyboard focus a mounted cell.
+  await grid.evaluate((element) => element.scrollTo({ top: 0, left: 0 }));
+  await expect(grid).toHaveAttribute(
+    "aria-activedescendant",
+    (await first.getAttribute("id"))!,
+  );
+  await page.keyboard.press("ArrowRight");
+  await expect(nullCell).toHaveAttribute("aria-selected", "true");
+});
+
 test("drag selection scrolls across virtual rows and columns until release", async ({
   page,
 }) => {
@@ -506,8 +560,7 @@ test("drag selection scrolls across virtual rows and columns until release", asy
 
   const grid = page.getByRole("grid", { name: "Query results" });
   const anchor = grid.getByRole("gridcell", {
-    name: "Row 1, column_900",
-    exact: true,
+    name: /^Row 1, column_900: /,
   });
   await expect(anchor).toHaveText("r0c900");
   const box = (await anchor.boundingBox())!;
@@ -527,7 +580,7 @@ test("drag selection scrolls across virtual rows and columns until release", asy
   await expect
     .poll(() => grid.evaluate((el) => el.scrollLeft))
     .toBeGreaterThan(100);
-  const focus = grid.locator('.grid-cell[tabindex="0"]');
+  const focus = grid.locator(".grid-cell-active");
   await expect(focus).toBeVisible();
   await expect(focus).not.toHaveAccessibleName(/column_900/);
   await page.mouse.up();
@@ -614,6 +667,61 @@ test("result tabs show a recognizable query, per-set rows, duration, and partial
   const limited = tabs.getByRole("tab").first();
   await expect(limited).toContainText("limited_result #1");
   await expect(limited).toContainText("Partial");
+});
+
+test("navigates output panels and retained results with the arrow keys", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page);
+  const panels = page.getByRole("tablist", { name: "Output panels" });
+  const results = panels.getByRole("tab", { name: "Results" });
+  const messages = panels.getByRole("tab", { name: /Messages/ });
+  const analysis = panels.getByRole("tab", { name: "Analysis" });
+  await expect(analysis).toBeDisabled();
+  await expect(results).toHaveAttribute("tabindex", "0");
+  await expect(messages).toHaveAttribute("tabindex", "-1");
+  await results.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(messages).toBeFocused();
+  await expect(messages).toHaveAttribute("aria-selected", "true");
+  await expect(results).toHaveAttribute("tabindex", "-1");
+  await expect(messages).toHaveAttribute("tabindex", "0");
+  await page.keyboard.press("ArrowRight");
+  await expect(results).toBeFocused();
+  await expect(results).toHaveAttribute("aria-selected", "true");
+
+  const resultList = page.getByRole("tablist", { name: "Query result tabs" });
+  const resultTabs = resultList.getByRole("tab");
+  const first = resultTabs.first();
+  const second = resultTabs.nth(1);
+  const last = resultTabs.last();
+  await expect(resultTabs).toHaveCount(3);
+  await expect(first).toHaveAttribute("tabindex", "0");
+  await expect(second).toHaveAttribute("tabindex", "-1");
+  await expect(last).toHaveAttribute("tabindex", "-1");
+  await first.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(last).toBeFocused();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).toHaveAttribute("tabindex", "0");
+  await expect(first).toHaveAttribute("tabindex", "-1");
+  await page.keyboard.press("ArrowRight");
+  await expect(first).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(second).toBeFocused();
+  await expect(second).toHaveAttribute("aria-selected", "true");
+
+  await page.getByRole("button", { name: "Pin result", exact: true }).click();
+  await expect(second.getByRole("img", { name: "Pinned" })).toBeVisible();
+  await resultList
+    .getByRole("button", { name: /Close result/ })
+    .nth(1)
+    .click();
+  await expect(resultTabs).toHaveCount(2);
+  await expect(last).toHaveAttribute("tabindex", "0");
+  await first.click();
+  await expect(first).toHaveAttribute("tabindex", "0");
 });
 
 test("full query export writes separately from the retained result and can be canceled", async ({
@@ -1500,8 +1608,7 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   await columns.getByRole("button", { name: "Pin column_900" }).click();
   await columns.getByRole("button", { name: "Done" }).click();
   const pinned = grid.getByRole("gridcell", {
-    name: "Row 1, column_900",
-    exact: true,
+    name: /^Row 1, column_900: /,
   });
   await expect(pinned).toHaveText("r0c900");
   const left = (await pinned.boundingBox())!.x;
@@ -1523,15 +1630,13 @@ test("ordinary results sort locally and expose row view and pinned columns", asy
   await pinned.click();
   await grid.press("ArrowRight");
   const first = grid.getByRole("gridcell", {
-    name: "Row 1, exact_id",
-    exact: true,
+    name: /^Row 1, exact_id: /,
   });
   await expect(first).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => grid.evaluate((el) => el.scrollLeft)).toBe(0);
   await grid.press("ArrowRight");
   const second = grid.getByRole("gridcell", {
-    name: "Row 1, column_1",
-    exact: true,
+    name: /^Row 1, column_1: /,
   });
   await expect(second).toHaveAttribute("aria-selected", "true");
   const pinBounds = (await pinned.boundingBox())!;
@@ -1609,8 +1714,7 @@ test("auto-fit uses pinned data and leaves room for sortable header controls", a
   await columns.getByRole("button", { name: "Pin column_900" }).click();
   await columns.getByRole("button", { name: "Done" }).click();
   const cell = grid.getByRole("gridcell", {
-    name: "Row 1, column_900",
-    exact: true,
+    name: /^Row 1, column_900: /,
   });
   await expect(cell).toHaveText(
     "A wide value held only in the pinned column cache",
@@ -1722,8 +1826,7 @@ test("keeps row stripes stable and scrolls by the minimum distance during keyboa
   await run(page);
   const grid = page.getByRole("grid", { name: "Query results" });
   const row = grid.getByRole("gridcell", {
-    name: "Row 3, exact_id",
-    exact: true,
+    name: /^Row 3, exact_id: /,
   });
   await expect(row).toBeVisible();
   const color = await row.evaluate(
@@ -1741,14 +1844,13 @@ test("keeps row stripes stable and scrolls by the minimum distance during keyboa
     Math.floor((el.scrollTop + el.clientHeight - 34) / 28),
   );
   await grid
-    .getByRole("gridcell", { name: `Row ${last}, exact_id`, exact: true })
+    .getByRole("gridcell", { name: new RegExp(`^Row ${last}, exact_id: `) })
     .click();
   const before = await grid.evaluate((el) => el.scrollTop);
   await grid.press("ArrowDown");
   await expect(
     grid.getByRole("gridcell", {
-      name: `Row ${last + 1}, exact_id`,
-      exact: true,
+      name: new RegExp(`^Row ${last + 1}, exact_id: `),
     }),
   ).toHaveAttribute("aria-selected", "true");
   const delta = (await grid.evaluate((el) => el.scrollTop)) - before;
@@ -1760,7 +1862,7 @@ test("keeps row stripes stable and scrolls by the minimum distance during keyboa
     .toBeGreaterThan(before + delta);
   await grid.press("Meta+Home");
   await expect(
-    grid.getByRole("gridcell", { name: "Row 1, exact_id", exact: true }),
+    grid.getByRole("gridcell", { name: /^Row 1, exact_id: / }),
   ).toHaveAttribute("aria-selected", "true");
   await grid.press("Meta+a");
   await expect(grid.getByRole("gridcell", { selected: false })).toHaveCount(0);
@@ -1865,7 +1967,7 @@ test("cancels a queued selection summary when leaving the result grid", async ({
   await page.clock.install();
   const selectionWasQueued = await page.evaluate(async () => {
     const cell = document.querySelector(
-      '[role="gridcell"][aria-label="Row 1, exact_id"]',
+      '[role="gridcell"][aria-label^="Row 1, exact_id: "]',
     )!;
     cell.dispatchEvent(
       new PointerEvent("pointerdown", {

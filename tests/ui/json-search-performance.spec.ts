@@ -147,3 +147,106 @@ test("document replacement and unmount cancel pending searches", async ({
   await expect(tree).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("JSON tree keyboard focus follows nodes across rendered pages", async ({
+  page,
+}) => {
+  const leading = Object.fromEntries(
+    Array.from({ length: 398 }, (_, index) => [`lead${index}`, index]),
+  );
+  await mountTree(
+    page,
+    JSON.stringify({
+      ...leading,
+      branch: { target: "needle", empty: [] },
+      tail: 7,
+    }),
+  );
+  const tree = page.getByRole("tree", { name: "Formatted JSON" });
+  const current = tree
+    .locator('[role="treeitem"]')
+    .and(tree.locator('[data-focused="true"]'));
+  await page.getByRole("button", { name: "Collapse all" }).press("Tab");
+  await expect(tree).toBeFocused();
+  await expect(tree).toHaveAccessibleDescription(/arrow keys/i);
+  await expect(current).toHaveAttribute("aria-level", "1");
+  await tree.press("End");
+  await expect(current).toContainText('"tail": 7');
+  await tree.press("ArrowUp");
+  await expect(current).toContainText('"branch"');
+  await expect(current).toHaveAttribute("aria-expanded", "false");
+  await tree.press("ArrowRight");
+  await expect(current).toHaveAttribute("aria-expanded", "true");
+  await tree.press("ArrowRight");
+  await expect(current).toContainText('"target": "needle"');
+  await expect(current).toHaveAttribute("aria-level", "3");
+  await expect(tree).toBeFocused();
+  await expect(tree).toHaveAttribute(
+    "aria-activedescendant",
+    (await current.getAttribute("id"))!,
+  );
+  await tree.press("ArrowDown");
+  await expect(current).toContainText('"empty": []');
+  await expect(current).not.toHaveAttribute("aria-expanded", /./);
+  await tree.press("ArrowDown");
+  await expect(current).toContainText('"tail": 7');
+  await tree.press("ArrowUp");
+  await expect(current).toContainText('"empty": []');
+  await tree.press("ArrowLeft");
+  await expect(current).toContainText('"branch"');
+  await tree.press("ArrowLeft");
+  await expect(current).toHaveAttribute("aria-expanded", "false");
+  await tree.press("Home");
+  await expect(current).toHaveAttribute("aria-level", "1");
+  await tree.press("ArrowDown");
+  await expect(current).toContainText('"lead0": 0');
+  await expect(tree.locator(".json-row")).toHaveCount(400);
+});
+
+test("JSON tree keyboard users can copy a node's exact value and path", async ({
+  page,
+}) => {
+  await mountTree(page, '{"a.b":{"wide":18446744073709551615}}');
+  await page.evaluate(() => {
+    const fixture = (window as any).__jsonTree;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          fixture.copiedText = text;
+        },
+        write: async ([item]: ClipboardItem[]) => {
+          fixture.copiedText = await (await item!.getType("text/plain")).text();
+        },
+      },
+    });
+  });
+  const tree = page.getByRole("tree", { name: "Formatted JSON" });
+  await tree.press("ArrowDown");
+  await tree.press("ArrowRight");
+  await tree.press("ArrowRight");
+  await tree.press("Enter");
+  const value = page.getByRole("button", { name: "Copy value", exact: true });
+  await expect(value).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__jsonTree.copiedText))
+    .toBe("18446744073709551615");
+  await page.keyboard.press("Tab");
+  const path = page.getByRole("button", {
+    name: "Copy JSON path",
+    exact: true,
+  });
+  if (!(await path.evaluate((element) => element === document.activeElement))) {
+    // WebKit can require Option-Tab to include buttons in native tab order.
+    await value.press("Alt+Tab");
+  }
+  await expect(path).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__jsonTree.copiedText))
+    .toBe('$["a.b"]["wide"]');
+  await page.keyboard.press("Escape");
+  await expect(tree).toBeFocused();
+  await expect(tree.locator('[data-focused="true"]')).toContainText('"wide"');
+});

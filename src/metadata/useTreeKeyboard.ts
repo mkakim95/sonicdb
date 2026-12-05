@@ -6,6 +6,7 @@ interface KeyboardTree {
   drawn: Readonly<Ref<readonly { row: SidebarRow }[]>>;
   host: Ref<HTMLElement | null>;
   scrollToIndex: (index: number) => void;
+  selectRow: (row: SidebarRow) => void;
   toggleRow: (row: SidebarRow) => void;
   openRow: (row: SidebarRow) => void;
 }
@@ -16,6 +17,7 @@ export function useTreeKeyboard({
   drawn,
   host,
   scrollToIndex,
+  selectRow,
   toggleRow,
   openRow,
 }: KeyboardTree) {
@@ -33,17 +35,37 @@ export function useTreeKeyboard({
       : row.kind === "connection"
         ? row.depth
         : row.row.depth;
+  const itemPositions = computed(() => {
+    const siblingSets: { size: number }[] = [];
+    return rows.value.map((row) => {
+      if (!focusable(row)) return;
+      const level = depth(row);
+      // A row starts a new group for its children. Its own siblings
+      // share a count even when the virtual window draws only some of them.
+      siblingSets.length = level + 1;
+      const siblings = (siblingSets[level] ??= { size: 0 });
+      return { siblings, position: ++siblings.size };
+    });
+  });
+  function onRowFocus(row: SidebarRow, event: FocusEvent) {
+    focusKey.value = row.key;
+    // Selecting a different connection can reveal the search field and shift
+    // the rows. Pointer focus must let the click or context-menu event finish.
+    if ((event.currentTarget as HTMLElement).matches(":focus-visible"))
+      selectRow(row);
+  }
   async function focusIndex(index: number) {
     const row = rows.value[index];
     if (!row) return;
     focusKey.value = row.key;
     scrollToIndex(index);
     await nextTick();
-    host.value
-      ?.querySelector<HTMLElement>(
-        `[data-tree-index="${index}"] [role=treeitem]`,
-      )
-      ?.focus({ preventScroll: true });
+    if (rows.value[index]?.key !== row.key) return;
+    const item = host.value?.querySelector<HTMLElement>(
+      `[data-tree-index="${index}"] [role=treeitem]`,
+    );
+    item?.focus({ preventScroll: true });
+    if (item && item === document.activeElement) selectRow(row);
   }
   function treeKey(event: KeyboardEvent) {
     const item = event.target as HTMLElement;
@@ -106,5 +128,5 @@ export function useTreeKeyboard({
     if (to >= 0) void focusIndex(to);
   }
 
-  return { focusKey, tabStop, treeKey };
+  return { onRowFocus, itemPositions, tabStop, treeKey };
 }

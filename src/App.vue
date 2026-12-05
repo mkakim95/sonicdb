@@ -35,6 +35,7 @@ import { useQueryExport } from "./queries/useQueryExport";
 import type { HistoryEntry } from "./queries/history";
 import {
   canRunQuery,
+  connectionLabel,
   connectionState,
   sessionState,
   sessionLabel,
@@ -325,6 +326,9 @@ const connectionStates = computed<Record<string, ConnectionState>>(() => {
     ]),
   );
 });
+const activeConnectionState = computed(() =>
+  connectionState([session.value], session.value.profileId),
+);
 /**
  * The database the tab in front runs in, which is the profile's own until the
  * tab names another. The toolbar offers the rest of the server's databases,
@@ -1340,10 +1344,19 @@ const paletteCommands = computed(() =>
     <footer class="status-bar">
       <div>
         <span
-          class="status-dot"
-          :data-state="connectionState([session], session.profileId)"
+          class="connection-status"
+          role="status"
+          aria-label="Connection status"
           :title="sessionLabel(sessionState(session))"
-        /><span class="status-detail" :title="tabDetail(activeId)">{{
+        >
+          <span
+            class="status-dot"
+            :data-state="activeConnectionState"
+            aria-hidden="true"
+          ></span>
+          {{ connectionLabel(activeConnectionState) }}
+        </span>
+        <span class="status-detail" :title="tabDetail(activeId)">{{
           tabDetail(activeId)
         }}</span>
         <span class="status-divider">|</span><span>{{ executionStatus }}</span>

@@ -54,9 +54,8 @@ function choose(id: string) {
     <button
       ref="trigger"
       class="toolbar-button database-trigger connection-trigger"
-      aria-label="Query connection"
+      :aria-label="`Query connection: ${currentName}`"
       :title="currentName"
-      :aria-description="currentName"
       aria-haspopup="menu"
       :aria-expanded="open"
       :value="current"

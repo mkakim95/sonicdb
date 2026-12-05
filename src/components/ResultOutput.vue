@@ -144,6 +144,39 @@ const {
   busy: () => props.busy,
   panel,
 });
+const analysisDisabled = computed(() => props.busy || !analysisOutcome.value);
+const panelTabStop = computed(() =>
+  panel.value === "analysis" && analysisDisabled.value
+    ? "results"
+    : panel.value,
+);
+
+function navigateTabList(event: KeyboardEvent) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (
+    !(event.currentTarget instanceof HTMLElement) ||
+    !(event.target instanceof HTMLButtonElement)
+  )
+    return;
+
+  const buttons = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      'button[role="tab"]:enabled',
+    ),
+  );
+  const index = buttons.indexOf(event.target);
+  if (index === -1) return;
+
+  event.preventDefault();
+  const step = event.key === "ArrowLeft" ? -1 : 1;
+  const next = buttons[(index + step + buttons.length) % buttons.length];
+  if (next && next !== event.target) {
+    next.click();
+    next.focus();
+  }
+}
+
 const setIndex = ref(0);
 const inspectorOpen = ref(false);
 const inspectorWidth = ref(350);
@@ -329,6 +362,7 @@ const selectedTab = computed(() =>
       tab.setIndex === setIndex.value,
   ),
 );
+const resultTabStop = computed(() => selectedTab.value ?? props.tabs[0]);
 const tabItems = computed(() =>
   props.tabs.map((tab) => {
     const view = computed(() => resultTabPresentation(tab));
@@ -379,16 +413,18 @@ const outputStatus = computed(() => {
 <template>
   <section class="result-region" aria-label="Query output">
     <div class="output-header">
-      <div role="tablist" aria-label="Output panels">
+      <div role="tablist" aria-label="Output panels" @keydown="navigateTabList">
         <button
           role="tab"
           :aria-selected="panel === 'results'"
+          :tabindex="panelTabStop === 'results' ? 0 : -1"
           @click="panel = 'results'"
         >
           Results</button
         ><button
           role="tab"
           :aria-selected="panel === 'messages'"
+          :tabindex="panelTabStop === 'messages' ? 0 : -1"
           @click="panel = 'messages'"
         >
           Messages<span
@@ -408,22 +444,28 @@ const outputStatus = computed(() => {
               : undefined
           "
           :aria-selected="panel === 'analysis'"
-          :disabled="busy || !analysisOutcome"
+          :tabindex="panelTabStop === 'analysis' ? 0 : -1"
+          :disabled="analysisDisabled"
           @click="openAnalysis"
         >
           Analysis
         </button>
       </div>
       <div v-if="tabs.length" class="result-tabs-row">
-        <div class="result-tabs" role="tablist" aria-label="Query result tabs">
+        <div
+          class="result-tabs"
+          role="tablist"
+          aria-label="Query result tabs"
+          @keydown="navigateTabList"
+        >
           <div
             v-for="item in tabItems"
             :key="`${item.tab.outcome.queryId}:${item.tab.setIndex}`"
             v-memo="[
               item.view,
               item.tab.pinned,
-              item.tab.outcome.queryId === outcome?.queryId &&
-                item.tab.setIndex === setIndex,
+              item.tab === selectedTab,
+              item.tab === resultTabStop,
               edits?.submitting,
             ]"
             class="result-tab-item"
@@ -432,10 +474,8 @@ const outputStatus = computed(() => {
               role="tab"
               class="result-tab"
               :title="item.view.title"
-              :aria-selected="
-                item.tab.outcome.queryId === outcome?.queryId &&
-                item.tab.setIndex === setIndex
-              "
+              :aria-selected="item.tab === selectedTab"
+              :tabindex="item.tab === resultTabStop ? 0 : -1"
               @click="
                 panel = 'results';
                 emit(

@@ -439,7 +439,6 @@ export function useResultGridSelection(
     selection,
     bounds,
     selected,
-    focused,
     select,
     clickCell,
     startDrag,

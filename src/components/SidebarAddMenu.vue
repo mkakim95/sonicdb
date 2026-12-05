@@ -71,7 +71,9 @@ function transfer(action: "import" | "export") {
       :aria-expanded="open"
       @click="toggle"
     >
-      +
+      <svg aria-hidden="true" viewBox="0 0 16 16">
+        <path d="M8 3v10M3 8h10" />
+      </svg>
     </button>
     <div v-if="open" ref="menu" class="menu" role="menu" aria-label="New">
       <button

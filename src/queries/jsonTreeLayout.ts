@@ -2,6 +2,8 @@ import type { JsonTreeNode } from "./jsonTreeSearch";
 export interface JsonVisibleRow {
   kind: "node" | "close";
   node: JsonTreeNode;
+  positionInSet: number;
+  setSize: number;
 }
 
 /** Sparse counts visit expanded containers only; wide collapsed siblings cost no work. */
@@ -35,6 +37,17 @@ export function createJsonTreeLayout(
     }
     return count;
   }
+  function childOrdinal(parent: JsonTreeNode, id: number): number {
+    // Sibling ids retain source order even though descendants are indexed later.
+    let low = 0,
+      high = parent.children.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (parent.children[mid]! < id) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
   function position(id: number): number {
     let offset = 0;
     let node = nodes[id];
@@ -42,15 +55,7 @@ export function createJsonTreeLayout(
     while (node.parent !== null) {
       const parent = nodes[node.parent]!;
       if (!sizes.has(parent.id)) return -1;
-      // Sibling ids retain source order even though descendants are indexed later.
-      let low = 0,
-        high = parent.children.length;
-      while (low < high) {
-        const mid = Math.floor((low + high) / 2);
-        if (parent.children[mid]! < node.id) low = mid + 1;
-        else high = mid;
-      }
-      offset += 1 + before(parent, low);
+      offset += 1 + before(parent, childOrdinal(parent, node.id));
       node = parent;
     }
     return offset;
@@ -83,14 +88,19 @@ export function createJsonTreeLayout(
       node = nodes[node.children[low]!]!;
     }
     for (let index = first; index < end; index++) {
-      rows.push({ kind, node });
+      const parent = ancestors[ancestors.length - 1];
+      rows.push({
+        kind,
+        node,
+        positionInSet: (parent?.childIndex ?? 0) + 1,
+        setSize: parent?.node.children.length ?? 1,
+      });
       if (index + 1 >= end) break;
       if (kind === "node" && sizes.has(node.id)) {
         ancestors.push({ node, childIndex: 0 });
         node = nodes[node.children[0]!]!;
         continue;
       }
-      const parent = ancestors[ancestors.length - 1];
       if (!parent) break;
       parent.childIndex++;
       if (parent.childIndex < parent.node.children.length) {
@@ -104,5 +114,24 @@ export function createJsonTreeLayout(
     }
     return rows;
   }
-  return { total, rows, position };
+  function nodeNearLine(line: number, direction: -1 | 1): number | undefined {
+    if (line < 0 || line >= total) return;
+    const row = rows(line, 1)[0]!;
+    let node = row.node;
+    if (row.kind === "node") return node.id;
+    // Use the closing line's container to skip even a full page of brackets.
+    if (direction < 0) {
+      while (sizes.has(node.id)) {
+        node = nodes[node.children[node.children.length - 1]!]!;
+      }
+      return node.id;
+    }
+    while (node.parent !== null) {
+      const parent = nodes[node.parent]!;
+      const next = parent.children[childOrdinal(parent, node.id) + 1];
+      if (next !== undefined) return next;
+      node = parent;
+    }
+  }
+  return { total, rows, position, nodeNearLine };
 }
