@@ -108,7 +108,7 @@ fn stream_body(
             let mut encoded = [0; 8192];
             for part in bytes.chunks(encoded.len() / 2) {
                 snapshot.check_live()?;
-                for (&byte, pair) in part.iter().zip(encoded.chunks_exact_mut(2)) {
+                for (&byte, pair) in part.iter().zip(encoded.as_chunks_mut::<2>().0) {
                     pair[0] = DIGITS[(byte >> 4) as usize];
                     pair[1] = DIGITS[(byte & 15) as usize];
                 }

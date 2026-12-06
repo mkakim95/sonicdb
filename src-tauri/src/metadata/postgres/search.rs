@@ -6,7 +6,7 @@ use tokio_postgres::Client;
 
 enum SearchConnection<'a> {
     Pooled(&'a Client),
-    Temporary(Connected),
+    Temporary(Box<Connected>),
 }
 
 impl SearchConnection<'_> {
@@ -212,6 +212,7 @@ impl PostgresCatalog {
         }
         self.connect_database(database)
             .await
+            .map(Box::new)
             .map(SearchConnection::Temporary)
     }
 }

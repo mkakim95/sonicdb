@@ -69,10 +69,11 @@ impl MatchIndex {
         };
         let mut at = 0;
         let text = BytePattern::new(needle.as_bytes());
-        let mut binary_scratch = needle
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-            .then(|| [0; 2 * SCAN_BYTES + MAX_TERM_CHARS - 1]);
+        let mut binary_scratch = if needle.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Some([0; 2 * SCAN_BYTES + MAX_TERM_CHARS - 1])
+        } else {
+            None
+        };
         let mut bytes_since_check = 0;
         for row_index in 0..snapshot.rows.len() {
             let row = &snapshot.rows[snapshot
@@ -314,7 +315,10 @@ fn contains_binary(
             checkpoint()?;
         }
         let end = overlap + chunk.len() * 2;
-        for (&byte, pair) in chunk.iter().zip(scratch[overlap..end].chunks_exact_mut(2)) {
+        for (&byte, pair) in chunk
+            .iter()
+            .zip(scratch[overlap..end].as_chunks_mut::<2>().0)
+        {
             pair[0] = DIGITS[(byte >> 4) as usize];
             pair[1] = DIGITS[(byte & 15) as usize];
         }

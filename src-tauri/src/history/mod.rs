@@ -196,7 +196,7 @@ pub(crate) async fn forget_profile<R: tauri::Runtime>(
     profile_id: String,
 ) -> Result<usize, String> {
     let state = app.state::<HistoryState>();
-    with_history(&app, &state, move |store| store.clear(Some(&profile_id))).await
+    with_history(app, &state, move |store| store.clear(Some(&profile_id))).await
 }
 
 #[tauri::command]

@@ -201,6 +201,8 @@ fn retire_idle(
     });
 }
 
+type DraftCheck<'a> = dyn Fn(&ConnectionDraft) -> Result<(), String> + Sync + 'a;
+
 impl MetadataManager {
     /// Reserve the profile's slot, expiring idle connections first. Dropped
     /// slots are released after the map lock so a connection never closes while
@@ -250,7 +252,7 @@ impl MetadataManager {
         app: &tauri::AppHandle<R>,
         profile: &str,
         catalog: &mut Option<Catalog>,
-        check: Option<&(dyn Fn(&ConnectionDraft) -> Result<(), String> + Sync)>,
+        check: Option<&DraftCheck<'_>>,
     ) -> Result<(), String> {
         let validate = |draft: &ConnectionDraft| check.map_or(Ok(()), |check| check(draft));
         let connections = app.state::<ConnectionsState>();
