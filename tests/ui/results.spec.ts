@@ -1,6 +1,7 @@
 import { chooseConnection } from "./chooseConnection";
 import { test, expect, type Page } from "@playwright/test";
 import type { CommandArgs, CommandResult } from "../../src/ipc/commands";
+import type { Engine } from "../../src/ipc/generated/Engine";
 import { installNativeMock } from "./nativeMock";
 
 type TrackedCommand =
@@ -27,6 +28,8 @@ interface ResultFixture {
   heldCells: (() => void)[];
   numericSummary?: boolean;
   fitFixture?: boolean;
+  holdSort?: boolean;
+  finishSort?: () => void;
 }
 
 declare global {
@@ -35,8 +38,8 @@ declare global {
   }
 }
 
-async function fixture(page: Page) {
-  await installNativeMock(page, () => {
+async function fixture(page: Page, engine: Engine = "postgresql") {
+  const install = (engine: Engine) => {
     let clipboard = "";
     let finishFullExport:
       ((value: CommandResult<"export_query">) => void) | undefined;
@@ -58,12 +61,13 @@ async function fixture(page: Page) {
       },
     });
     const descriptors = new Map<string, CommandResult<"result_descriptor">>();
+    const chartResults = new Set<string>();
     const profiles = [
       {
         ...window.__nativeProfileDefaults,
         id: "p",
         name: "Result fixture",
-        engine: "postgresql" as const,
+        engine,
         host: "localhost",
         port: 5432,
         database: "test",
@@ -77,7 +81,7 @@ async function fixture(page: Page) {
     ];
     const session: CommandResult<"execute_query">["session"] = {
       profileId: "p",
-      engine: "postgresql",
+      engine,
       activity: "idle",
       transaction: "none",
       affinity: "unknown",
@@ -101,6 +105,7 @@ async function fixture(page: Page) {
             state.calls.push({ command: "execute_query", ...args });
             const failed = args.sql.includes("bad_name");
             const limited = args.sql.includes("limited_result");
+            const chart = args.sql.includes("chart_fixture");
             const result: CommandResult<"result_descriptor"> = {
               resultId: args.queryId,
               tableNodeId:
@@ -164,6 +169,17 @@ async function fixture(page: Page) {
                 },
               ],
             };
+            if (chart) {
+              chartResults.add(args.queryId);
+              result.rowsRetained = 6;
+              result.sets[0]!.rowCount = 4;
+              result.sets[0]!.columns = result.sets[0]!.columns.slice(0, 3);
+              for (const [index, column] of result.sets[0]!.columns.entries()) {
+                column.name = ["amount", "region", "quantity"][index]!;
+                column.nativeType = index === 1 ? "String" : "Int32";
+              }
+              result.sets[2]!.columns[1]!.nativeType = "integer";
+            }
             descriptors.set(args.queryId, result);
             const position = failed
               ? Array.from(args.sql.slice(0, args.sql.indexOf("bad_name")))
@@ -213,13 +229,25 @@ async function fixture(page: Page) {
           },
           result_viewport: (args) => {
             state.calls.push({ command: "result_viewport", ...args });
+            const chart = chartResults.has(args.resultId);
             return {
               rowStart: args.rowStart,
               columnStart: args.columnStart,
               rows: Array.from({ length: args.rowCount }, (_, r) =>
                 Array.from({ length: args.columnCount }, (_, c) => ({
-                  text:
-                    state.fitFixture && args.columnStart + c === 900
+                  text: chart
+                    ? ((args.setIndex === 2
+                        ? [
+                            ["North", "18"],
+                            ["West", "5"],
+                          ]
+                        : [
+                            ["10", "North", "2"],
+                            ["15", "West", "3"],
+                            ["5", "North", "1"],
+                            ["", "West", "4"],
+                          ])[args.rowStart + r]?.[args.columnStart + c] ?? "")
+                    : state.fitFixture && args.columnStart + c === 900
                       ? "A wide value held only in the pinned column cache"
                       : args.rowStart + r === 5000 &&
                           [3, 4].includes(args.columnStart + c)
@@ -235,9 +263,13 @@ async function fixture(page: Page) {
                                 args.rowStart + r > 0
                               ? "Запрос на недавно зарегистрированные устройства"
                               : `r${args.rowStart + r}c${args.columnStart + c}`,
-                  isNull: args.rowStart + r === 0 && args.columnStart + c === 1,
+                  isNull: chart
+                    ? args.rowStart + r === 3 && args.columnStart + c === 0
+                    : args.rowStart + r === 0 && args.columnStart + c === 1,
                   truncated:
-                    args.rowStart + r === 0 && args.columnStart + c === 2,
+                    !chart &&
+                    args.rowStart + r === 0 &&
+                    args.columnStart + c === 2,
                   encoding: "utf8" as const,
                 })),
               ),
@@ -371,6 +403,11 @@ async function fixture(page: Page) {
           },
           sort_result_rows: (args) => {
             state.calls.push({ command: "sort_result_rows", ...args });
+            if (state.holdSort) {
+              return new Promise<void>((resolve) => {
+                state.finishSort = resolve;
+              });
+            }
           },
           set_result_limits: () => {},
           set_result_active: () => {},
@@ -380,7 +417,8 @@ async function fixture(page: Page) {
         }),
       },
     });
-  });
+  };
+  await installNativeMock(page, install, engine);
   await page.goto("/");
   await chooseConnection(page, "p");
 }
@@ -636,6 +674,77 @@ async function run(page: Page, sql = "select synthetic_results") {
   await page.getByRole("button", { name: "Run query" }).click();
 }
 
+const chartEngines: Engine[] = ["postgresql", "clickhouse", "redshift"];
+for (const engine of chartEngines) {
+  test(`charts use the selected retained result set and report truncated coverage for ${engine}`, async ({
+    page,
+  }) => {
+    await fixture(page, engine);
+    await run(page, "SELECT * FROM limited_result /* chart_fixture */");
+    const chartTab = page.getByRole("tab", { name: "Chart", exact: true });
+    await chartTab.click();
+    const chart = page.getByRole("tabpanel", { name: "Chart" });
+    await expect(chart).toContainText("4 retained rows");
+    await expect(chart).toContainText(/truncated/i);
+    await expect(chart).toContainText("3 of 4 rows plotted");
+    await expect(chart.getByRole("img", { name: "Bar chart" })).toBeVisible();
+    const type = chart.getByLabel("Chart type");
+    await type.selectOption("pie");
+    await expect(chart.getByRole("img", { name: "Pie chart" })).toBeVisible();
+    await expect(chart).toContainText(/North.*15/);
+    await expect(chart).toContainText(/West.*15/);
+    await type.selectOption("line");
+    await expect(chart.getByRole("img", { name: "Line chart" })).toBeVisible();
+    await type.selectOption("scatter");
+    await chart.getByLabel("X column").selectOption({ label: "quantity" });
+    await expect(
+      chart.getByRole("img", { name: "Scatter chart" }),
+    ).toBeVisible();
+    await type.selectOption("histogram");
+    await chart.getByLabel("Value column").selectOption({ label: "quantity" });
+    await expect(chart.getByRole("img", { name: "Histogram" })).toBeVisible();
+    await expect(chart).toContainText("4 of 4 rows plotted");
+
+    const results = page.getByRole("tablist", { name: "Query result tabs" });
+    await results.getByRole("tab").nth(1).click();
+    await chartTab.click();
+    await expect(chart).toContainText("This result contains no rows.");
+    await results.getByRole("tab").nth(2).click();
+    await chartTab.click();
+    await type.selectOption("pie");
+    await expect(chart).toContainText("2 retained rows");
+    await expect(chart).toContainText(/North.*18/);
+    expect(
+      await page.evaluate(
+        () =>
+          window.__resultFixture.calls.filter(
+            (call) => call.command === "execute_query",
+          ).length,
+      ),
+    ).toBe(1);
+  });
+}
+
+test("chart waits for a pending result sort before reading rows", async ({
+  page,
+}) => {
+  await fixture(page);
+  await run(page, "SELECT * FROM limited_result /* chart_fixture */");
+  await page.evaluate(() => {
+    window.__resultFixture.holdSort = true;
+  });
+  await page.getByRole("columnheader", { name: /amount/ }).click();
+  await expect
+    .poll(() => page.evaluate(() => !!window.__resultFixture.finishSort))
+    .toBe(true);
+  await page.getByRole("tab", { name: "Chart", exact: true }).click();
+  const chart = page.getByRole("tabpanel", { name: "Chart" });
+  await expect(chart).toContainText("Waiting for the result to finish sorting");
+  await expect(chart.getByRole("img")).toHaveCount(0);
+  await page.evaluate(() => window.__resultFixture.finishSort?.());
+  await expect(chart.getByRole("img", { name: "Bar chart" })).toBeVisible();
+});
+
 test("result tabs show a recognizable query, per-set rows, duration, and partial state", async ({
   page,
 }) => {
@@ -676,6 +785,7 @@ test("navigates output panels and retained results with the arrow keys", async (
   await run(page);
   const panels = page.getByRole("tablist", { name: "Output panels" });
   const results = panels.getByRole("tab", { name: "Results" });
+  const chart = panels.getByRole("tab", { name: "Chart" });
   const messages = panels.getByRole("tab", { name: /Messages/ });
   const analysis = panels.getByRole("tab", { name: "Analysis" });
   await expect(analysis).toBeDisabled();
@@ -690,6 +800,9 @@ test("navigates output panels and retained results with the arrow keys", async (
   await page.keyboard.press("ArrowRight");
   await expect(results).toBeFocused();
   await expect(results).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(chart).toBeFocused();
+  await expect(chart).toHaveAttribute("aria-selected", "true");
 
   const resultList = page.getByRole("tablist", { name: "Query result tabs" });
   const resultTabs = resultList.getByRole("tab");

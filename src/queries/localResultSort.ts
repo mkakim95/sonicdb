@@ -45,6 +45,10 @@ function sortState(result: object, set: number) {
   return state;
 }
 
+export function resultSortPending(result: object, set: number) {
+  return sortState(result, set).value.busy;
+}
+
 export function useLocalResultSort(props: {
   result: ResultDescriptor;
   outcomeKey: object;

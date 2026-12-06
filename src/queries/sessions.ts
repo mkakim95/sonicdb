@@ -84,6 +84,8 @@ export interface QueryOutcome {
   messagesTruncated: boolean;
   /** Local provenance for rerunning a retained result as a full export. */
   exportSource?: QueryExportSource;
+  /** Original zero-based offset when this result came from Open Data. */
+  pageOffset?: number;
 }
 export interface TableReadContext {
   nodeId: string;

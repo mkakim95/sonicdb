@@ -9,7 +9,7 @@ import {
 } from "./postgresAnalysis";
 import type { QueryOutcome } from "./sessions";
 
-export type QueryOutputPanel = "results" | "messages" | "analysis";
+export type QueryOutputPanel = "results" | "chart" | "messages" | "analysis";
 export interface QueryAnalysisApi {
   load: typeof analysisApi.load;
   run: typeof postgresAnalysisApi.run;

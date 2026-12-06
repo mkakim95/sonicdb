@@ -314,6 +314,25 @@ async function openOrders(page: Page) {
   await expect(pager(page)).toBeVisible();
 }
 
+test("charts keep the original page range when a pinned result is revisited", async ({
+  page,
+}) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("501-1 000");
+  await page.getByRole("button", { name: "Pin result", exact: true }).click();
+  await pager(page).getByRole("button", { name: "Next page" }).click();
+  await expect(pager(page)).toContainText("1 001-1 203");
+  const resultTabs = page.getByRole("tablist", { name: "Query result tabs" });
+  await resultTabs.getByRole("tab").first().click();
+  await page.getByRole("tab", { name: "Chart", exact: true }).click();
+  const chart = page.getByRole("tabpanel", { name: "Chart" });
+  await expect(chart).toContainText("Page only · Rows 501–1 000");
+  await expect(chart).toContainText("500 of 500 rows plotted");
+  expect(await statements(page)).toHaveLength(3);
+});
+
 test("pages a relation forward to its end, and back to its first row", async ({
   page,
 }) => {

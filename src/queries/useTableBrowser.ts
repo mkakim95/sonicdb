@@ -124,6 +124,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
   ) {
     const page = pages[id];
     const sql = page?.sql;
+    const pageOffset = sql === text(id) ? page?.offset : undefined;
     const tableRead =
       page?.source.engine === "postgresql" && sql === text(id)
         ? {
@@ -135,6 +136,8 @@ export function useTableBrowser(options: TableBrowserOptions) {
           }
         : undefined;
     const result = await runQuery(id, fullDocument, tableRead, chosenOrigin);
+    if (result?.outcome && result.sql === sql && pageOffset !== undefined)
+      result.outcome.pageOffset = pageOffset;
     if (!page || pages[id] !== page || page.sql !== sql || !result) return;
     displayedSql[id] = result.sql;
     if (result.sql !== sql || text(id) !== sql) return;

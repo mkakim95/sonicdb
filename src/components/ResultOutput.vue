@@ -3,6 +3,7 @@ import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
 import {
   computed,
+  defineAsyncComponent,
   onBeforeUnmount,
   ref,
   toRaw,
@@ -34,10 +35,18 @@ import {
   summarizeSelection,
   type SelectionSummary,
 } from "../queries/selectionSummary";
-import { useQueryAnalysis } from "../queries/useQueryAnalysis";
+import {
+  useQueryAnalysis,
+  type QueryOutputPanel,
+} from "../queries/useQueryAnalysis";
 import { useResultSearch } from "../queries/useResultSearch";
+import { resultSortPending } from "../queries/localResultSort";
 import QueryAnalysisPanel from "./QueryAnalysisPanel.vue";
 import type { QueryExportSource } from "../queries/fullExport";
+
+const ResultChartPanel = defineAsyncComponent(
+  () => import("./ResultChartPanel.vue"),
+);
 const props = defineProps<{
   tabId: string;
   expanded?: boolean;
@@ -120,7 +129,7 @@ function openFullExport() {
 /** The arrow a header may draw, which is the `ORDER BY` in effect whenever
  *  that clause is one plain column. */
 const sort = computed(() => (props.page ? orderSort(props.page.order) : null));
-const panel = ref<"results" | "messages" | "analysis">("results");
+const panel = ref<QueryOutputPanel>("results");
 const {
   analysisOutcome,
   analysis,
@@ -146,7 +155,8 @@ const {
 });
 const analysisDisabled = computed(() => props.busy || !analysisOutcome.value);
 const panelTabStop = computed(() =>
-  panel.value === "analysis" && analysisDisabled.value
+  (panel.value === "analysis" && analysisDisabled.value) ||
+  (panel.value === "chart" && !chartSet.value)
     ? "results"
     : panel.value,
 );
@@ -380,6 +390,32 @@ const hasData = computed(
     result.value.status !== "evicted" &&
     result.value.sets.length > 0,
 );
+const chartSet = computed(() => {
+  const set =
+    hasData.value && !previewing.value && result.value?.sets[setIndex.value];
+  return set && set.columns.length ? set : null;
+});
+const chartKey = computed(() => `${result.value?.resultId}:${setIndex.value}`);
+const openedChart = ref("");
+function openChart() {
+  openedChart.value = chartKey.value;
+  panel.value = "chart";
+}
+const chartPartial = computed(() => {
+  if (
+    result.value?.limitReason ||
+    result.value?.status === "truncated" ||
+    props.outcome?.status === "truncated"
+  )
+    return "truncated";
+  return props.outcome?.status === "completed" &&
+    result.value?.status === "completed"
+    ? null
+    : "incomplete";
+});
+watch(chartSet, (set) => {
+  if (!set && panel.value === "chart") panel.value = "results";
+});
 const incomplete = computed(
   () =>
     !!props.outcome &&
@@ -420,8 +456,18 @@ const outputStatus = computed(() => {
           :tabindex="panelTabStop === 'results' ? 0 : -1"
           @click="panel = 'results'"
         >
-          Results</button
-        ><button
+          Results
+        </button>
+        <button
+          role="tab"
+          :aria-selected="panel === 'chart'"
+          :tabindex="panelTabStop === 'chart' ? 0 : -1"
+          :disabled="!chartSet"
+          @click="openChart"
+        >
+          Chart
+        </button>
+        <button
           role="tab"
           :aria-selected="panel === 'messages'"
           :tabindex="panelTabStop === 'messages' ? 0 : -1"
@@ -899,7 +945,12 @@ const outputStatus = computed(() => {
       @run-postgres-analysis="runPostgresAnalysis"
       @refresh-analysis="refreshAnalysis"
     />
-    <div v-else class="messages-panel" role="tabpanel" aria-label="Messages">
+    <div
+      v-else-if="panel === 'messages'"
+      class="messages-panel"
+      role="tabpanel"
+      aria-label="Messages"
+    >
       <p v-if="copyMessageStatus" role="status">{{ copyMessageStatus }}</p>
       <template v-if="messageOutcome">
         <p v-if="!messageOutcome.messages?.length">
@@ -952,6 +1003,18 @@ const outputStatus = computed(() => {
         <p>Query status, timing and database messages will appear here.</p>
       </div>
     </div>
+    <ResultChartPanel
+      v-if="chartSet && result && outcome && openedChart === chartKey"
+      v-show="panel === 'chart'"
+      :key="chartKey"
+      :active="panel === 'chart'"
+      :result-id="result.resultId"
+      :set-index="setIndex"
+      :set="chartSet"
+      :page-offset="setIndex === 0 ? outcome.pageOffset : undefined"
+      :sorting="resultSortPending(outcome, setIndex)"
+      :partial="chartPartial"
+    />
   </section>
   <CsvImportDialog
     v-if="csvImport"

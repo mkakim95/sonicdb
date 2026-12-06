@@ -2,6 +2,7 @@ import { nextTick, ref } from "vue";
 import { formatCount } from "../formatCount";
 import { resultErrorText } from "./resultError";
 import { resultApi, type ResultDescriptor } from "./results";
+import type { QueryOutputPanel } from "./useQueryAnalysis";
 
 interface CellPosition {
   row: number;
@@ -19,7 +20,7 @@ export function useResultSearch(options: {
   setIndex: () => number;
   hasData: () => boolean;
   previewing: () => boolean;
-  panel: () => "results" | "messages" | "analysis";
+  panel: () => QueryOutputPanel;
   grid: () => ResultSearchGrid | null;
   input: () => Pick<HTMLInputElement, "focus" | "select"> | null;
   api?: Pick<typeof resultApi, "find">;
