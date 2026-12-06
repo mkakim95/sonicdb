@@ -192,10 +192,8 @@ AND pg_catalog.has_any_column_privilege(c.oid,'SELECT')";
         assert!(DATABASES_SQL.contains("d.datallowconn AND NOT d.datistemplate"));
         // The chosen databases narrow the query rather than its reply, so the
         // cap counts what was chosen; and they are bound, like every other name.
-        assert!(
-            DATABASES_SQL
-                .contains("(pg_catalog.cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[]))")
-        );
+        assert!(DATABASES_SQL
+            .contains("(pg_catalog.cardinality($2::text[]) = 0 OR d.datname = ANY($2::text[]))"));
         assert!(
             DATABASES_SQL.find("AND (pg_catalog.cardinality").unwrap()
                 < DATABASES_SQL.find("LIMIT $1").unwrap()

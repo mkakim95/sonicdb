@@ -542,11 +542,9 @@ mod tests {
             warnings("DELETE users;", &Engine::Redshift).unwrap(),
             vec![Warning::DeleteWithoutWhere]
         );
-        assert!(
-            warnings("DELETE users WHERE id = 1;", &Engine::Redshift)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(warnings("DELETE users WHERE id = 1;", &Engine::Redshift)
+            .unwrap()
+            .is_empty());
         assert_eq!(
             warnings(
                 "ALTER TABLE db.public.users DROP COLUMN email",

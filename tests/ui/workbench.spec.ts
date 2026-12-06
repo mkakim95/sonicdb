@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { storedWorkspace } from "./workspaceStorage";
 const modifier = process.platform === "darwin" ? "Meta" : "Control";
 
 test.beforeEach(async ({ page }) => {
@@ -27,6 +28,9 @@ test("open SQL tabs survive a reload without a discard warning", async ({
   await editor(page).fill("SELECT 1;");
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await editor(page).fill("DELETE FROM draft;");
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs.map((tab) => tab.doc))
+    .toEqual(["SELECT 1;", "DELETE FROM draft;"]);
   expect(
     await page.evaluate(() => {
       const event = new Event("beforeunload", { cancelable: true });

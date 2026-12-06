@@ -59,8 +59,7 @@ impl Observer {
                 if length < 4 || (self.ready && length != 5) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                self.description =
-                    self.suppress_catalog_responses == 0 && self.header[0] == b'T';
+                self.description = self.suppress_catalog_responses == 0 && self.header[0] == b'T';
                 self.message = self.suppress_catalog_responses == 0
                     && matches!(self.header[0], b'N' | b'E' | b'C');
                 if self.header[0] == b'T' && (length > 1024 * 1024 || self.descriptions.len() >= 32)
