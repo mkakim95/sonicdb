@@ -60,6 +60,23 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
             let mut top = Vec::new();
             let mut children = Vec::new();
             while i < end && !matches!(tokens[i], Token::Symbol(b';')) {
+                // PostgreSQL treats U&"name" [UESCAPE 'c'] as one identifier.
+                // Keep the raw tokens intact for EXPLAIN and read-only checks.
+                if *engine == Engine::PostgreSql
+                    && tokens[i].is_word("U")
+                    && matches!(
+                        &tokens[i + 1..end],
+                        [Token::Symbol(b'&'), Token::Identifier(_), ..]
+                    )
+                {
+                    top.push(i + 2);
+                    i += 3;
+                    if matches!(&tokens[i..end], [keyword, Token::Value(_), ..] if keyword.is_word("UESCAPE"))
+                    {
+                        i += 2;
+                    }
+                    continue;
+                }
                 top.push(i);
                 if matches!(tokens[i], Token::Symbol(b'(')) {
                     children.push((i + 1, closes[i]));
@@ -131,7 +148,7 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
                 Some(Warning::UpdateWithoutWhere)
             } else if start == 0
                 && tokens[command].is_word("ALTER")
-                && alter_drops_data(tokens, &top[command_at..])
+                && alter_drops_data(tokens, &top[command_at..], engine)
             {
                 Some(Warning::AlterDrop)
             } else if start == 0 && tokens[command].is_word("DROP") {
@@ -156,7 +173,7 @@ fn inspect_tokens(tokens: &[Token<'_>], engine: &Engine) -> Result<Vec<Warning>,
 /// `DROP PARTITION` and `DROP PART` delete rows. Dropping a constraint, an
 /// index, a projection or statistics deletes no data. Actions are separated
 /// by top-level commas, and each starts with its verb.
-fn alter_drops_data(tokens: &[Token<'_>], statement: &[usize]) -> bool {
+fn alter_drops_data(tokens: &[Token<'_>], statement: &[usize], engine: &Engine) -> bool {
     let token = |i: usize| statement.get(i).map(|index| &tokens[*index]);
     let word = |i: usize, expected: &str| token(i).is_some_and(|t| t.is_word(expected));
     if !word(0, "ALTER") || !word(1, "TABLE") {
@@ -184,15 +201,12 @@ fn alter_drops_data(tokens: &[Token<'_>], statement: &[usize]) -> bool {
     let mut action_start = true;
     while let Some(current) = token(i) {
         if action_start && current.is_word("DROP") {
-            let keeps_data = [
-                "CONSTRAINT",
-                "INDEX",
-                "PROJECTION",
-                "STATISTICS",
-                "STATISTIC",
-            ]
-            .iter()
-            .any(|verb| word(i + 1, verb));
+            // PostgreSQL allows DROP <column> without the COLUMN keyword.
+            let keeps_data = word(i + 1, "CONSTRAINT")
+                || (*engine == Engine::ClickHouse
+                    && ["INDEX", "PROJECTION", "STATISTICS", "STATISTIC"]
+                        .iter()
+                        .any(|verb| word(i + 1, verb)));
             if !keeps_data {
                 return true;
             }
@@ -291,6 +305,43 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn postgres_unicode_identifiers_preserve_statement_structure() {
+        let pg = |sql| warnings(sql, &Engine::PostgreSql).unwrap();
+        for sql in [
+            r#"ALTER TABLE U&"t" DROP COLUMN c"#,
+            r#"ALTER TABLE ONLY u&"s".U&"t!0062" UESCAPE '!' DROP c"#,
+        ] {
+            assert_eq!(pg(sql), [Warning::AlterDrop], "{sql}");
+        }
+        assert_eq!(
+            pg(r#"WITH U&"x" AS (SELECT 1) UPDATE t SET flag = true"#),
+            [Warning::UpdateWithoutWhere]
+        );
+        assert_eq!(
+            pg(r#"WITH a AS (SELECT 1), u&"!0078" UESCAPE '!' (id) AS (SELECT 2) DELETE FROM t"#),
+            [Warning::DeleteWithoutWhere]
+        );
+        for sql in [
+            r#"WITH U&"x" AS (SELECT 1) UPDATE t SET flag = true WHERE id = 1"#,
+            r#"ALTER TABLE U&"t" ALTER COLUMN c DROP DEFAULT"#,
+            r#"ALTER TABLE U&"t" DROP CONSTRAINT k"#,
+        ] {
+            assert!(pg(sql).is_empty(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_shorthand_drop_can_name_a_column_after_a_clickhouse_object() {
+        for name in ["index", "projection", "statistics", "statistic"] {
+            let sql = format!("ALTER TABLE t DROP {name}");
+            assert_eq!(
+                warnings(&sql, &Engine::PostgreSql).unwrap(),
+                [Warning::AlterDrop]
+            );
+        }
+    }
 
     #[test]
     fn dangerous_sql_requires_confirmation() {
