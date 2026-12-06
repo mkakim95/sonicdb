@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   computed,
-  nextTick,
   onMounted,
   onScopeDispose,
   ref,
@@ -35,9 +34,10 @@ import { metadataApi } from "../metadata/api";
 const props = defineProps<{
   active: boolean;
   target: DiagramTarget;
+  focusTable?: string;
   profile?: ConnectionProfile;
 }>();
-const emit = defineEmits<{ ready: [] }>();
+const emit = defineEmits<{ ready: []; tableFocused: [] }>();
 const viewport = useTemplateRef<HTMLElement>("viewport");
 const picture = useTemplateRef<SVGSVGElement>("picture");
 const id = useId();
@@ -70,6 +70,7 @@ async function load(refresh = false) {
       props.target,
       refresh,
       controller.signal,
+      props.focusTable,
     );
     if (controller.signal.aborted) return;
     graph.value = data;
@@ -80,8 +81,6 @@ async function load(refresh = false) {
       !data.relationships.some(({ id }) => id === relationshipId.value)
     )
       relationshipId.value = "";
-    await nextTick();
-    if (props.active) fit();
   } catch (cause) {
     if (!controller.signal.aborted) error.value = errorText(cause);
   } finally {
@@ -128,12 +127,6 @@ onMounted(() => {
   if (viewport.value) resize.observe(viewport.value);
 });
 onScopeDispose(() => resize?.disconnect());
-watch(
-  () => props.active,
-  (active) => {
-    if (active && !hasFit) void nextTick(fit);
-  },
-);
 
 function zoom(factor: number, center?: { x: number; y: number }) {
   const { x, y, scale } = camera.value;
@@ -286,6 +279,7 @@ function chooseTable(id: string) {
       height * 0.35 - (position.y + Math.min(position.height / 2, 110)) * scale,
     scale,
   };
+  hasFit = true;
 }
 function searchKey(event: KeyboardEvent) {
   if (event.key === "Escape") {
@@ -352,8 +346,8 @@ async function download() {
   }
 }
 watch(
-  [() => props.active, authorized],
-  ([active, allowed]) => {
+  [() => props.active, authorized, () => props.focusTable, layout, busy],
+  ([active, allowed, focusTable, sheet, loading], [, , , previousSheet]) => {
     if (!allowed) {
       request?.abort();
       request = undefined;
@@ -362,11 +356,19 @@ watch(
       error.value = "";
       hasFit = false;
       clearSelection();
-    } else if (active && !graph.value && !error.value) {
+      return;
+    }
+    if (!active || loading) return;
+    if (focusTable && sheet?.byId.get(focusTable)?.table.external === false) {
+      chooseTable(focusTable);
+      emit("tableFocused");
+    } else if (!error.value && (!sheet || focusTable)) {
       void load();
+    } else if (sheet && (!hasFit || sheet !== previousSheet)) {
+      fit();
     }
   },
-  { immediate: true },
+  { immediate: true, flush: "post" },
 );
 </script>
 

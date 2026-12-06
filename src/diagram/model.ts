@@ -56,6 +56,7 @@ export async function loadDiagram(
   scope: DiagramTarget,
   refresh: boolean,
   signal: AbortSignal,
+  focusTable?: string,
 ): Promise<Diagram> {
   const { profileId, database, namespace } = scope;
   const clickhouse = database === null;
@@ -80,6 +81,11 @@ export async function loadDiagram(
       ? [ref(namespace, item.relation)]
       : [];
   });
+  if (focusTable && !scoped.some(({ id }) => id === focusTable)) {
+    const table = parseRelationId(focusTable);
+    if (table && table.database === database && table.namespace === namespace)
+      scoped.push(ref(namespace, table.relation));
+  }
   const related = new Map<string, TableRef>();
   const addRelationship = (
     name: string,

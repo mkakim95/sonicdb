@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import TableDesigner from "./TableDesigner.vue";
 import { designerMode, columnTableId } from "../designer/entry";
-import { diagramTarget, type DiagramTarget } from "../diagram/target";
+import { diagramRequest, type DiagramRequest } from "../diagram/target";
 import type {
   DesignerMode,
   DesignerHandoff,
@@ -75,7 +75,7 @@ const emit = defineEmits<{
   remove: [profile: ConnectionProfile];
   duplicate: [profile: ConnectionProfile];
   monitor: [profile: ConnectionProfile];
-  diagram: [target: DiagramTarget];
+  diagram: [request: DiagramRequest];
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
   renameFolder: [name: string];
@@ -273,9 +273,6 @@ function objectItems(
   if (node.kind === "namespace") {
     const create = containerMenu(node, profile.engine, profile.readOnly);
     return [
-      ...(desktop && diagramTarget(profile, node)
-        ? [{ id: "diagram", label: "ER Diagram", glyph: "▧" }]
-        : []),
       ...create,
       {
         id: "copy",
@@ -298,6 +295,7 @@ function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
     connectionItems(profile),
   );
 }
+const diagramItem = { id: "diagram", label: "ER Diagram", glyph: "▧" };
 function openNodeMenu(
   event: MouseEvent | KeyboardEvent,
   profileId: string,
@@ -311,9 +309,7 @@ function openNodeMenu(
     void treeMenu.value?.openAt(event, `Database ${node.name}`, [
       { id: "console", label: "New query console", glyph: "›_" },
       ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
-      ...(desktop && diagramTarget(profile, node)
-        ? [{ id: "diagram", label: "ER Diagram", glyph: "▧" }]
-        : []),
+      ...(desktop && diagramRequest(profile, node) ? [diagramItem] : []),
       ...containerMenu(node, profile.engine, profile.readOnly),
       { id: "copy", label: "Copy name", glyph: "⎘", separated: true },
     ]);
@@ -322,6 +318,10 @@ function openNodeMenu(
   const items = fromSearch
     ? objectMenu(node, true)
     : objectItems(profile, node);
+  if (desktop && diagramRequest(profile, node)) {
+    const ddlIndex = items.findIndex(({ id }) => id === "ddl");
+    items.splice(ddlIndex + 1, 0, diagramItem);
+  }
   if (qualifiedName(profile, node))
     items.push(
       {
@@ -528,8 +528,8 @@ function chooseFromMenu(id: string) {
   if (!target) return;
   const { profile } = target;
   if (id === "diagram" && target.kind !== "connection") {
-    const scope = diagramTarget(profile, target.node);
-    if (scope) emit("diagram", scope);
+    const request = diagramRequest(profile, target.node);
+    if (request) emit("diagram", request);
     return;
   }
   if (id.startsWith("folder:") && target.kind === "connection") {

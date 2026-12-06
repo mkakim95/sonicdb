@@ -236,26 +236,27 @@ async function native(page: Page) {
                 const orders = nodeId.endsWith(`${unit}orders`);
                 return {
                   view: false,
-                  columns: ["tenant_id", orders ? "customer_id" : "id"].map(
-                    (name) => ({
-                      name,
-                      dataType: "integer",
-                      notNull: true,
-                      hasDefault: false,
-                      generated: false,
-                      identityAlways: false,
-                    }),
-                  ),
+                  columns: (orders
+                    ? ["tenant_id", "id", "customer_id"]
+                    : nodeId.endsWith(`${unit}line_items`)
+                      ? ["tenant_id", "id", "order_id"]
+                      : ["tenant_id", "id"]
+                  ).map((name) => ({
+                    name,
+                    dataType: "integer",
+                    notNull: true,
+                    hasDefault: false,
+                    generated: false,
+                    identityAlways: false,
+                  })),
                   rowKey: null,
-                  keys: orders
-                    ? []
-                    : [
-                        {
-                          name: "customer_pk",
-                          kind: "primary",
-                          columns: ["tenant_id", "id"],
-                        },
-                      ],
+                  keys: [
+                    {
+                      name: `${nodeId.split(unit).at(-1)}_pk`,
+                      kind: "primary",
+                      columns: ["tenant_id", "id"],
+                    },
+                  ],
                   foreignKeys: orders
                     ? [
                         {
@@ -267,7 +268,17 @@ async function native(page: Page) {
                         },
                       ]
                     : [],
-                  referencedBy: [],
+                  referencedBy: orders
+                    ? [
+                        {
+                          name: "line_items_order_fk",
+                          sourceNamespace: "sales",
+                          sourceRelation: "line_items",
+                          columns: ["tenant_id", "order_id"],
+                          targetColumns: ["tenant_id", "id"],
+                        },
+                      ]
+                    : [],
                   indexes: [],
                 };
               },
@@ -388,6 +399,69 @@ test("a schema opens an ER diagram with searchable cross-schema composite relati
   await page.getByRole("tab", { name: "Warehouse — console" }).click();
   await expect(page.getByLabel("SQL editor")).toBeVisible();
   expect(await executed(page)).toEqual([]);
+});
+
+test("a table opens its ER diagram and shows incoming and outgoing relationships", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).click();
+  const orders = tree(page).getByRole("treeitem", { name: "orders" });
+  const diagramTab = page.getByRole("tab", { name: "public — ER Diagram" });
+  const panel = page.getByRole("region", { name: "ER Diagram", exact: true });
+  const details = panel.getByRole("complementary", {
+    name: "Diagram selection",
+  });
+  const openOrdersDiagram = async () => {
+    await orders.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+  };
+
+  await openOrdersDiagram();
+  await expect(diagramTab).toHaveAttribute("aria-selected", "true");
+  const card = panel.getByRole("button", { name: "public.orders", exact: true });
+  await expect(card).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    details.getByRole("button", { name: /orders_customer_fk/ }),
+  ).toContainText("public.orders → sales.customers");
+  await expect(
+    details.getByRole("button", { name: /line_items_order_fk/ }),
+  ).toContainText("sales.line_items → public.orders");
+
+  const search = panel.getByRole("combobox", { name: "Find table" });
+  await search.fill("customers");
+  await search.press("Enter");
+  await expect(card).toHaveAttribute("aria-pressed", "false");
+  await openOrdersDiagram();
+  await expect(diagramTab).toHaveCount(1);
+  await expect(card).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a table found by search can be selected outside a truncated diagram listing", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  await page.evaluate(() => {
+    (window as any).__metadataTest.truncated = true;
+  });
+  const schema = tree(page).getByRole("treeitem", { name: "public" });
+  await schema.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+  const panel = page.getByRole("region", { name: "ER Diagram", exact: true });
+  await expect(
+    panel.getByRole("button", { name: "public.orders", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("searchbox", { name: "Search objects" }).fill("shipments");
+  await page
+    .getByRole("button", { name: "analytics.public.shipments" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+  await expect(
+    panel.getByRole("button", { name: "public.shipments", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
 });
 
 test("switching through a diagram preserves the SQL draft and its scroll position", async ({

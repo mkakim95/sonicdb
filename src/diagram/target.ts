@@ -1,4 +1,6 @@
 import type { ConnectionProfile } from "../connections/types";
+import { relationHintKind } from "../metadata/objectActions";
+import { parseRelationId } from "../metadata/tableData";
 import { SEPARATOR } from "../metadata/tree";
 import type { MetadataNode } from "../metadata/types";
 
@@ -7,6 +9,11 @@ export interface DiagramTarget {
   targetKey: string | null;
   database: string | null;
   namespace: string;
+}
+
+export interface DiagramRequest {
+  target: DiagramTarget;
+  tableId?: string;
 }
 
 export function parseDiagramTarget(value: unknown): value is DiagramTarget {
@@ -24,15 +31,17 @@ export function parseDiagramTarget(value: unknown): value is DiagramTarget {
 export const validName = (value: unknown): value is string =>
   typeof value === "string" && !!value && !value.includes(SEPARATOR);
 
-export function diagramTarget(
+export function diagramRequest(
   profile: ConnectionProfile,
   node: MetadataNode,
-): DiagramTarget | null {
+): DiagramRequest | null {
+  const clickhouse = profile.engine === "clickhouse";
   const [kind, ...parts] = node.id.split(SEPARATOR);
   let database: string | null;
   let namespace: string;
+  let tableId: string | undefined;
   if (
-    profile.engine === "clickhouse" &&
+    clickhouse &&
     node.kind === "database" &&
     kind === "d" &&
     parts.length === 1
@@ -40,12 +49,17 @@ export function diagramTarget(
     database = null;
     namespace = parts[0]!;
   } else if (
-    profile.engine !== "clickhouse" &&
+    !clickhouse &&
     node.kind === "namespace" &&
     kind === "n" &&
     parts.length === 2
   ) {
     [database, namespace] = parts as [string, string];
+  } else if (relationHintKind(node.kind) === "table") {
+    const table = parseRelationId(node.id);
+    if (!table || clickhouse !== (table.database === null)) return null;
+    ({ database, namespace } = table);
+    tableId = node.id;
   } else return null;
   const target = {
     profileId: profile.id,
@@ -53,5 +67,5 @@ export function diagramTarget(
     database,
     namespace,
   };
-  return parseDiagramTarget(target) ? target : null;
+  return parseDiagramTarget(target) ? { target, tableId } : null;
 }

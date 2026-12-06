@@ -9,6 +9,7 @@ import {
   nextTick,
   defineAsyncComponent,
   inject,
+  reactive,
   ref,
   useTemplateRef,
   watch,
@@ -73,7 +74,7 @@ import WorkbenchNotices from "./components/WorkbenchNotices.vue";
 import AppUpdates from "./components/AppUpdates.vue";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
-import type { DiagramTarget } from "./diagram/target";
+import type { DiagramRequest, DiagramTarget } from "./diagram/target";
 import "./style.css";
 
 const ErDiagram = defineAsyncComponent(
@@ -140,6 +141,7 @@ const diagramTabs = computed(() =>
     diagram ? [{ id, target: diagram }] : [],
   ),
 );
+const diagramFocus = reactive(new Map<string, string>());
 const {
   sidebarWidth,
   resultsHeight,
@@ -681,7 +683,7 @@ function addTab() {
 }
 const diagramTitle = (target: DiagramTarget) =>
   `${target.namespace} — ER Diagram`;
-function openDiagram(target: DiagramTarget) {
+function openDiagram({ target, tableId }: DiagramRequest) {
   const existing = diagramTabs.value.find(
     ({ target: current }) =>
       current.profileId === target.profileId &&
@@ -689,11 +691,10 @@ function openDiagram(target: DiagramTarget) {
       current.database === target.database &&
       current.namespace === target.namespace,
   );
-  if (existing) activateTab(existing.id);
-  else {
-    editor.value?.captureScroll();
-    workspace.addDiagram(target, diagramTitle(target));
-  }
+  if (!existing) editor.value?.captureScroll();
+  const tab = existing ?? workspace.addDiagram(target, diagramTitle(target));
+  if (tableId) diagramFocus.set(tab.id, tableId);
+  if (existing) activateTab(tab.id);
 }
 function readSaveableSql() {
   // Keep the selection when present, otherwise the whole tab.
@@ -964,6 +965,7 @@ async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
   closeTable(id);
+  diagramFocus.delete(id);
   queryParametersDialog.value?.forget(id);
   close(id, discard);
 }
@@ -1233,10 +1235,12 @@ const paletteCommands = computed(() =>
           :key="tab.id"
           :active="activeId === tab.id"
           :target="tab.target"
+          :focus-table="diagramFocus.get(tab.id)"
           :profile="
             profiles.find((profile) => profile.id === tab.target.profileId)
           "
           @ready="editorReady"
+          @table-focused="diagramFocus.delete(tab.id)"
         />
         <QueryControls
           v-if="!activeTab.diagram"
