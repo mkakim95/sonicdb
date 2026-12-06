@@ -136,6 +136,16 @@ impl PostgresCatalog {
     }
 
     /// Read a relation's columns and keys uncached in its own database.
+    pub async fn diagram_relation(
+        &mut self,
+        id: &NodeId,
+    ) -> Result<relation::RelationInfo, String> {
+        if self.draft.engine == Engine::Redshift {
+            return redshift::relation_for_view(self, id, true).await;
+        }
+        self.relation(id).await
+    }
+
     pub async fn relation(&mut self, id: &NodeId) -> Result<relation::RelationInfo, String> {
         if self.draft.engine == Engine::Redshift {
             return redshift::relation(self, id).await;

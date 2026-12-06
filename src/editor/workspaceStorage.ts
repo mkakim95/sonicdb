@@ -94,6 +94,7 @@ function sameTab(previous: StoredTab | undefined, next: StoredTab): boolean {
     previous.binding === next.binding &&
     previous.auto === next.auto &&
     previous.table === next.table &&
+    previous.diagram === next.diagram &&
     previous.file === next.file &&
     previous.fileTitleAuto === next.fileTitleAuto
   );

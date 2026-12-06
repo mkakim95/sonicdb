@@ -23,6 +23,26 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("restores an ER diagram beside the original SQL draft", () => {
+    const create = (doc = "") => EditorState.create({ doc });
+    const workspace = new Workspace(create);
+    workspace.setText(workspace.active.id, "SELECT 1;");
+    const target = {
+      profileId: "warehouse",
+      targetKey: "route-1",
+      database: "analytics",
+      namespace: "public",
+    };
+    const diagram = workspace.addDiagram(target, "public — ER Diagram");
+    const restored = new Workspace(
+      create,
+      parseWorkspace(JSON.stringify(workspace.snapshot())),
+    );
+    expect(restored.active.id).toBe(diagram.id);
+    expect(restored.active.diagram).toEqual(target);
+    expect(restored.tabs[0].state.doc.toString()).toBe("SELECT 1;");
+    expect(restored.setFile(diagram.id, file, "")).toBe(false);
+  });
   it("reopens a saved workspace with more than a thousand tabs", () => {
     const create = (doc = "") => EditorState.create({ doc });
     const workspace = new Workspace(create);

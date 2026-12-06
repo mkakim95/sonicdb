@@ -7,6 +7,7 @@ import {
   triggerRef,
 } from "vue";
 import type { EditorState } from "@codemirror/state";
+import type { DiagramTarget } from "../diagram/target";
 import { Workspace, type ConsoleBinding, type SqlTab } from "./workspace";
 import type { TableTabSnapshot } from "../queries/tableTabSnapshot";
 import { hashSqlText, type SqlFileBinding } from "./sqlFiles";
@@ -32,6 +33,7 @@ export interface TabSummary {
   file?: SqlFileBinding;
   fileDirty: boolean;
   table?: boolean;
+  diagram?: DiagramTarget;
 }
 
 /** Keep CodeMirror state raw and publish editor and tab changes independently. */
@@ -65,6 +67,7 @@ export function useWorkspace(
       auto: !!tab.auto,
       file: tab.file,
       ...(tab.table ? { table: true } : {}),
+      ...(tab.diagram ? { diagram: tab.diagram } : {}),
       fileDirty: model.value.isFileDirty(tab),
     })),
   );
@@ -318,6 +321,12 @@ export function useWorkspace(
     addFile: (doc: string, file: SqlFileBinding) =>
       mutate((workspace) => {
         const tab = workspace.addFile(doc, file);
+        visit(tab.id);
+        return tab;
+      }),
+    addDiagram: (target: DiagramTarget, title: string) =>
+      mutate((workspace) => {
+        const tab = workspace.addDiagram(target, title);
         visit(tab.id);
         return tab;
       }),

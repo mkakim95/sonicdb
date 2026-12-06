@@ -108,7 +108,12 @@ export function useSqlFiles(
 
   async function save(id = workspace.activeId.value): Promise<boolean> {
     const state = workspace.getState(id);
-    if (!state || !acquire(id)) return false;
+    if (
+      !state ||
+      workspace.tabs.value.some((tab) => tab.id === id && tab.diagram) ||
+      !acquire(id)
+    )
+      return false;
     failure.value = null;
     const text = state.doc.toString();
     const file = workspace.getFile(id);
@@ -140,7 +145,12 @@ export function useSqlFiles(
 
   async function saveAs(id = workspace.activeId.value): Promise<boolean> {
     const state = workspace.getState(id);
-    if (!state || !acquire(id)) return false;
+    if (
+      !state ||
+      workspace.tabs.value.some((tab) => tab.id === id && tab.diagram) ||
+      !acquire(id)
+    )
+      return false;
     failure.value = null;
     const text = state.doc.toString();
     const file = workspace.getFile(id);

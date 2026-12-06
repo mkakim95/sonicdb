@@ -7,7 +7,9 @@ use super::{
         ObjectScope, ObjectSql,
     },
     postgres::{search_result, PostgresCatalog, QUERY_TIMEOUT},
-    relation::{ForeignKey, Key, RedshiftTableInfo, RelationColumn, RelationInfo, RowKeyKind},
+    relation::{
+        ForeignKey, Key, RedshiftTableInfo, Reference, RelationColumn, RelationInfo, RowKeyKind,
+    },
 };
 use crate::connections::model::Engine;
 use std::collections::{BTreeSet, HashMap};
@@ -366,6 +368,7 @@ pub(super) async fn children(
                 database.as_deref().unwrap_or(&default_database),
                 namespace,
                 relation,
+                false,
             )
             .await?;
             let mut columns: Vec<_> = info
@@ -445,6 +448,7 @@ pub(super) async fn children(
                 database.as_deref().unwrap_or(&default_database),
                 namespace,
                 relation,
+                false,
             )
             .await?;
             super::relation::group_nodes(&info, database, namespace, relation, *group)
@@ -560,6 +564,14 @@ pub(super) async fn relation(
     catalog: &mut PostgresCatalog,
     id: &NodeId,
 ) -> Result<RelationInfo, String> {
+    relation_for_view(catalog, id, false).await
+}
+
+pub(super) async fn relation_for_view(
+    catalog: &mut PostgresCatalog,
+    id: &NodeId,
+    diagram: bool,
+) -> Result<RelationInfo, String> {
     let NodeId::Relation {
         database,
         namespace,
@@ -576,6 +588,7 @@ pub(super) async fn relation(
         &database,
         namespace,
         relation,
+        diagram,
     )
     .await
 }
@@ -631,6 +644,7 @@ async fn read_relation(
     database: &str,
     namespace: &str,
     name: &str,
+    diagram: bool,
 ) -> Result<RelationInfo, String> {
     let kind = kind(client, database, namespace, name).await?;
     let external = kind == MetadataKind::ExternalTable;
@@ -757,9 +771,12 @@ async fn read_relation(
             .first()
             .map_or("", |row| dist_style(row.get(0)))
             .to_owned();
-        constraints(client, namespace, name)
-            .await
-            .unwrap_or_default()
+        let keys = constraints(client, namespace, name).await;
+        if diagram {
+            keys?
+        } else {
+            keys.unwrap_or_default()
+        }
     } else {
         (Vec::new(), Vec::new())
     };
@@ -770,7 +787,11 @@ async fn read_relation(
         row_key: None,
         keys,
         foreign_keys,
-        referenced_by: Vec::new(),
+        referenced_by: if diagram && kind == MetadataKind::Table {
+            incoming_references(client, namespace, name).await?
+        } else {
+            Vec::new()
+        },
         indexes: Vec::new(),
     })
 }
@@ -864,6 +885,62 @@ pub(super) async fn constraints(
 }
 
 type AttributeNames = HashMap<(u32, i16), String>;
+
+pub(super) async fn incoming_references(
+    client: &Client,
+    namespace: &str,
+    relation: &str,
+) -> Result<Vec<Reference>, String> {
+    let rows = query(client, "SELECT k.conname::varchar, sn.nspname::varchar, sc.relname::varchar,
+        k.conkey::varchar, k.confkey::varchar, sc.oid::varchar, tc.oid::varchar
+        FROM pg_catalog.pg_constraint k
+        JOIN pg_catalog.pg_class tc ON tc.oid = k.confrelid
+        JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace
+        JOIN pg_catalog.pg_class sc ON sc.oid = k.conrelid
+        JOIN pg_catalog.pg_namespace sn ON sn.oid = sc.relnamespace
+        WHERE tn.nspname = $1 AND tc.relname = $2 AND k.contype = 'f'
+          AND has_table_privilege(quote_ident(sn.nspname::varchar) || '.' || quote_ident(sc.relname::varchar), 'select')
+        ORDER BY sn.nspname, sc.relname, k.conname LIMIT 200",
+        &[&namespace, &relation]).await?;
+    let entries: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row,
+                relation_oid(row, 5)?,
+                relation_oid(row, 6)?,
+                constraint_ids(row.try_get::<_, &str>(3).ok()?)?,
+                constraint_ids(row.try_get::<_, &str>(4).ok()?)?,
+            ))
+        })
+        .collect();
+    let attributes = attribute_names(
+        client,
+        entries
+            .iter()
+            .flat_map(|(_, source, target, from, to)| {
+                from.iter()
+                    .map(|number| (*source, *number))
+                    .chain(to.iter().map(|number| (*target, *number)))
+            })
+            .collect(),
+    )
+    .await?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|(row, source, target, from, to)| {
+            let columns = constraint_columns(source, &from, &attributes)?;
+            let target_columns = constraint_columns(target, &to, &attributes)?;
+            Some(Reference {
+                name: row.try_get(0).ok()?,
+                source_namespace: row.try_get(1).ok()?,
+                source_relation: row.try_get(2).ok()?,
+                columns,
+                target_columns,
+            })
+        })
+        .collect())
+}
 
 fn relation_oid(row: &Row, index: usize) -> Option<u32> {
     row.try_get::<_, &str>(index).ok()?.parse().ok()
@@ -1228,7 +1305,7 @@ pub(super) async fn definition(
         }
         _ if matches!(kind, MetadataKind::Table | MetadataKind::ExternalTable) => fallback_ddl(
             &qualified,
-            &read_relation(client, &database, namespace, name).await?,
+            &read_relation(client, &database, namespace, name, false).await?,
         )?,
         _ => {
             return Err(

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import TableDesigner from "./TableDesigner.vue";
 import { designerMode, columnTableId } from "../designer/entry";
+import { diagramTarget, type DiagramTarget } from "../diagram/target";
 import type {
   DesignerMode,
   DesignerHandoff,
@@ -74,6 +75,7 @@ const emit = defineEmits<{
   remove: [profile: ConnectionProfile];
   duplicate: [profile: ConnectionProfile];
   monitor: [profile: ConnectionProfile];
+  diagram: [target: DiagramTarget];
   /** An empty folder, which is the only kind the tree offers to delete. */
   removeFolder: [name: string];
   renameFolder: [name: string];
@@ -271,12 +273,15 @@ function objectItems(
   if (node.kind === "namespace") {
     const create = containerMenu(node, profile.engine, profile.readOnly);
     return [
+      ...(desktop && diagramTarget(profile, node)
+        ? [{ id: "diagram", label: "ER Diagram", glyph: "▧" }]
+        : []),
       ...create,
       {
         id: "copy",
         label: "Copy name",
         glyph: "⎘",
-        separated: create.length > 0,
+        separated: create.length > 0 || desktop,
       },
     ];
   }
@@ -306,6 +311,9 @@ function openNodeMenu(
     void treeMenu.value?.openAt(event, `Database ${node.name}`, [
       { id: "console", label: "New query console", glyph: "›_" },
       ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+      ...(desktop && diagramTarget(profile, node)
+        ? [{ id: "diagram", label: "ER Diagram", glyph: "▧" }]
+        : []),
       ...containerMenu(node, profile.engine, profile.readOnly),
       { id: "copy", label: "Copy name", glyph: "⎘", separated: true },
     ]);
@@ -519,6 +527,11 @@ function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
   const { profile } = target;
+  if (id === "diagram" && target.kind !== "connection") {
+    const scope = diagramTarget(profile, target.node);
+    if (scope) emit("diagram", scope);
+    return;
+  }
   if (id.startsWith("folder:") && target.kind === "connection") {
     emit("moveToFolder", profile.id, id.slice(7));
     return;

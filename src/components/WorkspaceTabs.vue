@@ -61,6 +61,9 @@ function finishRename(event: Event, keep = true) {
   emit("focusEditor");
 }
 const tabMenuId = ref("");
+const diagramMenu = computed(() =>
+  props.tabs.some((tab) => tab.id === tabMenuId.value && tab.diagram),
+);
 const tabMenuPoint = ref({ x: 0, y: 0 });
 const {
   root: tabMenuRoot,
@@ -153,7 +156,13 @@ const displayTabs = computed(() =>
     const context = props.tabContext(tab.id, tab.title);
     const description = [
       context,
-      tab.table ? "Table data" : tab.file ? "SQL file" : "SQL console",
+      tab.diagram
+        ? "ER Diagram"
+        : tab.table
+          ? "Table data"
+          : tab.file
+            ? "SQL file"
+            : "SQL console",
       readOnly && "Read-only connection",
       state.running && "Running query",
       state.transaction && "Open transaction",
@@ -380,9 +389,17 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
             class="sql-glyph"
             aria-hidden="true"
             :title="
-              tab.table ? 'Table data' : tab.file ? 'SQL file' : 'SQL console'
+              tab.diagram
+                ? 'ER Diagram'
+                : tab.table
+                  ? 'Table data'
+                  : tab.file
+                    ? 'SQL file'
+                    : 'SQL console'
             "
-            >{{ tab.table ? "▦" : tab.file ? "FILE" : "SQL" }}</span
+            >{{
+              tab.diagram ? "ER" : tab.table ? "▦" : tab.file ? "FILE" : "SQL"
+            }}</span
           ><span class="tab-label"
             ><span class="tab-title">{{ tab.title }}</span
             ><span v-if="tab.context" class="tab-context">{{
@@ -498,10 +515,18 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
         <button role="menuitem" @click="fileTabMenu('open')">
           Open SQL file…
         </button>
-        <button role="menuitem" @click="fileTabMenu('save')">
+        <button
+          v-if="!diagramMenu"
+          role="menuitem"
+          @click="fileTabMenu('save')"
+        >
           Save SQL file
         </button>
-        <button role="menuitem" @click="fileTabMenu('saveAs')">
+        <button
+          v-if="!diagramMenu"
+          role="menuitem"
+          @click="fileTabMenu('saveAs')"
+        >
           Save SQL file as…
         </button>
         <hr />

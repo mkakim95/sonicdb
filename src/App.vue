@@ -73,8 +73,12 @@ import WorkbenchNotices from "./components/WorkbenchNotices.vue";
 import AppUpdates from "./components/AppUpdates.vue";
 import { usePreferences } from "./settings/usePreferences";
 import { resolvedThemeKey } from "./settings/theme";
+import type { DiagramTarget } from "./diagram/target";
 import "./style.css";
 
+const ErDiagram = defineAsyncComponent(
+  () => import("./components/ErDiagram.vue"),
+);
 const DiagnosticsPanel = import.meta.env.DEV
   ? defineAsyncComponent(() => import("./components/DiagnosticsPanel.vue"))
   : null;
@@ -131,6 +135,11 @@ const {
   notice: fileNotice,
 } = useSqlFiles(workspace);
 const { colorOf } = useConnectionColors();
+const diagramTabs = computed(() =>
+  tabs.value.flatMap(({ id, diagram }) =>
+    diagram ? [{ id, target: diagram }] : [],
+  ),
+);
 const {
   sidebarWidth,
   resultsHeight,
@@ -507,6 +516,10 @@ function duplicateTab(id: string) {
   const state = getState(id);
   if (!source || !state) return;
   editor.value?.captureScroll();
+  if (source.diagram) {
+    workspace.addDiagram(source.diagram, `${source.title} (copy)`);
+    return;
+  }
   const copy = add(state.doc.toString(), `${source.title} (copy)`);
   const original = sessions.states[id];
   const binding = getBinding(id);
@@ -550,7 +563,25 @@ function duplicateTab(id: string) {
     );
   }
 }
+const diagramForTab = (id: string) =>
+  diagramTabs.value.find((tab) => tab.id === id)?.target;
+
+function profileForTab(id: string) {
+  const diagram = diagramForTab(id);
+  const profileId = diagram?.profileId ?? sessions.states[id]?.profileId;
+  return profiles.value.find(
+    (profile) =>
+      profile.id === profileId &&
+      (!diagram || (profile.targetKey || null) === diagram.targetKey),
+  );
+}
+
 function renameTab(id: string, title: string) {
+  const diagram = diagramForTab(id);
+  if (diagram) {
+    rename(id, title.trim() || diagramTitle(diagram), diagramTitle(diagram));
+    return;
+  }
   const state = sessions.states[id];
   const profile = profiles.value.find(({ id }) => id === state?.profileId);
   rename(
@@ -560,18 +591,16 @@ function renameTab(id: string, title: string) {
   );
 }
 /** The colour of the connection a tab runs on, if it was given one. */
-const tabColor = (id: string) => colorOf(sessions.states[id]?.profileId);
-const tabReadOnly = (id: string) =>
-  profiles.value.some(
-    (profile) =>
-      profile.id === sessions.states[id]?.profileId && profile.readOnly,
-  );
+const tabColor = (id: string) =>
+  colorOf(diagramForTab(id)?.profileId ?? sessions.states[id]?.profileId);
+const tabReadOnly = (id: string) => !!profileForTab(id)?.readOnly;
 const tabContext = (id: string, title: string) => {
+  const diagram = diagramForTab(id);
   const state = sessions.states[id];
-  const profile = profiles.value.find(
-    (profile) => profile.id === state?.profileId,
-  );
+  const profile = profileForTab(id);
   if (!profile) return "No connection";
+  if (diagram)
+    return [profile.name, diagram.database].filter(Boolean).join(" · ");
   const titleContext = title.replace(/ — console(?: \d+)?(?: \(copy\))*$/, "");
   return [...new Set([profile.name, state?.database || profile.database])]
     .filter((name) => name && name !== titleContext)
@@ -580,9 +609,7 @@ const tabContext = (id: string, title: string) => {
 watch(
   [
     () => activeTab.value.title,
-    () =>
-      profiles.value.find((p) => p.id === session.value.profileId)?.name ??
-      "No connection",
+    () => profileForTab(activeId.value)?.name ?? "No connection",
   ],
   ([title, connection]) =>
     setWorkbenchTitle(`${title} — ${connection} — SonicDB`),
@@ -598,15 +625,18 @@ const tabState = (id: string) => {
 };
 const tabDetail = (id: string) => {
   const state = sessions.states[id];
-  const profile = profiles.value.find(({ id }) => id === state?.profileId);
+  const profile = profileForTab(id);
   if (!profile) return getFile(id)?.path ?? "No connection";
+  const diagram = diagramForTab(id);
   // A forwarded profile's host is only `localhost`; the cluster route is what
   // tells dev, staging and prod apart.
   return [
     getFile(id)?.path,
     profile.name,
     profile.kube && `k8s ${kubeRouteLabel(profile.kube)}`,
-    state?.database || profile.database,
+    diagram
+      ? (diagram.database ?? diagram.namespace)
+      : state?.database || profile.database,
     // Where the open session really is: a forwarded localhost says nothing.
     state?.snapshot?.connected &&
       state.snapshot.server &&
@@ -649,6 +679,22 @@ function addTab() {
   editor.value?.captureScroll();
   add();
 }
+const diagramTitle = (target: DiagramTarget) =>
+  `${target.namespace} — ER Diagram`;
+function openDiagram(target: DiagramTarget) {
+  const existing = diagramTabs.value.find(
+    ({ target: current }) =>
+      current.profileId === target.profileId &&
+      current.targetKey === target.targetKey &&
+      current.database === target.database &&
+      current.namespace === target.namespace,
+  );
+  if (existing) activateTab(existing.id);
+  else {
+    editor.value?.captureScroll();
+    workspace.addDiagram(target, diagramTitle(target));
+  }
+}
 function readSaveableSql() {
   // Keep the selection when present, otherwise the whole tab.
   const state = activeTab.value.state;
@@ -677,6 +723,13 @@ function insertSql(sql: string) {
   editor.value?.dispatch(activeTab.value.state.replaceSelection(sql));
 }
 async function insertExplorerSql(sql: string) {
+  if (activeTab.value.diagram) {
+    const diagrams = new Set(diagramTabs.value.map((tab) => tab.id));
+    const target = recent.value.find((id) => !diagrams.has(id));
+    if (target) activateTab(target);
+    else addTab();
+    await nextTick();
+  }
   if (verticalMode.value === "results") {
     toggleVertical("results");
     await nextTick();
@@ -685,6 +738,7 @@ async function insertExplorerSql(sql: string) {
 }
 type RunMode = "default" | "current" | "selection" | "all" | "explain";
 async function doRun(mode: RunMode = "default") {
+  if (activeTab.value.diagram) return;
   const id = activeId.value;
   const { profileId, database } = session.value;
   const state = activeTab.value.state;
@@ -1113,11 +1167,16 @@ const paletteCommands = computed(() =>
         <ConnectionManager
           ref="connectionManager"
           :states="connectionStates"
-          :session-profile-id="session.profileId"
-          :session-database="sessionDatabase ?? activeDatabase"
+          :session-profile-id="
+            activeTab.diagram?.profileId ?? session.profileId
+          "
+          :session-database="
+            activeTab.diagram?.database ?? sessionDatabase ?? activeDatabase
+          "
           :session-active="session.bound"
           @profiles="profiles = $event"
           @open="openTableRows"
+          @diagram="openDiagram"
           @console="openConsole"
           @insert="insertExplorerSql"
           @monitor="sessionMonitor?.open($event)"
@@ -1168,7 +1227,19 @@ const paletteCommands = computed(() =>
             <span id="available-update-action" />
           </template>
         </WorkspaceTabs>
+        <ErDiagram
+          v-for="tab in diagramTabs"
+          v-show="activeId === tab.id"
+          :key="tab.id"
+          :active="activeId === tab.id"
+          :target="tab.target"
+          :profile="
+            profiles.find((profile) => profile.id === tab.target.profileId)
+          "
+          @ready="editorReady"
+        />
         <QueryControls
+          v-if="!activeTab.diagram"
           ref="queryControls"
           :session="session"
           :color="colorOf(session.profileId)"
@@ -1213,7 +1284,7 @@ const paletteCommands = computed(() =>
           @transaction="sessions.transaction(activeId, $event)"
         />
         <div
-          v-if="queryExport"
+          v-if="!activeTab.diagram && queryExport"
           class="query-export-banner"
           role="status"
           :aria-live="queryExport.busy ? 'off' : 'polite'"
@@ -1245,7 +1316,7 @@ const paletteCommands = computed(() =>
           </button>
         </div>
         <div
-          v-if="formatting"
+          v-if="!activeTab.diagram && formatting"
           class="query-export-banner"
           role="status"
           aria-label="SQL formatting"
@@ -1260,6 +1331,7 @@ const paletteCommands = computed(() =>
           </button>
         </div>
         <section
+          v-if="!activeTab.diagram"
           v-show="verticalMode !== 'results'"
           class="editor-region"
           aria-label="Query editor"
@@ -1282,6 +1354,7 @@ const paletteCommands = computed(() =>
           />
         </section>
         <ResizeHandle
+          v-if="!activeTab.diagram"
           v-show="verticalMode === 'split'"
           label="Resize results"
           axis="y"
@@ -1293,6 +1366,7 @@ const paletteCommands = computed(() =>
           @dblclick="resetResultsHeight"
         />
         <ResultOutput
+          v-if="!activeTab.diagram"
           ref="resultOutput"
           :expanded="verticalMode === 'results'"
           @toggle-expand="toggleVertical('results')"
@@ -1342,7 +1416,13 @@ const paletteCommands = computed(() =>
       </section>
     </div>
     <footer class="status-bar">
-      <div>
+      <div v-if="activeTab.diagram">
+        <span class="status-detail"
+          >{{ activeTab.diagram.database ?? activeTab.diagram.namespace }} · ER
+          Diagram</span
+        >
+      </div>
+      <div v-else>
         <span
           class="connection-status"
           role="status"
@@ -1402,7 +1482,9 @@ const paletteCommands = computed(() =>
           @click="showDiagnostics = !showDiagnostics"
         >
           Diagnostics</button
-        ><span class="status-cursor">{{ cursor }}</span>
+        ><span v-if="!activeTab.diagram" class="status-cursor">{{
+          cursor
+        }}</span>
       </div>
     </footer>
     <WorkbenchNotices

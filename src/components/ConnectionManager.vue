@@ -15,6 +15,7 @@ import {
 } from "../connections/folders";
 import type { ConnectionProfile, ConnectionPreset } from "../connections/types";
 import type { MetadataNode, MetadataSearchHit } from "../metadata/types";
+import type { DiagramTarget } from "../diagram/target";
 import type { ConnectionState } from "../queries/status";
 
 // The sessions belong to the workbench, not to this list; the state of each
@@ -43,6 +44,7 @@ const {
 } = useConnections();
 const { setColor } = useConnectionColors();
 const emit = defineEmits<{
+  diagram: [target: DiagramTarget];
   profiles: [profiles: ConnectionProfile[]];
   /** Forwarded from the tree: a table or view to open rows for. */
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
@@ -291,6 +293,7 @@ onMounted(load);
       @move-to-folder="(id, folder) => moveToFolder([id], folder)"
       @new-in-folder="openForm(undefined, $event.engine, $event.folder)"
       @open="emit('open', $event)"
+      @diagram="emit('diagram', $event)"
       @console="emit('console', $event)"
       @insert="emit('insert', $event)"
       @monitor="emit('monitor', $event)"

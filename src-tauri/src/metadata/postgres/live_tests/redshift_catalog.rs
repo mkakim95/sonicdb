@@ -138,6 +138,15 @@ async fn live_redshift_constraints_keep_sparse_composite_keys_and_distinct_targe
     assert_eq!(foreign[1].target_columns, ["c", "a"]);
     assert_eq!(foreign[2].target_namespace, "redshift_other_keys");
     assert_eq!(foreign[2].target_columns, ["second", "first"]);
+    let incoming = redshift::incoming_references(client, "redshift_other_keys", "target")
+        .await
+        .unwrap();
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0].name, "c_foreign");
+    assert_eq!(incoming[0].source_namespace, "redshift_keys");
+    assert_eq!(incoming[0].source_relation, "source");
+    assert_eq!(incoming[0].columns, ["x", "y"]);
+    assert_eq!(incoming[0].target_columns, ["second", "first"]);
     client.batch_execute("ROLLBACK").await.unwrap();
 }
 

@@ -218,7 +218,11 @@ export interface MetadataApi {
     action: ObjectAction,
     createKind: MetadataKind | null,
   ): Promise<ObjectSql>;
-  relation(profileId: string, nodeId: string): Promise<RelationInfo>;
+  relation(
+    profileId: string,
+    nodeId: string,
+    diagram?: boolean,
+  ): Promise<RelationInfo>;
   refresh(profileId: string): Promise<void>;
   disconnect(profileId: string): Promise<void>;
 }

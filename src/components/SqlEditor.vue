@@ -59,6 +59,7 @@ const getView = () => view;
 onMounted(() => {
   view = new EditorView({
     state: props.tab.state,
+    scrollTo: props.tab.scroll,
     parent: host.value!,
     dispatchTransactions(transactions, editor) {
       if (transactions.some((t) => t.docChanged || t.selection))

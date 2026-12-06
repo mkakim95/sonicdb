@@ -92,9 +92,17 @@ export const metadataApi: MetadataApi = {
     if (!isTauri()) desktopOnly();
     return invoke("metadata_column_types", { profileId, database });
   },
-  relation(profileId: string, nodeId: string): Promise<RelationInfo> {
+  relation(
+    profileId: string,
+    nodeId: string,
+    diagram?: boolean,
+  ): Promise<RelationInfo> {
     if (!isTauri()) desktopOnly();
-    return invoke("metadata_relation", { profileId, nodeId });
+    return invoke("metadata_relation", {
+      profileId,
+      nodeId,
+      ...(diagram && { diagram }),
+    });
   },
   refresh(profileId: string): Promise<void> {
     if (!isTauri()) desktopOnly();

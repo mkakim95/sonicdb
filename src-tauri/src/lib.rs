@@ -1,6 +1,7 @@
 mod aws;
 mod connections;
 mod diagnostics;
+mod diagram;
 mod history;
 mod kube;
 mod lifecycle;
@@ -240,6 +241,7 @@ pub fn run_with_native_main_start(
             queries::result_copy_range,
             queries::result_find,
             queries::export_result_csv,
+            diagram::export_er_diagram,
             queries::export_result_json,
             queries::export_query,
             queries::csv_import::prepare_csv_import,

@@ -1,0 +1,241 @@
+.diagram {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  background: var(--editor);
+}
+
+.diagram-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.diagram-heading {
+  flex: 1 0 108px;
+  min-width: 0;
+  display: grid;
+}
+
+.diagram-heading strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-heading small,
+.diagram-details small {
+  color: var(--muted);
+}
+
+.diagram-search {
+  position: relative;
+  flex: 1 1 140px;
+  max-width: 270px;
+}
+
+.diagram-search input {
+  width: 100%;
+  padding-inline: 9px;
+}
+
+.diagram-matches {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto;
+  z-index: 2;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.diagram-matches li {
+  padding: 5px 7px;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.diagram-matches li:hover,
+.diagram-matches [aria-selected="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.diagram-actions,
+.diagram-export {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.diagram-actions output {
+  min-width: 43px;
+  text-align: center;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-toolbar button,
+.diagram-toolbar input,
+.diagram-toolbar select,
+.diagram-details header button {
+  min-height: 29px;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--editor);
+}
+
+.diagram-toolbar button,
+.diagram-toolbar select,
+.diagram-details header button {
+  min-width: 29px;
+  padding-inline: 8px;
+}
+
+.diagram-toolbar button:hover:not(:disabled),
+.diagram-details header button:hover {
+  border-color: var(--accent);
+}
+
+.diagram-toolbar :disabled {
+  opacity: 0.55;
+}
+
+.diagram-notice {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.diagram-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  cursor: grab;
+}
+
+.diagram-viewport.dragging {
+  cursor: grabbing;
+}
+
+.diagram-viewport:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.diagram-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+.diagram-picture [data-export-background] {
+  display: none;
+}
+
+.diagram-table,
+.diagram-edge {
+  cursor: pointer;
+}
+
+.diagram-table {
+  outline: none;
+}
+
+.diagram-table-outline {
+  visibility: hidden;
+}
+
+.diagram-table:focus-visible .diagram-table-outline,
+.diagram-table:hover .diagram-table-outline,
+.diagram-table[aria-pressed="true"] .diagram-table-outline {
+  visibility: visible;
+}
+
+.diagram-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  cursor: default;
+}
+
+.diagram-details {
+  position: absolute;
+  inset: auto 12px 12px auto;
+  width: min(300px, calc(100% - 24px));
+  max-height: min(68%, 430px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+.diagram-details header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.diagram-links,
+.diagram-keys {
+  margin: 0;
+  padding: 5px 7px;
+  list-style: none;
+}
+
+.diagram-keys li,
+.diagram-links button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 5px;
+  text-align: left;
+}
+
+.diagram-links button {
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+}
+
+.diagram-links button:hover,
+.diagram-links button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.diagram-details p {
+  margin: 9px 12px;
+}

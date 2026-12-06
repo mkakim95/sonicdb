@@ -40,6 +40,7 @@ async function native(page: Page) {
         calls: [] as { parentId: string | null; refresh: boolean }[],
         queries: [] as string[],
         definitions: [] as string[],
+        diagramExports: [] as { format: string; contents: number[] }[],
         copied: "",
         refreshes: 0,
         failNode: "",
@@ -231,6 +232,49 @@ async function native(page: Page) {
                   throw "Could not reach db.example.test.";
                 return listing(parentId);
               },
+              metadata_relation: ({ nodeId }) => {
+                const orders = nodeId.endsWith(`${unit}orders`);
+                return {
+                  view: false,
+                  columns: ["tenant_id", orders ? "customer_id" : "id"].map(
+                    (name) => ({
+                      name,
+                      dataType: "integer",
+                      notNull: true,
+                      hasDefault: false,
+                      generated: false,
+                      identityAlways: false,
+                    }),
+                  ),
+                  rowKey: null,
+                  keys: orders
+                    ? []
+                    : [
+                        {
+                          name: "customer_pk",
+                          kind: "primary",
+                          columns: ["tenant_id", "id"],
+                        },
+                      ],
+                  foreignKeys: orders
+                    ? [
+                        {
+                          name: "orders_customer_fk",
+                          columns: ["tenant_id", "customer_id"],
+                          targetNamespace: "sales",
+                          targetRelation: "customers",
+                          targetColumns: ["tenant_id", "id"],
+                        },
+                      ]
+                    : [],
+                  referencedBy: [],
+                  indexes: [],
+                };
+              },
+              export_er_diagram: ({ format, contents }) => {
+                state.diagramExports.push({ format, contents });
+                return "saved";
+              },
               metadata_search: (args) => {
                 const term = String(args.term ?? "");
                 if (state.truncated && term === "shipments")
@@ -314,6 +358,124 @@ const executed = (page: Page) =>
 /** Open the database a profile connects to; its schemas are one level in. */
 const openDatabase = (page: Page) =>
   tree(page).getByRole("treeitem", { name: "analytics" }).click();
+
+test("a schema opens an ER diagram with searchable cross-schema composite relationships", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  const schema = tree(page).getByRole("treeitem", { name: "public" });
+  await schema.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+
+  await expect(
+    page.getByRole("tab", { name: "public — ER Diagram" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveTitle("public — ER Diagram — Warehouse — SonicDB");
+  await expect(page.getByLabel("SQL editor")).toBeHidden();
+  const search = page.getByRole("combobox", { name: "Find table" });
+  await search.fill("sales.cust");
+  await search.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "sales.customers", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByText("orders_customer_fk", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("customer_id → id", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: "Warehouse — console" }).click();
+  await expect(page.getByLabel("SQL editor")).toBeVisible();
+  expect(await executed(page)).toEqual([]);
+});
+
+test("switching through a diagram preserves the SQL draft and its scroll position", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  const editor = page.getByLabel("SQL editor");
+  await editor.fill(
+    Array.from({ length: 130 }, (_, index) => `SELECT ${index};`).join("\n"),
+  );
+  const scroller = page.locator(".editor-region .cm-scroller");
+  const position = () => scroller.evaluate((element) => element.scrollTop);
+  await scroller.evaluate((element) => {
+    element.scrollTop = 900;
+  });
+  const before = await position();
+  expect(before).toBeGreaterThan(500);
+
+  const schema = tree(page).getByRole("treeitem", { name: "public" });
+  await schema.click();
+  await schema.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+  await expect(
+    page.getByRole("tab", { name: "public — ER Diagram" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Warehouse — console" }).click();
+  await expect
+    .poll(async () => Math.abs((await position()) - before))
+    .toBeLessThan(25);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(editor).toContainText("SELECT 129;");
+});
+
+test("diagram exports include offscreen tables in all four formats", async ({
+  page,
+}) => {
+  await native(page);
+  await openDatabase(page);
+  await tree(page).getByRole("treeitem", { name: "public" }).press("Shift+F10");
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+
+  const panel = page.getByRole("region", { name: "ER Diagram", exact: true });
+  const format = panel.getByRole("combobox", { name: "Diagram export format" });
+  const readExports = () =>
+    page.evaluate(
+      () =>
+        (window as any).__metadataTest.diagramExports as {
+          format: string;
+          contents: number[];
+        }[],
+    );
+  const search = panel.getByRole("combobox", { name: "Find table" });
+  await search.fill("customers");
+  await search.press("Enter");
+  const stage = panel.locator("[data-viewport]");
+  const beforeZoom = await stage.getAttribute("transform");
+  await panel.getByRole("button", { name: "Zoom in" }).click();
+  await expect(stage).not.toHaveAttribute("transform", beforeZoom!);
+  const canvas = panel.getByLabel("Diagram canvas");
+  const canvasBox = (await canvas.boundingBox())!;
+  const beforePan = await stage.getAttribute("transform");
+  await page.mouse.move(canvasBox.x + 10, canvasBox.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(canvasBox.x + 50, canvasBox.y + 30);
+  await page.mouse.up();
+  await expect(stage).not.toHaveAttribute("transform", beforePan!);
+
+  for (const [index, kind] of ["svg", "mmd", "puml", "png"].entries()) {
+    await format.selectOption(kind);
+    await panel.getByRole("button", { name: "Export", exact: true }).click();
+    await expect.poll(async () => (await readExports()).length).toBe(index + 1);
+  }
+  const [svg, mermaid, plantUml, png] = (await readExports()).map(
+    ({ contents }) => Uint8Array.from(contents),
+  );
+  const decode = (file: Uint8Array) => new TextDecoder().decode(file);
+  expect(decode(svg)).toContain("public.orders");
+  expect(decode(svg)).toContain("sales.customers");
+  expect(decode(svg)).not.toContain("data-interaction");
+  expect(decode(mermaid)).toContain("tenant_id → tenant_id, customer_id → id");
+  expect(decode(plantUml)).toMatch(
+    /^@startuml[\s\S]*orders_customer_fk[\s\S]*@enduml/,
+  );
+  expect([...png.slice(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+});
 
 test("hover keeps the selected tree row highlighted", async ({ page }) => {
   await native(page);

@@ -44,7 +44,7 @@ WHERE database = {namespace:String} \
 AND (engine != 'Dictionary' OR startsWith(create_table_query, 'CREATE TABLE')) \
 ORDER BY name LIMIT {limit:UInt32} \
 FORMAT JSONCompactEachRow";
-pub const COLUMNS_SQL: &str = "SELECT name, type FROM system.columns \
+pub const COLUMNS_SQL: &str = "SELECT name, type, is_in_primary_key FROM system.columns \
 WHERE database = {namespace:String} AND table = {relation:String} \
 ORDER BY position LIMIT {limit:UInt32} FORMAT JSONCompactEachRow";
 const RELATION_ENGINE_SQL: &str = "SELECT engine FROM system.tables \
@@ -644,7 +644,7 @@ SYNC FORMAT JSONCompactEachRow";
                     detail: text(&row, 1)?,
                     name,
                     expandable: false,
-                    primary_key: false,
+                    primary_key: row.get(2).and_then(serde_json::Value::as_u64) == Some(1),
                     capabilities: None,
                 },
                 Expansion::Group { .. } | Expansion::ObjectGroup { .. } => {

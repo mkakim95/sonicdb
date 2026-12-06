@@ -1,5 +1,6 @@
 import { Text, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { parseDiagramTarget, type DiagramTarget } from "../diagram/target";
 import {
   restoreTablePage,
   type TableTabSnapshot,
@@ -23,6 +24,7 @@ export interface SqlTab {
   scroll?: ReturnType<EditorView["scrollSnapshot"]>;
   binding?: ConsoleBinding;
   table?: TableTabSnapshot;
+  diagram?: DiagramTarget;
   file?: SqlFileBinding;
   /** null means a restored file whose saved text has not been verified. */
   fileBaseline?: Text | null;
@@ -45,6 +47,7 @@ interface WorkspaceSnapshotBase {
     binding?: ConsoleBinding;
     auto?: boolean;
     table?: TableTabSnapshot;
+    diagram?: DiagramTarget;
     file?: SqlFileBinding;
     fileTitleAuto?: boolean;
   }[];
@@ -145,6 +148,15 @@ export function validateWorkspaceSnapshot(value: unknown): {
       delete result.file;
       delete result.fileTitleAuto;
     }
+    if (
+      saved.version !== 3 ||
+      result.doc ||
+      result.binding ||
+      result.file ||
+      result.table ||
+      !parseDiagramTarget(result.diagram)
+    )
+      delete result.diagram;
     return result;
   });
   return {
@@ -186,6 +198,7 @@ export class Workspace {
           state,
           binding: tab.binding,
           table: tab.table,
+          diagram: tab.diagram,
           file: tab.file,
           fileBaseline: tab.file ? null : undefined,
           fileTitleAuto: tab.fileTitleAuto,
@@ -212,6 +225,7 @@ export class Workspace {
           ...(tab.table && restoreTablePage(tab.table, doc, tab.binding)
             ? { table: tab.table }
             : {}),
+          ...(tab.diagram ? { diagram: tab.diagram } : {}),
           ...(tab.file
             ? { file: tab.file, fileTitleAuto: !!tab.fileTitleAuto }
             : {}),
@@ -268,9 +282,14 @@ export class Workspace {
     tab.fileTitleAuto = true;
     return tab;
   }
+  addDiagram(target: DiagramTarget, title: string): SqlTab {
+    const tab = this.add("", title, false);
+    tab.diagram = target;
+    return tab;
+  }
   setFile(id: string, file: SqlFileBinding, savedText: string): boolean {
     const tab = this.tabs.find((item) => item.id === id);
-    if (!tab || tab.table) return false;
+    if (!tab || tab.table || tab.diagram) return false;
     const followName = tab.fileTitleAuto ?? !!tab.auto;
     tab.file = file;
     tab.fileBaseline =

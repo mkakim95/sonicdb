@@ -685,6 +685,7 @@ impl MetadataManager {
         app: tauri::AppHandle<R>,
         profile: String,
         node: String,
+        diagram: bool,
     ) -> Result<relation::RelationInfo, String> {
         self.until_disconnected(&profile, async {
             let id = model::NodeId::parse(&node)?;
@@ -692,6 +693,7 @@ impl MetadataManager {
             let mut guard = slot.catalog.clone().lock_owned().await;
             self.open(&app, &profile, &mut guard).await?;
             let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) if diagram => catalog.diagram_relation(&id).await,
                 Some(Catalog::Postgres(catalog)) => catalog.relation(&id).await,
                 Some(Catalog::ClickHouse(catalog)) => catalog.relation(&id).await,
                 None => Err("The metadata connection is unavailable.".into()),
@@ -1041,11 +1043,12 @@ pub async fn metadata_relation<R: tauri::Runtime>(
     state: tauri::State<'_, MetadataManager>,
     profile_id: String,
     node_id: String,
+    diagram: Option<bool>,
 ) -> Result<relation::RelationInfo, String> {
     state
         .inner()
         .clone()
-        .relation(app, profile_id, node_id)
+        .relation(app, profile_id, node_id, diagram.unwrap_or_default())
         .await
 }
 

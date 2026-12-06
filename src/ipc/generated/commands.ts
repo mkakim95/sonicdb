@@ -24,6 +24,7 @@ import type { EditRow } from "./EditRow";
 import type { ExactCell } from "./ExactCell";
 import type { ExportOptions } from "./ExportOptions";
 import type { ExportOutcome } from "./ExportOutcome";
+import type { ExportStatus } from "./ExportStatus";
 import type { FoundCell } from "./FoundCell";
 import type { FullExportOutcome } from "./FullExportOutcome";
 import type { HistoryPage } from "./HistoryPage";
@@ -84,6 +85,7 @@ export interface CommandContract {
   "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null }; result: QueryOutcome };
   "explain_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; historySql?: string | null }; result: QueryOutcome };
   "export_connection_profiles": { args: { colors: Array<ProfileColor> }; result: boolean };
+  "export_er_diagram": { args: { schema: string; format: string; contents: Array<number> }; result: ExportStatus };
   "export_query": { args: { exportId: string; profileId: string; targetKey: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
   "export_result_csv": { args: { resultId: string; set: number }; result: ExportOutcome };
   "export_result_json": { args: { resultId: string; set: number }; result: ExportOutcome };
@@ -101,7 +103,7 @@ export interface CommandContract {
   "metadata_object_definition": { args: { profileId: string; nodeId: string }; result: ObjectSql };
   "metadata_object_sql": { args: { profileId: string; nodeId: string; action: ObjectAction; createKind?: MetadataKind | null }; result: ObjectSql };
   "metadata_refresh": { args: { profileId: string }; result: void };
-  "metadata_relation": { args: { profileId: string; nodeId: string }; result: RelationInfo };
+  "metadata_relation": { args: { profileId: string; nodeId: string; diagram?: boolean | null }; result: RelationInfo };
   "metadata_search": { args: { profileId: string; term: string; databases?: Array<string> | null; objectsOnly?: boolean | null; relationsOnly?: boolean | null }; result: MetadataSearchResult };
   "metadata_search_path": { args: { profileId: string; database: string }; result: Array<string> };
   "metadata_table_structure": { args: { profileId: string; nodeId: string }; result: TableStructure };
