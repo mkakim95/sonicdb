@@ -3,8 +3,14 @@ import { writeClipboardText } from "../platform/clipboard";
 import { computed, ref, watch } from "vue";
 import { formatCount } from "../formatCount";
 import { formatByteCount, type ClickHouseAnalysis } from "../queries/analysis";
-import type { PostgresPlan } from "../queries/postgresAnalysis";
+import {
+  clickHousePlanGraph,
+  postgresPlanGraph,
+  redshiftPlanGraph,
+} from "../queries/explainPlanGraph";
+import { formatMillis, type PostgresPlan } from "../queries/postgresAnalysis";
 import type { QueryOutcome } from "../queries/sessions";
+import ExplainPlanView from "./ExplainPlanView.vue";
 
 const props = defineProps<{
   analysisOutcome: QueryOutcome | null;
@@ -53,6 +59,13 @@ const redistributionHelp: Record<string, string> = {
 
 const collapsed = ref(new Set<string>());
 const copyNotice = ref("");
+const showGraph = ref(false);
+watch(
+  () => props.analysisOutcome?.queryId,
+  () => {
+    showGraph.value = false;
+  },
+);
 watch(
   () => props.postgresPlan,
   () => {
@@ -82,8 +95,19 @@ async function copyPlan() {
     copyNotice.value = "Could not copy plan.";
   }
 }
-function formatMillis(value: number): string {
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
+function getGraphNodes() {
+  switch (props.analysisOutcome?.session.engine) {
+    case "postgresql":
+      return props.postgresPlan ? postgresPlanGraph(props.postgresPlan) : [];
+    case "redshift":
+      return props.redshiftPlan ? redshiftPlanGraph(props.redshiftPlan) : [];
+    case "clickhouse":
+      return props.analysis?.plan
+        ? clickHousePlanGraph(props.analysis.plan)
+        : [];
+    default:
+      return [];
+  }
 }
 </script>
 <template>
@@ -133,7 +157,17 @@ function formatMillis(value: number): string {
         </p>
         <button class="secondary-button" @click="copyPlan">Copy plan</button>
         <span role="status">{{ copyNotice }}</span>
-        <div class="postgres-plan" role="tree" aria-label="Execution plan">
+        <ExplainPlanView
+          v-model:show-graph="showGraph"
+          default-view="Tree"
+          :get-graph-nodes="getGraphNodes"
+        />
+        <div
+          v-show="!showGraph"
+          class="postgres-plan"
+          role="tree"
+          aria-label="Execution plan"
+        >
           <div
             v-for="{ node, branch } in visibleNodes"
             :key="node.path"
@@ -254,7 +288,13 @@ function formatMillis(value: number): string {
         {{ redshiftError }}
       </p>
       <p v-if="redshiftBusy" role="status">Building Redshift query plan…</p>
-      <div v-if="redshiftPlan" class="analysis-plan">
+      <ExplainPlanView
+        v-if="redshiftPlan"
+        v-model:show-graph="showGraph"
+        default-view="Text"
+        :get-graph-nodes="getGraphNodes"
+      />
+      <div v-if="redshiftPlan" v-show="!showGraph" class="analysis-plan">
         <pre
           aria-label="Redshift query plan"
         ><template v-for="(part, index) in redshiftPlanParts" :key="index"><mark v-if="index % 2" class="redshift-plan-redistribution" :title="redistributionHelp[part]">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
@@ -317,10 +357,17 @@ function formatMillis(value: number): string {
         <p class="analysis-source">
           Statistics from this server's system.query_log for the selected query.
         </p>
-        <details v-if="analysis.plan" class="analysis-plan">
-          <summary>EXPLAIN plan</summary>
-          <pre>{{ analysis.plan }}</pre>
-        </details>
+        <template v-if="analysis.plan">
+          <ExplainPlanView
+            v-model:show-graph="showGraph"
+            default-view="Text"
+            :get-graph-nodes="getGraphNodes"
+          />
+          <details v-show="!showGraph" class="analysis-plan">
+            <summary>EXPLAIN plan</summary>
+            <pre>{{ analysis.plan }}</pre>
+          </details>
+        </template>
         <p v-else class="analysis-note">{{ analysis.planNote }}</p>
         <p v-if="analysis.plan" class="analysis-source">
           EXPLAIN uses a separate read-only request in the original database;

@@ -122,7 +122,17 @@ async function nativeClickHouse(page: Page) {
                     ? "Metrics are not in system.query_log yet."
                     : null,
                 metricsPending: analysisLoads === 1,
-                plan: "ReadFromMergeTree\n  Indexes: PrimaryKey",
+                plan: [
+                  "Expression (Projection)",
+                  "  Union",
+                  "    ReadFromMergeTree (analytics.events)",
+                  "    Indexes:",
+                  "      PrimaryKey",
+                  "        Keys:",
+                  "          event_id",
+                  "        Granules: 1/8",
+                  "    ReadFromStorage (analytics.archive)",
+                ].join("\n"),
                 planNote: null,
               };
             },
@@ -156,8 +166,30 @@ test("ClickHouse analysis shows query-log metrics and EXPLAIN for the selected q
   await expect(panel).toContainText("66.3 KiB");
   await expect(panel).toContainText("964.5 KiB");
   await expect(panel).toContainText("ReadFromMergeTree");
+  await panel.getByRole("button", { name: "Graph", exact: true }).click();
+  const graph = panel.getByRole("region", { name: "Execution plan graph" });
+  const inputs = graph
+    .getByRole("listitem")
+    .filter({
+      has: page.getByRole("article", { name: "Union", exact: true }),
+    })
+    .last();
+  const scan = inputs.getByRole("article", {
+    name: "ReadFromMergeTree (analytics.events)",
+  });
+  await expect(scan).toContainText("PrimaryKey");
+  await expect(scan).toContainText("Granules: 1/8");
+  await expect(
+    inputs.getByRole("article", { name: /ReadFromStorage/ }),
+  ).toBeVisible();
+  await expect(graph.getByRole("article")).toHaveCount(4);
+  await panel.getByRole("button", { name: "Text", exact: true }).click();
+  await expect(panel.getByText("EXPLAIN plan", { exact: true })).toBeVisible();
   const calls = await page.evaluate(() => (window as any).__analysisCalls);
   const executed = calls.find((call: any) => call.command === "execute_query");
+  expect(
+    calls.filter((call: any) => call.command === "execute_query"),
+  ).toHaveLength(1);
   const analyzed = calls.filter(
     (call: any) => call.command === "analyze_clickhouse_query",
   );

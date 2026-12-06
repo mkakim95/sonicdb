@@ -6,6 +6,7 @@ export interface PostgresPlanNode {
   label: string;
   totalMs: number;
   ownMs: number;
+  hasTiming: boolean;
   percent: number | null;
   estimatedRows: number | null;
   skewed: boolean;
@@ -16,6 +17,7 @@ export interface PostgresPlanNode {
   loops: number | null;
   sharedHitBlocks: number | null;
   sharedReadBlocks: number | null;
+  additionalBufferBlocks: [label: string, value: number][];
 }
 
 export interface PostgresPlan {
@@ -30,6 +32,23 @@ export const postgresAnalysisApi = {
   run: (tabId: string, queryId: string) =>
     invoke("analyze_postgres_query", { tabId, queryId }),
 };
+
+const millisFormatter = new Intl.NumberFormat(undefined, {
+  maximumFractionDigits: 2,
+});
+
+export function formatMillis(value: number): string {
+  return `${millisFormatter.format(value)} ms`;
+}
+
+const additionalBufferFields = [
+  ["Shared Dirtied Blocks", "Shared dirtied blocks"],
+  ["Shared Written Blocks", "Shared written blocks"],
+  ["Local Hit Blocks", "Local hit blocks"],
+  ["Local Read Blocks", "Local read blocks"],
+  ["Local Dirtied Blocks", "Local dirtied blocks"],
+  ["Local Written Blocks", "Local written blocks"],
+] as const;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -76,6 +95,7 @@ export function buildPostgresPlan(value: unknown): PostgresPlan {
       label,
       totalMs,
       ownMs: 0,
+      hasTiming: duration !== null,
       rows,
       estimatedRows,
       skewed:
@@ -100,6 +120,10 @@ export function buildPostgresPlan(value: unknown): PostgresPlan {
       loops,
       sharedHitBlocks: number(source["Shared Hit Blocks"]),
       sharedReadBlocks: number(source["Shared Read Blocks"]),
+      additionalBufferBlocks: additionalBufferFields.flatMap(([key, label]) => {
+        const count = number(source[key]);
+        return count === null ? [] : [[label, count]];
+      }),
     };
     nodes.push(node);
 

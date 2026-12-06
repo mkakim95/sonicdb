@@ -87,9 +87,11 @@ test("Redshift requests EXPLAIN on demand and highlights redistribution", async 
             throw new Error("Wrong analysis target");
           planCalls++;
           return [
-            "XN Hash Join DS_BCAST_INNER (cost=1..10 rows=2 width=8)",
-            "  -> XN Hash Join DS_DIST_ALL_INNER (cost=1..2 rows=1 width=8)",
-            "  -> XN Seq Scan (cost=0..1 rows=1 width=4)",
+            "XN Hash Join DS_BCAST_INNER (cost=1.00..10.00 rows=2 width=8)",
+            "  Hash Cond: outer.id = inner.id",
+            "  -> XN Seq Scan on orders (cost=0.00..1.00 rows=1 width=4)",
+            "  -> XN Hash Join DS_DIST_ALL_INNER (cost=1.00..2.00 rows=1 width=8)",
+            "       -> XN Seq Scan on items (cost=0.00..1.00 rows=1 width=4)",
           ];
         },
       };
@@ -126,5 +128,24 @@ test("Redshift requests EXPLAIN on demand and highlights redistribution", async 
     "DS_BCAST_INNER",
     "DS_DIST_ALL_INNER",
   ]);
+  await panel.getByRole("button", { name: "Graph", exact: true }).click();
+  const graph = panel.getByRole("region", { name: "Execution plan graph" });
+  const root = graph.getByRole("listitem").first();
+  const join = root.getByRole("article").first();
+  await expect(join).toContainText(/Estimated cost\s*1\.00–10\.00/);
+  await expect(join).toContainText(/Estimated rows\s*2/);
+  await expect(join).toContainText(/Estimated width\s*8 bytes/);
+  await expect(join).toContainText("DS_BCAST_INNER");
+  await expect(join).toContainText("Hash Cond: outer.id = inner.id");
+  const nestedJoin = root
+    .getByRole("listitem")
+    .filter({ hasText: "DS_DIST_ALL_INNER" });
+  await expect(nestedJoin).toHaveCount(1);
+  await expect(
+    nestedJoin.getByRole("article", { name: "XN Seq Scan on items" }),
+  ).toBeVisible();
+  await expect(graph.getByRole("article")).toHaveCount(4);
+  await panel.getByRole("button", { name: "Text", exact: true }).click();
+  await expect(panel.locator("mark")).toHaveCount(2);
   expect(await planCalls()).toBe(1);
 });

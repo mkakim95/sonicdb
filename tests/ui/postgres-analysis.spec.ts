@@ -103,6 +103,8 @@ test("PostgreSQL analysis runs on request and keeps deep plans readable", async 
                         "Actual Loops": 5,
                         "Actual Rows": 1,
                         "Shared Hit Blocks": 12,
+                        "Shared Dirtied Blocks": 0,
+                        "Local Read Blocks": 7,
                       },
                     ],
                   },
@@ -178,8 +180,29 @@ test("PostgreSQL analysis runs on request and keeps deep plans readable", async 
   await tree.getByRole("button", { name: /Expand / }).click();
   await expect(tree.getByRole("treeitem")).toHaveCount(49);
   await expect(panel.getByRole("button", { name: "Copy plan" })).toBeVisible();
+
+  const graphButton = panel.getByRole("button", { name: "Graph", exact: true });
+  await graphButton.click();
+  await expect(graphButton).toHaveAttribute("aria-pressed", "true");
+  const graph = panel.getByRole("region", { name: "Execution plan graph" });
+  const root = graph.getByRole("listitem").first();
+  await expect(root.getByRole("article").first()).toContainText("Nested Loop");
+  const index = root.getByRole("article", {
+    name: "Index Scan using items_order_idx",
+  });
+  await expect(index).toContainText(/Total time\s*10 ms/);
+  await expect(index).toContainText(/Actual rows per loop\s*1/);
+  await expect(index).toContainText(/Shared hit blocks\s*12/);
+  await expect(index).toContainText(/Shared dirtied blocks\s*0/);
+  await expect(index).toContainText(/Local read blocks\s*7/);
+  await expect(graph.getByRole("article")).toHaveCount(49);
+  await panel.getByRole("button", { name: "Tree", exact: true }).click();
+  await expect(tree.getByRole("treeitem")).toHaveCount(49);
   const calls = await page.evaluate(() => (window as any).__pgAnalysisCalls);
   const executed = calls.find((call: any) => call.command === "execute_query");
+  expect(
+    calls.filter((call: any) => call.command === "execute_query"),
+  ).toHaveLength(1);
   const analyzed = calls.filter(
     (call: any) => call.command === "analyze_postgres_query",
   );
