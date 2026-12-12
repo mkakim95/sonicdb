@@ -58,6 +58,7 @@ function rowsFor(sql: string, total: number): number {
  */
 function browser(
   options: {
+    onRelationOpened?: () => void;
     rows?: number;
     filtered?: number;
     failing?: RegExp;
@@ -106,6 +107,7 @@ function browser(
   }
 
   const pager = useTableBrowser({
+    onRelationOpened: options.onRelationOpened,
     activeId,
     text: (id) => tabs[id]?.text,
     sessions: {
@@ -769,4 +771,21 @@ it("records ten distinct successful filters and keeps a cleared draft reversible
   expect(view.recent[0]).toBe("id=5");
   expect(new Set(view.recent).size).toBe(10);
   expect(view.draft.filter).toBe("bad");
+});
+
+it("records only current successful opens, never stale reads, failures or page changes", async () => {
+  let count = 0;
+  const onRelationOpened = () => {
+    count++;
+  };
+  const b = browser({ onRelationOpened });
+  const request = { profile: profile(), node: orders };
+  const stale = b.openTableRows(request);
+  b.type("SELECT 1");
+  await stale;
+  await browser({ failing: /SELECT/, onRelationOpened }).openTableRows(request);
+  expect(count).toBe(0);
+  await b.openTableRows(request);
+  await b.goToPage(500);
+  expect(count).toBe(1);
 });

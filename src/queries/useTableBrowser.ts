@@ -57,6 +57,7 @@ export interface TableBrowserOptions {
   ) => Promise<{ sql: string; outcome: QueryOutcome | null } | undefined>;
   /** The first cell of a result, which is how `count(*)` becomes a number. */
   readCell?: (resultId: string) => Promise<string | undefined>;
+  onRelationOpened?: (profile: ConnectionProfile, node: MetadataNode) => void;
   onOpened?: (
     id: string,
     source: ReturnType<typeof tableSource> & {},
@@ -183,7 +184,18 @@ export function useTableBrowser(options: TableBrowserOptions) {
     pages[id] = page;
     sessions.select(id, request.profile.id, source.database);
     options.onOpened?.(id, source, request.profile);
-    return runPage(id, page.size, 0);
+    const owner = pages[id]!;
+    const sql = owner.sql;
+    return runPage(id, page.size, 0).then(() => {
+      if (
+        pages[id] === owner &&
+        owner.sql === sql &&
+        text(id) === sql &&
+        owner.complete &&
+        sessions.get(id).outcome?.status === "completed"
+      )
+        options.onRelationOpened?.(request.profile, request.node);
+    });
   }
 
   /** Write a page's statement into the tab, run it, and record what came back. */

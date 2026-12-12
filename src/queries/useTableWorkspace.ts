@@ -1,3 +1,8 @@
+import {
+  entryFor,
+  useRelationLibrary,
+  resolveEntry,
+} from "../metadata/relationLibrary";
 import { computed, markRaw, reactive, watch, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { ConsoleBinding } from "../editor/workspace";
@@ -108,6 +113,11 @@ export function useTableWorkspace(options: TableWorkspaceOptions) {
           "The connection changed while reading the row key. Try again.",
         );
       return info.view ? null : info.rowKey;
+    },
+    onRelationOpened: (profile, node) => {
+      const entry = entryFor(profile, node);
+      if (entry && resolveEntry(entry, profiles.value))
+        useRelationLibrary().visit(entry);
     },
     onOpened: (id, source, profile) => {
       if (profile.targetKey)
