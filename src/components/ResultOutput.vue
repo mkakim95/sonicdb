@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tableView } from "../queries/tableViewState";
+import { stageFilter, tableView } from "../queries/tableViewState";
 import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
 import {
@@ -625,6 +625,7 @@ const outputStatus = computed(() => {
         <ClauseBar
           :key="`${tabId}:${page.source.nodeId}`"
           v-model:draft="clauseDraft"
+          :view="tableView(page)"
           :columns="result?.sets[setIndex]?.columns ?? edits?.info?.columns"
           :engine="page.source.engine"
           @clauses="emit('clauses', $event)"
@@ -788,6 +789,7 @@ const outputStatus = computed(() => {
           v-if="page"
           :key="`${tabId}:${page.source.nodeId}`"
           v-model:draft="clauseDraft"
+          :view="tableView(page)"
           :columns="result?.sets[setIndex]?.columns ?? edits?.info?.columns"
           :engine="page.source.engine"
           @clauses="emit('clauses', $event)"
@@ -867,9 +869,13 @@ const outputStatus = computed(() => {
             :table-name="page && setIndex === 0 ? page.source.from : undefined"
             :edits="setIndex === 0 ? edits : null"
             :find-term="findOpen ? findTerm : ''"
+            :filter-page="page"
+            :draft="clauseDraft"
             @filter-value="
-              clauseDraft.filter = $event;
-              emit('filter', $event);
+              page &&
+              ($event.action === 'replace'
+                ? emit('filter', $event.term)
+                : stageFilter(tableView(page), $event.term))
             "
             @selection="selectedRange"
             @sort="emit('sort', $event)"

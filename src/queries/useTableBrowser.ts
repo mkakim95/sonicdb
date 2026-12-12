@@ -1,3 +1,4 @@
+import { tableView, recordUndo, remember } from "./tableViewState";
 import { computed, reactive, type Ref } from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import type { MetadataNode, RowKey } from "../metadata/types";
@@ -153,6 +154,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
     if (page.complete) page.total = totalAfterPage(page, rows);
     page.rows = rows;
     unloaded.delete(id);
+    return page.complete;
   }
 
   /**
@@ -194,6 +196,9 @@ export function useTableBrowser(options: TableBrowserOptions) {
   ) {
     const page = pages[id];
     if (!page) return;
+    const previous = page.filter;
+    const view = clauses?.filter !== undefined ? tableView(page) : undefined;
+    const priorDraft = view?.draft.filter;
     page.size = size;
     page.offset = offset;
     // A filter changes which rows exist, so a count taken without it is a
@@ -211,8 +216,23 @@ export function useTableBrowser(options: TableBrowserOptions) {
     page.sql = pageSql(page);
     if (options.setPage) options.setPage(id, page.sql, tableSnapshot(page));
     else setText(id, page.sql);
-    if (unloaded.has(id) && !load) return;
-    await execute(id, true);
+    if (view) {
+      tableView(page);
+      view.draft.filter = page.filter;
+    }
+    const undo =
+      priorDraft !== undefined && priorDraft !== page.filter
+        ? priorDraft
+        : previous;
+    if (unloaded.has(id) && !load) {
+      if (view && undo !== page.filter) recordUndo(view, undo);
+      return;
+    }
+    const completed = await execute(id, true);
+    if (view && completed) {
+      if (undo !== page.filter) recordUndo(view, undo);
+      remember(view, page.filter);
+    }
     if (load && page.rows >= 0) unloaded.delete(id);
   }
 

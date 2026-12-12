@@ -2274,3 +2274,75 @@ test("CSV upload shows real progress and stays open until cancellation is confir
     [],
   );
 });
+
+test("compound filters preserve drafts", async ({ page }) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id = 1 OR id = 2");
+  const before = await sql(page);
+  await cell(page, 1, "id").click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Filter by value" }),
+  ).toBeDisabled();
+  await page.getByRole("menuitem", { name: "Add to filter (AND)" }).click();
+  await expect(where).toHaveValue('(id = 1 OR id = 2) AND ("id" = 1)');
+  expect(await sql(page)).toEqual(before);
+  await page.getByLabel("Apply WHERE").click();
+  await expect
+    .poll(async () => (await sql(page)).length)
+    .toBe(before.length + 1);
+
+  await expect(page.getByLabel("Recent filters").locator("option")).toHaveCount(
+    2,
+  );
+  await page.getByLabel("Undo filter").click();
+  await expect(where).toHaveValue("");
+  await page.getByLabel("Recent filters").selectOption({ index: 1 });
+  await expect(where).toHaveValue('(id = 1 OR id = 2) AND ("id" = 1)');
+  expect(await sql(page)).toHaveLength(before.length + 1);
+});
+
+test("late range filter cannot mutate a different tab", async ({ page }) => {
+  await native(page);
+  await openTable(page, "accounts");
+  const before = await sql(page);
+  await page.evaluate(() => ((window as any).__editTest.cellDelayMs = 350));
+  await cell(page, 1, "id").click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await cell(page, 1, "id").click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Filter IN selected values" })
+    .click();
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page.waitForTimeout(450);
+  await page.getByRole("tab", { name: "public.accounts", exact: true }).click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue("");
+  expect(await sql(page)).toEqual(before);
+  await cell(page, 1, "id").click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Filter IN selected values" })
+    .click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue('"id" IN (1, 2)');
+});
+
+test("cancelled clear preserves draft and filter history", async ({ page }) => {
+  await native(page);
+  await openTable(page, "accounts");
+  await cell(page, 1, "name").dblclick();
+  const input = page.getByRole("textbox", { name: "Edit name" });
+  await input.fill("Ann");
+  await input.press("Enter");
+  const where = page.getByLabel("WHERE clause");
+  await where.fill("id > 7");
+  const before = await sql(page);
+  await page.getByLabel("Clear WHERE").click();
+  await page
+    .getByRole("dialog", { name: "Unsaved changes" })
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await expect(where).toHaveValue("id > 7");
+  await expect(page.getByLabel("Undo filter")).toBeDisabled();
+  await expect(page.getByLabel("Recent filters")).toBeDisabled();
+  expect(await sql(page)).toEqual(before);
+});

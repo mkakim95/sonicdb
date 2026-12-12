@@ -598,3 +598,13 @@
      takes the remaining space and owns row scrolling. */
   overflow-y: auto;
 }
+
+.recent-filters {
+  max-width: 108px;
+  color: var(--text);
+  background: var(--panel);
+}
+.result-content .menu-at-pointer {
+  max-height: calc(var(--ui-viewport-height, 100vh) - 16px);
+  overflow-y: auto;
+}

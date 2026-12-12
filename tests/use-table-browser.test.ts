@@ -750,3 +750,23 @@ describe("the default page size of new Open Data tabs", () => {
     expect(pager.activePage.value?.size).toBe(500);
   });
 });
+
+import { tableView } from "../src/queries/tableViewState";
+it("records ten distinct successful filters and keeps a cleared draft reversible", async () => {
+  const b = browser({ failing: /bad/ });
+  await b.openTableRows({ profile: profile(), node: orders });
+  const page = b.activePage.value!,
+    view = tableView(page);
+  view.draft.filter = "pending";
+  await b.filterPage("");
+  expect(view.undo).toEqual(["pending"]);
+  expect(view.draft.filter).toBe("");
+  for (let i = 0; i < 12; i++) await b.filterPage("id=" + i);
+  await b.filterPage("id=5");
+  await b.filterPage("bad");
+  expect(view.recent).toHaveLength(10);
+  expect(view.undo).toHaveLength(10);
+  expect(view.recent[0]).toBe("id=5");
+  expect(new Set(view.recent).size).toBe(10);
+  expect(view.draft.filter).toBe("bad");
+});

@@ -3,9 +3,11 @@ import { onBeforeUnmount } from "vue";
 import { readGrid, saveGrid } from "../queries/resultViewState";
 import { shapeKey } from "../queries/columnSizing";
 import { shortcutLabel } from "../platform/shortcutLabels";
-import { resultApi } from "../queries/results";
-import { numericType, sqlValue } from "../queries/gridCopy";
-import { quoteIdentifier } from "../metadata/tableData";
+import { predicate, combine, type FilterMode } from "../queries/tableFilters";
+import { readGridCopy } from "../queries/gridCopyRead";
+import { pageSql, type PageState } from "../queries/paging";
+import { numericType } from "../queries/gridCopy";
+
 import {
   computed,
   nextTick,
@@ -70,6 +72,8 @@ const props = withDefaults(
      */
     rowOffset?: number;
     /** Open Data sorts by changing its server-side ORDER BY. */
+    filterPage?: PageState | null;
+    draft?: Pick<PageState, "filter" | "order">;
     sortable?: boolean;
     previewing?: boolean;
     sort?: ColumnSort | null;
@@ -84,7 +88,7 @@ const emit = defineEmits<{
   sort: [column: string];
   openRow: [target: RowTarget];
   selection: [bounds: GridBounds | null];
-  filterValue: [value: string];
+  filterValue: [change: { term: string; action: FilterAction }];
   localSorted: [];
 }>();
 const { current: localSort, cycle: cycleLocalSort } = useLocalResultSort(props);
@@ -429,47 +433,102 @@ function discardAndSwitch() {
   discardDialog.value?.close();
   action?.();
 }
-async function filterCell(nullFilter: boolean) {
-  const focus = selection.value?.focus;
-  if (!focus || !props.sortable) return;
-  const { row, column } = focus,
-    id = props.result.resultId;
-  closeMenu(false);
-  const name = quoteIdentifier(props.engine, columnName(column));
-  if (nullFilter) {
-    emit("filterValue", name + " IS NULL");
+type FilterAction = "replace" | "AND" | "OR" | "stage";
+const dirtyFilter = computed(
+  () => props.draft?.filter !== props.filterPage?.filter,
+);
+let filterVersion = 0;
+watch(
+  () => [
+    selection.value,
+    props.result.resultId,
+    props.setIndex,
+    props.draft?.filter,
+    props.draft?.order,
+    props.sortable,
+  ],
+  () => {
+    filterVersion++;
+  },
+  { flush: "sync" },
+);
+onBeforeUnmount(() => {
+  filterVersion++;
+});
+async function filterCell(mode: FilterMode, action: FilterAction = "replace") {
+  const focus = selection.value?.focus,
+    page = props.filterPage,
+    draft = props.draft;
+  if (
+    !focus ||
+    !props.sortable ||
+    !page ||
+    !draft ||
+    (action === "replace" && dirtyFilter.value)
+  )
     return;
-  }
+  const { row, column } = focus;
+  const range =
+    mode === "in"
+      ? bounds.value
+      : { rowStart: row, rowEnd: row + 1, columns: [column] };
+  if (!range || range.columns.length !== 1) return;
+  closeMenu(false);
+  const version = ++filterVersion;
   const revision = clearClipboardNotice();
   try {
-    const staged =
-      row >= rowCount.value
-        ? newRows.value[row - rowCount.value]?.values[columnName(column)]
-        : props.edits?.value(row, columnName(column));
-    if (row >= rowCount.value && staged === undefined) return;
-    const value =
-      staged !== undefined
-        ? {
-            data: staged?.text ?? "",
-            isNull: staged === null,
-            encoding: "utf8" as const,
-          }
-        : await resultApi.copyCell(id, props.setIndex, row, column);
-    if (props.result.resultId === id)
-      emit(
-        "filterValue",
-        name +
-          (value.isNull
-            ? " IS NULL"
-            : " = " +
-              sqlValue(value, props.engine, columns.value[column]!.nativeType)),
-      );
-  } catch {
-    showClipboardNotice(
-      revision,
-      "Could not read the exact value for this filter.",
-      true,
+    const checksNull = mode === "null" || mode === "notNull";
+    const rows = checksNull
+      ? []
+      : await readGridCopy(
+          props.result.resultId,
+          props.setIndex,
+          rowCount.value,
+          columns.value,
+          range,
+          props.edits,
+        );
+    if (version !== filterVersion) return;
+    if (
+      !checksNull &&
+      (rows.length !== range.rowEnd - range.rowStart ||
+        rows.some(
+          (r) =>
+            r.length !== 1 || !r[0] || ("truncated" in r[0] && r[0].truncated),
+        ))
+    )
+      throw new Error("Incomplete cell range.");
+    const value = predicate(
+      props.engine,
+      columnName(column),
+      columns.value[column]!.nativeType,
+      rows.flat(),
+      mode,
     );
+    const term =
+      action === "AND" || action === "OR"
+        ? combine(draft.filter, value, action)
+        : value;
+    const sql = pageSql({ ...page, filter: term, offset: 0 });
+    if (
+      sql.includes("\0") ||
+      new TextEncoder().encode(sql).length > 1024 * 1024
+    ) {
+      showClipboardNotice(
+        revision,
+        "SQL must be at most 1 MiB, without NUL characters.",
+        true,
+      );
+      return;
+    }
+    emit("filterValue", { term, action });
+  } catch {
+    if (version === filterVersion)
+      showClipboardNotice(
+        revision,
+        "Could not read the exact value for this filter.",
+        true,
+      );
   }
 }
 function valueLabel(v: ViewCell | undefined) {
@@ -1336,17 +1395,69 @@ defineExpose({
         ><button
           role="menuitem"
           class="menu-item"
-          :disabled="
-            selection.focus.row >= rowCount &&
-            newRows[selection.focus.row - rowCount]?.values[
-              columnName(selection.focus.column)
-            ] === undefined
+          :title="
+            dirtyFilter
+              ? 'Apply or undo the pending WHERE draft before replacing it.'
+              : 'Replace the current filter'
           "
-          @click="filterCell(false)"
+          :disabled="
+            dirtyFilter ||
+            (selection.focus.row >= rowCount &&
+              newRows[selection.focus.row - rowCount]?.values[
+                columnName(selection.focus.column)
+              ] === undefined)
+          "
+          @click="filterCell('equal')"
         >
           Filter by value</button
-        ><button role="menuitem" class="menu-item" @click="filterCell(true)">
+        ><button
+          role="menuitem"
+          class="menu-item"
+          :disabled="dirtyFilter"
+          :title="
+            dirtyFilter
+              ? 'Apply or undo the pending WHERE draft before replacing it.'
+              : 'Replace the current filter'
+          "
+          @click="filterCell('null')"
+        >
           Filter IS NULL
+        </button>
+        <button
+          role="menuitem"
+          class="menu-item"
+          @click="filterCell('equal', 'AND')"
+        >
+          Add to filter (AND)
+        </button>
+        <button
+          role="menuitem"
+          class="menu-item"
+          @click="filterCell('equal', 'OR')"
+        >
+          Add to filter (OR)
+        </button>
+        <button
+          role="menuitem"
+          class="menu-item"
+          @click="filterCell('exclude', 'AND')"
+        >
+          Exclude value
+        </button>
+        <button
+          role="menuitem"
+          class="menu-item"
+          @click="filterCell('notNull', 'AND')"
+        >
+          Filter IS NOT NULL
+        </button>
+        <button
+          role="menuitem"
+          class="menu-item"
+          :disabled="bounds?.columns.length !== 1"
+          @click="filterCell('in', 'AND')"
+        >
+          Filter IN selected values
         </button>
         <hr role="separator"
       /></template>

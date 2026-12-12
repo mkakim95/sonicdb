@@ -1,8 +1,14 @@
 <script setup lang="ts">
+import {
+  undoFilter,
+  stageFilter,
+  type TableView,
+} from "../queries/tableViewState";
 import { computed, useId } from "vue";
 import { quoteIdentifier } from "../metadata/tableData";
 import type { Engine } from "../connections/types";
 const props = defineProps<{
+  view: TableView;
   columns?: readonly { name: string }[];
   engine: Engine;
   /** The clauses in effect — what the statement in the tab actually holds. */
@@ -44,6 +50,11 @@ const completions = computed(() => {
     order: forDraft(draft.value.order),
   };
 });
+function chooseRecent(event: Event) {
+  const list = event.target as HTMLSelectElement;
+  if (list.value) stageFilter(props.view, list.value);
+  list.selectedIndex = 0;
+}
 function run(key: "filter" | "order") {
   if (draft.value.filter !== props.filter && draft.value.order !== props.order)
     emit("clauses", { ...draft.value });
@@ -95,13 +106,31 @@ function run(key: "filter" | "order") {
         class="clause-action"
         aria-label="Clear WHERE"
         :disabled="busy || (!draft.filter && !filter)"
-        @click="
-          draft.filter = '';
-          emit('filter', '');
-        "
+        @click="emit('filter', '')"
       >
         Clear
       </button>
+      <button
+        class="clause-action"
+        aria-label="Undo filter"
+        title="Undo filter"
+        :disabled="busy || !view.undo.length"
+        @click="undoFilter(view)"
+      >
+        ↶
+      </button>
+      <select
+        aria-label="Recent filters"
+        title="Recent filters"
+        class="clause-action recent-filters"
+        :disabled="busy || !view.recent.length"
+        @change="chooseRecent"
+      >
+        <option value="">Recent filters</option>
+        <option v-for="item in view.recent" :key="item" :value="item">
+          {{ item }}
+        </option>
+      </select>
     </div>
     <div class="clause">
       <span aria-hidden="true">ORDER BY</span>
