@@ -65,7 +65,7 @@ it("persists minimal favorites only and caps each live profile independently", (
   ]);
   const storage = {
     getItem: () => data,
-    setItem: (key: string, s: string) => {
+    setItem: (_key: string, s: string) => {
       data = s;
     },
   };

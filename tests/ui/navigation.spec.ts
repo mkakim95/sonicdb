@@ -306,7 +306,24 @@ async function native(
                   tableNodeId: null,
                   resultId: String(args.queryId),
                   status: "completed" as const,
-                  sets: [],
+                  sets: /SELECT \* FROM/i.test(args.sql)
+                    ? [
+                        {
+                          columns: [
+                            {
+                              name: "id",
+                              nativeType: "int8",
+                              nativeTypeId: null,
+                              typeModifier: null,
+                              nullable: false,
+                              representation: "text" as const,
+                            },
+                          ],
+                          rowCount: 0,
+                          rowVersions: false,
+                        },
+                      ]
+                    : [],
                   rowsRetained: 0,
                   retainedBytes: 0,
                   limitReason: null,
@@ -518,9 +535,11 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
     /Open data/,
     /SELECT \* in console/,
     /Show DDL/,
+    /ER Diagram/,
     /Copy name/,
     /Insert into editor/,
     /Copy qualified name/,
+    /Add to favorites/,
   ]);
 
   await menu.getByRole("menuitem", { name: "SELECT * in console" }).click();
@@ -1095,4 +1114,48 @@ test("window titles follow the selected connection without updating on each edit
   await expect(tree(page)).toBeVisible();
   await editor(page).press("Meta+,");
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+});
+
+test("favorites open in their own database", async ({ page }) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue", exact: true })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add to favorites" }).click();
+  const before = await calls(page, "metadata_search");
+  await page.keyboard.press("Meta+o");
+  const dialog = page.getByRole("dialog", { name: "Go to table" });
+  await expect(
+    dialog.getByRole("listbox").getByRole("option").first(),
+  ).toContainText("revenue");
+  expect(await calls(page, "metadata_search")).toEqual(before);
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).at(-1))
+    .toMatchObject({ profileId: "profile-1", database: "reporting" });
+
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue_daily", exact: true })
+    .dblclick();
+  await expect(page.getByText("Recent tables", { exact: true })).toBeVisible();
+  await page.keyboard.press("Meta+o");
+  await expect(
+    dialog.getByRole("listbox").getByRole("option").nth(1),
+  ).toContainText("revenue_daily");
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    dialog.getByRole("listbox").getByRole("option").nth(1),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.getByText("Favorites", { exact: true }).click();
+  await page
+    .getByRole("button", { name: /^Warehouse.*reporting.marts.revenue/ })
+    .click();
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).at(-1))
+    .toMatchObject({ database: "reporting" });
 });

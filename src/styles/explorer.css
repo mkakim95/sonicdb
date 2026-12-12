@@ -198,3 +198,33 @@
 .submenu {
   overflow-y: auto;
 }
+
+.relation-shortcuts {
+  flex: none;
+  max-height: min(140px, var(--ui-viewport-height) * 0.16);
+  overflow: auto;
+  margin: 0 10px 5px;
+  font-size: 12px;
+}
+.relation-shortcuts summary {
+  cursor: pointer;
+  padding: 5px;
+  font-weight: 600;
+}
+.relation-shortcuts div {
+  display: flex;
+}
+.relation-shortcuts button {
+  padding: 5px;
+  text-align: left;
+}
+.relation-shortcuts button:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.relation-shortcuts button:hover {
+  background: var(--accent-soft);
+}

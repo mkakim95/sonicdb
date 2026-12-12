@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { shortcutLabel } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
+import RelationShortcuts from "./RelationShortcuts.vue";
+import { useRelationLibrary } from "../metadata/relationLibrary";
 import ConnectionForm from "./ConnectionForm.vue";
 import SchemaExplorer, { type ConsoleRequest } from "./SchemaExplorer.vue";
 import { useConnectionColors } from "../connections/colors";
@@ -155,7 +157,10 @@ async function confirmDelete() {
   if (busy.value || !deleting.value) return;
   const id = deleting.value.id;
   await remove(id);
-  if (!profiles.value.some((profile) => profile.id === id)) setColor(id, null);
+  if (!profiles.value.some((profile) => profile.id === id)) {
+    setColor(id, null);
+    useRelationLibrary().removeProfile(id);
+  }
   cancelDelete();
 }
 async function duplicateProfile(profile: ConnectionProfile) {
@@ -277,6 +282,7 @@ onMounted(load);
         </button>
       </div>
     </div>
+    <RelationShortcuts :profiles="profiles" @open="emit('open', $event)" />
     <SchemaExplorer
       ref="explorer"
       :profiles="profiles"

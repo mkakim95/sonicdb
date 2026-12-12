@@ -1,6 +1,21 @@
 <script setup lang="ts">
 import { useModalDialog } from "../platform/useModalDialog";
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef } from "vue";
+import {
+  useRelationLibrary,
+  relationKey,
+  resolveEntry,
+  type RelationEntry,
+} from "../metadata/relationLibrary";
+import { parseRelationId } from "../metadata/tableData";
+const library = useRelationLibrary();
+import {
+  watch,
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  useTemplateRef,
+} from "vue";
 import type { ConnectionProfile } from "../connections/types";
 import { errorText } from "../connections/errors";
 import { relationHintKind } from "../metadata/objectActions";
@@ -29,6 +44,7 @@ const emit = defineEmits<{
 }>();
 
 interface Found {
+  shortcut?: RelationEntry;
   key: string;
   profile: ConnectionProfile;
   hit: MetadataSearchHit;
@@ -48,11 +64,54 @@ const covered = computed(() =>
       : openProfileIds.value.includes(profile.id),
   ),
 );
-const found = ref<Found[]>([]);
+const matches = ref<Found[]>([]);
+function inScope(entry: RelationEntry, sources: GoToSource[]) {
+  const source = sources.find((s) => s.profile.id === entry.profileId);
+  if (!source) return null;
+  const db = parseRelationId(entry.nodeId)?.database;
+  if (
+    db &&
+    !(
+      source.databases.length ? source.databases : [source.profile.database]
+    ).includes(db)
+  )
+    return null;
+  return resolveEntry(entry, [source.profile]);
+}
+const found = computed<Found[]>(() => {
+  if (term.value.trim()) return matches.value;
+  const entries = [
+    ...library.favorites,
+    ...library.recents.filter((item) => !library.has(item)),
+  ];
+  return entries.flatMap((shortcut) => {
+    const target = inScope(shortcut, covered.value);
+    if (!target) return [];
+    const { database, namespace, relation } = parseRelationId(shortcut.nodeId)!;
+    return [
+      {
+        shortcut,
+        key: relationKey(shortcut),
+        profile: target.profile,
+        hit: {
+          database,
+          namespace,
+          object: relation,
+          column: null,
+          kind: shortcut.kind,
+          path: [shortcut.nodeId],
+        },
+      },
+    ];
+  });
+});
 const failures = ref<string[]>([]);
 const truncated = ref(false);
 const searching = ref(false);
 const active = ref(0);
+watch(found, () => {
+  active.value = 0;
+});
 const { colorOf } = useConnectionColors();
 let token = 0;
 let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -81,7 +140,7 @@ async function open() {
       ? ""
       : (sources.value[0]?.profile.id ?? "");
   term.value = "";
-  found.value = [];
+  matches.value = [];
   failures.value = [];
   truncated.value = false;
   active.value = 0;
@@ -114,7 +173,7 @@ function scheduleSearch() {
   clearTimeout(debounce);
   const text = term.value.trim();
   const mine = ++token;
-  found.value = [];
+  matches.value = [];
   failures.value = [];
   truncated.value = false;
   active.value = 0;
@@ -156,7 +215,7 @@ async function run(text: string, mine: number) {
       a.hit.object.localeCompare(b.hit.object) ||
       where(a).localeCompare(where(b)),
   );
-  found.value = next;
+  matches.value = next;
   failures.value = failed;
   truncated.value = cut;
   searching.value = false;
@@ -179,6 +238,27 @@ function move(step: number) {
 
 function choose(item: Found | undefined) {
   if (!item) return;
+  if (item.shortcut) {
+    const current = inScope(
+      item.shortcut,
+      props
+        .sources()
+        .filter((s) =>
+          connection.value
+            ? s.profile.id === connection.value
+            : props.openProfileIds().includes(s.profile.id),
+        ),
+    );
+    if (!current) {
+      failures.value = [
+        "This table is no longer available on this connection.",
+      ];
+      return;
+    }
+    close();
+    emit("open", current);
+    return;
+  }
   close();
   emit("open", {
     profile: item.profile,
@@ -259,7 +339,11 @@ defineExpose({ open });
         @click="choose(item)"
       >
         <span class="tree-icon goto-kind" aria-hidden="true">{{
-          relationHintKind(item.hit.kind) === "view" ? "◫" : "▦"
+          item.shortcut && library.has(item.shortcut)
+            ? "★"
+            : relationHintKind(item.hit.kind) === "view"
+              ? "◫"
+              : "▦"
         }}</span>
         <strong>{{ item.hit.object }}</strong>
         <span class="goto-where">{{ where(item) }}</span>

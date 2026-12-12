@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import {
+  entryFor,
+  useRelationLibrary,
+  resolveEntry,
+} from "../metadata/relationLibrary";
+const library = useRelationLibrary();
 import TableDesigner from "./TableDesigner.vue";
 import { designerMode, columnTableId } from "../designer/entry";
 import { diagramRequest, type DiagramRequest } from "../diagram/target";
@@ -332,6 +338,14 @@ function openNodeMenu(
       },
       { id: "copy-qualified", label: "Copy qualified name", glyph: "⎘" },
     );
+  const entry = entryFor(profile, node);
+  if (entry)
+    items.push({
+      id: "favorite",
+      label: library.has(entry) ? "Remove from favorites" : "Add to favorites",
+      glyph: "☆",
+      separated: true,
+    });
   if (!items.length) return;
   menuTarget = { kind: "object", profile, node };
   void treeMenu.value?.openAt(event, `${node.kind} ${node.name}`, items);
@@ -527,6 +541,11 @@ function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
   const { profile } = target;
+  if (id === "favorite" && target.kind === "object") {
+    const entry = entryFor(profile, target.node);
+    if (entry && resolveEntry(entry, props.profiles)) library.toggle(entry);
+    return;
+  }
   if (id === "diagram" && target.kind !== "connection") {
     const request = diagramRequest(profile, target.node);
     if (request) emit("diagram", request);
