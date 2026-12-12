@@ -441,3 +441,11 @@ test("tab actions duplicate SQL independently and support keyboard navigation", 
   await firstChoice.click();
   await expect(first).toHaveAttribute("aria-selected", "true");
 });
+
+test("new tab shows editor after expanding results", async ({ page }) => {
+  await page.getByRole("button", { name: "Expand results" }).click();
+  await page.keyboard.press(modifier + "+t");
+  await expect(editor(page)).toBeFocused();
+  await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+  await expect(editor(page)).toBeHidden();
+});

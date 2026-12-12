@@ -878,6 +878,7 @@ test("the editor shortcut runs its SQL after the pending-change guard", async ({
   await cell(page, 1, "name").dblclick();
   await page.getByRole("textbox", { name: "Edit name" }).fill("Ann");
   await page.getByRole("textbox", { name: "Edit name" }).press("Enter");
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await page.getByLabel("SQL editor").click();
   await page.getByLabel("SQL editor").press("Meta+Enter");
   await expect(
@@ -1286,6 +1287,7 @@ test("foreign key cells and referenced rows open filtered target tabs", async ({
   await expect(page.getByLabel("Foreign key to public.users")).toBeVisible();
   await cell(page, 1, "user_id").click({ button: "right" });
   await page.getByRole("menuitem", { name: /Go to referenced row/ }).click();
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await expect(page.getByLabel("SQL editor")).toContainText(
     `SELECT * FROM "public"."users" WHERE "id" = E'42' LIMIT 500`,
   );
@@ -1978,7 +1980,9 @@ test("adding a row to an empty table focuses its editor and exposes its selectio
     () => ((window as any).__editTest.tables.accounts.rows = []),
   );
   await openTable(page, "accounts");
-  await page.getByRole("button", { name: "Expand results" }).click();
+  await expect(
+    page.getByRole("button", { name: "Restore results" }),
+  ).toBeVisible();
   await expect(page.getByText("No rows returned")).toBeVisible();
   await page.getByRole("button", { name: "Add row" }).click();
   const editor = page.getByRole("textbox", { name: "Edit id" });

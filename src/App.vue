@@ -61,6 +61,7 @@ import { useSqlFiles } from "./editor/useSqlFiles";
 import {
   MIN_SIDEBAR_WIDTH,
   useWorkbenchLayout,
+  type VerticalMode,
 } from "./editor/useWorkbenchLayout";
 import { consoleDatabase } from "./metadata/completion";
 import { formatCount, formatRows } from "./formatCount";
@@ -146,14 +147,13 @@ const {
   sidebarWidth,
   resultsHeight,
   sidebarHidden,
-  verticalMode,
+  verticalMode: storedMode,
   windowWidth,
   sidebarMax,
   resultsMax,
   resetSidebarWidth,
   resetResultsHeight,
   toggleTree,
-  toggleVertical,
 } = useWorkbenchLayout(() => preferences.values.interfaceScale / 100);
 const editor = useTemplateRef<InstanceType<typeof SqlEditor>>("editor");
 const pendingEditsDialog =
@@ -690,6 +690,7 @@ function findInResults(target: HTMLElement | null) {
 function addTab() {
   editor.value?.captureScroll();
   add();
+  revealEditor();
 }
 const diagramTitle = (target: DiagramTarget) =>
   `${target.namespace} — ER Diagram`;
@@ -731,6 +732,7 @@ const saveableTargetKey = computed(() =>
  * sent without replacing the editor selection the user was typing with.
  */
 function insertSql(sql: string) {
+  revealEditor();
   editor.value?.dispatch(activeTab.value.state.replaceSelection(sql));
 }
 async function insertExplorerSql(sql: string) {
@@ -966,6 +968,29 @@ const {
   runQuery: executeQuery,
   defaultPageSize: () => preferences.values.defaultPageSize,
 });
+const modes = reactive(new Map<string, VerticalMode>());
+const verticalMode = computed<VerticalMode>(
+  () => modes.get(activeId.value) ?? (activePage.value ? "results" : "split"),
+);
+function toggleVertical(mode: Exclude<VerticalMode, "split">) {
+  modes.set(activeId.value, verticalMode.value === mode ? "split" : mode);
+}
+function revealEditor() {
+  if (verticalMode.value === "results") modes.set(activeId.value, "split");
+  void nextTick(() => editor.value?.focus());
+}
+
+const tableTab = computed(() => !!getTable(activeId.value));
+if (!tableTab.value && !activeTab.value.diagram)
+  modes.set(activeId.value, storedMode.value);
+watch(
+  [activeId, tableTab, verticalMode],
+  ([id, table, mode], previous) => {
+    if (previous?.[0] === id && previous[1] && !table) modes.delete(id);
+    storedMode.value = table || activeTab.value.diagram ? "split" : mode;
+  },
+  { immediate: true },
+);
 function activateTab(id: string) {
   if (id === activeId.value) return;
   editor.value?.captureScroll();
@@ -975,6 +1000,7 @@ async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
   closeTable(id);
+  modes.delete(id);
   inspectors.delete(id);
   diagramFocus.delete(id);
   queryParametersDialog.value?.forget(id);
@@ -1104,7 +1130,7 @@ const {
   },
   submitPending: (id) => edits.submit(id),
   closeSessions: () => sessions.closeAll(),
-  focusEditor: () => editor.value?.focus(),
+  focusEditor: revealEditor,
   shortcuts,
 });
 
@@ -1268,6 +1294,13 @@ const paletteCommands = computed(() =>
           :formatting="formatting"
           :exporting-query="!!queryExport?.busy"
           :can-export-loaded="!!resultOutput?.canExportLoaded"
+          :table-tab="tableTab"
+          :showing-sql="verticalMode !== 'results'"
+          @toggle-sql="
+            verticalMode === 'results'
+              ? revealEditor()
+              : modes.set(activeId, 'results')
+          "
           :editor-expanded="verticalMode === 'editor'"
           @toggle-editor="toggleVertical('editor')"
           @export-loaded="resultOutput?.exportLoaded($event)"
@@ -1348,6 +1381,7 @@ const paletteCommands = computed(() =>
         <section
           v-if="!activeTab.diagram"
           v-show="verticalMode !== 'results'"
+          id="sql-region"
           class="editor-region"
           aria-label="Query editor"
         >

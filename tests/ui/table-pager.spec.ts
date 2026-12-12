@@ -345,6 +345,7 @@ test("pages a relation forward to its end, and back to its first row", async ({
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
 
   // A full page only proves 500 rows exist, which is the `+` DataGrip prints.
   await expect(pager(page)).toContainText("1-500 of 500+");
@@ -452,6 +453,7 @@ test("counting leaves the page where it was, and a size change keeps its first r
 test("editing the statement retires the pager", async ({ page }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await page.getByLabel("SQL editor").click();
   await page.keyboard.type(" ");
   await expect(pager(page)).toBeHidden();
@@ -481,6 +483,7 @@ test("a column header sorts, reverses, and clears, starting from the first page"
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await pager(page).getByRole("button", { name: "Next page" }).click();
   await expect(pager(page)).toContainText("501-1 000");
   const header = page.getByRole("button", { name: "Sort by id" });
@@ -534,6 +537,7 @@ test("row-key ordering keeps the chosen sort and shows the full SQL", async ({
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   const order = page.getByLabel("ORDER BY clause");
   await order.fill("id desc");
   await order.press("Enter");
@@ -574,6 +578,7 @@ test("a single table page shows no unsorted warning and loses its server sort wh
 }) => {
   await native(page, 42);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   // One page: there is no other page for a row to move to.
   await expect(pager(page).getByText("unsorted")).toBeHidden();
 
@@ -590,6 +595,7 @@ test("the WHERE and ORDER BY boxes over the grid run the relation again", async 
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   const order = page.getByLabel("ORDER BY clause");
   const editor = page.getByLabel("SQL editor");
@@ -658,6 +664,7 @@ for (const trigger of ["WHERE", "ORDER BY"] as const)
   }) => {
     await native(page, ROWS);
     await openOrders(page);
+    await page.getByRole("button", { name: "Show SQL", exact: true }).click();
     await page.getByLabel("WHERE clause").fill("id > 700");
     await page.getByLabel("ORDER BY clause").fill("id desc");
     const before = (await statements(page)).length;
@@ -719,6 +726,7 @@ test("a statement runs from the keyboard, and a clause box keeps its own Enter",
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   // ⌘/Ctrl+Enter in the editor submits what the tab holds.
   await page.getByLabel("SQL editor").click();
@@ -758,6 +766,7 @@ test("count completion preserves SQL edited while waiting", async ({
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await holdCount(page);
   await page.getByLabel("SQL editor").fill("SELECT 'edited while counting'");
   await page.evaluate(() => window.__pagerTest.finishCount?.());
@@ -779,6 +788,7 @@ test("running a selected fragment hides the table pager until a full rerun", asy
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   const editor = page.getByLabel("SQL editor");
   await editor.click();
   await page.keyboard.press("Meta+ArrowLeft");
@@ -798,6 +808,7 @@ test("count completion must not overwrite a different active tab", async ({
   await native(page, ROWS);
   await page.getByLabel("SQL editor").fill("SELECT 'my unsaved query'");
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await holdCount(page);
   await page
     .getByRole("tab", { name: "Warehouse — console", exact: true })
@@ -826,6 +837,7 @@ test("a new table tab must not inherit another tab's undo history", async ({
   // Separate the editor undo groups, as a user pausing before opening a table does.
   await page.waitForTimeout(800);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await page.getByLabel("SQL editor").click();
   await page.keyboard.press("Meta+z");
   await expect(page.getByLabel("SQL editor")).toContainText(
@@ -868,6 +880,7 @@ for (const trigger of ["Run", "keyboard"] as const) {
     }) => {
       await native(page, change.initial);
       await openOrders(page);
+      await page.getByRole("button", { name: "Show SQL", exact: true }).click();
       await page.evaluate((rows) => {
         window.__pagerTest.adjustResult = (_sql, result) => {
           result.result.sets[0]!.rowCount = rows;
@@ -905,6 +918,7 @@ test("a new table tab starts on the default page size, and an open one keeps its
   });
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await expect(pager(page)).toContainText("1-1 000 of 1 000+");
   await expect(page.getByLabel("SQL editor")).toHaveText(
     `SELECT * FROM "public"."orders" LIMIT 1000`,
@@ -926,6 +940,7 @@ test("a new table tab starts on the default page size, and an open one keeps its
     .getByRole("tree", { name: "Connections and objects" })
     .getByRole("treeitem", { name: "orders" })
     .dblclick();
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await expect(page.getByLabel("SQL editor")).toHaveText(
     `SELECT * FROM "public"."orders" LIMIT 100`,
   );
@@ -941,6 +956,7 @@ test("visible clause actions apply and clear only their own clause", async ({
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   const order = page.getByLabel("ORDER BY clause");
   await where.fill("id > 1200");
@@ -982,4 +998,46 @@ test("restores grid and inspector after switching tabs", async ({ page }) => {
     page.getByRole("button", { name: "Inspector", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   expect(await statements(page)).toHaveLength(1);
+});
+test("compact table gives the grid twelve full rows", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(page.getByRole("button", { name: "Show SQL" })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.getByRole("grid").evaluate((grid) => {
+        const bottom = grid.getBoundingClientRect().bottom;
+        const top = grid
+          .querySelector(".grid-column")!
+          .getBoundingClientRect().bottom;
+        return Array.from(grid.querySelectorAll('[role="gridcell"]')).filter(
+          (cell) => {
+            const rect = cell.getBoundingClientRect();
+            return rect.top >= top && rect.bottom <= bottom;
+          },
+        ).length;
+      }),
+    )
+    .toBeGreaterThanOrEqual(12);
+  await page.getByRole("button", { name: "Show SQL" }).click();
+  await expect(page.getByLabel("SQL editor")).toBeVisible();
+  await page.getByRole("button", { name: "Hide SQL" }).click();
+  expect(await statements(page)).toHaveLength(1);
+});
+
+test("compact controls remain reachable at 150 percent", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ interfaceScale: 150 }),
+    ),
+  );
+  await native(page, ROWS);
+  await openOrders(page);
+  await expect(page.getByLabel("WHERE clause")).toBeInViewport();
+  await expect(pager(page)).toBeInViewport();
+  await page.getByRole("button", { name: "Show SQL" }).click();
+  await expect(page.getByLabel("SQL editor")).toBeFocused();
 });

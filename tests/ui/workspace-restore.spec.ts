@@ -466,6 +466,8 @@ test("changed profile route preserves SQL and blocks automatic table read", asyn
     profiles: [{ ...pg, targetKey: "different-route" }],
   });
   await page.getByRole("tab", { name: "saved orders" }).click();
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+  await expect(page.getByText(/saved connection route changed/)).toBeVisible();
   await expect(page.getByLabel("SQL editor")).toContainText(pgTable.sql);
   await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
   expect(await calls(page, "execute_query")).toEqual([]);
@@ -476,6 +478,7 @@ test("removed profile leaves saved SQL and page settings without a database read
 }) => {
   await native(page, { seed: seed(pgTable), profiles: [ch] });
   await page.getByRole("tab", { name: "saved orders" }).click();
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await expect(editor(page)).toContainText(pgTable.sql);
   await expect(pager(page)).toContainText("201–300");
   await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
@@ -503,6 +506,7 @@ test("editing generated SQL removes pager ownership before and after reload", as
 }) => {
   await native(page, { seed: seed(pgTable) });
   await page.getByRole("tab", { name: "saved orders" }).click();
+  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
   await editor(page).fill("SELECT 1");
   await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
   await expect

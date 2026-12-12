@@ -27,6 +27,8 @@ const props = defineProps<{
   formatting?: boolean;
   exportingQuery: boolean;
   canExportLoaded?: boolean;
+  tableTab?: boolean;
+  showingSql?: boolean;
   editorExpanded?: boolean;
   /** The databases of the chosen connection's server the tab could run in. */
   databases: string[];
@@ -80,6 +82,7 @@ const emit = defineEmits<{
   exportQuery: [];
   exportLoaded: [format: "csv" | "json"];
   redshiftS3: [];
+  toggleSql: [];
   toggleEditor: [];
   cancel: [];
   disconnect: [];
@@ -359,6 +362,15 @@ defineExpose({
     :class="{ colored: !!color }"
     :style="color ? { '--connection-color': color } : undefined"
   >
+    <button
+      v-if="tableTab"
+      class="toolbar-button"
+      aria-controls="sql-region"
+      :aria-expanded="showingSql"
+      @click="emit('toggleSql')"
+    >
+      {{ showingSql ? "Hide SQL" : "Show SQL" }}
+    </button>
     <div
       ref="runRoot"
       class="run-group"

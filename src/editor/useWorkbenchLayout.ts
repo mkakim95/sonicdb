@@ -125,9 +125,7 @@ export function useWorkbenchLayout(scale = () => 1) {
   function toggleTree() {
     sidebarHidden.value = !sidebarHidden.value;
   }
-  function toggleVertical(mode: Exclude<VerticalMode, "split">) {
-    verticalMode.value = verticalMode.value === mode ? "split" : mode;
-  }
+
   return {
     sidebarWidth,
     resultsHeight,
@@ -139,6 +137,5 @@ export function useWorkbenchLayout(scale = () => 1) {
     resetSidebarWidth,
     resetResultsHeight,
     toggleTree,
-    toggleVertical,
   };
 }
