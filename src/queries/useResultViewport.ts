@@ -34,6 +34,7 @@ export function useResultViewport(
     pinned,
     scrolledOrder,
     pinnedWidth,
+    onMeasured,
     onReset,
   }: {
     host: Readonly<Ref<HTMLElement | null>>;
@@ -44,6 +45,7 @@ export function useResultViewport(
     pinned: Readonly<Ref<readonly number[]>>;
     scrolledOrder: Readonly<Ref<readonly number[]>>;
     pinnedWidth: Readonly<Ref<number>>;
+    onMeasured: () => void;
     onReset: () => void;
   },
 ) {
@@ -236,6 +238,7 @@ export function useResultViewport(
       if (rect) {
         width.value = rect.width;
         height.value = rect.height;
+        if (rect.width && rect.height) onMeasured();
       }
     });
     if (host.value) observer.observe(host.value);

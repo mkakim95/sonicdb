@@ -2178,3 +2178,29 @@ test("parameter prompts highlight only placeholders and remember submitted types
   await expect(dialog.getByLabel(":id", { exact: true })).toHaveValue("");
   await expect(dialog.getByLabel("Type for :id")).toHaveValue("text");
 });
+
+test("restores a range and horizontal offset on a wide result", async ({
+  page,
+}) => {
+  await fixture(page);
+  const editor = page.locator(".cm-content");
+  await editor.fill("SELECT 1");
+  await editor.press("Meta+Enter");
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.getByRole("gridcell").first().click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await grid.evaluate((el) => {
+    el.scrollLeft = 1700;
+  });
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page
+    .getByRole("tab", { name: "Result fixture — console", exact: true })
+    .click();
+  await expect.poll(() => grid.evaluate((el) => el.scrollLeft)).toBe(1700);
+  await grid.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
+  await expect(
+    grid.locator('[role="gridcell"][aria-selected=true]'),
+  ).toHaveCount(2);
+});

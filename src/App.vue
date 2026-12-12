@@ -671,6 +671,16 @@ function cancelActive() {
     void sessions.cancel(activeId.value);
 }
 /** ⌘F reaches the results only from inside them. */
+const inspectors = new Map<string, { open: boolean; width: number }>();
+const inspector = computed(() => {
+  const tab = activeId.value;
+  let state = inspectors.get(tab);
+  if (!state) {
+    state = reactive({ open: false, width: 350 });
+    inspectors.set(tab, state);
+  }
+  return state;
+});
 function findInResults(target: HTMLElement | null) {
   if (!target?.closest(".result-region")) return false;
   void resultOutput.value?.openFind();
@@ -965,6 +975,7 @@ async function closeTab(id: string, discard = false) {
   editor.value?.captureScroll();
   await sessions.close(id);
   closeTable(id);
+  inspectors.delete(id);
   diagramFocus.delete(id);
   queryParametersDialog.value?.forget(id);
   close(id, discard);
@@ -1372,6 +1383,8 @@ const paletteCommands = computed(() =>
         <ResultOutput
           v-if="!activeTab.diagram"
           ref="resultOutput"
+          v-model:inspector-open="inspector.open"
+          v-model:inspector-width="inspector.width"
           :expanded="verticalMode === 'results'"
           @toggle-expand="toggleVertical('results')"
           :key="activeId"

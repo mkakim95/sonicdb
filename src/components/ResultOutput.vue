@@ -168,8 +168,10 @@ function navigateTabList(event: KeyboardEvent) {
 }
 
 const setIndex = ref(0);
-const inspectorOpen = ref(false);
-const inspectorWidth = ref(350);
+const inspectorOpen = defineModel<boolean>("inspectorOpen", { required: true });
+const inspectorWidth = defineModel<number>("inspectorWidth", {
+  required: true,
+});
 const result = computed(() => props.outcome?.result);
 const previewing = computed(() => props.outcome?.status === "running");
 const exportTrigger = ref<HTMLButtonElement | null>(null);

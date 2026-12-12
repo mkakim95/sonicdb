@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { onBeforeUnmount } from "vue";
+import { readGrid, saveGrid } from "../queries/resultViewState";
+import { shapeKey } from "../queries/columnSizing";
 import { shortcutLabel } from "../platform/shortcutLabels";
 import { resultApi } from "../queries/results";
 import { numericType, sqlValue } from "../queries/gridCopy";
@@ -281,7 +284,60 @@ const {
   pinned,
   pinnedWidth,
   scrolledOrder,
+  onMeasured: restorePosition,
   onReset: resetSelection,
+});
+const saved = readGrid(props.outcomeKey, props.setIndex);
+let pending = !!saved;
+function cancelRestore() {
+  pending = false;
+}
+async function restorePosition() {
+  if (!pending || !saved) return;
+  await nextTick();
+  const el = host.value;
+  if (!pending || !el?.isConnected) return;
+  pending = false;
+  if (
+    saved.resultId !== props.result.resultId ||
+    props.result.status === "evicted" ||
+    saved.revision !== localSort.value.revision ||
+    saved.shape !== shapeKey(columns.value)
+  )
+    return;
+  el.scrollTop = saved.top;
+  el.scrollLeft = saved.left;
+  scroll();
+  const range = saved.selection;
+  if (
+    range &&
+    [range.anchor, range.focus].every(
+      (p) =>
+        p.row >= 0 &&
+        p.row < rowCount.value &&
+        columnOrder.value.includes(p.column),
+    )
+  )
+    selection.value = range;
+}
+onBeforeUnmount(() => {
+  const el = host.value;
+  if (!el || pending || props.result.status === "evicted") return;
+  const range = selection.value;
+  saveGrid(props.outcomeKey, props.setIndex, {
+    resultId: props.result.resultId,
+    revision: localSort.value.revision,
+    shape: shapeKey(columns.value),
+    top: el.scrollTop,
+    left: el.scrollLeft,
+    selection: range
+      ? {
+          mode: range.mode,
+          anchor: { ...range.anchor },
+          focus: { ...range.focus },
+        }
+      : null,
+  });
 });
 const {
   editing,
@@ -868,6 +924,9 @@ defineExpose({
 <template>
   <div
     ref="root"
+    @pointerdown.capture="cancelRestore"
+    @keydown.capture="cancelRestore"
+    @wheel.capture="cancelRestore"
     class="result-content"
     @keydown.esc="onEscape()"
     @focusout="onFocusOut"

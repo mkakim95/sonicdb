@@ -321,10 +321,17 @@ test("charts keep the original page range when a pinned result is revisited", as
   await openOrders(page);
   await pager(page).getByRole("button", { name: "Next page" }).click();
   await expect(pager(page)).toContainText("501-1 000");
+  const cells = page.getByRole("gridcell");
+  await cells.nth(2).click();
   await page.getByRole("button", { name: "Pin result", exact: true }).click();
   await pager(page).getByRole("button", { name: "Next page" }).click();
   await expect(pager(page)).toContainText("1 001-1 203");
   const resultTabs = page.getByRole("tablist", { name: "Query result tabs" });
+  await cells.nth(4).click();
+  await resultTabs.getByRole("tab").first().click();
+  await expect(cells.nth(2)).toHaveAttribute("aria-selected", "true");
+  await resultTabs.getByRole("tab").last().click();
+  await expect(cells.nth(4)).toHaveAttribute("aria-selected", "true");
   await resultTabs.getByRole("tab").first().click();
   await page.getByRole("tab", { name: "Chart", exact: true }).click();
   const chart = page.getByRole("tabpanel", { name: "Chart" });
@@ -954,4 +961,25 @@ test("visible clause actions apply and clear only their own clause", async ({
       .getByRole("tab", { name: "public.orders", exact: true })
       .locator(".tab-context"),
   ).toContainText("Warehouse · analytics");
+});
+
+test("restores grid and inspector after switching tabs", async ({ page }) => {
+  await native(page, ROWS);
+  await openOrders(page);
+  const grid = page.getByRole("grid", { name: "Query results" });
+  await grid.evaluate((el) => {
+    el.scrollTop = 5600;
+  });
+  const row = grid.getByRole("gridcell", { name: /^Row 202, id:/ });
+  await row.click();
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  const top = await grid.evaluate((el) => el.scrollTop);
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await page.getByRole("tab", { name: "public.orders", exact: true }).click();
+  await expect.poll(() => grid.evaluate((el) => el.scrollTop)).toBe(top);
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByRole("button", { name: "Inspector", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(await statements(page)).toHaveLength(1);
 });
