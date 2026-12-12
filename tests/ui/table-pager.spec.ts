@@ -662,7 +662,7 @@ for (const trigger of ["WHERE", "ORDER BY"] as const)
     expect(await statements(page)).toHaveLength(before + 1);
   });
 
-test("switching tabs resets unapplied clause drafts to their owning page", async ({
+test("switching tabs preserves unapplied clause drafts on their owning page", async ({
   page,
 }) => {
   await native(page, ROWS);
@@ -673,10 +673,21 @@ test("switching tabs resets unapplied clause drafts to their owning page", async
   });
   await page.getByLabel("WHERE clause").fill("id > 700");
   await page.getByLabel("ORDER BY clause").fill("id desc");
+  const before = await statements(page);
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await tableTab.click();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue("id > 700");
+  await expect(page.getByLabel("ORDER BY clause")).toHaveValue("id desc");
+  expect(await statements(page)).toEqual(before);
+  await page.getByRole("treeitem", { name: "orders" }).dblclick();
   await expect(page.getByLabel("WHERE clause")).toHaveValue("");
+  await tableTab.first().click();
+  await page.getByLabel("ORDER BY clause").press("Escape");
   await expect(page.getByLabel("ORDER BY clause")).toHaveValue("");
+  await page.getByLabel("ORDER BY clause").fill("id desc");
+  await page.getByLabel("ORDER BY clause").press("Enter");
+  await expect(pager(page)).toBeVisible();
+  await expect(page.getByLabel("WHERE clause")).toHaveValue("id > 700");
 });
 
 test("the count counts the rows the filter selects, not the relation", async ({

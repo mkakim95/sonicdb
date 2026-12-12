@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableView } from "../queries/tableViewState";
 import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
 import {
@@ -94,31 +95,10 @@ const emit = defineEmits<{
 // Keep drafts through the temporary absence of a result while a query runs.
 // Only a changed applied clause replaces its own draft; a new owner replaces both.
 const clauseDraft = ref({ filter: "", order: "" });
-let appliedClauses: {
-  owner: string;
-  page: PageState;
-  filter: string;
-  order: string;
-} | null = null;
 watch(
-  () => [props.tabId, props.page, props.page?.filter, props.page?.order],
+  () => [props.page, props.page?.filter, props.page?.order],
   () => {
-    const page = props.page;
-    if (!page) return;
-    const owner = `${props.tabId}:${page.source.nodeId}`;
-    if (
-      !appliedClauses ||
-      appliedClauses.owner !== owner ||
-      appliedClauses.page !== page
-    ) {
-      clauseDraft.value = { filter: page.filter, order: page.order };
-    } else {
-      if (appliedClauses.filter !== page.filter)
-        clauseDraft.value.filter = page.filter;
-      if (appliedClauses.order !== page.order)
-        clauseDraft.value.order = page.order;
-    }
-    appliedClauses = { owner, page, filter: page.filter, order: page.order };
+    if (props.page) clauseDraft.value = tableView(props.page).draft;
   },
   { immediate: true },
 );
