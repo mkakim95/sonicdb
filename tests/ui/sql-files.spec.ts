@@ -459,9 +459,9 @@ test("Quit waits for a successful file save before closing", async ({
   );
   await page.evaluate(() => ((window as any).__fileMock.saveResult = "saved"));
   await page.getByRole("button", { name: "Save to Files" }).click();
-  expect(await page.evaluate(() => (window as any).__fileMock.confirmed)).toBe(
-    1,
-  );
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__fileMock.confirmed))
+    .toBe(1);
 });
 
 test("Quit does not offer Keep Drafts after workspace persistence fails", async ({
