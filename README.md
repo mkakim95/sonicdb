@@ -135,6 +135,8 @@ These runners are separate from `npm run check:all`. The regular suite uses loca
 
 ## Editor
 
+Each open tab remembers its panel layout. A new SQL tab (⌘T or Ctrl+T) opens a focused editor with no connection selected. To keep the current destination, choose **New console on current connection** in the connection menu or command palette. The blank console starts its own session on first execution. The original transaction and results stay in their tab. ClickHouse consoles use the database confirmed after USE, while Open Data uses the qualified table database. If SonicDB cannot verify the destination, choose a connection and database explicitly in a new tab.
+
 | Action | macOS | Other |
 |---|---|---|
 | Command palette and keyboard shortcut reference | ⌘K or ⇧⌘P | Ctrl+K or Shift+Ctrl+P |
@@ -301,6 +303,8 @@ Results stay in Rust as exact values. PostgreSQL keeps the server's text plus na
 
 ## Results
 
+Returning to a retained result restores both scroll directions and the selected cell or range. Each pinned result has its own position. The Inspector stays open at the width you chose for that tab. A new result starts with a fresh grid position.
+
 Rows appear while a query is still running and the grid grows in place. Completion, cancellation or a late failure updates the status without resetting the selected result or the scroll position. Each run adds one result tab per result set. A tab is named after the table the statement reads, or an excerpt of its SQL, and shows the start time, row count and duration; hovering shows the full SQL. Truncated, cancelled and failed results are marked partial, and an evicted result says so. A new run replaces the tab's earlier results except the pinned ones. Use **×** on a finished result to close just that result set.
 
 The grid virtualizes rows and columns. Select a cell, then choose **Inspector** to see its exact value. The selection stays put when you close the inspector. Drag its divider to resize it, or double-click the divider to reset it. Arrow keys move the selection. Page Up and Page Down move by one visible page. Home and End move to the first or last column. Click **#** or press ⌘A/Ctrl+A in the grid to select all cells. Escape closes the inspector. NULL is distinct from empty text, and truncated previews end with an ellipsis. Click a column name to cycle ascending, descending and original order. In the SQL console this sorts retained rows in memory. Open Data updates its server-side ORDER BY and returns to the first page. Use **Columns** to find a column by name, jump to it or pin it on the left. **Row View** lists the selected row's fields and values vertically, with column search and controls for moving between rows. The status bar shows Count for the selection, plus Sum and Avg when the values are numeric. ⌘C copies tab-separated text. The grid menu offers CSV, JSON, SQL INSERT, Markdown and a SQL IN clause for a one-column selection. Exact copy supports up to 1 MiB of encoded text. **Find in results** searches the retained values in the background.
@@ -334,7 +338,13 @@ The native file picker requires macOS.
 
 ## Table data
 
-Double-click a table in the tree, or choose **Open Data**, to open its rows in their own tab, in the database the table lives in. The tab has a pager (100, 500, 1,000 or 5,000 rows; 500 by default), **WHERE** and **ORDER BY** fields, and sortable column headers. The generated SQL stays visible and editable. Each clause has **Apply** and **Clear** buttons. **Not applied** marks a draft that differs from the active condition; Enter applies it and Escape restores the active value. Applying or clearing one clause preserves the other clause and its draft.
+Double-click a table in the tree, or choose **Open Data**, to open its rows in their own tab, in the database the table lives in. The tab has a pager (100, 500, 1,000 or 5,000 rows; 500 by default), **WHERE** and **ORDER BY** fields, and sortable column headers. Table tabs start with expanded results. Choose **Show SQL** to inspect or edit the generated statement and **Hide SQL** to return to the compact view. Editing the statement turns the table tab into a SQL tab. Each clause has **Apply** and **Clear** buttons. **Not applied** marks a draft that differs from the active condition; Enter applies it and Escape restores the active value. Applying or clearing one clause preserves the other clause and its draft.
+
+Unapplied drafts stay with the open table tab. When both fields have drafts, Enter applies them together. After a restart only the applied clauses return. Choose **Load data** to fetch rows.
+
+With no pending WHERE draft, **Filter by value** and **Filter IS NULL** replace and run the filter immediately. To refine a condition, right-click a cell and choose **Add to filter (AND)** or **Add to filter (OR)**. For example, adding customer 42 to `status = 'NEW' OR priority > 5` with AND stages `(status = 'NEW' OR priority > 5) AND ("customer_id" = 42)`. Review it and choose **Apply** or press Enter.
+
+**Exclude value**, **Filter IS NOT NULL** and **Filter IN selected values** also stage conditions. Select values in one column for IN. A selection containing NULL includes a separate IS NULL check. Excluding NULL uses IS NOT NULL. **Undo filter** and **Recent filters** restore a draft without running SQL. Each table tab keeps up to ten undo steps and ten distinct nonempty applied filters in memory until it closes.
 
 PostgreSQL tables opened this way can be edited if they have an immediate primary key, or a valid immediate unique index that is not partial and has no expressions and whose key columns are all `NOT NULL`. Ordinary inheritance parents are read-only because their keys do not constrain all descendant rows; partitioned keys remain supported. Views, generated columns and `GENERATED ALWAYS AS IDENTITY` columns are read-only, and so are ClickHouse grids and read-only connections.
 
@@ -355,6 +365,10 @@ The design and its limits are recorded in [ADR-008](docs/architecture/ADR/ADR-00
 **ClickHouse CSV import** is available in Open Data for writable tables. It uses the same mapping and preview flow, validates the entire file before uploading, and streams the selected columns over HTTP. ClickHouse can retain rows if the request fails after the insert starts. The dialog reports upload progress. Check the table before retrying if an upload failed or was cancelled.
 
 ## Schema explorer
+
+Right-click a table or view and choose **Add to favorites**. Expand **Favorites** or **Recent tables** in the sidebar, or press ⌘O / Ctrl+O and leave the search field empty. Favorites appear first, followed by recent tables within the selected connection and database scope. Use the arrow keys and Enter to open a table.
+
+SonicDB saves up to 100 favorites locally per profile and keeps the ten most recently opened tables per profile in memory. Renaming a connection preserves its favorites. If its destination changes, remove the unavailable favorite and add it again from the verified connection.
 
 The sidebar holds one tree, with a node for each connection, grouped into folders. It is loaded lazily, one level at a time: a connection's databases, then a PostgreSQL database's schemas, then tables and views, then columns with their native types. ClickHouse has one level fewer, because a database holds its tables directly. PostgreSQL tables also list their keys, foreign keys and indexes. Opening a node reads that node alone, and nothing loads a level that has not been opened. A node that fails reports the error on itself and retries alone, while the rest of the tree keeps working.
 
