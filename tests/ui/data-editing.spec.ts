@@ -2341,8 +2341,23 @@ test("cancelled clear preserves draft and filter history", async ({ page }) => {
     .getByRole("dialog", { name: "Unsaved changes" })
     .getByRole("button", { name: "Cancel" })
     .click();
+  const order = page.getByLabel("ORDER BY clause");
+  await order.fill("id desc");
+  await page.getByLabel("Clear ORDER BY").click();
+  await page
+    .getByRole("dialog", { name: "Unsaved changes" })
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await expect(order).toHaveValue("id desc");
   await expect(where).toHaveValue("id > 7");
   await expect(page.getByLabel("Undo filter")).toBeDisabled();
   await expect(page.getByLabel("Recent filters")).toBeDisabled();
   expect(await sql(page)).toEqual(before);
+  await page.getByLabel("Clear ORDER BY").click();
+  await page
+    .getByRole("dialog", { name: "Unsaved changes" })
+    .getByRole("button", { name: "Discard" })
+    .click();
+  await expect(order).toHaveValue("");
+  await expect(where).toHaveValue("id > 7");
 });

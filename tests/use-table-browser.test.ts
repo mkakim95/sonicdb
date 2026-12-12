@@ -789,3 +789,14 @@ it("records only current successful opens, never stale reads, failures or page c
   await b.goToPage(500);
   expect(count).toBe(1);
 });
+
+it("keeps an unapplied draft editable when Clear cannot reload the page", async () => {
+  const b = browser({ failing: /orders" LIMIT 500$/ });
+  await b.openTableRows({ profile: profile(), node: orders }, "id=1");
+  const view = tableView(b.activePage.value!);
+  view.draft.filter = "id=2";
+  await b.filterPage("");
+  expect(view.draft.filter).toBe("id=2");
+  expect(view.recent).toEqual([]);
+  expect(view.undo).toEqual([]);
+});

@@ -228,6 +228,7 @@ export function useTableBrowser(options: TableBrowserOptions) {
     page.sql = pageSql(page);
     if (options.setPage) options.setPage(id, page.sql, tableSnapshot(page));
     else setText(id, page.sql);
+    if (clauses?.order === "") tableView(page).draft.order = "";
     if (view) {
       tableView(page);
       view.draft.filter = page.filter;
@@ -244,6 +245,18 @@ export function useTableBrowser(options: TableBrowserOptions) {
     if (view && completed) {
       if (undo !== page.filter) recordUndo(view, undo);
       remember(view, page.filter);
+    } else if (
+      view &&
+      !completed &&
+      clauses?.filter === "" &&
+      priorDraft &&
+      pages[id] === page &&
+      text(id) === page.sql &&
+      !page.filter &&
+      !view.draft.filter
+    ) {
+      // Clear may reload an unchanged WHERE. A failed read must not lose the draft.
+      view.draft.filter = priorDraft;
     }
     if (load && page.rows >= 0) unloaded.delete(id);
   }

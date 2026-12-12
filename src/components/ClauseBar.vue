@@ -164,10 +164,7 @@ function run(key: "filter" | "order") {
         class="clause-action"
         aria-label="Clear ORDER BY"
         :disabled="busy || (!draft.order && !order)"
-        @click="
-          draft.order = '';
-          emit('order', '');
-        "
+        @click="emit('order', '')"
       >
         Clear
       </button>

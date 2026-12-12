@@ -1,3 +1,4 @@
+import { carryGridPositions } from "./resultViewState";
 import type { Engine } from "../connections/types";
 import { EXPLAIN_PREFIX, type ExecutionOrigin } from "./errors";
 import { reactive } from "vue";
@@ -639,6 +640,7 @@ export class QuerySessions {
                   .filter((tab) => tab.outcome.queryId === queryId)
                   .map((tab) => [tab.setIndex, tab]),
               );
+              carryGridPositions(existing.get(0)?.outcome, outcome);
               s.results = [
                 ...s.results.filter(
                   (tab) => tab.pinned && tab.outcome.queryId !== queryId,
@@ -855,6 +857,7 @@ export class QuerySessions {
           })
           .catch(() => {});
       } else {
+        carryGridPositions(prior.outcome, outcome);
         const priorCount = prior.outcome.result.sets.length;
         for (const tab of s.results) {
           if (tab.outcome.queryId !== queryId) continue;

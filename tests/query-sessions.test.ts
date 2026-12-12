@@ -1,3 +1,4 @@
+import { saveGrid, readGrid } from "../src/queries/resultViewState";
 import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import * as statements from "../src/queries/statement";
@@ -380,7 +381,21 @@ describe("result visibility", () => {
       1,
     ]);
     const tabs = sessions.get("a").results;
+    const saved = {
+      resultId: "query-1",
+      revision: 0,
+      shape: "value",
+      top: 0,
+      left: 30,
+      selection: {
+        mode: "cells" as const,
+        anchor: { row: 0, column: 0 },
+        focus: { row: 0, column: 0 },
+      },
+    };
+    saveGrid(sessions.get("a").outcome!, 0, saved);
     await sessions.pollResult("a");
+    expect.soft(readGrid(sessions.get("a").outcome!, 0)).toEqual(saved);
     expect(sessions.get("a").outcome?.result.sets[0]?.rowCount).toBe(3);
     expect(sessions.get("a").results).toBe(tabs);
     expect(api.resultDescriptor).toHaveBeenCalledTimes(1);
@@ -413,6 +428,7 @@ describe("result visibility", () => {
       1,
     ]);
     expect(sessions.get("a").nextResultOrdinal).toBe(2);
+    expect(readGrid(sessions.get("a").outcome!, 0)).toEqual(saved);
     expect(split).toHaveBeenCalledTimes(1);
   });
 
