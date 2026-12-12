@@ -14,6 +14,7 @@ const ORDERS = `t${UNIT}analytics${UNIT}public${UNIT}orders`;
 const profile = {
   ...nativeProfileDefaults,
   id: "profile-1",
+  targetKey: "route-1",
   name: "Warehouse",
   engine: "postgresql" as const,
   host: "db.example.test",
@@ -415,12 +416,17 @@ test("a table opens its ER diagram and shows incoming and outgoing relationships
   });
   const openOrdersDiagram = async () => {
     await orders.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+    await page
+      .getByRole("menuitem", { name: "ER Diagram", exact: true })
+      .click();
   };
 
   await openOrdersDiagram();
   await expect(diagramTab).toHaveAttribute("aria-selected", "true");
-  const card = panel.getByRole("button", { name: "public.orders", exact: true });
+  const card = panel.getByRole("button", {
+    name: "public.orders",
+    exact: true,
+  });
   await expect(card).toHaveAttribute("aria-pressed", "true");
   await expect(
     details.getByRole("button", { name: /orders_customer_fk/ }),
@@ -454,7 +460,9 @@ test("a table found by search can be selected outside a truncated diagram listin
     panel.getByRole("button", { name: "public.orders", exact: true }),
   ).toBeVisible();
 
-  await page.getByRole("searchbox", { name: "Search objects" }).fill("shipments");
+  await page
+    .getByRole("searchbox", { name: "Search objects" })
+    .fill("shipments");
   await page
     .getByRole("button", { name: "analytics.public.shipments" })
     .click({ button: "right" });
@@ -600,6 +608,7 @@ test("double-clicking a table opens its first 500 rows in a tab of its own", asy
   const tab = page.getByRole("tab", { name: "public.orders" });
   await expect(tab).toBeVisible();
   await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "Show SQL" }).click();
   // The statement is the tab's own text, so the 500 is an edit away.
   await expect(page.getByLabel("SQL editor")).toContainText(
     `SELECT * FROM "public"."orders" LIMIT 500`,
@@ -1068,6 +1077,10 @@ test("search results beyond the tree cap can open data, show DDL and copy names"
   const menu = page.getByRole("menu", { name: "table shipments" });
   const select = `|SELECT * FROM "public"."shipments" LIMIT 500`;
 
+  await hit.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "Add to favorites" }).click();
+  await expect(page.getByText("Favorites", { exact: true })).toBeVisible();
+  expect(await executed(page)).toEqual([]);
   await hit.dblclick({ delay: 100 });
   await expect(
     page.getByRole("tab", { name: "public.shipments" }),

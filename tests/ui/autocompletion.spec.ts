@@ -430,3 +430,28 @@ for (const [profile, fn, type] of [
     expect(colors[2]).toBe(colors[3]);
   });
 }
+
+test("independent console follows confirmed ClickHouse USE and refuses an unknown destination", async ({
+  page,
+}) => {
+  await clickhouseDesktop(page);
+  await useConnection(page, clickhouse.id);
+  await runStatement(page, "USE analytics");
+  const menu = page.getByRole("button", { name: /^Query connection:/ });
+  const action = page.getByRole("menuitem", {
+    name: "New console on current connection",
+  });
+  await menu.click();
+  await action.click();
+  await expect(editor(page)).toBeFocused();
+  await expect(page.getByLabel("Query database")).toHaveText(/analytics/);
+  await page
+    .getByRole("tablist", { name: "SQL tabs" })
+    .getByRole("tab")
+    .first()
+    .click();
+  await runStatement(page, "USE broken");
+  await expect(page.getByLabel("Query database")).toHaveText(/default \?/);
+  await menu.click();
+  await expect(action).toHaveCount(0);
+});

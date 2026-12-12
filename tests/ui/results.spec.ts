@@ -2203,4 +2203,20 @@ test("restores a range and horizontal offset on a wide result", async ({
   await expect(
     grid.locator('[role="gridcell"][aria-selected=true]'),
   ).toHaveCount(2);
+  await grid.getByRole("button", { name: "Sort by exact_id" }).click();
+  await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(0);
+  await grid.getByRole("gridcell").nth(4).click();
+  await run(page, "SELECT 2");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__resultFixture.calls.filter(
+            (c) => c.command === "execute_query",
+          ).length,
+      ),
+    )
+    .toBe(2);
+  await expect(grid.getByRole("gridcell").first()).toBeVisible();
+  await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(0);
 });

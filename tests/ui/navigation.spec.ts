@@ -1190,3 +1190,39 @@ test("independent console keeps reporting database", async ({ page }) => {
   ).toBeVisible();
   expect(await calls(page, "execute_query")).toHaveLength(1);
 });
+
+test("changed target favorites remain removable and never open", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "sonicdb:relation-favorites:v1",
+      JSON.stringify([
+        {
+          profileId: "profile-1",
+          targetKey: "old",
+          engine: "postgresql",
+          kind: "table",
+          nodeId: ["t", "analytics", "public", "orders"].join(
+            String.fromCharCode(31),
+          ),
+        },
+      ]),
+    ),
+  );
+  await native(page);
+  await expand(page, "Warehouse", "analytics");
+  await page.getByText("Favorites", { exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: /^Warehouse.*analytics.public.orders/ }),
+  ).toBeDisabled();
+  await page.keyboard.press("Meta+o");
+  const dialog = page.getByRole("dialog", { name: "Go to table" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("listbox")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Remove favorite/ }).click();
+  await expect(page.getByText("Favorites", { exact: true })).toHaveCount(0);
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
