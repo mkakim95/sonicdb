@@ -1159,3 +1159,34 @@ test("favorites open in their own database", async ({ page }) => {
     .poll(async () => (await calls(page, "execute_query")).at(-1))
     .toMatchObject({ database: "reporting" });
 });
+
+test("independent console keeps reporting database", async ({ page }) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue", exact: true })
+    .dblclick();
+  await expect
+    .poll(async () => (await calls(page, "execute_query")).length)
+    .toBe(1);
+  await page.getByRole("button", { name: /^Query connection:/ }).click();
+  await page
+    .getByRole("menuitem", { name: "New console on current connection" })
+    .click();
+  await expect(editor(page)).toBeFocused();
+  await expect(editor(page).locator(".cm-placeholder")).toBeVisible();
+  await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
+  expect(await calls(page, "execute_query")).toHaveLength(1);
+
+  await page.keyboard.press("Meta+k");
+  const search = page.getByRole("combobox", { name: "Search commands" });
+  await search.fill("New console on current connection");
+  await search.press("Enter");
+  await expect(sqlTabs(page)).toHaveCount(4);
+  await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
+  await page.keyboard.press("Meta+t");
+  await expect(
+    page.getByRole("button", { name: "Query connection: Select connection" }),
+  ).toBeVisible();
+  expect(await calls(page, "execute_query")).toHaveLength(1);
+});

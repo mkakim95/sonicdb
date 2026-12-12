@@ -27,6 +27,7 @@ const props = defineProps<{
   formatting?: boolean;
   exportingQuery: boolean;
   canExportLoaded?: boolean;
+  canNewConsole?: boolean;
   tableTab?: boolean;
   showingSql?: boolean;
   editorExpanded?: boolean;
@@ -82,6 +83,7 @@ const emit = defineEmits<{
   exportQuery: [];
   exportLoaded: [format: "csv" | "json"];
   redshiftS3: [];
+  newConsole: [];
   toggleSql: [];
   toggleEditor: [];
   cancel: [];
@@ -476,6 +478,8 @@ defineExpose({
     </div>
     <span class="toolbar-separator" aria-hidden="true"></span>
     <ConnectionMenu
+      :can-new-console="canNewConsole"
+      @new-console="emit('newConsole')"
       :profiles="profiles"
       :current="session.profileId"
       :disabled="!desktop || session.closing || session.checking"

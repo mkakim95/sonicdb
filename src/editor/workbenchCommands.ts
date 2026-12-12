@@ -22,6 +22,7 @@ interface WorkbenchCommandContext {
     focusSidebarSearch: () => void;
     recentTabs: () => void;
     addTab: () => void;
+    newConsole?: () => void;
     restoreTab: () => void;
     closeTab: () => void;
     duplicateTab: () => void;
@@ -106,6 +107,14 @@ export function workbenchCommands({
         keys: shortcutRegistry.newTab.binding,
         run: actions.addTab,
       },
+      ...(actions.newConsole
+        ? [
+            {
+              label: "New console on current connection",
+              run: actions.newConsole,
+            },
+          ]
+        : []),
       {
         label: "Reopen closed tab",
         keys: shortcutRegistry.restoreTab.binding,

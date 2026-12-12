@@ -14,6 +14,7 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
+import { currentConsoleTarget } from "./editor/consoleTarget";
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import CommandPalette from "./components/CommandPalette.vue";
@@ -991,6 +992,33 @@ watch(
   },
   { immediate: true },
 );
+function consoleDestination() {
+  const id = activeId.value;
+  const state = session.value;
+  if (
+    !desktop ||
+    activeTab.value.diagram ||
+    state.closing ||
+    state.checking ||
+    state.busy
+  )
+    return null;
+  const table = activePage.value?.source;
+  if (getTable(id) && !table) return null;
+  return currentConsoleTarget(
+    activeProfile.value,
+    getBinding(id),
+    activeDatabase.value,
+    sessionDatabase.value,
+    table,
+  );
+}
+function newConsole() {
+  const target = consoleDestination();
+  if (!target) return;
+  openConsole(target);
+  revealEditor();
+}
 function activateTab(id: string) {
   if (id === activeId.value) return;
   editor.value?.captureScroll();
@@ -1158,6 +1186,7 @@ const paletteCommands = computed(() =>
     lineWrapping: preferences.values.editorLineWrapping,
     actions: {
       ...shortcuts,
+      newConsole: consoleDestination() ? newConsole : undefined,
       savedQueries: () => savedQueriesDialog.value?.open(),
       queryHistory: () => historyDialog.value?.open(),
       closeTab: () => requestTabClose(activeId.value),
@@ -1282,6 +1311,8 @@ const paletteCommands = computed(() =>
         <QueryControls
           v-if="!activeTab.diagram"
           ref="queryControls"
+          :can-new-console="!!consoleDestination()"
+          @new-console="newConsole"
           :session="session"
           :color="colorOf(session.profileId)"
           :warn-after-seconds="preferences.values.transactionWarningSeconds"

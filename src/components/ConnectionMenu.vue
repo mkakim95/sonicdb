@@ -5,10 +5,11 @@ import { useConnectionColors } from "../connections/colors";
 import type { ConnectionProfile } from "../connections/types";
 const props = defineProps<{
   profiles: ConnectionProfile[];
+  canNewConsole?: boolean;
   current: string;
   disabled: boolean;
 }>();
-const emit = defineEmits<{ choose: [id: string] }>();
+const emit = defineEmits<{ newConsole: []; choose: [id: string] }>();
 const trigger = ref<HTMLElement | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
 const search = ref("");
@@ -127,6 +128,17 @@ function choose(id: string) {
               ? "ClickHouse"
               : "Redshift"
         }}</small>
+      </button>
+      <button
+        v-if="canNewConsole && !term"
+        class="menu-item"
+        role="menuitem"
+        @click="
+          closeMenu(false);
+          emit('newConsole');
+        "
+      >
+        New console on current connection
       </button>
       <p
         v-if="!showUnbound && !matching.length"

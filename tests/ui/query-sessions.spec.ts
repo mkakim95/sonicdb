@@ -230,6 +230,7 @@ async function workbench(
     const profiles = ["Warehouse", "Analytics"].map((name, index) => ({
       ...window.__nativeProfileDefaults,
       id: `p${index + 1}`,
+      targetKey: `route-${index}`,
       name,
       engine,
       host: "localhost",
@@ -244,11 +245,13 @@ async function workbench(
     const snapshots: Record<string, SessionSnapshot> = {};
     const pending: Record<string, () => void> = {};
     const viewports: string[] = [];
-    const statements: string[] = [];
+    const statements: string[] = [],
+      routes: string[] = [];
     Object.assign(window, {
       isTauri: true,
       __viewports: viewports,
       __statements: statements,
+      __routes: routes,
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
@@ -257,6 +260,7 @@ async function workbench(
           list_connections: () => profiles,
           execute_query: async (args) => {
             statements.push(args.sql);
+            routes.push(args.tabId);
             // `lose` reports a session the server no longer holds; `hold`
             // stays running until the test cancels or closes it.
             const lost = args.sql.includes("lose");
@@ -373,6 +377,7 @@ async function workbench(
             pending[args.tabId]?.();
           },
           close_session: (args) => {
+            routes.push("closed");
             pending[args.tabId]?.();
             delete snapshots[args.tabId];
           },
@@ -1022,4 +1027,32 @@ test("the one-second tick does not make the result grid read again", async ({
   expect(
     await page.evaluate(() => (window as any).__viewports.length as number),
   ).toBe(before);
+});
+
+test("independent console leaves the source transaction open", async ({
+  page,
+}) => {
+  await workbench(page);
+  await runOn(page, "p1", "BEGIN");
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await page.getByRole("button", { name: /^Query connection:/ }).click();
+  await page
+    .getByRole("menuitem", { name: "New console on current connection" })
+    .click();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.locator(".cm-content").fill("SELECT 1");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__statements))
+    .toEqual(["BEGIN", "SELECT 1"]);
+  const routes = await page.evaluate(() => (window as any).__routes);
+  expect(routes).toHaveLength(2);
+  expect(routes[0]).not.toBe(routes[1]);
+  await page
+    .getByRole("tablist", { name: "SQL tabs" })
+    .getByRole("tab")
+    .first()
+    .click();
+  await expect(page.locator(".transaction-trigger")).toContainText("Tx: Open");
+  await expect(page.locator(".cm-content")).toHaveText("BEGIN");
 });
