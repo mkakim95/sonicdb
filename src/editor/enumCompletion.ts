@@ -21,6 +21,7 @@ function escapeControl(c: string) {
 export async function enumOptions(
   site: Extract<ProductivitySite, { kind: "value" }>,
   catalog: CatalogRequest,
+  prefix: string,
   apply: (text: string) => Completion["apply"],
 ): Promise<Completion[]> {
   if (!catalog.enumLabels || catalog.reasons.size) return [];
@@ -32,11 +33,28 @@ export async function enumOptions(
   const labels = await catalog.enumLabels(relation, site.column);
   if (!labels || [...catalog.reasons].some((reason) => reason !== "truncated"))
     return [];
-  return labels.map((label, index) => ({
-    label: label.replace(/[\p{Cc}\u2028\u2029]/gu, escapeControl) || "(empty)",
-    type: "enum",
-    detail: "enum · " + site.column,
-    boost: 99 - index,
-    apply: apply(enumLiteral(label)),
-  }));
+  const matches = labels.filter((label) =>
+    label.toLowerCase().startsWith(prefix.toLowerCase()),
+  );
+  const display = matches.map(
+    (label) =>
+      label.replace(/[\p{Cc}\u2028\u2029]/gu, escapeControl) || "(empty)",
+  );
+  return matches.map((label, index) => {
+    const literal = enumLiteral(label);
+    const name = display[index];
+    const ambiguous = display.indexOf(name) !== display.lastIndexOf(name);
+    return {
+      // Equal match scores let the boosts preserve catalog order even
+      // when case-sensitive fuzzy ranking would favor a later label.
+      label: prefix || name,
+      displayLabel: name,
+      type: "enum",
+      detail: ambiguous
+        ? literal.replace(/[\p{Cc}\u2028\u2029]/gu, escapeControl)
+        : "enum · " + site.column,
+      boost: 99 - index,
+      apply: apply(literal),
+    };
+  });
 }

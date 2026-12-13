@@ -898,7 +898,13 @@ impl MetadataManager {
     }
 }
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+
+/// Manual refresh already reloads the explorer. Retire editor hints without
+/// asking the explorer to start a second refresh.
+pub(crate) fn retire_completions<R: tauri::Runtime>(app: &tauri::AppHandle<R>, profile: &str) {
+    let _ = app.emit("completion-invalidated", profile);
+}
 
 /// Every database the account can open, read exactly as the tree reads them,
 /// on a connection of its own that closes with this call. The connection
@@ -979,7 +985,9 @@ pub async fn metadata_refresh<R: tauri::Runtime>(
     profile_id: String,
 ) -> Result<(), String> {
     crate::connections::model::validate_id(&profile_id)?;
-    state.inner().clone().invalidate(&app, &profile_id).await
+    let result = state.inner().clone().invalidate(&app, &profile_id).await;
+    retire_completions(&app, &profile_id);
+    result
 }
 
 #[tauri::command]
@@ -1096,12 +1104,14 @@ pub async fn metadata_relation<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn metadata_disconnect(
+pub fn metadata_disconnect<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, MetadataManager>,
     ssh: tauri::State<'_, crate::ssh::SshManager>,
     profile_id: String,
 ) {
     state.forget(&profile_id);
+    retire_completions(&app, &profile_id);
     // Disconnecting a profile releases its bastion session too; a connection
     // still holding one keeps it until it closes.
     ssh.forget(&profile_id);

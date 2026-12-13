@@ -583,8 +583,20 @@ function hintSource(
               )
             : await expressionOptions(request, scope, catalog);
       if (value && !context.aborted && current(context)) {
-        const literals = await enumOptions(site, catalog, guardedApply);
-        if (literals.length) options = [...literals, ...(options ?? [])];
+        const literals = await enumOptions(
+          site,
+          catalog,
+          request.prefix,
+          guardedApply,
+        );
+        if (literals.length)
+          options = [
+            ...literals,
+            ...(options ?? []).map((option) => ({
+              ...option,
+              boost: Math.min(-1, option.boost ?? 0),
+            })),
+          ];
       }
       if (
         join &&

@@ -1196,3 +1196,40 @@ async fn live_designer_clickhouse_scripts_run_and_read_back() {
         ["id", "at", "event_kind", "payload", "user_agent", "day"]
     );
 }
+
+#[tokio::test]
+async fn refreshing_and_editing_a_profile_retire_editor_completions() {
+    let mock = mock_app();
+    let app = mock.handle();
+    let invalidated = Arc::new(Mutex::new(Vec::new()));
+    let seen = invalidated.clone();
+    app.listen("completion-invalidated", move |event| {
+        seen.lock().unwrap().push(event.payload().to_string());
+    });
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        crate::connections::model::example(),
+        PasswordChange::Forget,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut draft = saved.profile.draft;
+    let id = draft.id.clone().unwrap();
+    super::metadata_refresh(app.clone(), app.state(), id.clone())
+        .await
+        .unwrap();
+    draft.name.push_str(" edited");
+    crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Keep,
+        None,
+    )
+    .await
+    .unwrap();
+    let payload = serde_json::to_string(&id).unwrap();
+    assert_eq!(*invalidated.lock().unwrap(), [payload.clone(), payload]);
+}

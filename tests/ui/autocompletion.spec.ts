@@ -643,7 +643,7 @@ async function postgresDesktop(page: Page) {
                   await new Promise<void>((resolve) => {
                     (window as any).__releaseEnum = resolve;
                   });
-                return ["O'Brien", "Accepted"];
+                return ["O'Brien", "ongoing", "Accepted", "", "(empty)"];
               },
               metadata_relation: () => ({
                 view: false,
@@ -711,8 +711,11 @@ test("Enter accepts the first declared enum as text and Undo restores the prefix
   await expect(hints(page).getByRole("option").first()).toContainText(
     "O'Brien",
   );
+  const empty = hints(page).getByRole("option").filter({ hasText: "(empty)" });
+  await expect(empty.nth(0)).toContainText("E''");
+  await expect(empty.nth(1)).toContainText("E'(empty)'");
   await input.press("Escape");
-  await input.press("O");
+  await input.press("o");
   await expect(hints(page).getByRole("option").first()).toContainText(
     "O'Brien",
   );
@@ -721,7 +724,7 @@ test("Enter accepts the first declared enum as text and Undo restores the prefix
   await input.press("Enter");
   await expect(input).toHaveText(sql + "E'O''Brien'");
   await input.press("ControlOrMeta+z");
-  await expect(input).toHaveText(sql + "O");
+  await expect(input).toHaveText(sql + "o");
   expect(await page.evaluate(() => (window as any).__executions)).toBe(0);
 });
 test("switching tabs discards delayed enum suggestions", async ({ page }) => {

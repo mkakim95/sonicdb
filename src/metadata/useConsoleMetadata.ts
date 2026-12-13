@@ -15,6 +15,7 @@ import {
   metadataApi,
   metadataAvailable,
   onMetadataDisconnected,
+  onCompletionInvalidated,
   onMetadataInvalidated,
 } from "./api";
 import {
@@ -115,6 +116,7 @@ export function useConsoleMetadata(options: {
   api?: Pick<MetadataApi, "children" | "searchPath"> &
     Partial<Pick<MetadataApi, "relation" | "enumLabels">>;
   desktop?: boolean;
+  onCompletionReset?: typeof onCompletionInvalidated;
   onDisconnected?: typeof onMetadataDisconnected;
   onInvalidated?: typeof onMetadataInvalidated;
 }) {
@@ -302,6 +304,7 @@ export function useConsoleMetadata(options: {
     for (const subscribe of [
       options.onInvalidated ?? onMetadataInvalidated,
       options.onDisconnected ?? onMetadataDisconnected,
+      options.onCompletionReset ?? onCompletionInvalidated,
     ])
       subscribe(forget)
         .then((unlisten) => {

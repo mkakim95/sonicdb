@@ -596,6 +596,7 @@ it("retires cached labels and pending loaders on disconnect and metadata invalid
       desktop: true,
       onInvalidated: subscribe,
       onDisconnected: subscribe,
+      onCompletionReset: subscribe,
     }),
   )!;
   const request = async () =>
@@ -612,6 +613,6 @@ it("retires cached labels and pending loaders on disconnect and metadata invalid
     expect(r.current!()).toBe(false);
     r.finish();
   }
-  expect(enumLabels).toHaveBeenCalledTimes(2);
+  expect(enumLabels).toHaveBeenCalledTimes(3);
   scope.stop();
 });

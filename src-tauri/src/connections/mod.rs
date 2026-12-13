@@ -164,6 +164,7 @@ pub async fn save_connection<R: tauri::Runtime>(
     // so concurrent reads cannot populate the cache from the old target.
     if let Some(id) = edited {
         app.state::<crate::metadata::MetadataManager>().forget(&id);
+        crate::metadata::retire_completions(&app, &id);
         app.state::<crate::ssh::SshManager>().forget(&id);
         crate::ssm::forget(&id);
         crate::kube::forget(&id);
@@ -200,6 +201,7 @@ pub async fn delete_connection<R: tauri::Runtime>(
     let deleted = with_store(app.clone(), state.0.clone(), move |store| store.delete(&id)).await?;
     app.state::<crate::metadata::MetadataManager>()
         .forget(&forgotten);
+    crate::metadata::retire_completions(&app, &forgotten);
     let _ = app
         .state::<crate::queries::SessionManager>()
         .close_profile(&forgotten)

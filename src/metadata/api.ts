@@ -23,6 +23,14 @@ export function onMetadataInvalidated(
   );
 }
 
+export function onCompletionInvalidated(
+  callback: (profileId: string) => void,
+): Promise<() => void> {
+  return listen<string>("completion-invalidated", (event) =>
+    callback(event.payload),
+  );
+}
+
 export function onMetadataDisconnected(
   callback: (profileId: string) => void,
 ): Promise<() => void> {
