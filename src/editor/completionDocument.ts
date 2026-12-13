@@ -279,7 +279,7 @@ export function analyzeCompletionAt(
       pos: relativePos,
       analysis: analyzeCompletion(text, relativePos, engine),
     };
-  const { context, scope } = index.last.analysis;
+  const { context, scope, site } = index.last.analysis;
   return {
     context: {
       ...context,
@@ -289,5 +289,13 @@ export function analyzeCompletionAt(
       replaceTo: context.replaceTo + from,
     },
     scope,
+    ...(site
+      ? {
+          site:
+            site.kind === "star"
+              ? { ...site, from: site.from + from, to: site.to + from }
+              : site,
+        }
+      : {}),
   };
 }

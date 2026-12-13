@@ -428,3 +428,66 @@ describe("CTEs and derived tables", () => {
     expect(() => at(deep)).not.toThrow();
   });
 });
+
+it("identifies actions in the innermost query block", () => {
+  expect(
+    at("SELECT * FROM orders o JOIN users u ON | JOIN regions r ON true").site,
+  ).toMatchObject({
+    kind: "join",
+    right: { name: "u" },
+    left: [{ name: "o" }],
+  });
+  expect(at("SELECT o.*| FROM orders o").site).toMatchObject({
+    kind: "star",
+    binding: { name: "o" },
+    from: 7,
+    to: 10,
+  });
+  expect(
+    at('SELECT "a.b".|* FROM orders "a.b" JOIN u ON true').site,
+  ).toMatchObject({ kind: "star", binding: { name: "a.b" } });
+  expect(at("SELECT * FROM orders o WHERE o.status = |").site).toMatchObject({
+    kind: "value",
+    column: "status",
+    binding: { name: "o" },
+  });
+  expect(
+    at(
+      "SELECT * FROM outer_table o WHERE EXISTS (SELECT * FROM inner_table i WHERE status <> |)",
+    ).site,
+  ).toMatchObject({ kind: "value", binding: { name: "i" } });
+  expect(at("SELECT * FROM orders o JOIN public.us|").site).toMatchObject({
+    kind: "alias",
+    used: expect.arrayContaining(["o"]),
+  });
+});
+it.each([
+  "SELECT *| FROM a,b",
+  "SELECT a.*| FROM a NATURAL JOIN b",
+  "SELECT a.*| FROM a JOIN b USING(id)",
+  "SELECT count(*|) FROM a",
+  "SELECT x *| y FROM a",
+  "SELECT a./*keep*/*| FROM a",
+  "SELECT *| EXCEPT (id) FROM t",
+  "SELECT *| REPLACE (1 AS n) FROM t",
+  "SELECT *| APPLY(sum) FROM a",
+  "SELECT *| FROM a t(x)",
+  "SELECT *| FROM (select 1) t",
+  "WITH a AS (SELECT 1) SELECT *| FROM a",
+  "SELECT *| FROM f()",
+  "SELECT * FROM a| AS b",
+  "SELECT * FROM a WHERE name = 'x|'",
+  "SELECT * FROM a WHERE status = -- |",
+  "SELECT * FROM a JOIN b ON true WHERE status = |",
+  "SELECT a.*| FROM a JOIN b a ON true",
+  "SELECT *| FROM a JOIN (b JOIN c ON true) ON true",
+])("rejects unsafe site %s", (sql) => expect(at(sql).site).toBeUndefined());
+it.each([
+  "SELECT * FROM -- |",
+  "SELECT *| FROM a,",
+  "SELECT *| FROM a JOIN",
+  "SELECT * FROM a WHERE name = |'literal'",
+  "SELECT * FROM a JOIN u ON |u.id = a.id",
+])("suppresses actions at incomplete or occupied sites %s", (sql) =>
+  expect(at(sql).site).toBeUndefined(),
+);

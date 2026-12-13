@@ -331,3 +331,11 @@ describe("versioned completion document", () => {
     }
   });
 });
+
+it("translates projection offsets after an astral character and a separator", () => {
+  const doc = "SELECT '🚀'; SELECT t.* FROM things t";
+  const pos = doc.indexOf("*") + 1;
+  expect(analyzeCompletionAt(state(doc), pos, "postgresql").site).toMatchObject(
+    { kind: "star", from: pos - 3, to: pos },
+  );
+});

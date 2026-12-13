@@ -695,3 +695,20 @@ export function createSqlState(
     ],
   });
 }
+
+/** Loader identity includes the engine, route, database, path and catalog generation. */
+export function captureEdit(
+  view: EditorView,
+  owner: () => string,
+  loader: () => CompletionLoader | null | undefined,
+): () => boolean {
+  const { doc, selection } = view.state;
+  const tab = owner(),
+    source = loader();
+  return () =>
+    view.dom.isConnected &&
+    owner() === tab &&
+    loader() === source &&
+    view.state.doc === doc &&
+    view.state.selection.eq(selection);
+}

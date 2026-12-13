@@ -137,3 +137,36 @@ describe("a long script", () => {
     ]);
   });
 });
+
+import { captureEdit } from "../src/editor/config";
+import type { EditorView } from "@codemirror/view";
+it("drops delayed edits on a changed loader, cursor, document, owner or unmount", () => {
+  const view = {
+    state: EditorState.create({ doc: "SELECT *" }),
+    dom: { isConnected: true },
+  };
+  let loader = async () => null;
+  let id = "a";
+  const capture = () =>
+    captureEdit(
+      view as unknown as EditorView,
+      () => id,
+      () => loader,
+    );
+  let valid = capture();
+  expect(valid()).toBe(true);
+  loader = async () => null;
+  expect(valid()).toBe(false);
+  valid = capture();
+  id = "b";
+  expect(valid()).toBe(false);
+  valid = capture();
+  view.state = view.state.update({ selection: { anchor: 1 } }).state;
+  expect(valid()).toBe(false);
+  valid = capture();
+  view.state = view.state.update({ changes: { from: 7, insert: "a." } }).state;
+  expect(valid()).toBe(false);
+  valid = capture();
+  view.dom.isConnected = false;
+  expect(valid()).toBe(false);
+});

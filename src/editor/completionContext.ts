@@ -1,3 +1,4 @@
+import { productivitySite, type ProductivitySite } from "./productivityContext";
 import type { Text } from "@codemirror/state";
 import type { Engine } from "../connections/types";
 
@@ -70,6 +71,7 @@ export interface CompletionScope {
 }
 
 export interface CompletionAnalysis {
+  site?: ProductivitySite;
   context: CompletionRequestContext;
   scope: CompletionScope;
 }
@@ -78,7 +80,7 @@ export interface CompletionAnalysis {
 export const MAX_STATEMENT_LENGTH = 100_000;
 export const MAX_QUERY_BLOCKS = 32;
 
-interface Token {
+export interface Token {
   kind: "word" | "quoted" | "string" | "number" | "punct";
   from: number;
   to: number;
@@ -327,6 +329,7 @@ function tokenize(
   to: number,
   engine: Engine,
   cursor: number,
+  onCommentAtCursor?: () => void,
 ): Token[] {
   const tokens: Token[] = [];
   scanCompletionTokens(
@@ -336,7 +339,11 @@ function tokenize(
     engine,
     cursor,
     (kind, start, end, closed) => {
-      if (kind === "comment") return;
+      if (kind === "comment") {
+        if (start < cursor && (cursor < end || (!closed && cursor === end)))
+          onCommentAtCursor?.();
+        return;
+      }
       const text = doc.slice(start, end);
       const quoted = kind === "quoted";
       analysisCounters.tokens++;
@@ -628,6 +635,8 @@ const LIST_END = new Set(
 type Projector = (group: number, visible: Cte[]) => Projection;
 
 interface Parsed {
+  ends: number[];
+  unsafe: boolean;
   bindings: Binding[];
   /** Group index of each derived table's `(`, bound or not. */
   derived: Set<number>;
@@ -646,6 +655,8 @@ function bindingsOf(
   const { tokens } = statement;
   const items = segment.items;
   const parsed: Parsed = {
+    ends: [],
+    unsafe: false,
     bindings: [],
     derived: new Set(),
     target: null,
@@ -655,6 +666,7 @@ function bindingsOf(
 
   /** Read a FROM item at `i`; returns where it ends. */
   const item = (i: number, target: boolean): number => {
+    if (!isName(at(i)) || ALIAS_STOP.has(at(i).keyword)) parsed.unsafe = true;
     while (["lateral", "only"].includes(at(i)?.keyword)) i++;
     let binding: Binding | null = null;
     if (statement.isOpen(items[i])) {
@@ -725,6 +737,7 @@ function bindingsOf(
     // An unaliased derived table still lends its columns to the block,
     // unqualified — ClickHouse allows one.
     if (binding) {
+      parsed.ends.push(i);
       parsed.bindings.push(binding);
       if (target && !parsed.target) parsed.target = binding;
     }
@@ -861,7 +874,10 @@ export function analyzeCompletion(
   const bounds = statementBounds(doc, pos, engine);
   if (bounds.to - bounds.from > MAX_STATEMENT_LENGTH)
     return emptyCompletionAnalysis(engine, pos, bounds, true);
-  const tokens = tokenize(doc, bounds.from, bounds.to, engine, pos);
+  let inComment = false;
+  const tokens = tokenize(doc, bounds.from, bounds.to, engine, pos, () => {
+    inComment = true;
+  });
   const statement = new Statement(tokens);
   const result = emptyCompletionAnalysis(engine, pos, bounds, false);
   const { context, scope } = result;
@@ -1053,6 +1069,20 @@ export function analyzeCompletion(
     scope.target = allTarget;
     scope.using = new Set(current.parsed.using);
     context.mode = modeAt(chainStart);
+    if (!inComment && around[0] === current.group) {
+      const { bindings, ends, unsafe } = current.parsed;
+      const site = productivitySite(
+        doc,
+        pos,
+        context,
+        current.segment.items.map((i) => tokens[i]),
+        bindings,
+        ends,
+        scope.ctes,
+        unsafe,
+      );
+      if (site) result.site = site;
+    }
     return result;
   }
 
