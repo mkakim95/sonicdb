@@ -87,8 +87,26 @@ async function at(
 ) {
   const asked: (string | null)[] = [];
   const listings = engine === "clickhouse" ? clickhouse : postgres;
+  const enumReads: string[] = [];
   const relationships: string[] = [];
   const api = {
+    async enumLabels(_profile: string, id: string, column: string) {
+      enumReads.push(id + "." + column);
+      if (column !== "status") return [];
+      return id === relationId("shop", "public", "shipments")
+        ? [
+            "waiting",
+            "O'Brien",
+            "NULL",
+            "true",
+            "123",
+            "雪",
+            "",
+            "a\\b",
+            "line\nbreak",
+          ]
+        : ["other"];
+    },
     async relation(_profile: string, id: string) {
       relationships.push(id);
       const fk = {
@@ -134,7 +152,12 @@ async function at(
     async children(_profile: string, parent: string | null) {
       asked.push(parent);
       return {
-        nodes: listings[parent ?? ""] ?? [],
+        nodes:
+          sql.includes("shipments") && parent?.startsWith("n")
+            ? [...(listings[parent] ?? []), node("table", "shipments")]
+            : parent?.endsWith("shipments")
+              ? columns(["status", "status"], ["note", "text"])
+              : (listings[parent ?? ""] ?? []),
         truncated: false,
         source: "server" as const,
         loadedAtMs: 0,
@@ -175,6 +198,7 @@ async function at(
   const shown = (result: CompletionResult | null) =>
     result?.options.map((option) => option.displayLabel ?? option.label) ?? [];
   return {
+    enumReads,
     relationships,
     catalog: shown(results.catalog),
     local: shown(results.local),
@@ -470,4 +494,51 @@ it("checks the selected left table when the reverse lookup reaches the native li
     hit.catalog.filter((label) => label === "o.user_id = u.id"),
   ).toHaveLength(1);
   expect(hit.relationships).toHaveLength(2);
+});
+
+it("offers direct enum values in declaration order and encodes text literals", async () => {
+  const hit = await at(
+    "SELECT * FROM shipments s WHERE s.status = |",
+    "postgresql",
+  );
+  expect(hit.catalog).toContain("O'Brien");
+  expect(hit.enumReads).toEqual([
+    relationId("shop", "public", "shipments") + ".status",
+  ]);
+  expect(hit.accept("O'Brien")).toContain("s.status = E'O''Brien'");
+  for (const label of ["NULL", "true", "123", "雪"])
+    expect(hit.accept(label)).toContain("E'" + label + "'");
+  expect(hit.accept("(empty)")).toContain("E''");
+  expect(hit.accept("a\\b")).toContain("E'a\\\\b'");
+  expect(hit.accept("line\\nbreak")).toContain("E'line\\nbreak'");
+  expect(hit.catalog.indexOf("waiting")).toBeLessThan(
+    hit.catalog.indexOf("O'Brien"),
+  );
+  expect(hit.catalog).toContain("note");
+  expect(
+    (
+      await at(
+        "SELECT * FROM sales.shipments s WHERE status <> o|",
+        "postgresql",
+      )
+    ).accept("other"),
+  ).toContain("E'other'");
+  expect(
+    (await at("SELECT * FROM shipments WHERE note != |", "postgresql")).catalog,
+  ).not.toContain("waiting");
+});
+it("skips enum reads in ambiguous or unsupported contexts", async () => {
+  for (const sql of [
+    "SELECT * FROM shipments s, shipments t WHERE status = |",
+    "SELECT * FROM shipments WHERE status = 'w|'",
+    "SELECT * FROM shipments WHERE unknown = |",
+  ])
+    expect((await at(sql, "postgresql")).enumReads).toEqual([]);
+  expect(
+    (await at("SELECT * FROM shipments WHERE status = |", "redshift"))
+      .enumReads,
+  ).toEqual([]);
+  expect(
+    (await at("SELECT * FROM events WHERE kind = |", "clickhouse")).enumReads,
+  ).toEqual([]);
 });

@@ -627,3 +627,34 @@ it("shares the completion deadline and allows explicit retry after an FK failure
     vi.useRealTimers();
   }
 });
+it("bounds per-column enum lists, caches empty results and retries failures", async () => {
+  const enumLabels = vi
+    .fn(async (): Promise<string[]> => [])
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Array.from({ length: 101 }, (_, i) => String(i)));
+  const catalog = new CompletionCatalog({ ...server({}).api, enumLabels });
+  const read = async (column: string) => {
+    const r = catalog
+      .config(postgres, "shop", null)
+      .request({ explicit: true });
+    try {
+      return {
+        labels: await r.enumLabels!(ordersHint, column),
+        reasons: [...r.reasons],
+      };
+    } finally {
+      r.finish();
+    }
+  };
+  expect((await read("status")).reasons).toContain("offline");
+  const result = await read("status");
+  expect(result.labels).toHaveLength(100);
+  expect(result.reasons).toContain("truncated");
+  expect(await read("status")).toEqual(result);
+  expect((await read("note")).labels).toEqual([]);
+  await read("note");
+  expect(enumLabels).toHaveBeenCalledTimes(3);
+  catalog.forget(postgres.id);
+  expect((await read("status")).labels).toEqual([]);
+  expect(enumLabels).toHaveBeenCalledTimes(4);
+});

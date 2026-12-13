@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
+import { completionStatus } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import type {
   EditorState,
@@ -84,6 +85,11 @@ watch(
     if (!view) return;
     const tab = props.tab;
     if (view.state === tab.state) return;
+    // Reset pending sources before reusing the view. A late completion can
+    // otherwise dispatch into the next tab. Keep this update local to the
+    // outgoing view since props already refer to the incoming tab.
+    if (id !== previousId && completionStatus(view.state))
+      view.update([view.state.update({ selection: view.state.selection })]);
     view.setState(tab.state);
     // A tab keeps the hints it was last shown with; the database behind it
     // may have changed, or been read, while another tab was in front. Its

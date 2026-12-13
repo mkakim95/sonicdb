@@ -591,14 +591,13 @@ test("Expand wildcard separates adjacent SQL tokens and preserves other statemen
   );
 });
 
-test("Ctrl+Space completes a verified JOIN without running SQL", async ({
-  page,
-}) => {
+async function postgresDesktop(page: Page) {
   await installNativeMock(
     page,
     (profile) => {
       let callback = 0;
       Object.assign(window, {
+        __executions: 0,
         isTauri: true,
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
@@ -630,12 +629,21 @@ test("Ctrl+Space completes a verified JOIN without running SQL", async ({
                       : parts[0] === "n"
                         ? [node("table", "users"), node("table", "orders")]
                         : [
+                            node("column", "status"),
                             node(
                               "column",
                               parts.at(-1) === "orders" ? "user_id" : "id",
                             ),
                           ],
                 };
+              },
+              metadata_enum_labels: async ({ column }) => {
+                if (column !== "status") return [];
+                if ((window as any).__holdEnum)
+                  await new Promise<void>((resolve) => {
+                    (window as any).__releaseEnum = resolve;
+                  });
+                return ["O'Brien", "Accepted"];
               },
               metadata_relation: () => ({
                 view: false,
@@ -656,6 +664,9 @@ test("Ctrl+Space completes a verified JOIN without running SQL", async ({
               }),
             },
             {
+              onInvoke(command) {
+                if (command === "execute_query") (window as any).__executions++;
+              },
               plugins: {
                 "plugin:event|listen": (args) => args.handler,
                 "plugin:event|unlisten": () => {},
@@ -669,6 +680,11 @@ test("Ctrl+Space completes a verified JOIN without running SQL", async ({
   );
   await page.goto("/");
   await useConnection(page, postgres.id);
+}
+test("Ctrl+Space completes a verified JOIN without running SQL", async ({
+  page,
+}) => {
+  await postgresDesktop(page);
   const input = editor(page);
   const sql = "SELECT * FROM orders o JOIN users u ON ";
   await input.fill(sql);
@@ -681,4 +697,46 @@ test("Ctrl+Space completes a verified JOIN without running SQL", async ({
   await expect(input).toHaveText(sql + "o.user_id = u.id");
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveText(sql);
+});
+
+test("Enter accepts the first declared enum as text and Undo restores the prefix", async ({
+  page,
+}) => {
+  await postgresDesktop(page);
+  const input = editor(page);
+  const sql = "SELECT * FROM orders o WHERE o.status = ";
+  await input.fill(sql);
+  await input.press("End");
+  await input.press("Control+Space");
+  await expect(hints(page).getByRole("option").first()).toContainText(
+    "O'Brien",
+  );
+  await input.press("Escape");
+  await input.press("O");
+  await expect(hints(page).getByRole("option").first()).toContainText(
+    "O'Brien",
+  );
+  // CodeMirror briefly guards Enter after opening completion.
+  await page.waitForTimeout(150);
+  await input.press("Enter");
+  await expect(input).toHaveText(sql + "E'O''Brien'");
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText(sql + "O");
+  expect(await page.evaluate(() => (window as any).__executions)).toBe(0);
+});
+test("switching tabs discards delayed enum suggestions", async ({ page }) => {
+  await postgresDesktop(page);
+  await page.evaluate(() => {
+    (window as any).__holdEnum = true;
+  });
+  const input = editor(page);
+  await input.fill("SELECT * FROM orders WHERE status = ");
+  await input.press("End");
+  await input.press("Control+Space");
+  await page.waitForFunction(() => !!(window as any).__releaseEnum);
+  await page.keyboard.press("Meta+t");
+  await expect(input).toContainText("Write SQL");
+  await page.evaluate(() => (window as any).__releaseEnum());
+  await expect(hints(page)).toBeHidden();
+  await expect(input).toContainText("Write SQL");
 });

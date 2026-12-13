@@ -11,7 +11,12 @@ import type { ConnectionProfile } from "../connections/types";
 import { listDatabases } from "../connections/api";
 import { errorText } from "../connections/errors";
 import { draftFromProfile } from "../connections/form";
-import { metadataApi, metadataAvailable, onMetadataInvalidated } from "./api";
+import {
+  metadataApi,
+  metadataAvailable,
+  onMetadataDisconnected,
+  onMetadataInvalidated,
+} from "./api";
 import {
   CATALOG_TTL_MS,
   CompletionCatalog,
@@ -108,8 +113,9 @@ export function useConsoleMetadata(options: {
    */
   sessionDatabase?: Ref<string | null | undefined>;
   api?: Pick<MetadataApi, "children" | "searchPath"> &
-    Partial<Pick<MetadataApi, "relation">>;
+    Partial<Pick<MetadataApi, "relation" | "enumLabels">>;
   desktop?: boolean;
+  onDisconnected?: typeof onMetadataDisconnected;
   onInvalidated?: typeof onMetadataInvalidated;
 }) {
   const api = options.api ?? metadataApi;
@@ -290,20 +296,24 @@ export function useConsoleMetadata(options: {
       if (key.includes(SEPARATOR + prefix)) loaders.delete(key);
     generation.value++;
   }
-  let stop: (() => void) | undefined;
+  const stops: (() => void)[] = [];
   let alive = true;
   if (desktop)
-    (options.onInvalidated ?? onMetadataInvalidated)(forget)
-      .then((unlisten) => {
-        if (alive) stop = unlisten;
-        else unlisten();
-      })
-      .catch(() => {});
+    for (const subscribe of [
+      options.onInvalidated ?? onMetadataInvalidated,
+      options.onDisconnected ?? onMetadataDisconnected,
+    ])
+      subscribe(forget)
+        .then((unlisten) => {
+          if (alive) stops.push(unlisten);
+          else unlisten();
+        })
+        .catch(() => {});
   // A component's scope ends when it unmounts.
   if (getCurrentScope())
     onScopeDispose(() => {
       alive = false;
-      stop?.();
+      for (const stop of stops) stop();
       catalog.dispose();
       loaders.clear();
     });

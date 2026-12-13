@@ -51,6 +51,7 @@ export type PartialReason =
 /** One completion attempt's view of the catalog, bounded in time and reads. */
 export interface CatalogRequest {
   readonly database?: string;
+  enumLabels?(relation: RelationHint, column: string): Promise<string[] | null>;
   relationships?(relation: RelationHint): Promise<JoinEdge[] | null>;
   missingIncoming?(relation: RelationHint): boolean;
   current?(): boolean;
@@ -118,6 +119,7 @@ const TIMED_OUT = Symbol("timed out");
 export class CompletionCatalog {
   private readonly contexts = new Map<string, Context>();
   private readonly columnEntries = new Map<string, RelationEntry<ColumnHint>>();
+  private readonly enumEntries = new Map<string, RelationEntry<string>>();
   private readonly edgeEntries = new Map<string, RelationEntry<JoinEdge>>();
   private readonly generations = new Map<string, number>();
   private readonly running = new Map<string, number>();
@@ -126,7 +128,7 @@ export class CompletionCatalog {
 
   constructor(
     private readonly api: Pick<MetadataApi, "children" | "searchPath"> &
-      Partial<Pick<MetadataApi, "relation">>,
+      Partial<Pick<MetadataApi, "relation" | "enumLabels">>,
     private readonly options: {
       now?: () => number;
       onStatus?: (key: string, reasons: PartialReason[]) => void;
@@ -150,6 +152,8 @@ export class CompletionCatalog {
     this.generations.set(profileId, this.generation(profileId) + 1);
     for (const [key, context] of this.contexts)
       if (context.profileId === profileId) this.contexts.delete(key);
+    for (const [key, held] of this.enumEntries)
+      if (held.profileId === profileId) this.enumEntries.delete(key);
     for (const [key, held] of this.edgeEntries)
       if (held.profileId === profileId) this.edgeEntries.delete(key);
     for (const [key, held] of this.columnEntries)
@@ -161,6 +165,7 @@ export class CompletionCatalog {
     this.contexts.clear();
     this.columnEntries.clear();
     this.edgeEntries.clear();
+    this.enumEntries.clear();
     for (const queue of this.waiting.values())
       queue.splice(0).forEach((go) => go());
   }
@@ -433,9 +438,10 @@ export class CompletionCatalog {
       relation: RelationHint,
       entries: Map<string, RelationEntry<T>>,
       load: (id: string) => Promise<Listing<T>>,
+      column?: string,
     ) => {
       if (!current()) return null;
-      const key = [
+      const relationKey = [
         profile.engine,
         profile.id,
         profile.targetKey ?? "",
@@ -443,11 +449,13 @@ export class CompletionCatalog {
         relation.namespace,
         relation.name,
       ].join(SEPARATOR);
-      if (!budget.has(key) && budget.size >= MAX_REFERENCED_RELATIONS) {
+      if (!budget.has(relationKey) && budget.size >= MAX_REFERENCED_RELATIONS) {
         reasons.add("relations");
         return null;
       }
-      budget.add(key);
+      budget.add(relationKey);
+      const key =
+        column === undefined ? relationKey : relationKey + SEPARATOR + column;
       const owner = entries.get(key) ?? {
         profileId: profile.id,
         entry: blank<T>(),
@@ -488,6 +496,31 @@ export class CompletionCatalog {
       database,
       current,
       missingIncoming: (relation) => missingIncoming.has(relation),
+      enumLabels:
+        profile.engine !== "postgresql" ||
+        !this.api.enumLabels ||
+        databaseUnknown ||
+        pathUnknown
+          ? undefined
+          : async (relation, column) => {
+              const listing = await relationListing(
+                relation,
+                this.enumEntries,
+                async (id) => {
+                  const labels = await this.api.enumLabels!(
+                    profile.id,
+                    id,
+                    column,
+                  );
+                  return {
+                    items: labels.slice(0, 100),
+                    truncated: labels.length > 100,
+                  };
+                },
+                column,
+              );
+              return listing?.items ?? null;
+            },
       relationships:
         clickhouse || !this.api.relation || databaseUnknown || pathUnknown
           ? undefined

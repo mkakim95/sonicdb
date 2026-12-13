@@ -578,3 +578,40 @@ describe("completionStatusFor", () => {
     expect(completionStatusFor(["relations"])?.title).toContain("16");
   });
 });
+
+it("retires cached labels and pending loaders on disconnect and metadata invalidation", async () => {
+  const scope = effectScope();
+  const enumLabels = vi.fn(async () => ["ready"]);
+  const listeners: ((id: string) => void)[] = [];
+  const subscribe = async (fn: (id: string) => void) => {
+    listeners.push(fn);
+    return () => {};
+  };
+  const p = profile();
+  const mounted = scope.run(() =>
+    useConsoleMetadata({
+      profile: ref(p),
+      database: ref("shop"),
+      api: { ...server().api, enumLabels },
+      desktop: true,
+      onInvalidated: subscribe,
+      onDisconnected: subscribe,
+    }),
+  )!;
+  const request = async () =>
+    (await mounted.completion.value!())!.request({ explicit: true });
+  const orders = {
+    kind: "table" as const,
+    name: "orders",
+    namespace: "public",
+  };
+  for (const retire of listeners) {
+    const r = await request();
+    expect(await r.enumLabels!(orders, "status")).toEqual(["ready"]);
+    retire(p.id);
+    expect(r.current!()).toBe(false);
+    r.finish();
+  }
+  expect(enumLabels).toHaveBeenCalledTimes(2);
+  scope.stop();
+});

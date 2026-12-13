@@ -69,6 +69,7 @@ import {
   analyzeCompletionAt,
   completionDocumentField,
 } from "./completionDocument";
+import { enumOptions } from "./enumCompletion";
 import { joinOptions } from "./joinCompletion";
 import { aliasFor } from "./projectionSql";
 import { applyIdentifier } from "./completionApply";
@@ -542,6 +543,13 @@ function hintSource(
     const singleCursor =
       context.state.selection.ranges.length === 1 &&
       context.state.selection.main.empty;
+    const value =
+      singleCursor &&
+      engine === "postgresql" &&
+      site?.kind === "value" &&
+      !request.quote &&
+      context.pos === request.replaceTo &&
+      (context.explicit || !!request.prefix);
     const join =
       singleCursor &&
       site?.kind === "join" &&
@@ -574,6 +582,10 @@ function hintSource(
                   })),
               )
             : await expressionOptions(request, scope, catalog);
+      if (value && !context.aborted && current(context)) {
+        const literals = await enumOptions(site, catalog, guardedApply);
+        if (literals.length) options = [...literals, ...(options ?? [])];
+      }
       if (
         join &&
         !context.aborted &&
@@ -612,7 +624,7 @@ function hintSource(
       options,
       // Relation options are capped and filtered by the current token.
       validFor:
-        join || request.mode === "relation"
+        value || join || request.mode === "relation"
           ? undefined
           : request.quote
             ? insideQuotes[request.quote]
