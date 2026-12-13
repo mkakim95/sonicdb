@@ -722,7 +722,10 @@ function bindingsOf(
       }
     }
     const explicit = at(i)?.keyword === "as";
-    if (explicit) i++;
+    if (explicit) {
+      i++;
+      if (!isName(at(i)) || ALIAS_STOP.has(at(i).keyword)) parsed.unsafe = true;
+    }
     if (isName(at(i)) && (explicit || !ALIAS_STOP.has(at(i).keyword))) {
       if (binding) {
         binding.name = at(i).value;
@@ -737,6 +740,7 @@ function bindingsOf(
     // An unaliased derived table still lends its columns to the block,
     // unqualified — ClickHouse allows one.
     if (binding) {
+      if (at(i)?.text === ".") parsed.unsafe = true;
       parsed.ends.push(i);
       parsed.bindings.push(binding);
       if (target && !parsed.target) parsed.target = binding;

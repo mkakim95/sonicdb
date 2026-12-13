@@ -1,4 +1,5 @@
 import type { Engine, ConnectionProfile } from "../connections/types";
+import { MAX_CHILDREN } from "../metadata/types";
 import { isDataRelation } from "../metadata/objectActions";
 import type {
   MetadataNode,
@@ -47,6 +48,8 @@ export function generateSql(
     new TextEncoder().encode(sql + ";\n").length <= 1048576 ? sql + ";" : null;
   if (!namespace || !name) return null;
   if (action === "count") return finish("SELECT COUNT(*) FROM " + table);
+  // Redshift reads at most MAX_CHILDREN + 1 rows without a truncation flag.
+  if (engine === "redshift" && columns.length > MAX_CHILDREN) return null;
   const names = new Set(columns.map((c) => c.name));
   if (!columns.length || names.has("") || names.size !== columns.length)
     return null;
@@ -127,7 +130,7 @@ export function generationInput(
     engine: profile.engine,
     namespace: ref.namespace,
     name: ref.relation,
-    readOnly: profile.readOnly,
+    readOnly: profile.readOnly || profile.engine === "redshift",
     ordinary,
     primary,
     columns: info.columns,

@@ -102,3 +102,16 @@ it("keeps reads on read-only profiles and enforces the UTF-8 limit", () => {
     generateSql({ ...base, name: "🚀".repeat(262144) }, "count"),
   ).toBeNull();
 });
+it("refuses potentially truncated Redshift metadata", () => {
+  const input = {
+    ...base,
+    engine: "redshift" as const,
+    columns: Array.from({ length: 1001 }, (_, i) => ({
+      ...base.columns[0],
+      name: "c" + i,
+    })),
+  };
+  expect(generateSql(input, "columns")).toBeNull();
+  expect(generateSql(input, "insert")).toBeNull();
+  expect(generateSql(input, "count")).toBeTruthy();
+});

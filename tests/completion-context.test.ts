@@ -491,3 +491,16 @@ it.each([
 ])("suppresses actions at incomplete or occupied sites %s", (sql) =>
   expect(at(sql).site).toBeUndefined(),
 );
+
+it.each([
+  "SELECT *| FROM sales.",
+  "SELECT *| FROM db.sales.",
+  "SELECT *| FROM orders AS",
+  "SELECT o.*| FROM orders o JOIN users u ON",
+  "SELECT o.*| FROM orders o JOIN users u",
+])("rejects incomplete sources for %s", (sql) =>
+  expect(at(sql).site).toBeUndefined(),
+);
+it("does not suggest ON predicates across comma join boundaries", () => {
+  expect(at("SELECT * FROM a x, b y JOIN c z ON |").site).toBeUndefined();
+});

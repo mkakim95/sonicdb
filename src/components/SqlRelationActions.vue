@@ -367,10 +367,17 @@ async function expandWildcard() {
           "A complete, current list of unique columns is unavailable. Check the table name and refresh the connection.",
         );
       const { from, to } = site;
-      const changes = { from, to, insert: text };
+      // A star can touch SELECT or FROM where an identifier would merge with it.
+      const before = view.state.sliceDoc(Math.max(0, from - 1), from);
+      const after = view.state.sliceDoc(to, to + 1);
+      const insert =
+        (/\w/.test(before) ? " " : "") + text + (/\w/.test(after) ? " " : "");
+      const changes = { from, to, insert };
       if (
         new TextEncoder().encode(
-          view.state.doc.replace(from, to, Text.of([text])).toString(),
+          view.state.doc
+            .replace(from, to, Text.of(insert.split("\n")))
+            .toString(),
         ).length > 1048576
       )
         throw new Error("The expanded SQL exceeds the 1 MiB limit.");
@@ -380,7 +387,7 @@ async function expandWildcard() {
           if (!current()) return close();
           view.dispatch({
             changes,
-            selection: { anchor: from + text.length },
+            selection: { anchor: from + insert.length },
             scrollIntoView: true,
             userEvent: "input.complete",
           });

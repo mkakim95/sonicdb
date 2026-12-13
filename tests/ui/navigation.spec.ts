@@ -150,6 +150,8 @@ async function native(
         profiles: [...profiles],
         pending: {} as Record<string, () => void>,
         denyRelation: false,
+        composite: false,
+        partialKey: false,
         holdMetadata: false,
         failDatabaseList: false,
         releaseMetadata: null as (() => void) | null,
@@ -190,12 +192,13 @@ async function native(
             metadata_search_path: () => ["public"],
             metadata_relation: () => {
               if (state.denyRelation) throw new Error("Metadata denied");
+              const columns = state.composite ? ["user_id", "id"] : ["id"];
               return {
                 view: false,
                 rowKey: {
                   kind: "primary",
                   name: "orders_pkey",
-                  columns: ["id"],
+                  columns: state.partialKey ? ["id"] : columns,
                 },
                 columns: [
                   {
@@ -215,9 +218,7 @@ async function native(
                     identityAlways: false,
                   },
                 ],
-                keys: [
-                  { name: "orders_pkey", kind: "primary", columns: ["id"] },
-                ],
+                keys: [{ name: "orders_pkey", kind: "primary", columns }],
                 foreignKeys: [
                   {
                     name: "orders_user_fk",
@@ -1301,5 +1302,37 @@ test("Generate SQL refuses writes when metadata is denied", async ({
     page.getByText(/Could not generate SQL.*Metadata denied/),
   ).toBeVisible();
   await expect(sqlTabs(page)).toHaveCount(1);
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Generate SQL requires both declared parts before opening a DELETE draft", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  const open = async () => {
+    await tree(page)
+      .getByRole("treeitem", { name: "revenue", exact: true })
+      .click({ button: "right" });
+    await page
+      .getByRole("menuitem", { name: "Generate SQL", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "DELETE by primary key" }).click();
+  };
+  await page.evaluate(() =>
+    Object.assign((window as any).__nav, { composite: true, partialKey: true }),
+  );
+  await open();
+  await expect(
+    page.getByText(/Could not generate SQL.*complete primary key/),
+  ).toBeVisible();
+  await expect(sqlTabs(page)).toHaveCount(1);
+  await page.evaluate(() => {
+    (window as any).__nav.partialKey = false;
+  });
+  await open();
+  await expect(editor(page)).toHaveText(
+    'DELETE FROM "marts"."revenue" WHERE "user_id" = :key_user_id AND "id" = :key_id;',
+  );
   expect(await calls(page, "execute_query")).toEqual([]);
 });

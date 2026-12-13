@@ -98,6 +98,18 @@ export function productivitySite(
       !(star + 1 === from || items[star + 1]?.text === ",")
     )
       return;
+    // Each additional source must be a simple, complete JOIN.
+    if (
+      ends.some((end, i) => {
+        if (items[end]?.text === ",") return true;
+        if (i === 0) return false;
+        const next = items[end + 1];
+        return (
+          items[end]?.keyword !== "on" || !next || nextClause.has(next.keyword)
+        );
+      })
+    )
+      return;
     const qualified = items[star - 1]?.text === ".";
     const start = qualified ? star - 2 : star;
     const first = items[start];
@@ -136,6 +148,7 @@ export function productivitySite(
     const right = ends.indexOf(end - 1);
     if (
       right > 0 &&
+      !ends.some((end) => items[end]?.text === ",") &&
       items.slice(0, end).some((t) => t.keyword === "join") &&
       !items.some((t) => t.keyword === "cross")
     )

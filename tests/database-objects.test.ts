@@ -513,6 +513,10 @@ it("only offers supported generation actions", () => {
     "generate:columns",
     "generate:count",
   ]);
+  expect(actions("table", false, "redshift")).toEqual([
+    "generate:columns",
+    "generate:count",
+  ]);
   expect(actions("table", false, "clickhouse")).toEqual([
     "generate:columns",
     "generate:count",
@@ -544,6 +548,22 @@ it("checks the declared primary key against the verified row key", () => {
     referencedBy: [],
     indexes: [],
   };
+  const redshift = {
+    distStyle: "",
+    distKey: null,
+    sortStyle: null,
+    sortKeys: [],
+    external: false,
+    externalLocation: null,
+    externalFormat: null,
+    partitionColumns: [],
+  };
+  const input = generationInput(profile({ engine: "redshift" }), table, {
+    ...info,
+    redshift,
+  })!;
+  expect(generateSql(input, "insert")).toBeNull();
+  expect(generateSql(input, "columns")).toContain("SELECT");
   for (const rowKey of [
     null,
     { ...pk, columns: ["id"] },

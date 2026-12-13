@@ -87,7 +87,8 @@ function generationActions(
     { id: "generate:columns", label: "SELECT with columns" },
     { id: "generate:count", label: "COUNT" },
   ];
-  if (node.kind !== "table") return items;
+  // Redshift currently reports placeholder generated and identity flags.
+  if (node.kind !== "table" || engine === "redshift") return items;
   if (engine === "postgresql")
     items.push({ id: "generate:byKey", label: "SELECT by primary key" });
   if (!readOnly) {

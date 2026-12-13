@@ -572,3 +572,21 @@ test("explicit completion inserts a table with its alias", async ({ page }) => {
     .click();
   await expect(input).toHaveText("SELECT * FROM default.hits AS h");
 });
+
+test("Expand wildcard separates adjacent SQL tokens and preserves other statements", async ({
+  page,
+}) => {
+  const input = await wildcard(page);
+  await input.fill("SELECT*FROM default.hits; SELECT 2");
+  await input.press("Home");
+  for (let i = 0; i < 7; i++) await input.press("ArrowRight");
+  await input.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Expand wildcard" }).click();
+  await page
+    .getByRole("dialog", { name: "Expand wildcard" })
+    .getByRole("button", { name: "Apply" })
+    .click();
+  await expect(input).toHaveText(
+    "SELECT id, `Unit Price` FROM default.hits; SELECT 2",
+  );
+});
