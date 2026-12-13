@@ -219,3 +219,43 @@ async fn live_enum_labels_respect_column_access() {
     assert_eq!(visible.unwrap(), ["waiting", "O'Brien", "accepted"]);
     assert!(hidden.unwrap().is_empty());
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_authoring_preserves_composite_key_order() {
+    let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
+        .await
+        .unwrap();
+    let schema = format!("authoring_{}", uuid::Uuid::new_v4().simple());
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "BEGIN READ WRITE;
+         CREATE SCHEMA {schema};
+         CREATE TABLE {schema}.users (id int, tenant int, PRIMARY KEY (tenant, id));
+         CREATE TABLE {schema}.orders (id int, user_id int, tenant int, PRIMARY KEY (tenant, id),
+           FOREIGN KEY (tenant, user_id) REFERENCES {schema}.users (tenant, id));"
+        ))
+        .await
+        .unwrap();
+    let orders = catalog
+        .relation(&NodeId::Relation {
+            database: None,
+            namespace: schema,
+            relation: "orders".into(),
+        })
+        .await;
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute("ROLLBACK")
+        .await
+        .unwrap();
+    let orders = orders.unwrap();
+    assert_eq!(orders.row_key.unwrap().columns, ["tenant", "id"]);
+    assert_eq!(orders.foreign_keys[0].columns, ["tenant", "user_id"]);
+    assert_eq!(orders.foreign_keys[0].target_columns, ["tenant", "id"]);
+}

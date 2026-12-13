@@ -67,7 +67,7 @@ async function native(
       > = {
         "profile-1": {
           analytics: { public: ["orders", "order_totals"] },
-          reporting: { marts: ["revenue", "revenue_daily"] },
+          reporting: { marts: ["revenue", "revenue_daily"], public: ["users"] },
         },
         "profile-2": { app: { public: ["users", "revenue_import"] } },
       };
@@ -106,6 +106,19 @@ async function native(
               name,
             ),
           );
+        if (tag === "t" && database === "reporting" && namespace && relation) {
+          const names =
+            relation === "users" ? ["id", "status"] : ["id", "user_id"];
+          return names.map((name) => ({
+            ...node(
+              id("c", database, namespace, relation, name),
+              "column",
+              name,
+            ),
+            detail: name === "status" ? "status" : "bigint",
+            expandable: false,
+          }));
+        }
         if (
           tag === "t" &&
           database === "analytics" &&
@@ -191,7 +204,12 @@ async function native(
               return { warning: null };
             },
             metadata_search_path: () => ["public"],
-            metadata_relation: () => {
+            metadata_enum_labels: ({ nodeId, column }) =>
+              nodeId === id("t", "reporting", "public", "users") &&
+              column === "status"
+                ? ["O'Brien"]
+                : [],
+            metadata_relation: ({ nodeId }) => {
               if (state.denyRelation) throw new Error("Metadata denied");
               const columns = state.composite ? ["user_id", "id"] : ["id"];
               return {
@@ -229,7 +247,18 @@ async function native(
                     targetColumns: ["id"],
                   },
                 ],
-                referencedBy: [],
+                referencedBy:
+                  nodeId === id("t", "reporting", "public", "users")
+                    ? [
+                        {
+                          name: "orders_user_fk",
+                          sourceNamespace: "marts",
+                          sourceRelation: "revenue",
+                          columns: ["user_id"],
+                          targetColumns: ["id"],
+                        },
+                      ]
+                    : [],
                 indexes: [],
               };
             },
@@ -1369,4 +1398,51 @@ test("Generate SQL previews a direct join in reporting and cancels by keyboard",
   );
   await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
   expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("SQL productivity authoring stays local until Run", async ({ page }) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue", exact: true })
+    .click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Generate SQL", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "SELECT with columns" }).click();
+  const input = editor(page);
+  const generated = 'SELECT "id", "user_id" FROM "marts"."revenue";';
+  await expect(input).toHaveText(generated);
+  // Qualify id before adding a second table with an id column.
+  await input.press("Home");
+  for (let i = 0; i < 7; i++) await input.press("ArrowRight");
+  await page.keyboard.insertText("r.");
+  await input.press("End");
+  await input.press("Backspace");
+  await page.keyboard.insertText(" r JOIN public.users u ON ");
+  const accept = async (text: string) => {
+    await input.press("Control+Space");
+    await page
+      .getByRole("listbox")
+      .getByRole("option")
+      .filter({ hasText: text })
+      .click();
+  };
+  await accept("orders_user_fk");
+  await expect(input).toContainText("r.user_id = u.id");
+  await page.keyboard.insertText(" WHERE u.status = ");
+  await accept("O'Brien");
+  const sql = `SELECT r."id", "user_id" FROM "marts"."revenue" r JOIN public.users u ON r.user_id = u.id WHERE u.status = E'O''Brien'`;
+  await expect(input).toHaveText(sql);
+  await sqlTabs(page).first().click();
+  await expect(input).not.toHaveText(sql);
+  await sqlTabs(page).last().click();
+  await expect(input).toHaveText(sql);
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect
+    .poll(() => calls(page, "execute_query"))
+    .toMatchObject([
+      { profileId: "profile-1", database: "reporting", sql: sql + "\n" },
+    ]);
 });

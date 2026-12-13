@@ -135,6 +135,10 @@ These runners are separate from `npm run check:all`. The regular suite uses loca
 
 ## Editor
 
+At the start of a statement, type `sel` (SELECT), `ins` (INSERT), `upd` (UPDATE) or `cte` (WITH) and press **Tab**. Templates work offline. Move between fields with **Tab** and **Shift+Tab**, leave with **Escape**, or immediately **Undo** to restore the abbreviation. Read-only profiles hide write templates and generated writes.
+
+Place the cursor on `o.*` in a simple join or on `*` with a single base table. Choose **Expand wildcard** in the editor menu or command palette. Review the visible columns in catalog order before applying the edit. Permissions and engine settings can affect which columns a wildcard returns. If the source is ambiguous or the listing incomplete, the SQL stays unchanged.
+
 Each open tab remembers its panel layout. A new SQL tab (⌘T or Ctrl+T) opens a focused editor with no connection selected. To keep the current destination, choose **New console on current connection** in the connection menu or command palette. The blank console starts its own session on first execution. The original transaction and results stay in their tab. ClickHouse consoles use the database confirmed after USE, while Open Data uses the qualified table database. If SonicDB cannot verify the destination, choose a connection and database explicitly in a new tab.
 
 | Action | macOS | Other |
@@ -171,6 +175,16 @@ The local workspace restores SQL text, tab names and order, the active tab, and 
 **Format SQL** runs in a background worker for the tab's dialect. It formats the selection or the whole document and applies the result as a single undo step. Cancelling the format, or editing while it runs, discards the result.
 
 ### SQL completion
+
+Press **Ctrl+Space** while completing a table to choose a name alone or a name with an alias such as `orders AS o`. After `FROM orders o JOIN users u ON `, press **Ctrl+Space** to see declared foreign keys whose columns are visible. Choose the intended constraint when billing and shipping both reference users. Each composite key contributes all of its column pairs.
+
+```sql
+SELECT o.id, u.name
+FROM orders o JOIN users u ON o.user_id = u.id
+WHERE o.status = E'waiting';
+```
+
+For a direct PostgreSQL enum column, request completion after `=`, `<>` or `!=` before opening quotes, or type a value prefix. SonicDB reads up to 101 catalog labels in declaration order, shows up to 100 and marks longer lists as partial. It inserts escaped text even for labels like `NULL`. It never samples table rows. Use **Refresh** in the explorer after external schema changes.
 
 Completion follows the tab's connection. PostgreSQL and ClickHouse each have their own dialect with its own keywords, types and functions. PostgreSQL has `ON CONFLICT`, `jsonb` and `date_trunc`; ClickHouse has `PREWHERE`, `ARRAY JOIN`, `LowCardinality` and `uniqExact`. These work offline, before anything is read from the server. Functions are inserted as their bare name. Nothing is offered inside a comment or string literal, even on Ctrl+Space, but completion does work inside an unfinished quoted name.
 
@@ -366,6 +380,22 @@ The design and its limits are recorded in [ADR-008](docs/architecture/ADR/ADR-00
 
 ## Schema explorer
 
+Right-click a table and choose **Generate SQL** to open an editable draft on that table's connection and database. The original session and transaction stay in place. Only **Run** submits the draft. **SELECT * in console** remains available for a quick start.
+
+| Authoring feature | PostgreSQL | ClickHouse | Redshift |
+|---|---|---|---|
+| SELECT and CTE templates | Yes | Yes | Yes |
+| Write templates | INSERT and UPDATE | INSERT | INSERT and UPDATE |
+| Aliases, wildcard preview, SELECT with columns and COUNT | Yes | Yes | With catalog access |
+| Generated INSERT | Writable tables | Writable tables with known column flags | Unavailable |
+| Generated SELECT, UPDATE and DELETE by primary key | Verified primary row key | Unavailable | Unavailable |
+| JOIN completion and generation | Declared foreign keys | Unavailable | Informational declarations only |
+| Enum values | Direct scalar columns | Unavailable | Unavailable |
+
+Redshift Data API connections without catalog access keep local editor features. Redshift does not enforce declared relationships, so check the data assumptions before using a JOIN. Generated INSERT skips generated, identity-always and defaulted columns. A key-based draft requires every primary key column in declared order, including composite keys.
+
+Use **JOIN related tables…** for a direct relationship, or **Generate JOIN** in an ER diagram for multiple tables. Choose a connected set of relationships without cycles. Review the INNER JOIN preview and aliases before opening the console. Matching column names alone do not establish a relationship.
+
 Right-click a table or view and choose **Add to favorites**. Expand **Favorites** or **Recent tables** in the sidebar, or press ⌘O / Ctrl+O and leave the search field empty. Favorites appear first, followed by recent tables within the selected connection and database scope. Use the arrow keys and Enter to open a table.
 
 SonicDB saves up to 100 favorites locally per profile and keeps the ten most recently opened tables per profile in memory. Renaming a connection preserves its favorites. If its destination changes, remove the unavailable favorite and add it again from the verified connection.
@@ -456,6 +486,8 @@ Configuration dictionaries retain their server scope in the tree and search, so 
 Search covers these objects too, reports a group or database it could not search beside the hits it did find, and Go to Table still lists tables and views only. Committed DDL, including role and membership changes, refreshes the affected groups. Live acceptance fixtures target disposable PostgreSQL 16 and ClickHouse 26.3 servers. PostgreSQL role memberships use the options PostgreSQL 16 records (admin, inherit, set); earlier servers use legacy membership syntax and omit unavailable options. A separate PostgreSQL 15 membership replay test accepts `SONICDB_TEST_PG15_PORT`.
 
 ## Saved queries
+
+You can save a generated draft before filling in values. For example, a generated predicate such as `WHERE "id" = :key_id` keeps its named placeholder when you save it. Review the destination and press **Run** to supply the value.
 
 **Saved** keeps a query under a name, for one connection or for any connection. A selection is saved when present, otherwise the whole tab. Search covers names and SQL. **Save current query…** opens the naming form. **Update SQL** replaces an existing entry after confirmation and keeps its original destination. **Open in new tab** and **Insert in current tab** both leave execution to you. The original server route must still match before a connection is selected automatically; an unknown ClickHouse database also requires an explicit connection choice. An any-connection query inherits the active tab's confirmed connection and database. **Save…** in History preserves the entry's original route. Rename, copy and delete are available in the list.
 
