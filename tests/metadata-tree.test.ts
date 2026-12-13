@@ -39,6 +39,7 @@ const children = (
 function stub(overrides: Partial<MetadataApi> = {}): MetadataApi {
   return {
     searchPath: vi.fn(async () => []),
+    enumLabels: vi.fn(async () => []),
     children: vi.fn(async () => children([])),
     search: vi.fn(async () => ({
       hits: [],

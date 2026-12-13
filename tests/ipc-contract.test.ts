@@ -125,6 +125,9 @@ describe("IPC contract", () => {
       CommandResult<"metadata_search">
     >().toExtend<MetadataSearchResult>();
     expectTypeOf<CommandResult<"metadata_relation">>().toExtend<RelationInfo>();
+    expectTypeOf<CommandResult<"metadata_enum_labels">>().toEqualTypeOf<
+      string[]
+    >();
     expectTypeOf<GeneratedMetadataNode>().toExtend<MetadataNode>();
     expectTypeOf<GeneratedObjectCapabilities>().toEqualTypeOf<ObjectCapabilities>();
     expectTypeOf<CommandResult<"list_active_queries">>().toExtend<

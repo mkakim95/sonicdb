@@ -92,6 +92,14 @@ export const metadataApi: MetadataApi = {
     if (!isTauri()) desktopOnly();
     return invoke("metadata_column_types", { profileId, database });
   },
+  enumLabels(
+    profileId: string,
+    nodeId: string,
+    column: string,
+  ): Promise<string[]> {
+    if (!isTauri()) desktopOnly();
+    return invoke("metadata_enum_labels", { profileId, nodeId, column });
+  },
   relation(
     profileId: string,
     nodeId: string,

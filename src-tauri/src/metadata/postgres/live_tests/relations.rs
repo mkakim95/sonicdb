@@ -166,3 +166,56 @@ async fn live_relation_reads_keys_foreign_keys_indexes_and_references() {
         .0;
     assert_eq!(fks[0].detail, "(user_id) → meta_keys.users(id)");
 }
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_enum_labels_respect_column_access() {
+    let draft = live_draft();
+    let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
+        .await
+        .unwrap();
+    let schema = format!("enum_{}", uuid::Uuid::new_v4().simple());
+    let id = NodeId::Relation {
+        database: Some(draft.database.clone()),
+        namespace: schema.clone(),
+        relation: "shipments".into(),
+    };
+    let labels = (0..105)
+        .map(|i| format!("'label{i}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    // A rollback also removes the temporary role if an assertion closes this client.
+    catalog.client(None).await.unwrap().batch_execute(&format!("BEGIN READ WRITE;
+      CREATE ROLE {schema}_reader NOLOGIN;
+      CREATE SCHEMA {schema};
+      CREATE TYPE {schema}.status AS ENUM ('waiting', 'O''Brien', 'accepted');
+      CREATE TYPE {schema}.large AS ENUM ({labels});
+      CREATE TABLE {schema}.shipments (status {schema}.status, private_status {schema}.status, states {schema}.status[], note text, former {schema}.status, many {schema}.large);
+      ALTER TABLE {schema}.shipments DROP COLUMN former;
+      GRANT USAGE ON SCHEMA {schema} TO {schema}_reader;
+      GRANT SELECT (status) ON {schema}.shipments TO {schema}_reader;")).await.unwrap();
+    let many = catalog.enum_labels(&id, "many").await.unwrap();
+    assert_eq!(many.len(), 101);
+    assert_eq!(many[100], "label100");
+    for column in ["states", "note", "former"] {
+        assert!(catalog.enum_labels(&id, column).await.unwrap().is_empty());
+    }
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute(&format!("SET LOCAL ROLE {schema}_reader"))
+        .await
+        .unwrap();
+    let visible = catalog.enum_labels(&id, "status").await;
+    let hidden = catalog.enum_labels(&id, "private_status").await;
+    catalog
+        .client(None)
+        .await
+        .unwrap()
+        .batch_execute("RESET ROLE; ROLLBACK")
+        .await
+        .unwrap();
+    assert_eq!(visible.unwrap(), ["waiting", "O'Brien", "accepted"]);
+    assert!(hidden.unwrap().is_empty());
+}

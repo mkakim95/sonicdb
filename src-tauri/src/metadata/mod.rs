@@ -680,6 +680,34 @@ impl MetadataManager {
         .await
     }
 
+    pub async fn enum_labels<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        profile: String,
+        node: String,
+        column: String,
+    ) -> Result<Vec<String>, String> {
+        crate::connections::model::validate_id(&profile)?;
+        model::identifier(&column)?;
+        let id = model::NodeId::parse(&node)?;
+        self.until_disconnected(&profile, async {
+            let slot = self.slot(&profile, Instant::now())?;
+            let mut guard = slot.catalog.clone().lock_owned().await;
+            let validate = |draft: &ConnectionDraft| {
+                postgres::PostgresCatalog::validate_enum_target(&draft.engine, &id, &column)
+            };
+            self.open_matching(&app, &profile, &mut guard, Some(&validate))
+                .await?;
+            let read = match guard.as_mut() {
+                Some(Catalog::Postgres(catalog)) => catalog.enum_labels(&id, &column).await,
+                Some(Catalog::ClickHouse(_)) => Err("Enum labels require PostgreSQL.".into()),
+                None => Err("The metadata connection is unavailable.".into()),
+            };
+            self.settle(&slot, &mut guard, read)
+        })
+        .await
+    }
+
     pub async fn relation<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
@@ -1034,6 +1062,21 @@ pub async fn metadata_object_sql<R: tauri::Runtime>(
         .inner()
         .clone()
         .object_sql(app, profile_id, node_id, action, create_kind)
+        .await
+}
+
+#[tauri::command]
+pub async fn metadata_enum_labels<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, MetadataManager>,
+    profile_id: String,
+    node_id: String,
+    column: String,
+) -> Result<Vec<String>, String> {
+    state
+        .inner()
+        .clone()
+        .enum_labels(app, profile_id, node_id, column)
         .await
 }
 

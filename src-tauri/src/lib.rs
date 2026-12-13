@@ -272,6 +272,7 @@ pub fn run_with_native_main_start(
             metadata::metadata_object_definition,
             metadata::metadata_object_sql,
             metadata::metadata_relation,
+            metadata::metadata_enum_labels,
             metadata::metadata_table_structure,
             metadata::metadata_column_types,
             metadata::metadata_disconnect,

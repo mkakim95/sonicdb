@@ -218,6 +218,11 @@ export interface MetadataApi {
     action: ObjectAction,
     createKind: MetadataKind | null,
   ): Promise<ObjectSql>;
+  enumLabels(
+    profileId: string,
+    nodeId: string,
+    column: string,
+  ): Promise<string[]>;
   relation(
     profileId: string,
     nodeId: string,

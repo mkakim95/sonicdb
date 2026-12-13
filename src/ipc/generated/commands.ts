@@ -100,6 +100,7 @@ export interface CommandContract {
   "metadata_column_types": { args: { profileId: string; database: string }; result: Array<string> };
   "metadata_ddl": { args: { profileId: string; nodeId: string }; result: string };
   "metadata_disconnect": { args: { profileId: string }; result: void };
+  "metadata_enum_labels": { args: { profileId: string; nodeId: string; column: string }; result: Array<string> };
   "metadata_object_definition": { args: { profileId: string; nodeId: string }; result: ObjectSql };
   "metadata_object_sql": { args: { profileId: string; nodeId: string; action: ObjectAction; createKind?: MetadataKind | null }; result: ObjectSql };
   "metadata_refresh": { args: { profileId: string }; result: void };

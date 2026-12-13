@@ -56,6 +56,7 @@ function explorer(over: Partial<ExplorerInput> = {}) {
   });
   const api: MetadataApi = {
     searchPath: vi.fn(async () => []),
+    enumLabels: vi.fn(async () => []),
     children: vi.fn(async () => ({
       nodes: [database("analytics")],
       truncated: false,

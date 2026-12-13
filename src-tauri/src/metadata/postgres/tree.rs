@@ -105,6 +105,65 @@ where
 }
 
 impl PostgresCatalog {
+    pub(in crate::metadata) fn validate_enum_target(
+        engine: &Engine,
+        id: &NodeId,
+        column: &str,
+    ) -> Result<(), String> {
+        if *engine != Engine::PostgreSql {
+            return Err("Enum labels require PostgreSQL.".into());
+        }
+        let NodeId::Relation {
+            database,
+            namespace,
+            relation,
+        } = id
+        else {
+            return Err("Choose a table or view column.".into());
+        };
+        if let Some(database) = database {
+            identifier(database)?;
+        }
+        identifier(namespace)?;
+        identifier(relation)?;
+        identifier(column)
+    }
+
+    pub async fn enum_labels(&mut self, id: &NodeId, column: &str) -> Result<Vec<String>, String> {
+        Self::validate_enum_target(&self.draft.engine, id, column)?;
+        let NodeId::Relation {
+            database,
+            namespace,
+            relation,
+        } = id
+        else {
+            return Err("Choose a table or view column.".into());
+        };
+        let client = self.client(database.as_deref()).await?;
+        let rows = query(
+            client,
+            r#"
+SELECT e.enumlabel::text
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+JOIN pg_catalog.pg_enum e ON e.enumtypid = a.atttypid
+WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3
+  AND c.relkind IN ('r','p','v','m','f')
+  AND a.attnum > 0 AND NOT a.attisdropped
+  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+  AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')
+ORDER BY e.enumsortorder
+LIMIT 101
+"#,
+            &[namespace, relation, &column],
+        )
+        .await?;
+        rows.iter()
+            .map(|row| row.try_get(0).map_err(catalog_error))
+            .collect()
+    }
+
     pub async fn column_types(&mut self, database: &str) -> Result<Vec<String>, String> {
         if self.draft.engine == Engine::Redshift {
             return Err("The Table Designer is available for PostgreSQL and ClickHouse.".into());
@@ -342,6 +401,28 @@ impl PostgresCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enum_labels_reject_unsupported_targets_before_connecting() {
+        let check = PostgresCatalog::validate_enum_target;
+        let table = NodeId::Relation {
+            database: None,
+            namespace: "public".into(),
+            relation: "orders".into(),
+        };
+        for engine in [Engine::ClickHouse, Engine::Redshift] {
+            assert!(check(&engine, &table, "status").is_err());
+        }
+        assert!(check(
+            &Engine::PostgreSql,
+            &NodeId::Database {
+                database: "shop".into()
+            },
+            "status"
+        )
+        .is_err());
+        assert!(check(&Engine::PostgreSql, &table, "").is_err());
+        assert!(check(&Engine::PostgreSql, &table, "status").is_ok());
+    }
 
     #[tokio::test]
     async fn catalog_regression_trigger_denial_preserves_other_relation_groups() {
