@@ -217,9 +217,19 @@ describe("relations", () => {
 
   it("offers only the named schema's relations after its dot", async () => {
     const { labels } = await hints("SELECT * FROM public.|", shop());
-    expect(labels.sort()).toEqual(["orders", "users"]);
+    expect(labels.sort()).toEqual([
+      "orders",
+      "orders AS o",
+      "users",
+      "users AS u",
+    ]);
     const sales = await hints("SELECT * FROM sales.|", shop());
-    expect(sales.labels.sort()).toEqual(["invoices", "orders"]);
+    expect(sales.labels.sort()).toEqual([
+      "invoices",
+      "invoices AS i",
+      "orders",
+      "orders AS o",
+    ]);
   });
 
   it("offers each visible relation once, and the schemas", async () => {

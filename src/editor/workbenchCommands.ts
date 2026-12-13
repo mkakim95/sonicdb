@@ -32,6 +32,7 @@ interface WorkbenchCommandContext {
     saveSqlFileAs: () => void;
     runQuery: (fullDocument: boolean) => void;
     cancelQuery: () => void;
+    expandWildcard?: () => void;
     formatSql: () => void;
     findInResults: () => void;
     exportResults?: () => void;
@@ -168,6 +169,15 @@ export function workbenchCommands({
         keys: shortcutRegistry.format.binding,
         run: actions.formatSql,
       },
+      ...(actions.expandWildcard
+        ? [
+            {
+              label: "Expand wildcard",
+              keywords: "projection visible columns",
+              run: actions.expandWildcard,
+            },
+          ]
+        : []),
       { label: "Find in results", run: actions.findInResults },
       ...(actions.exportResults
         ? [

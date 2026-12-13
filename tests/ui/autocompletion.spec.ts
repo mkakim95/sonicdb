@@ -223,6 +223,10 @@ async function clickhouseDesktop(page: Page) {
         expandable: kind !== "column",
       });
       const listings: Record<string, MetadataNode[]> = {
+        [`t${unit}default${unit}hits`]: [
+          node("column", "id"),
+          node("column", "Unit Price"),
+        ],
         "": [node("database", "default"), node("database", "analytics")],
         [`d${unit}default`]: [node("table", "hits")],
         [`d${unit}analytics`]: [node("table", "Events")],
@@ -239,13 +243,23 @@ async function clickhouseDesktop(page: Page) {
           {
             query_safety: () => [],
             list_connections: () => [profile],
-            metadata_children: (args) => ({
-              nodes: listings[args.parentId ?? ""] ?? [],
-              truncated: false,
-              source: "server" as const,
-              loadedAtMs: Date.now(),
-              warning: null,
-            }),
+            metadata_children: async (args) => {
+              const mode = args.parentId?.startsWith("t")
+                ? (window as any).__listingMode
+                : null;
+              if (mode === "failed") throw new Error("Denied");
+              if (mode === "delayed")
+                await new Promise<void>((resolve) => {
+                  (window as any).__release = resolve;
+                });
+              return {
+                nodes: listings[args.parentId ?? ""] ?? [],
+                truncated: mode === "truncated",
+                source: "server" as const,
+                loadedAtMs: Date.now(),
+                warning: null,
+              };
+            },
             close_session: () => {
               current = null;
             },
@@ -495,4 +509,66 @@ test("live templates respect a changed read-only profile", async ({ page }) => {
     if (id === "pg") await expect(input).toContainText("INSERT INTO");
     else await expect(input).toHaveText("ins");
   }
+});
+
+async function wildcard(page: Page, mode = "ok") {
+  await clickhouseDesktop(page);
+  await useConnection(page, clickhouse.id);
+  await page.evaluate((value) => {
+    (window as any).__listingMode = value;
+  }, mode);
+  const input = editor(page);
+  await input.fill("SELECT h.* FROM default.hits h -- keep");
+  await input.press("Home");
+  for (let i = 0; i < 10; i++) await input.press("ArrowRight");
+  return input;
+}
+test("Expand wildcard previews a qualified projection and undoes one edit", async ({
+  page,
+}) => {
+  const input = await wildcard(page);
+  await input.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Expand wildcard" }).click();
+  const dialog = page.getByRole("dialog", { name: "Expand wildcard" });
+  await expect(dialog).toContainText("h.id, h.`Unit Price`");
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect(input).toHaveText(
+    "SELECT h.id, h.`Unit Price` FROM default.hits h -- keep",
+  );
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText("SELECT h.* FROM default.hits h -- keep");
+});
+for (const mode of ["failed", "truncated", "delayed"])
+  test("Expand wildcard rejects " + mode + " metadata", async ({ page }) => {
+    const input = await wildcard(page, mode);
+    await input.press("Meta+k");
+    await page.keyboard.type("Expand wildcard");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Expand wildcard" });
+    if (mode === "delayed") {
+      await page.waitForFunction(() => !!(window as any).__release);
+      await page.keyboard.press("Meta+t");
+      await page.evaluate(() => (window as any).__release());
+      await expect(dialog).toBeHidden();
+      await expect(input).toContainText("Write SQL");
+    } else {
+      await expect(dialog).toContainText("complete");
+      await expect(dialog.getByRole("button", { name: "Apply" })).toHaveCount(
+        0,
+      );
+      await expect(input).toContainText("h.*");
+    }
+  });
+test("explicit completion inserts a table with its alias", async ({ page }) => {
+  await clickhouseDesktop(page);
+  await useConnection(page, clickhouse.id);
+  const input = editor(page);
+  await input.fill("SELECT * FROM default.hit");
+  await input.press("End");
+  await input.press("Control+Space");
+  await hints(page)
+    .getByRole("option")
+    .filter({ hasText: "hits AS h" })
+    .click();
+  await expect(input).toHaveText("SELECT * FROM default.hits AS h");
 });

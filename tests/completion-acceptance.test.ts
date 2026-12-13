@@ -169,7 +169,12 @@ describe("acceptance matrix", () => {
       "sales",
       "public",
     ]);
-    expect(hit.catalog.sort()).toEqual(["orders", "users", "заказы"]);
+    expect(hit.catalog.slice(0, 3).sort()).toEqual([
+      "orders",
+      "users",
+      "заказы",
+    ]);
+    expect(hit.catalog).not.toContain("invoices");
     expect(hit.local).toEqual([]);
   });
 
@@ -297,4 +302,16 @@ describe("acceptance matrix", () => {
     expect(hit.catalog).toContain("заказы");
     expect(hit.accept("заказы")).toBe('SELECT * FROM "заказы"');
   });
+});
+it("adds a distinct alias after ordinary completion without replacing the schema", async () => {
+  const hit = await at("SELECT * FROM users o JOIN sales.ord|", "postgresql");
+  expect(hit.catalog).toEqual(["orders", "orders AS o2"]);
+  expect(hit.accept("orders AS o2")).toBe(
+    "SELECT * FROM users o JOIN sales.orders AS o2",
+  );
+  expect(
+    (await at("SELECT * FROM ord| o", "postgresql")).catalog.some((option) =>
+      option.includes(" AS "),
+    ),
+  ).toBe(false);
 });

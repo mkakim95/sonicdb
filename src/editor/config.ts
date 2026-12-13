@@ -39,6 +39,7 @@ import {
 } from "@codemirror/search";
 import {
   autocompletion,
+  insertCompletionText,
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
@@ -68,6 +69,7 @@ import {
   analyzeCompletionAt,
   completionDocumentField,
 } from "./completionDocument";
+import { aliasFor } from "./projectionSql";
 import { applyIdentifier } from "./completionApply";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
 import { tags } from "@lezer/highlight";
@@ -307,6 +309,7 @@ async function relationOptions(
   request: CompletionRequestContext,
   scope: CompletionScope,
   catalog: CatalogRequest,
+  aliases?: { used: string[]; apply: (text: string) => Completion["apply"] },
 ): Promise<Completion[] | null> {
   if (request.qualifier.length > 1) return null;
   const rank = relationMatch(request.prefix);
@@ -332,26 +335,38 @@ async function relationOptions(
   for (const name of namespaces) collect(name, "namespace");
   for (const relation of relations) collect(relation.name, relation);
   if (matches > MAX_RELATION_OPTIONS) catalog.reasons.add("matches");
-  return ranked
-    .flat()
-    .slice(0, MAX_RELATION_OPTIONS)
-    .map(({ name, source }) => ({
-      label: name,
-      type:
-        source === "cte"
-          ? "table"
-          : source === "namespace"
-            ? "namespace"
-            : source.kind,
-      detail:
-        source === "cte"
-          ? "CTE"
-          : source === "namespace"
-            ? undefined
-            : describe(source.kind, source.namespace),
-      apply: applied(request, name),
-      boost: source === "cte" ? 1 : undefined,
-    }));
+  const matchesShown = ranked.flat().slice(0, MAX_RELATION_OPTIONS);
+  const options: Completion[] = matchesShown.map(({ name, source }) => ({
+    label: name,
+    type:
+      source === "cte"
+        ? "table"
+        : source === "namespace"
+          ? "namespace"
+          : source.kind,
+    detail:
+      source === "cte"
+        ? "CTE"
+        : source === "namespace"
+          ? undefined
+          : describe(source.kind, source.namespace),
+    apply: applied(request, name),
+    boost: source === "cte" ? 1 : undefined,
+  }));
+  if (aliases && !catalog.reasons.size) {
+    for (const { name, source } of matchesShown) {
+      if (options.length >= MAX_RELATION_OPTIONS) break;
+      if (typeof source === "string") continue;
+      const suffix = " AS " + aliasFor(name, aliases.used);
+      options.push({
+        label: name + suffix,
+        type: source.kind,
+        boost: -5,
+        apply: aliases.apply(applyIdentifier(request, name) + suffix),
+      });
+    }
+  }
+  return options;
 }
 
 /**
@@ -480,11 +495,11 @@ function hintSource(
 ): CompletionSource {
   return async (context) => {
     if (inCommentOrLiteral(context.state, context.pos, engine)) return null;
-    const { context: request, scope } = analyzeCompletionAt(
-      context.state,
-      context.pos,
-      engine,
-    );
+    const {
+      context: request,
+      scope,
+      site,
+    } = analyzeCompletionAt(context.state, context.pos, engine);
     if (request.partial) {
       const hints = await loader();
       if (hints?.engine === engine) {
@@ -510,7 +525,32 @@ function hintSource(
     try {
       options =
         request.mode === "relation"
-          ? await relationOptions(request, scope, catalog)
+          ? await relationOptions(
+              request,
+              scope,
+              catalog,
+              context.explicit && site?.kind === "alias"
+                ? {
+                    used: site.used,
+                    apply(text) {
+                      if (!context.view) return text;
+                      return (view, _completion, from, to) => {
+                        if (
+                          view !== context.view ||
+                          !view.dom.isConnected ||
+                          !current(context) ||
+                          view.state.doc !== context.state.doc ||
+                          !view.state.selection.eq(context.state.selection)
+                        )
+                          return;
+                        view.dispatch(
+                          insertCompletionText(view.state, text, from, to),
+                        );
+                      };
+                    },
+                  }
+                : undefined,
+            )
           : request.mode === "targetColumn"
             ? await columnsOf(catalog, scope.target).then(
                 (found) =>

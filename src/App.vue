@@ -1187,6 +1187,16 @@ const paletteCommands = computed(() =>
     lineWrapping: preferences.values.editorLineWrapping,
     actions: {
       ...shortcuts,
+      expandWildcard:
+        tableTab.value || activeTab.value.diagram
+          ? undefined
+          : () => {
+              const id = activeId.value;
+              revealEditor();
+              void nextTick(() => {
+                if (id === activeId.value) void editor.value?.expandWildcard();
+              });
+            },
       newConsole: consoleDestination() ? newConsole : undefined,
       savedQueries: () => savedQueriesDialog.value?.open(),
       queryHistory: () => historyDialog.value?.open(),
@@ -1420,6 +1430,7 @@ const paletteCommands = computed(() =>
           <SqlEditor
             ref="editor"
             :tab="editorTab"
+            :table-tab="tableTab"
             :busy="session.busy"
             :error="errorPosition"
             :engine="activeEngine"

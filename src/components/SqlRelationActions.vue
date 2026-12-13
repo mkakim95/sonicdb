@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Text } from "@codemirror/state";
+import { captureEdit } from "../editor/config";
+import { projectionSql } from "../editor/projectionSql";
 import { macKeyboard, shortcutLabel } from "../platform/shortcutLabels";
 import {
   nextTick,
@@ -34,6 +37,7 @@ const props = defineProps<{
   database: string;
   completion?: CompletionLoader | null;
   tabId: string;
+  tableTab?: boolean;
 }>();
 const emit = defineEmits<{
   open: [request: { profile: ConnectionProfile; node: MetadataNode }];
@@ -55,10 +59,14 @@ const target = shallowRef<{
   node: MetadataNode;
   hit: MetadataSearchHit;
 } | null>(null);
+const wildcard = ref(false);
+const preview = shallowRef<{ text: string; apply: () => void } | null>(null);
 let generation = 0;
 
 function close() {
   generation++;
+  wildcard.value = false;
+  preview.value = null;
   menu.value?.close();
   visible.value = false;
   target.value = null;
@@ -284,6 +292,121 @@ function keydown(event: KeyboardEvent) {
     void act("docs");
   } else if (event.shiftKey && event.key === "F10") contextmenu(event);
 }
+function atStar(pos: number) {
+  const view = props.getView();
+  return (
+    !!view &&
+    !props.tableTab &&
+    (view.state.sliceDoc(pos, pos + 1) === "*" ||
+      view.state.sliceDoc(Math.max(0, pos - 1), pos) === "*")
+  );
+}
+function cancelPreview() {
+  close();
+  props.getView()?.focus();
+}
+async function expandWildcard() {
+  const view = props.getView();
+  if (!view || props.tableTab) return;
+  closeCompletion(view);
+  close();
+  const attempt = generation;
+  const valid = captureEdit(
+    view,
+    () => props.tabId,
+    () => props.completion,
+  );
+  const current = () =>
+    generation === attempt &&
+    props.getView() === view &&
+    !props.tableTab &&
+    valid();
+  const pos = view.state.selection.main.head;
+  const engine = props.profile?.engine ?? "postgresql";
+  const { site } = analyzeCompletionAt(view.state, pos, engine);
+  title.value = "Expand wildcard";
+  wildcard.value = true;
+  message.value = "";
+  columns.value = [];
+  info.value = null;
+  visible.value = true;
+  loading.value = true;
+  void place(pos);
+  try {
+    if (
+      site?.kind !== "star" ||
+      view.state.selection.ranges.length !== 1 ||
+      !view.state.selection.main.empty
+    )
+      throw new Error(
+        "Place one cursor on a projection wildcard. Use a table alias for joins. Only simple base tables are supported.",
+      );
+    const config = await props.completion?.();
+    if (!current()) return;
+    if (!config || config.engine !== engine)
+      throw new Error("Connect this console to load visible columns.");
+    const request = config.request({ explicit: true });
+    try {
+      const relation = await request.resolve(site.binding.parts);
+      if (!current()) return;
+      const found =
+        relation && !request.reasons.size
+          ? await request.columns(relation)
+          : null;
+      if (!current()) return;
+      const text =
+        found && !request.reasons.size
+          ? projectionSql(
+              engine,
+              site.qualified ? site.binding.name : null,
+              found,
+            )
+          : null;
+      if (!text)
+        throw new Error(
+          "A complete, current list of unique columns is unavailable. Check the table name and refresh the connection.",
+        );
+      const { from, to } = site;
+      const changes = { from, to, insert: text };
+      if (
+        new TextEncoder().encode(
+          view.state.doc.replace(from, to, Text.of([text])).toString(),
+        ).length > 1048576
+      )
+        throw new Error("The expanded SQL exceeds the 1 MiB limit.");
+      preview.value = {
+        text,
+        apply() {
+          if (!current()) return close();
+          view.dispatch({
+            changes,
+            selection: { anchor: from + text.length },
+            scrollIntoView: true,
+            userEvent: "input.complete",
+          });
+          view.focus();
+        },
+      };
+    } finally {
+      request.finish();
+    }
+  } catch (error) {
+    if (current())
+      message.value =
+        error instanceof Error
+          ? error.message
+          : "Could not read the complete column list.";
+  } finally {
+    if (current()) {
+      loading.value = false;
+      await place(pos);
+      if (current())
+        popup.value
+          ?.querySelector<HTMLButtonElement>(".primary-button")
+          ?.focus({ preventScroll: true });
+    }
+  }
+}
 function contextmenu(event: MouseEvent | KeyboardEvent) {
   const view = props.getView();
   if (!view || !view.state.selection.main.empty) return;
@@ -291,10 +414,11 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
     event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0);
   if (pointer) {
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (pos === null || !reference(pos)) return;
+    if (pos === null || (!atStar(pos) && !reference(pos))) return;
     view.dispatch({ selection: { anchor: pos } });
   }
-  if (!reference()) return;
+  const star = atStar(view.state.selection.main.head);
+  if (!star && !reference()) return;
   event.preventDefault();
   closeCompletion(view);
   close();
@@ -304,21 +428,24 @@ function contextmenu(event: MouseEvent | KeyboardEvent) {
   void menu.value?.openAt(
     event,
     "SQL table",
-    [
-      { id: "open", label: "Open data", hint: shortcutLabel("openData") },
-      {
-        id: "docs",
-        label: "Quick documentation",
-        hint: shortcutLabel("documentation"),
-      },
-      { id: "reveal", label: "Show in Connections" },
-    ],
+    star
+      ? [{ id: "expand", label: "Expand wildcard" }]
+      : [
+          { id: "open", label: "Open data", hint: shortcutLabel("openData") },
+          {
+            id: "docs",
+            label: "Quick documentation",
+            hint: shortcutLabel("documentation"),
+          },
+          { id: "reveal", label: "Show in Connections" },
+        ],
     view.contentDOM,
     caret ? { x: caret.left, y: caret.bottom } : undefined,
   );
 }
 function choose(action: string) {
   props.getView()?.focus();
+  if (action === "expand") return void expandWildcard();
   void act(action as "open" | "docs" | "reveal");
 }
 function outside(event: PointerEvent) {
@@ -327,6 +454,7 @@ function outside(event: PointerEvent) {
 watch(
   () => [
     props.tabId,
+    props.tableTab,
     props.profile?.id,
     props.profile?.targetKey,
     props.database,
@@ -343,7 +471,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", outside, true);
   window.removeEventListener("resize", close);
 });
-defineExpose({ keydown, contextmenu, close });
+defineExpose({ expandWildcard, keydown, contextmenu, close });
 </script>
 
 <template>
@@ -355,14 +483,14 @@ defineExpose({ keydown, contextmenu, close });
       class="sql-documentation"
       :style="position"
       role="dialog"
-      aria-label="Quick documentation"
+      :aria-label="wildcard ? 'Expand wildcard' : 'Quick documentation'"
       @keydown="keydown"
     >
       <header>
         <strong>{{ title }}</strong
         ><button
           class="icon-button"
-          aria-label="Close documentation"
+          :aria-label="wildcard ? 'Close preview' : 'Close documentation'"
           @click="close"
         >
           ×
@@ -370,6 +498,16 @@ defineExpose({ keydown, contextmenu, close });
       </header>
       <div v-if="loading" role="status">Loading table information…</div>
       <p v-if="message" role="status">{{ message }}</p>
+      <template v-if="preview">
+        <p>Visible columns in catalog order</p>
+        <code class="sql-documentation-body">{{ preview.text }}</code>
+        <footer>
+          <button class="secondary-button" @click="cancelPreview">Cancel</button
+          ><button class="primary-button" @click="preview.apply()">
+            Apply
+          </button>
+        </footer>
+      </template>
       <div v-if="columns.length" class="sql-documentation-body">
         <dl v-if="info?.redshift" class="redshift-storage">
           <template v-if="info.redshift.distStyle">
@@ -436,7 +574,9 @@ defineExpose({ keydown, contextmenu, close });
           </p>
         </div>
       </div>
-      <p v-if="!loading && !message && !columns.length">No columns found.</p>
+      <p v-if="!wildcard && !loading && !message && !columns.length">
+        No columns found.
+      </p>
       <small v-if="target?.profile.engine === 'clickhouse' && !loading"
         >Key details are available for PostgreSQL.</small
       >
@@ -491,6 +631,10 @@ header strong {
 .redshift-storage dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .sql-documentation-body {
   overflow: auto;

@@ -403,9 +403,11 @@ describe("CTE and derived table columns", () => {
     );
     expect((await complete("SELECT * FROM late_acc|")).labels).toEqual([
       "late_accounts",
+      "late_accounts AS la",
     ]);
     expect((await complete("SELECT * FROM schema_49.lacc|")).labels).toEqual([
       "late_accounts",
+      "late_accounts AS la",
     ]);
     expect((await complete("SELECT * FROM CASE_EXACT|")).labels[0]).toBe(
       "case_exact",

@@ -29,6 +29,7 @@ import type { Engine } from "../connections/types";
 import type { EditorError } from "../queries/errors";
 const props = defineProps<{
   tab: SqlTab;
+  tableTab?: boolean;
   busy: boolean;
   profile?: ConnectionProfile;
   database?: string;
@@ -174,6 +175,9 @@ function finishExecution() {
   executionFade = setTimeout(() => highlightExecution(0, 0), 600);
 }
 defineExpose({
+  async expandWildcard() {
+    await actions.value?.expandWildcard();
+  },
   revealError,
   captureScroll,
   highlightExecution,
@@ -203,6 +207,7 @@ onBeforeUnmount(() => {
     ref="actions"
     :get-view="getView"
     :tab-id="tab.id"
+    :table-tab="tableTab"
     :profile="profile"
     :database="database ?? ''"
     :completion="completion"
