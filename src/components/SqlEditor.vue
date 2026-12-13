@@ -17,6 +17,8 @@ import {
   appearanceChange,
   sqlLanguage,
   sqlLanguageFor,
+  templateKeys,
+  templateBindings,
   type EditorAppearance,
 } from "../editor/config";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
@@ -98,7 +100,10 @@ watch(
   },
 );
 watch(() => props.error, applyError);
-watch(() => [props.engine, props.completion], applyCompletion);
+watch(
+  () => [props.engine, props.completion, props.profile?.readOnly],
+  applyCompletion,
+);
 watch(() => ({ ...props.appearance }), applyAppearance);
 /** A setting reconfigures the open view; it never makes a new state. */
 function applyAppearance() {
@@ -120,8 +125,17 @@ function applyCompletion() {
     props.engine ?? "postgresql",
     props.completion ?? null,
   );
-  if (sqlLanguage.get(view.state) === language) return;
-  view.dispatch({ effects: sqlLanguage.reconfigure(language) });
+  view.dispatch({
+    effects: [
+      sqlLanguage.reconfigure(language),
+      templateKeys.reconfigure(
+        templateBindings(
+          props.engine ?? "postgresql",
+          !!props.profile?.readOnly,
+        ),
+      ),
+    ],
+  });
 }
 function applyError() {
   if (!view) return;

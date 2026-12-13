@@ -90,6 +90,7 @@ async function native(page: Page) {
     [
       postgres,
       clickhouse,
+      { ...postgres, id: "readonly", name: "Replica", readOnly: true },
       { ...postgres, id: "rs", name: "Redshift", engine: "redshift" as const },
     ],
   );
@@ -454,4 +455,44 @@ test("independent console follows confirmed ClickHouse USE and refuses an unknow
   await expect(page.getByLabel("Query database")).toHaveText(/default \?/);
   await menu.click();
   await expect(action).toHaveCount(0);
+});
+
+test("live templates expand offline", async ({ page }) => {
+  await page.goto("/");
+  const input = editor(page);
+  async function expand(text: string) {
+    await input.fill(text);
+    await input.press("End");
+    await input.press("Tab");
+  }
+  await expand("sel");
+  await expect(input).toContainText("SELECT * FROM table_name");
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText("sel");
+  await expand("SELECT 1; sel");
+  await page.keyboard.insertText("id");
+  await input.press("Tab");
+  await input.press("Shift+Tab");
+  await page.keyboard.insertText("price");
+  await input.press("Tab");
+  await page.keyboard.insertText("orders");
+  await input.press("Escape");
+  await expect(input).toContainText("SELECT 1; SELECT price FROM orders");
+  await expand("cte");
+  await page.keyboard.type("recent");
+  await expect(input).toContainText("WITH recent AS");
+  await expect(input).toContainText("FROM recent");
+});
+
+test("live templates respect a changed read-only profile", async ({ page }) => {
+  await native(page);
+  const input = editor(page);
+  for (const id of ["pg", "readonly"]) {
+    await chooseConnection(page, id);
+    await input.fill("ins");
+    await input.press("End");
+    await input.press("Tab");
+    if (id === "pg") await expect(input).toContainText("INSERT INTO");
+    else await expect(input).toHaveText("ins");
+  }
 });

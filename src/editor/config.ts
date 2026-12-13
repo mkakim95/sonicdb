@@ -1,3 +1,4 @@
+import { expandTemplate } from "./liveTemplates";
 import { builtinCallHighlight } from "./builtinCallHighlight";
 import { queryErrorField } from "./queryError";
 import { sqlEntryHint } from "../platform/shortcutLabels";
@@ -190,6 +191,11 @@ const highlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
   { tag: [tags.operator, tags.punctuation], color: "var(--secondary)" },
 ]);
+
+export const templateKeys = new Compartment();
+export function templateBindings(engine: Engine, readOnly: boolean) {
+  return keymap.of([{ key: "Tab", run: expandTemplate(engine, readOnly) }]);
+}
 
 /**
  * The SQL language is held in a compartment of its own, because what it
@@ -677,6 +683,7 @@ export function createSqlState(
         "aria-label": "SQL editor",
         spellcheck: "false",
       }),
+      templateKeys.of(templateBindings("postgresql", false)),
       keymap.of([
         ...closeBracketsKeymap,
         ...completionKeymap,
