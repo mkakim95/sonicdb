@@ -160,6 +160,7 @@ async function native(
       Object.assign(window, {
         __nav: state,
         isTauri: true,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" } },
         },
@@ -1334,5 +1335,38 @@ test("Generate SQL requires both declared parts before opening a DELETE draft", 
   await expect(editor(page)).toHaveText(
     'DELETE FROM "marts"."revenue" WHERE "user_id" = :key_user_id AND "id" = :key_id;',
   );
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Generate SQL previews a direct join in reporting and cancels by keyboard", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  async function open() {
+    await tree(page)
+      .getByRole("treeitem", { name: "revenue", exact: true })
+      .click({ button: "right" });
+    await page
+      .getByRole("menuitem", { name: "Generate SQL", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: /JOIN related tables/ }).click();
+  }
+  await open();
+  const dialog = page.getByRole("dialog", { name: "Generate JOIN" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(sqlTabs(page)).toHaveCount(1);
+  await open();
+  await dialog.getByRole("checkbox", { name: /orders_user_fk/ }).check();
+  await expect(
+    dialog.getByRole("textbox", { name: "SQL preview" }),
+  ).toHaveValue(/r.user_id = u.id/);
+  await dialog.getByRole("button", { name: "Open in SQL console" }).click();
+  await expect(editor(page)).toContainText(
+    'INNER JOIN "public"."users" AS u ON r.user_id = u.id',
+  );
+  await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
   expect(await calls(page, "execute_query")).toEqual([]);
 });

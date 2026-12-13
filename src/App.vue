@@ -1318,6 +1318,7 @@ const paletteCommands = computed(() =>
           "
           @ready="editorReady"
           @table-focused="diagramFocus.delete(tab.id)"
+          @console="openConsole"
         />
         <QueryControls
           v-if="!activeTab.diagram"

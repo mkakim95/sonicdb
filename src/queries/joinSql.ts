@@ -1,5 +1,7 @@
 import type { Engine } from "../connections/types";
-import type { DiagramRelationship } from "../diagram/model";
+import { aliasFor, projectionSql } from "../editor/projectionSql";
+import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
+import type { DiagramRelationship, DiagramTable } from "../diagram/model";
 import { validName } from "../diagram/target";
 import { identifierSql } from "../editor/completionApply";
 import type { RelationHint } from "../metadata/completionCatalog";
@@ -115,4 +117,99 @@ export function renderOn(
   return edge.pairs
     .map((p) => ref(sourceAlias, p.source) + " = " + ref(targetAlias, p.target))
     .join(" AND ");
+}
+
+/** Only explicitly selected edges may introduce another table. */
+export function joinScript(
+  engine: Engine,
+  root: string,
+  tables: DiagramTable[],
+  edges: JoinEdge[],
+): string | null {
+  if (
+    engine === "clickhouse" ||
+    !edges.length ||
+    new Set(edges.map((e) => e.id)).size !== edges.length
+  )
+    return null;
+  const byId = new Map(tables.map((t) => [t.id, t]));
+  if (byId.size !== tables.length) return null;
+  const database = parseRelationId(root)?.database;
+  const aliases = new Map<string, string>();
+  const projections: string[] = [];
+  const clauses: string[] = [];
+  function add(id: string) {
+    const table = byId.get(id);
+    if (
+      !table ||
+      table.unavailable ||
+      !validName(table.namespace) ||
+      !validName(table.name)
+    )
+      return null;
+    const ref = parseRelationId(id);
+    if (
+      ref?.database !== database ||
+      (ref &&
+        (ref.namespace !== table.namespace || ref.relation !== table.name))
+    )
+      return null;
+    const alias = aliasFor(table.name, [...aliases.values()]);
+    const projection = projectionSql(engine, alias, table.columns);
+    if (!projection) return null;
+    aliases.set(id, alias);
+    projections.push(projection);
+    return (
+      [table.namespace, table.name]
+        .map((part) => quoteIdentifier(engine, part))
+        .join(".") +
+      " AS " +
+      alias
+    );
+  }
+  const first = add(root);
+  if (!first) return null;
+  clauses.push("FROM " + first);
+  const remaining = [...edges];
+  while (remaining.length) {
+    const index = remaining.findIndex(
+      (e) =>
+        aliases.has(e.source) !== aliases.has(e.target) ||
+        (edges.length === 1 && e.source === root && e.target === root),
+    );
+    if (index < 0) return null;
+    const [edge] = remaining.splice(index, 1);
+    const source = byId.get(edge.source),
+      target = byId.get(edge.target);
+    if (
+      !source ||
+      !target ||
+      !edge.id ||
+      !edge.name ||
+      !edgeVisible(
+        edge,
+        source.columns.map((c) => c.name),
+        target.columns.map((c) => c.name),
+      )
+    )
+      return null;
+    const existing = aliases.get(edge.source);
+    const joined = add(existing ? edge.target : edge.source);
+    if (!joined) return null;
+    const predicate = renderOn(
+      engine,
+      edge,
+      existing ?? aliases.get(edge.source)!,
+      aliases.get(edge.target)!,
+    );
+    if (!predicate) return null;
+    clauses.push("INNER JOIN " + joined + " ON " + predicate);
+  }
+  const sql =
+    "SELECT " +
+    projections.join(",\n       ") +
+    "\n" +
+    clauses.join("\n") +
+    ";";
+  return new TextEncoder().encode(sql + "\n").length <= 1048576 ? sql : null;
 }

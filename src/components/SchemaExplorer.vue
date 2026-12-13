@@ -5,6 +5,7 @@ import {
   resolveEntry,
 } from "../metadata/relationLibrary";
 const library = useRelationLibrary();
+import JoinBuilder from "./JoinBuilder.vue";
 import TableDesigner from "./TableDesigner.vue";
 import { designerMode, columnTableId } from "../designer/entry";
 import { diagramRequest, type DiagramRequest } from "../diagram/target";
@@ -19,11 +20,20 @@ import {
   type SqlAction,
   type GenerationInput,
 } from "../queries/generateSql";
-import { onBeforeUnmount, computed, nextTick, ref, useTemplateRef } from "vue";
+import {
+  shallowRef,
+  watch,
+  onBeforeUnmount,
+  computed,
+  nextTick,
+  ref,
+  useTemplateRef,
+} from "vue";
 import { ROOT, SEPARATOR } from "../metadata/tree";
 import {
   containerMenu,
   guardedScript,
+  objectProfileTarget,
   isDataRelation,
   nodeActivation,
   objectMenu,
@@ -340,6 +350,16 @@ function openNodeMenu(
   const items = fromSearch
     ? objectMenu(node, true, undefined, profile.engine)
     : objectItems(profile, node);
+  if (
+    desktop &&
+    node.kind === "table" &&
+    profile.engine !== "clickhouse" &&
+    !profile.redshiftDataApi
+  ) {
+    items
+      .find((item) => item.id === "generate")
+      ?.children?.push({ id: "generate:join", label: "JOIN related tables…" });
+  }
   if (desktop && diagramRequest(profile, node)) {
     const ddlIndex = items.findIndex(({ id }) => id === "ddl");
     items.splice(ddlIndex + 1, 0, diagramItem);
@@ -634,6 +654,40 @@ async function openGenerated(
   }
 }
 
+const join = shallowRef<{
+  profile: ConnectionProfile;
+  root: string;
+  database: string;
+  route: string;
+  generation: number;
+}>();
+const joinCurrent = computed(() => {
+  const active = join.value;
+  if (!active) return false;
+  const live = profileOf(active.profile.id);
+  return (
+    !!live &&
+    objectProfileTarget(live) === active.route &&
+    tree.generation(live.id) === active.generation
+  );
+});
+watch(joinCurrent, (valid) => {
+  if (!valid) join.value = undefined;
+});
+function openJoinDraft(sql: string) {
+  const active = join.value;
+  if (!active || !joinCurrent.value) return;
+  join.value = undefined;
+  emit(
+    "console",
+    scriptConsole(profileOf(active.profile.id)!, {
+      database: active.database,
+      sql,
+      title: "JOIN query",
+    }),
+  );
+}
+
 function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
@@ -680,6 +734,18 @@ function chooseFromMenu(id: string) {
     return;
   }
   const { node } = target;
+  if (id === "generate:join") {
+    const database = parseRelationId(node.id)?.database;
+    if (database && profileOf(profile.id) === profile)
+      join.value = {
+        profile,
+        root: node.id,
+        database,
+        route: objectProfileTarget(profile),
+        generation: tree.generation(profile.id),
+      };
+    return;
+  }
   if (id.startsWith("generate:"))
     return void openGenerated(target, id.slice(9) as SqlAction);
   if (id.startsWith("design:") && openDesigner(profile, node, id)) return;
@@ -1336,6 +1402,13 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       :guard="staleGuard(designer.profile)"
       @close="designer = null"
       @handoff="handoff"
+    />
+    <JoinBuilder
+      v-if="join && joinCurrent"
+      :profile="join.profile"
+      :root="join.root"
+      @cancel="join = undefined"
+      @draft="openJoinDraft"
     />
     <TreeMenu ref="treeMenu" @choose="chooseFromMenu" />
     <Teleport to="body">

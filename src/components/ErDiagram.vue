@@ -29,6 +29,8 @@ import {
   type DiagramRelationship,
 } from "../diagram/model";
 import type { DiagramTarget } from "../diagram/target";
+import JoinBuilder from "./JoinBuilder.vue";
+import { scriptConsole } from "../metadata/objectActions";
 import { metadataApi } from "../metadata/api";
 
 const props = defineProps<{
@@ -37,7 +39,11 @@ const props = defineProps<{
   focusTable?: string;
   profile?: ConnectionProfile;
 }>();
-const emit = defineEmits<{ ready: []; tableFocused: [] }>();
+const emit = defineEmits<{
+  console: [request: ReturnType<typeof scriptConsole>];
+  ready: [];
+  tableFocused: [];
+}>();
 const viewport = useTemplateRef<HTMLElement>("viewport");
 const picture = useTemplateRef<SVGSVGElement>("picture");
 const id = useId();
@@ -196,6 +202,40 @@ function endPan(event: PointerEvent) {
 const tableId = ref("");
 const relationshipId = ref("");
 const selected = computed(() => layout.value?.byId.get(tableId.value)?.table);
+const joining = ref(false);
+const canJoin = computed(
+  () =>
+    props.active &&
+    authorized.value &&
+    !busy.value &&
+    !!props.target.database &&
+    !!props.profile &&
+    !props.profile.redshiftDataApi &&
+    props.profile.engine !== "clickhouse" &&
+    !!selected.value &&
+    !selected.value.unavailable,
+);
+watch([canJoin, tableId, relationshipId, graph, () => props.profile], () => {
+  joining.value = false;
+});
+function openJoinDraft(sql: string) {
+  if (
+    !joining.value ||
+    !canJoin.value ||
+    !props.profile ||
+    !props.target.database
+  )
+    return;
+  joining.value = false;
+  emit(
+    "console",
+    scriptConsole(props.profile, {
+      sql,
+      title: "JOIN query",
+      database: props.target.database,
+    }),
+  );
+}
 const primaryColumns = computed(
   () =>
     selected.value?.columns
@@ -764,6 +804,13 @@ watch(
             ×
           </button>
         </header>
+        <button
+          v-if="canJoin && visibleLinks.length"
+          class="secondary-button"
+          @click="joining = true"
+        >
+          Generate JOIN
+        </button>
         <ul v-if="selected?.keys.length" class="diagram-keys">
           <li v-for="key in selected.keys" :key="key.name">
             <strong
@@ -799,6 +846,14 @@ watch(
         </p>
       </aside>
     </div>
+    <JoinBuilder
+      v-if="joining && canJoin && graph && profile"
+      :profile="profile"
+      :root="tableId"
+      :graph="graph"
+      @cancel="joining = false"
+      @draft="openJoinDraft"
+    />
   </section>
 </template>
 

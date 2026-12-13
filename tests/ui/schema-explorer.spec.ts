@@ -47,6 +47,7 @@ async function native(page: Page) {
         failNode: "",
         truncated: false,
         extraTable: false,
+        dropFk: false,
         callbacks: {} as Record<number, (event: unknown) => void>,
         listeners: {} as Record<string, number>,
       };
@@ -169,6 +170,7 @@ async function native(page: Page) {
         return reply([]);
       };
       Object.assign(window, {
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
         __TAURI_INTERNALS__: {
           transformCallback: (callback: (event: unknown) => void) => {
             const id = Object.keys(state.callbacks).length + 1;
@@ -258,17 +260,18 @@ async function native(page: Page) {
                       columns: ["tenant_id", "id"],
                     },
                   ],
-                  foreignKeys: orders
-                    ? [
-                        {
-                          name: "orders_customer_fk",
-                          columns: ["tenant_id", "customer_id"],
-                          targetNamespace: "sales",
-                          targetRelation: "customers",
-                          targetColumns: ["tenant_id", "id"],
-                        },
-                      ]
-                    : [],
+                  foreignKeys:
+                    orders && !state.dropFk
+                      ? [
+                          {
+                            name: "orders_customer_fk",
+                            columns: ["tenant_id", "customer_id"],
+                            targetNamespace: "sales",
+                            targetRelation: "customers",
+                            targetColumns: ["tenant_id", "id"],
+                          },
+                        ]
+                      : [],
                   referencedBy: orders
                     ? [
                         {
@@ -1529,4 +1532,67 @@ test("arrowing into the database menu focuses its current database when the list
   await expect(menu.getByRole("menuitem", { name: "reporting" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
+});
+
+async function diagramBuilder(page: Page) {
+  await native(page);
+  await openDatabase(page);
+  await tree(page)
+    .getByRole("treeitem", { name: "public" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ER Diagram", exact: true }).click();
+  const search = page.getByRole("combobox", { name: "Find table" });
+  await search.fill("public.orders");
+  await search.press("Enter");
+  await page.getByRole("button", { name: "Generate JOIN" }).click();
+  const dialog = page.getByRole("dialog", { name: "Generate JOIN" });
+  await dialog.getByRole("checkbox", { name: /orders_customer_fk/ }).check();
+  await expect(
+    dialog.getByRole("textbox", { name: "SQL preview" }),
+  ).toHaveValue(/o.tenant_id = c.tenant_id AND o.customer_id = c.id/);
+  return dialog;
+}
+test("diagram generates the selected composite join", async ({ page }) => {
+  const dialog = await diagramBuilder(page);
+  await dialog.getByRole("button", { name: "Open in SQL console" }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    '"sales"."customers"',
+  );
+  await expect(page.getByLabel("SQL editor")).toContainText("customer_id");
+  await expect(page.getByLabel("SQL editor")).toContainText(" AND ");
+  await expect(page.getByRole("region", { name: "ER Diagram" })).toBeHidden();
+  expect(await executed(page)).toEqual([]);
+  await page.getByRole("tab", { name: "public — ER Diagram" }).click();
+  await expect(
+    page.getByRole("button", { name: "public.orders", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+});
+
+test("diagram checks constraints again before opening a draft", async ({
+  page,
+}) => {
+  const dialog = await diagramBuilder(page);
+  await page.evaluate(() => {
+    (window as any).__metadataTest.dropFk = true;
+  });
+  await dialog.getByRole("button", { name: "Open in SQL console" }).click();
+  await expect(dialog.getByRole("status")).toContainText(
+    "relationship changed",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Open in SQL console" }),
+  ).toBeDisabled();
+  expect(await executed(page)).toEqual([]);
+});
+test("diagram closes a JOIN preview on metadata refresh", async ({ page }) => {
+  const dialog = await diagramBuilder(page);
+  await page.evaluate(() => {
+    const state = (window as any).__metadataTest;
+    state.callbacks[state.listeners["metadata-invalidated"]]?.({
+      payload: "profile-1",
+    });
+  });
+  await expect(dialog).toBeHidden();
+  await expect(page.getByLabel("SQL editor")).toBeHidden();
+  expect(await executed(page)).toEqual([]);
 });

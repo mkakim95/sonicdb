@@ -83,3 +83,66 @@ it("requires two aliases for employee and manager roles", () => {
   expect(renderOn("postgresql", self, "e", "e")).toBeNull();
   expect(renderOn("postgresql", self, "e", "m")).toBe("e.manager_id = m.id");
 });
+
+import { joinScript } from "../src/queries/joinSql";
+import type { DiagramTable } from "../src/diagram/model";
+const table = (
+  id: string,
+  names = ["tenant_id", "user_id", "id"],
+): DiagramTable => ({
+  id,
+  name: id,
+  namespace: "shop",
+  external: false,
+  unavailable: false,
+  keys: [],
+  columns: names.map((name) => ({ name, type: "int", keys: [] })),
+});
+const tables = [
+  table("orders"),
+  table("users"),
+  table("updates"),
+  table("items"),
+];
+const next = { ...edge, id: "updates_fk", source: "updates", target: "users" };
+it("orders a connected traversal from either end with distinct aliases", () => {
+  const sql = joinScript("postgresql", "orders", tables, [next, edge]);
+  expect(sql).toContain('FROM "shop"."orders" AS o');
+  expect(sql).toContain(
+    'INNER JOIN "shop"."users" AS u ON o.tenant_id = u.tenant_id AND o.user_id = u.id',
+  );
+  expect(sql).toContain(
+    'INNER JOIN "shop"."updates" AS u2 ON u2.tenant_id = u.tenant_id AND u2.user_id = u.id;',
+  );
+  expect(joinScript("postgresql", "users", tables, [edge])).toContain(
+    "AS o ON o.tenant_id = u.tenant_id AND o.user_id = u.id",
+  );
+});
+it("allows one explicit self reference with separate aliases", () => {
+  expect(
+    joinScript("postgresql", "users", tables, [{ ...edge, source: "users" }]),
+  ).toContain("u.user_id = u2.id");
+});
+it("refuses cycles, duplicate IDs, unavailable endpoints, missing pairs and disconnection", () => {
+  for (const choices of [
+    [],
+    [edge, edge],
+    [edge, { ...edge, id: "other" }],
+    [next],
+    [edge, { ...next, target: "items" }],
+    [edge, next, { ...next, id: "cycle", target: "orders" }],
+    [{ ...edge, target: "absent" }],
+  ]) {
+    expect(joinScript("postgresql", "orders", tables, choices)).toBeNull();
+  }
+  for (const users of [
+    table("users", ["id"]),
+    { ...table("users"), unavailable: true },
+    table("users", ["id", "tenant_id", "🚀".repeat(262144)]),
+  ]) {
+    expect(
+      joinScript("postgresql", "orders", [table("orders"), users], [edge]),
+    ).toBeNull();
+  }
+  expect(joinScript("clickhouse", "orders", tables, [edge])).toBeNull();
+});
