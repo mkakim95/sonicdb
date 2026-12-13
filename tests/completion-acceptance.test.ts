@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import {
   CompletionContext,
   insertCompletionText,
@@ -80,7 +80,10 @@ async function at(
   sql: string,
   engine: Engine,
   path = ["public"],
-  incoming = true,
+  {
+    incoming = "complete",
+    multi = false,
+  }: { incoming?: "complete" | "missing" | "capped"; multi?: boolean } = {},
 ) {
   const asked: (string | null)[] = [];
   const listings = engine === "clickhouse" ? clickhouse : postgres;
@@ -108,15 +111,21 @@ async function at(
         foreignKeys: orders
           ? [fk, { ...fk, name: "parent", targetRelation: "orders" }]
           : [],
-        referencedBy: !incoming
-          ? undefined!
-          : users
-            ? [
-                fk,
-                { ...fk, name: "owner", columns: ["id"] },
-                { ...fk, name: "hidden", columns: ["secret"] },
-              ]
-            : [],
+        referencedBy:
+          incoming === "missing"
+            ? undefined!
+            : users && incoming === "capped"
+              ? Array.from({ length: 200 }, (_, i) => ({
+                  ...fk,
+                  sourceRelation: "other_" + i,
+                }))
+              : users
+                ? [
+                    fk,
+                    { ...fk, name: "owner", columns: ["id"] },
+                    { ...fk, name: "hidden", columns: ["secret"] },
+                  ]
+                : [],
       };
     },
     async searchPath() {
@@ -142,7 +151,16 @@ async function at(
   const doc = sql.slice(0, pos) + sql.slice(pos + 1);
   const state = EditorState.create({
     doc,
-    extensions: sqlLanguageFor(engine, async () => config),
+    selection: multi
+      ? EditorSelection.create(
+          [EditorSelection.cursor(0), EditorSelection.cursor(pos)],
+          1,
+        )
+      : undefined,
+    extensions: [
+      EditorState.allowMultipleSelections.of(true),
+      sqlLanguageFor(engine, async () => config),
+    ],
   });
   const context = new CompletionContext(state, pos, true);
   const [local, catalog] = state.languageDataAt<
@@ -400,11 +418,56 @@ it("checks the bound left source when the provider omits reverse references", as
     "SELECT * FROM orders o JOIN users u ON |",
     "postgresql",
     ["public"],
-    false,
+    { incoming: "missing" },
   );
   expect(hit.catalog).toContain("o.user_id = u.id");
   expect(hit.relationships).toEqual([
     relationId("shop", "public", "users"),
     relationId("shop", "public", "orders"),
   ]);
+});
+
+it("keeps ON predicates separate from the next clause and preserves boolean literals", async () => {
+  const result = await at(
+    "SELECT * FROM orders o JOIN users u ON |WHERE u.id > 0",
+    "postgresql",
+  );
+  expect(result.accept("o.user_id = u.id")).toBe(
+    "SELECT * FROM orders o JOIN users u ON o.user_id = u.id WHERE u.id > 0",
+  );
+  for (const literal of ["TRUE", "false", "null"]) {
+    const existing = await at(
+      "SELECT * FROM orders o JOIN users u ON " + literal + "|",
+      "postgresql",
+    );
+    expect(existing.relationships).toEqual([]);
+  }
+});
+it("does not offer a predicate to multiple cursors in different scopes", async () => {
+  const result = await at(
+    "SELECT * FROM orders o JOIN users u ON |",
+    "postgresql",
+    ["public"],
+    { multi: true },
+  );
+  expect(result.relationships).toEqual([]);
+});
+it("keeps ordinary relation hints without cross-cursor alias insertion", async () => {
+  const result = await at("SELECT * FROM ord|", "postgresql", ["public"], {
+    multi: true,
+  });
+  expect(result.catalog).toContain("orders");
+  expect(result.catalog).not.toContain("orders AS o");
+});
+it("checks the selected left table when the reverse lookup reaches the native limit", async () => {
+  const hit = await at(
+    "SELECT * FROM orders o JOIN users u ON |",
+    "postgresql",
+    ["public"],
+    { incoming: "capped" },
+  );
+  expect(
+    hit.catalog.filter((label) => label === "o.user_id = u.id"),
+  ).toHaveLength(1);
+  expect(hit.relationships).toHaveLength(2);
 });

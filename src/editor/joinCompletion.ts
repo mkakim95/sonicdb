@@ -36,19 +36,21 @@ export async function joinOptions(
     const left = await catalog.resolve(binding.parts);
     if (!left || left.kind !== "table") continue;
     const leftId = id(left);
-    const outgoing =
-      fallback && leftId !== rightId ? await catalog.relationships(left) : [];
-    const candidates = [
-      ...edges,
-      ...(outgoing ?? []).filter(
-        (e) => e.source === leftId && e.target === rightId,
-      ),
-    ];
-    const matching = candidates.filter(
-      (e) =>
-        (e.source === leftId && e.target === rightId) ||
-        (e.source === rightId && e.target === leftId),
-    );
+    // When the reverse listing was capped, use the left table's actual
+    // declarations instead of mixing them with a partial mirror.
+    const forward =
+      fallback && leftId !== rightId
+        ? await catalog.relationships(left)
+        : edges;
+    const matching =
+      leftId === rightId
+        ? edges.filter((e) => e.source === leftId && e.target === rightId)
+        : [
+            ...(forward ?? []).filter(
+              (e) => e.source === leftId && e.target === rightId,
+            ),
+            ...edges.filter((e) => e.source === rightId && e.target === leftId),
+          ];
     if (!matching.length) continue;
     const [leftColumns, rightColumns] = await Promise.all([
       catalog.columns(left),

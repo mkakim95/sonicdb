@@ -500,7 +500,10 @@ export class CompletionCatalog {
                   return {
                     items: edgesFor(database, relation, info),
                     truncated: false,
-                    missingIncoming: !Array.isArray(info.referencedBy),
+                    // Native PostgreSQL and Redshift reverse queries stop at 200.
+                    missingIncoming:
+                      !Array.isArray(info.referencedBy) ||
+                      info.referencedBy.length >= 200,
                   };
                 },
               );

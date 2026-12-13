@@ -537,7 +537,16 @@ function hintSource(
         view.dispatch(insertCompletionText(view.state, text, from, to));
       };
     };
-    const join = site?.kind === "join" && context.pos === request.replaceTo;
+    // CodeMirror normally applies a completion at every cursor. Only the
+    // current block's bindings were verified.
+    const singleCursor =
+      context.state.selection.ranges.length === 1 &&
+      context.state.selection.main.empty;
+    const join =
+      singleCursor &&
+      site?.kind === "join" &&
+      context.pos === request.replaceTo &&
+      !/^(true|false|null)$/i.test(request.prefix);
     let options: Completion[] | null;
     try {
       options =
@@ -546,7 +555,7 @@ function hintSource(
               request,
               scope,
               catalog,
-              context.explicit && site?.kind === "alias"
+              singleCursor && context.explicit && site?.kind === "alias"
                 ? {
                     used: site.used,
                     apply: guardedApply,
@@ -572,14 +581,20 @@ function hintSource(
         !catalog.reasons.size
       ) {
         const predicates = await joinOptions(engine, site, catalog);
-        if (predicates.length)
+        if (predicates.length) {
+          const separator = /\w/.test(
+            context.state.sliceDoc(request.replaceTo, request.replaceTo + 1),
+          )
+            ? " "
+            : "";
           options = [
             ...(options ?? []),
             ...predicates.map((option) => ({
               ...option,
-              apply: guardedApply(option.label),
+              apply: guardedApply(option.label + separator),
             })),
           ];
+        }
       }
     } finally {
       catalog.finish();
