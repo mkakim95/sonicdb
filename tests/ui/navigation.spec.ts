@@ -149,6 +149,7 @@ async function native(
         calls: [] as { command: string; [key: string]: unknown }[],
         profiles: [...profiles],
         pending: {} as Record<string, () => void>,
+        denyRelation: false,
         holdMetadata: false,
         failDatabaseList: false,
         releaseMetadata: null as (() => void) | null,
@@ -187,40 +188,49 @@ async function native(
               return { warning: null };
             },
             metadata_search_path: () => ["public"],
-            metadata_relation: () => ({
-              view: false,
-              rowKey: { kind: "primary", name: "orders_pkey", columns: ["id"] },
-              columns: [
-                {
-                  name: "id",
-                  dataType: "bigint",
-                  notNull: true,
-                  hasDefault: false,
-                  generated: false,
-                  identityAlways: false,
+            metadata_relation: () => {
+              if (state.denyRelation) throw new Error("Metadata denied");
+              return {
+                view: false,
+                rowKey: {
+                  kind: "primary",
+                  name: "orders_pkey",
+                  columns: ["id"],
                 },
-                {
-                  name: "user_id",
-                  dataType: "integer",
-                  notNull: false,
-                  hasDefault: false,
-                  generated: false,
-                  identityAlways: false,
-                },
-              ],
-              keys: [{ name: "orders_pkey", kind: "primary", columns: ["id"] }],
-              foreignKeys: [
-                {
-                  name: "orders_user_fk",
-                  columns: ["user_id"],
-                  targetNamespace: "public",
-                  targetRelation: "users",
-                  targetColumns: ["id"],
-                },
-              ],
-              referencedBy: [],
-              indexes: [],
-            }),
+                columns: [
+                  {
+                    name: "id",
+                    dataType: "bigint",
+                    notNull: true,
+                    hasDefault: false,
+                    generated: false,
+                    identityAlways: false,
+                  },
+                  {
+                    name: "user_id",
+                    dataType: "integer",
+                    notNull: false,
+                    hasDefault: false,
+                    generated: false,
+                    identityAlways: false,
+                  },
+                ],
+                keys: [
+                  { name: "orders_pkey", kind: "primary", columns: ["id"] },
+                ],
+                foreignKeys: [
+                  {
+                    name: "orders_user_fk",
+                    columns: ["user_id"],
+                    targetNamespace: "public",
+                    targetRelation: "users",
+                    targetColumns: ["id"],
+                  },
+                ],
+                referencedBy: [],
+                indexes: [],
+              };
+            },
             metadata_children: async (args) => {
               if (state.failDatabaseList && args.parentId == null)
                 throw new Error("Catalog temporarily unavailable");
@@ -534,6 +544,7 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
   await expect(menu.getByRole("menuitem")).toHaveText([
     /Open data/,
     /SELECT \* in console/,
+    /Generate SQL/,
     /Show DDL/,
     /ER Diagram/,
     /Copy name/,
@@ -1224,5 +1235,71 @@ test("changed target favorites remain removable and never open", async ({
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /Remove favorite/ }).click();
   await expect(page.getByText("Favorites", { exact: true })).toHaveCount(0);
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Generate SQL opens a draft on reporting", async ({ page }) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  const revenue = tree(page).getByRole("treeitem", {
+    name: "revenue",
+    exact: true,
+  });
+  await revenue.dblclick();
+  await expect(activeTab(page)).toHaveAccessibleName("marts.revenue");
+  const previous = await calls(page, "execute_query");
+  await revenue.click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Generate SQL", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "SELECT with columns" }).click();
+  await expect(editor(page)).toContainText('FROM "marts"."revenue"');
+  await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
+  expect(await calls(page, "execute_query")).toEqual(previous);
+  await expect(editor(page)).toBeFocused();
+});
+
+test("Generate SQL waits for explicit Run before prompting for parameters", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue", exact: true })
+    .click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Generate SQL", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "UPDATE by primary key" }).click();
+  await expect(editor(page)).toContainText(
+    'UPDATE "marts"."revenue" SET "user_id" = :set_user_id WHERE "id" = :key_id;',
+  );
+  expect(await calls(page, "execute_query")).toEqual([]);
+  await page.getByRole("button", { name: "Run query", exact: true }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Query parameters" }),
+  ).toBeVisible();
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("Generate SQL refuses writes when metadata is denied", async ({
+  page,
+}) => {
+  await native(page);
+  await expand(page, "Warehouse", "reporting", "marts");
+  await page.evaluate(() => {
+    (window as any).__nav.denyRelation = true;
+  });
+  await tree(page)
+    .getByRole("treeitem", { name: "revenue", exact: true })
+    .click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Generate SQL", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "INSERT", exact: true }).click();
+  await expect(
+    page.getByText(/Could not generate SQL.*Metadata denied/),
+  ).toBeVisible();
+  await expect(sqlTabs(page)).toHaveCount(1);
   expect(await calls(page, "execute_query")).toEqual([]);
 });

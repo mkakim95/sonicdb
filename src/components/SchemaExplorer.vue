@@ -12,7 +12,14 @@ import type {
   DesignerMode,
   DesignerHandoff,
 } from "../designer/useTableDesigner";
-import { computed, nextTick, ref, useTemplateRef } from "vue";
+import { metadataApi } from "../metadata/api";
+import {
+  generateSql,
+  generationInput,
+  type SqlAction,
+  type GenerationInput,
+} from "../queries/generateSql";
+import { onBeforeUnmount, computed, nextTick, ref, useTemplateRef } from "vue";
 import { ROOT, SEPARATOR } from "../metadata/tree";
 import {
   containerMenu,
@@ -198,6 +205,7 @@ function openFolderMenu(
   name: string,
   held: number,
 ) {
+  menuTarget = null;
   void folderMenu.value?.openAt(event, name, held);
 }
 /** The same menu opens from the row action button, context click, or keyboard. */
@@ -213,6 +221,9 @@ type MenuTarget =
     }
   | { kind: "object"; profile: ConnectionProfile; node: MetadataNode };
 let menuTarget: MenuTarget | null = null;
+onBeforeUnmount(() => {
+  menuTarget = null;
+});
 const notice = ref("");
 const profileOf = (id: string) => props.profiles.find((item) => item.id === id);
 
@@ -288,7 +299,12 @@ function objectItems(
       },
     ];
   }
-  return objectMenu(node, profile.readOnly, columnParent(profile, node));
+  return objectMenu(
+    node,
+    profile.readOnly,
+    columnParent(profile, node),
+    profile.engine,
+  );
 }
 
 function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
@@ -322,7 +338,7 @@ function openNodeMenu(
     return;
   }
   const items = fromSearch
-    ? objectMenu(node, true)
+    ? objectMenu(node, true, undefined, profile.engine)
     : objectItems(profile, node);
   if (desktop && diagramRequest(profile, node)) {
     const ddlIndex = items.findIndex(({ id }) => id === "ddl");
@@ -537,6 +553,87 @@ function handoff(request: DesignerHandoff) {
     });
 }
 
+async function openGenerated(
+  target: Extract<MenuTarget, { kind: "object" }>,
+  action: SqlAction,
+) {
+  const { profile, node } = target;
+  const route = relationConsole(profile, node);
+  const ref = parseRelationId(node.id);
+  if (
+    !route ||
+    !ref ||
+    ref.relation !== node.name ||
+    !isDataRelation(node.kind) ||
+    profile.redshiftDataApi
+  )
+    return;
+  notice.value = "";
+  const generation = tree.generation(profile.id);
+  const current = () =>
+    menuTarget === target &&
+    profileOf(profile.id) === profile &&
+    tree.generation(profile.id) === generation;
+  try {
+    const result = await guardedScript(
+      profile,
+      staleGuard(profile),
+      async () => {
+        const base: GenerationInput = {
+          engine: profile.engine,
+          namespace: ref.namespace,
+          name: ref.relation,
+          primary: null,
+          ordinary: false,
+          readOnly: true,
+          columns: [],
+        };
+        if (action === "count") return base;
+        if (profile.engine !== "clickhouse" || action !== "columns") {
+          try {
+            return generationInput(
+              profile,
+              node,
+              await metadataApi.relation(profile.id, node.id),
+            );
+          } catch (error) {
+            if (action !== "columns" || !current()) throw error;
+          }
+        }
+        const listing = await metadataApi.children(profile.id, node.id, true);
+        if (listing.truncated)
+          throw new Error("The column listing is incomplete.");
+        return {
+          ...base,
+          columns: listing.nodes
+            .filter((n) => n.kind === "column")
+            .map(({ name }) => ({ name })),
+        };
+      },
+    );
+    const live = profileOf(profile.id);
+    if (!current() || !live || !result) return;
+    const sql = generateSql(
+      { ...result, readOnly: result.readOnly || live.readOnly },
+      action,
+    );
+    if (!sql)
+      throw new Error(
+        "Check the visible columns, write permissions, statement size and complete primary key.",
+      );
+    emit(
+      "console",
+      scriptConsole(live, {
+        sql,
+        title: node.name + " SQL",
+        database: route.database,
+      }),
+    );
+  } catch (error) {
+    if (current()) notice.value = "Could not generate SQL. " + errorText(error);
+  }
+}
+
 function chooseFromMenu(id: string) {
   const target = menuTarget;
   if (!target) return;
@@ -583,6 +680,8 @@ function chooseFromMenu(id: string) {
     return;
   }
   const { node } = target;
+  if (id.startsWith("generate:"))
+    return void openGenerated(target, id.slice(9) as SqlAction);
   if (id.startsWith("design:") && openDesigner(profile, node, id)) return;
   const choice = parseObjectMenuId(id);
   if (choice) void prepareScript(profile, node, choice);

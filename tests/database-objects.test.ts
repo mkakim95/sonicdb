@@ -143,7 +143,7 @@ describe("object menus", () => {
       node("table", { createKinds: ["trigger", "index"] }),
       true,
     );
-    expect(ids(table)).toEqual(["open", "select", "ddl", "copy"]);
+    expect(ids(table)).toEqual(["open", "select", "generate", "ddl", "copy"]);
   });
 
   it("offers create on a group, as a submenu when it holds more than one kind", () => {
@@ -178,6 +178,7 @@ describe("object menus", () => {
     expect(ids(menu)).toEqual([
       "open",
       "select",
+      "generate",
       "ddl",
       "object:edit",
       "object:drop",
@@ -188,6 +189,7 @@ describe("object menus", () => {
     expect(ids(objectMenu(node("table"), false))).toEqual([
       "open",
       "select",
+      "generate",
       "ddl",
       "copy",
     ]);
@@ -487,4 +489,75 @@ it("AWS and SSM changes invalidate an object action route", () => {
       }),
     ),
   ).not.toBe(base);
+});
+
+import { generationInput, generateSql } from "../src/queries/generateSql";
+import { relationId } from "../src/metadata/tree";
+it("only offers supported generation actions", () => {
+  const actions = (
+    kind: MetadataKind,
+    readOnly: boolean,
+    engine: ConnectionProfile["engine"],
+  ) =>
+    ids(
+      objectMenu(node(kind), readOnly, undefined, engine).find(
+        (i) => i.id === "generate",
+      )!.children!,
+    );
+  expect(actions("table", true, "postgresql")).toEqual([
+    "generate:columns",
+    "generate:count",
+    "generate:byKey",
+  ]);
+  expect(actions("view", false, "postgresql")).toEqual([
+    "generate:columns",
+    "generate:count",
+  ]);
+  expect(actions("table", false, "clickhouse")).toEqual([
+    "generate:columns",
+    "generate:count",
+    "generate:insert",
+  ]);
+});
+it("checks the declared primary key against the verified row key", () => {
+  const table = node("table", undefined, {
+    id: relationId("shop", "public", "fixture"),
+  });
+  const pk = {
+    name: "pk",
+    kind: "primary" as const,
+    columns: ["tenant", "id"],
+  };
+  const info = {
+    columns: pk.columns.map((name) => ({
+      name,
+      dataType: "int",
+      notNull: true,
+      generated: false,
+      identityAlways: false,
+      hasDefault: false,
+    })),
+    view: false,
+    rowKey: pk,
+    keys: [pk],
+    foreignKeys: [],
+    referencedBy: [],
+    indexes: [],
+  };
+  for (const rowKey of [
+    null,
+    { ...pk, columns: ["id"] },
+    { ...pk, name: "other" },
+    { ...pk, kind: "unique" as const },
+  ]) {
+    expect(
+      generateSql(
+        generationInput(profile(), table, { ...info, rowKey })!,
+        "delete",
+      ),
+    ).toBeNull();
+  }
+  expect(
+    generateSql(generationInput(profile(), table, info)!, "delete"),
+  ).toContain('WHERE "tenant" = :key_tenant AND "id" = :key_id');
 });

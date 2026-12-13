@@ -78,6 +78,29 @@ function createItems(kinds: MetadataKind[]): TreeMenuItem[] {
   ];
 }
 
+function generationActions(
+  node: MetadataNode,
+  readOnly: boolean,
+  engine: Engine,
+) {
+  const items = [
+    { id: "generate:columns", label: "SELECT with columns" },
+    { id: "generate:count", label: "COUNT" },
+  ];
+  if (node.kind !== "table") return items;
+  if (engine === "postgresql")
+    items.push({ id: "generate:byKey", label: "SELECT by primary key" });
+  if (!readOnly) {
+    items.push({ id: "generate:insert", label: "INSERT" });
+    if (engine === "postgresql")
+      items.push(
+        { id: "generate:update", label: "UPDATE by primary key" },
+        { id: "generate:delete", label: "DELETE by primary key" },
+      );
+  }
+  return items;
+}
+
 /**
  * The menu of a node. Scripts only open in a console: choosing one never runs
  * it. A read-only profile loses every entry that would prepare a change, but
@@ -87,6 +110,7 @@ export function objectMenu(
   node: MetadataNode,
   readOnly: boolean,
   parent?: MetadataNode,
+  engine: Engine = "postgresql",
 ): TreeMenuItem[] {
   const copy: TreeMenuItem = { id: "copy", label: "Copy name", glyph: "⎘" };
   const caps = node.capabilities;
@@ -97,6 +121,11 @@ export function objectMenu(
     const items: TreeMenuItem[] = [
       { id: "open", label: "Open data", glyph: "▦", hint: "double-click" },
       { id: "select", label: "SELECT * in console", glyph: "›_" },
+      {
+        id: "generate",
+        label: "Generate SQL",
+        children: generationActions(node, readOnly, engine),
+      },
       { id: "ddl", label: "Show DDL", glyph: "{}" },
     ];
     if (caps && !readOnly) {

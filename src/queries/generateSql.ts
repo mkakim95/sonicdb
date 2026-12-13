@@ -1,6 +1,11 @@
-import type { Engine } from "../connections/types";
-import type { RelationColumn } from "../metadata/types";
-import { quoteIdentifier } from "../metadata/tableData";
+import type { Engine, ConnectionProfile } from "../connections/types";
+import { isDataRelation } from "../metadata/objectActions";
+import type {
+  MetadataNode,
+  RelationInfo,
+  RelationColumn,
+} from "../metadata/types";
+import { parseRelationId, quoteIdentifier } from "../metadata/tableData";
 export type SqlAction =
   "columns" | "count" | "byKey" | "insert" | "update" | "delete";
 export type GenerationInput = {
@@ -10,10 +15,10 @@ export type GenerationInput = {
   readOnly: boolean;
   ordinary: boolean;
   primary: string[] | null;
-  columns: Pick<
-    RelationColumn,
-    "name" | "generated" | "identityAlways" | "hasDefault"
-  >[];
+  columns: (Pick<RelationColumn, "name"> &
+    Partial<
+      Pick<RelationColumn, "generated" | "identityAlways" | "hasDefault">
+    >)[];
 };
 function parameter(
   role: "key" | "set" | "value",
@@ -87,4 +92,44 @@ export function generateSql(
   return action === "update" && changes.length
     ? finish("UPDATE " + table + " SET " + changes.join(", ") + where)
     : null;
+}
+
+export function generationInput(
+  profile: ConnectionProfile,
+  node: MetadataNode,
+  info: RelationInfo,
+): GenerationInput | null {
+  const ref = parseRelationId(node.id);
+  if (
+    !ref ||
+    ref.relation !== node.name ||
+    !isDataRelation(node.kind) ||
+    profile.redshiftDataApi
+  )
+    return null;
+  const ordinary =
+    node.kind === "table" &&
+    info.view === false &&
+    (profile.engine !== "redshift" || info.redshift?.external === false);
+  const key = info.rowKey;
+  const declared = info.keys.filter((k) => k.kind === "primary");
+  const primary =
+    ordinary &&
+    profile.engine === "postgresql" &&
+    key?.kind === "primary" &&
+    declared.length === 1 &&
+    declared[0].name === key.name &&
+    declared[0].columns.length === key.columns.length &&
+    key.columns.every((name, i) => name === declared[0].columns[i])
+      ? key.columns
+      : null;
+  return {
+    engine: profile.engine,
+    namespace: ref.namespace,
+    name: ref.relation,
+    readOnly: profile.readOnly,
+    ordinary,
+    primary,
+    columns: info.columns,
+  };
 }
