@@ -1,3 +1,4 @@
+import { edgesFor, type JoinEdge } from "../queries/joinSql";
 import type { ConnectionProfile, Engine } from "../connections/types";
 import { databaseId, namespaceId, relationId, SEPARATOR } from "./tree";
 import type { MetadataApi, MetadataChildren } from "./types";
@@ -49,6 +50,10 @@ export type PartialReason =
 
 /** One completion attempt's view of the catalog, bounded in time and reads. */
 export interface CatalogRequest {
+  readonly database?: string;
+  relationships?(relation: RelationHint): Promise<JoinEdge[] | null>;
+  missingIncoming?(relation: RelationHint): boolean;
+  current?(): boolean;
   /** Schema names (PostgreSQL) or database names (ClickHouse). */
   namespaces(): Promise<string[]>;
   /** What an unqualified name can mean, each once, first on the path. */
@@ -74,6 +79,7 @@ export interface CompletionConfig {
 }
 
 interface Listing<T> {
+  missingIncoming?: boolean;
   items: T[];
   truncated: boolean;
 }
@@ -83,6 +89,7 @@ interface Entry<T> {
   failedAtMs: number;
   pending: Promise<Listing<T>> | null;
 }
+type RelationEntry<T> = { profileId: string; entry: Entry<T> };
 interface Context {
   key: string;
   profileId: string;
@@ -110,17 +117,16 @@ const TIMED_OUT = Symbol("timed out");
  */
 export class CompletionCatalog {
   private readonly contexts = new Map<string, Context>();
-  private readonly columnEntries = new Map<
-    string,
-    { profileId: string; generation: number; entry: Entry<ColumnHint> }
-  >();
+  private readonly columnEntries = new Map<string, RelationEntry<ColumnHint>>();
+  private readonly edgeEntries = new Map<string, RelationEntry<JoinEdge>>();
   private readonly generations = new Map<string, number>();
   private readonly running = new Map<string, number>();
   private readonly waiting = new Map<string, (() => void)[]>();
   private disposed = false;
 
   constructor(
-    private readonly api: Pick<MetadataApi, "children" | "searchPath">,
+    private readonly api: Pick<MetadataApi, "children" | "searchPath"> &
+      Partial<Pick<MetadataApi, "relation">>,
     private readonly options: {
       now?: () => number;
       onStatus?: (key: string, reasons: PartialReason[]) => void;
@@ -144,6 +150,8 @@ export class CompletionCatalog {
     this.generations.set(profileId, this.generation(profileId) + 1);
     for (const [key, context] of this.contexts)
       if (context.profileId === profileId) this.contexts.delete(key);
+    for (const [key, held] of this.edgeEntries)
+      if (held.profileId === profileId) this.edgeEntries.delete(key);
     for (const [key, held] of this.columnEntries)
       if (held.profileId === profileId) this.columnEntries.delete(key);
   }
@@ -152,6 +160,7 @@ export class CompletionCatalog {
     this.disposed = true;
     this.contexts.clear();
     this.columnEntries.clear();
+    this.edgeEntries.clear();
     for (const queue of this.waiting.values())
       queue.splice(0).forEach((go) => go());
   }
@@ -417,8 +426,87 @@ export class CompletionCatalog {
     };
     const budget = new Set<string>();
 
+    const generation = this.generation(profile.id);
+    const current = () =>
+      !catalog.disposed && generation === catalog.generation(profile.id);
+    const relationListing = async <T>(
+      relation: RelationHint,
+      entries: Map<string, RelationEntry<T>>,
+      load: (id: string) => Promise<Listing<T>>,
+    ) => {
+      if (!current()) return null;
+      const key = [
+        profile.engine,
+        profile.id,
+        profile.targetKey ?? "",
+        database,
+        relation.namespace,
+        relation.name,
+      ].join(SEPARATOR);
+      if (!budget.has(key) && budget.size >= MAX_REFERENCED_RELATIONS) {
+        reasons.add("relations");
+        return null;
+      }
+      budget.add(key);
+      const owner = entries.get(key) ?? {
+        profileId: profile.id,
+        entry: blank<T>(),
+      };
+      entries.delete(key);
+      entries.set(key, owner);
+      if (entries.size > MAX_COLUMN_ENTRIES)
+        entries.delete(entries.keys().next().value!);
+      const active = () => current() && entries.get(key) === owner;
+      const found = await within(
+        catalog.ensure(
+          owner.entry,
+          active,
+          profile.id,
+          () =>
+            load(
+              relationId(
+                clickhouse ? null : database,
+                relation.namespace,
+                relation.name,
+              ),
+            ),
+          explicit,
+          reasons,
+        ),
+        null,
+      );
+      if (!active()) {
+        reasons.add("stale");
+        return null;
+      }
+      if (found?.truncated) reasons.add("truncated");
+      return found;
+    };
+    const missingIncoming = new Set<RelationHint>();
     return {
       reasons,
+      database,
+      current,
+      missingIncoming: (relation) => missingIncoming.has(relation),
+      relationships:
+        clickhouse || !this.api.relation || databaseUnknown || pathUnknown
+          ? undefined
+          : async (relation) => {
+              const listing = await relationListing(
+                relation,
+                this.edgeEntries,
+                async (id) => {
+                  const info = await this.api.relation!(profile.id, id, true);
+                  return {
+                    items: edgesFor(database, relation, info),
+                    truncated: false,
+                    missingIncoming: !Array.isArray(info.referencedBy),
+                  };
+                },
+              );
+              if (listing?.missingIncoming) missingIncoming.add(relation);
+              return listing?.items ?? null;
+            },
       async namespaces() {
         return (await namespaces())?.items ?? [];
       },
@@ -466,61 +554,19 @@ export class CompletionCatalog {
         return null;
       },
       async columns(relation) {
-        const key = [
-          profile.engine,
-          profile.id,
-          profile.targetKey ?? "",
-          database,
-          relation.namespace,
-          relation.name,
-        ].join(SEPARATOR);
-        if (!budget.has(key)) {
-          if (budget.size >= MAX_REFERENCED_RELATIONS) {
-            reasons.add("relations");
-            return null;
-          }
-          budget.add(key);
-        }
-        const generation = catalog.generation(profile.id);
-        let held = catalog.columnEntries.get(key);
-        if (held && held.generation !== generation) held = undefined;
-        if (held) catalog.columnEntries.delete(key);
-        else held = { profileId: profile.id, generation, entry: blank() };
-        catalog.columnEntries.set(key, held);
-        while (catalog.columnEntries.size > MAX_COLUMN_ENTRIES)
-          catalog.columnEntries.delete(
-            catalog.columnEntries.keys().next().value!,
-          );
-        const owner = held;
-        const found = await within(
-          catalog.ensure(
-            owner.entry,
-            () =>
-              !catalog.disposed &&
-              catalog.columnEntries.get(key) === owner &&
-              owner.generation === catalog.generation(profile.id),
-            profile.id,
-            async () => {
-              const children = await read(
-                relationId(
-                  clickhouse ? null : database,
-                  relation.namespace,
-                  relation.name,
-                ),
-              )();
-              return {
-                items: children.nodes
-                  .filter((node) => node.kind === "column")
-                  .map((node) => ({ name: node.name, type: node.detail })),
-                truncated: children.truncated,
-              };
-            },
-            explicit,
-            reasons,
-          ),
-          null,
+        const found = await relationListing(
+          relation,
+          catalog.columnEntries,
+          async (id) => {
+            const children = await read(id)();
+            return {
+              items: children.nodes
+                .filter((node) => node.kind === "column")
+                .map((node) => ({ name: node.name, type: node.detail })),
+              truncated: children.truncated,
+            };
+          },
         );
-        if (found?.truncated) reasons.add("truncated");
         return found?.items ?? null;
       },
       finish() {

@@ -76,10 +76,49 @@ const clickhouse: Record<string, MetadataNode[]> = {
 };
 
 /** Offer at `|`, from both sources, and read what the catalog was asked. */
-async function at(sql: string, engine: Engine, path = ["public"]) {
+async function at(
+  sql: string,
+  engine: Engine,
+  path = ["public"],
+  incoming = true,
+) {
   const asked: (string | null)[] = [];
   const listings = engine === "clickhouse" ? clickhouse : postgres;
+  const relationships: string[] = [];
   const api = {
+    async relation(_profile: string, id: string) {
+      relationships.push(id);
+      const fk = {
+        name: "orders_user_fk",
+        columns: ["user_id"],
+        targetColumns: ["id"],
+        sourceNamespace: "public",
+        sourceRelation: "orders",
+        targetNamespace: "public",
+        targetRelation: "users",
+      };
+      const users = id === relationId("shop", "public", "users");
+      const orders = id === relationId("shop", "public", "orders");
+      return {
+        columns: [],
+        keys: [],
+        indexes: [],
+        rowKey: null,
+        view: false,
+        foreignKeys: orders
+          ? [fk, { ...fk, name: "parent", targetRelation: "orders" }]
+          : [],
+        referencedBy: !incoming
+          ? undefined!
+          : users
+            ? [
+                fk,
+                { ...fk, name: "owner", columns: ["id"] },
+                { ...fk, name: "hidden", columns: ["secret"] },
+              ]
+            : [],
+      };
+    },
     async searchPath() {
       return path;
     },
@@ -118,6 +157,7 @@ async function at(sql: string, engine: Engine, path = ["public"]) {
   const shown = (result: CompletionResult | null) =>
     result?.options.map((option) => option.displayLabel ?? option.label) ?? [];
   return {
+    relationships,
     catalog: shown(results.catalog),
     local: shown(results.local),
     /** Column listings read, as `namespace.relation`. */
@@ -314,4 +354,57 @@ it("adds a distinct alias after ordinary completion without replacing the schema
       option.includes(" AS "),
     ),
   ).toBe(false);
+});
+
+it("offers only readable foreign keys after ON with one right-side lookup", async () => {
+  const result = await at(
+    "SELECT * FROM orders o JOIN users u ON |",
+    "postgresql",
+  );
+  expect(result.catalog).toContain("o.user_id = u.id");
+  expect(result.catalog).toContain("o.id = u.id");
+  expect(result.detail("o.user_id = u.id")).toContain("orders_user_fk");
+  expect(result.catalog.join(" ")).not.toContain("secret");
+  expect(result.relationships).toEqual([relationId("shop", "public", "users")]);
+  expect(
+    (await at("SELECT * FROM users u JOIN orders o ON o|", "redshift")).detail(
+      "o.user_id = u.id",
+    ),
+  ).toMatch(/informational/i);
+  expect(
+    (await at("SELECT * FROM orders o JOIN orders p ON |", "postgresql"))
+      .catalog,
+  ).toEqual(expect.arrayContaining(["o.user_id = p.id", "p.user_id = o.id"]));
+});
+it("does not infer joins or read relationships for ordinary expressions", async () => {
+  for (const sql of [
+    "SELECT | FROM orders",
+    "SELECT * FROM orders o JOIN users u ON |o.id = u.id",
+    "WITH orders AS (SELECT 1) SELECT * FROM orders o JOIN users u ON |",
+  ]) {
+    expect((await at(sql, "postgresql")).relationships).toEqual([]);
+  }
+  const other = await at(
+    "SELECT * FROM orders o JOIN users u ON |",
+    "postgresql",
+    ["sales", "public"],
+  );
+  expect(other.catalog.some((label) => label.includes(" = "))).toBe(false);
+  expect(
+    (await at("SELECT * FROM events a JOIN Events b ON |", "clickhouse"))
+      .relationships,
+  ).toEqual([]);
+});
+it("checks the bound left source when the provider omits reverse references", async () => {
+  const hit = await at(
+    "SELECT * FROM orders o JOIN users u ON |",
+    "postgresql",
+    ["public"],
+    false,
+  );
+  expect(hit.catalog).toContain("o.user_id = u.id");
+  expect(hit.relationships).toEqual([
+    relationId("shop", "public", "users"),
+    relationId("shop", "public", "orders"),
+  ]);
 });

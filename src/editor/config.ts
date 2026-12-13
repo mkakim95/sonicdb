@@ -69,6 +69,7 @@ import {
   analyzeCompletionAt,
   completionDocumentField,
 } from "./completionDocument";
+import { joinOptions } from "./joinCompletion";
 import { aliasFor } from "./projectionSql";
 import { applyIdentifier } from "./completionApply";
 import type { CompletionLoader } from "../metadata/useConsoleMetadata";
@@ -521,6 +522,22 @@ function hintSource(
     // Hints read for another engine are another server's names.
     if (!hints || hints.engine !== engine || context.aborted) return null;
     const catalog = hints.request({ explicit: context.explicit });
+    const guardedApply = (text: string): Completion["apply"] => {
+      if (!context.view) return text;
+      return (view, _completion, from, to) => {
+        if (
+          view !== context.view ||
+          !view.dom.isConnected ||
+          !current(context) ||
+          catalog.current?.() === false ||
+          view.state.doc !== context.state.doc ||
+          !view.state.selection.eq(context.state.selection)
+        )
+          return;
+        view.dispatch(insertCompletionText(view.state, text, from, to));
+      };
+    };
+    const join = site?.kind === "join" && context.pos === request.replaceTo;
     let options: Completion[] | null;
     try {
       options =
@@ -532,22 +549,7 @@ function hintSource(
               context.explicit && site?.kind === "alias"
                 ? {
                     used: site.used,
-                    apply(text) {
-                      if (!context.view) return text;
-                      return (view, _completion, from, to) => {
-                        if (
-                          view !== context.view ||
-                          !view.dom.isConnected ||
-                          !current(context) ||
-                          view.state.doc !== context.state.doc ||
-                          !view.state.selection.eq(context.state.selection)
-                        )
-                          return;
-                        view.dispatch(
-                          insertCompletionText(view.state, text, from, to),
-                        );
-                      };
-                    },
+                    apply: guardedApply,
                   }
                 : undefined,
             )
@@ -563,6 +565,22 @@ function hintSource(
                   })),
               )
             : await expressionOptions(request, scope, catalog);
+      if (
+        join &&
+        !context.aborted &&
+        current(context) &&
+        !catalog.reasons.size
+      ) {
+        const predicates = await joinOptions(engine, site, catalog);
+        if (predicates.length)
+          options = [
+            ...(options ?? []),
+            ...predicates.map((option) => ({
+              ...option,
+              apply: guardedApply(option.label),
+            })),
+          ];
+      }
     } finally {
       catalog.finish();
     }
@@ -579,7 +597,7 @@ function hintSource(
       options,
       // Relation options are capped and filtered by the current token.
       validFor:
-        request.mode === "relation"
+        join || request.mode === "relation"
           ? undefined
           : request.quote
             ? insideQuotes[request.quote]

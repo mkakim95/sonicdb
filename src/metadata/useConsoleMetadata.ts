@@ -107,7 +107,8 @@ export function useConsoleMetadata(options: {
    * said; null when the session could not say.
    */
   sessionDatabase?: Ref<string | null | undefined>;
-  api?: Pick<MetadataApi, "children" | "searchPath">;
+  api?: Pick<MetadataApi, "children" | "searchPath"> &
+    Partial<Pick<MetadataApi, "relation">>;
   desktop?: boolean;
   onInvalidated?: typeof onMetadataInvalidated;
 }) {

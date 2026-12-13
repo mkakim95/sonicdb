@@ -541,3 +541,89 @@ describe("CTE and derived table columns", () => {
     ).toBe("WITH");
   });
 });
+
+import { vi } from "vitest";
+import type { RelationInfo } from "../src/metadata/types";
+const fkInfo: RelationInfo = {
+  columns: [],
+  keys: [],
+  indexes: [],
+  view: false,
+  rowKey: null,
+  referencedBy: [],
+  foreignKeys: [
+    {
+      name: "customer",
+      columns: ["customer_id"],
+      targetNamespace: "public",
+      targetRelation: "customers",
+      targetColumns: ["id"],
+    },
+  ],
+};
+const ordersHint: RelationHint = {
+  name: "orders",
+  namespace: "public",
+  kind: "table",
+};
+it("shares pending FK reads and drops retired generations", async () => {
+  let release!: (info: RelationInfo) => void;
+  const pending = new Promise<RelationInfo>((resolve) => {
+    release = resolve;
+  });
+  const relation = vi.fn(async () => fkInfo).mockReturnValueOnce(pending);
+  const catalog = new CompletionCatalog({ ...server({}).api, relation });
+  const read = async (database = "shop") => {
+    const req = catalog
+      .config(postgres, database, null)
+      .request({ explicit: true });
+    try {
+      return await req.relationships!(ordersHint);
+    } finally {
+      req.finish();
+    }
+  };
+  const a = read(),
+    b = read();
+  await Promise.resolve();
+  expect(relation).toHaveBeenCalledTimes(1);
+  catalog.forget(postgres.id);
+  release(fkInfo);
+  expect(await a).toBeNull();
+  expect(await b).toBeNull();
+  expect((await read())?.[0].source).toBe(
+    relationId("shop", "public", "orders"),
+  );
+  await read();
+  expect((await read("report"))?.[0].source).toBe(
+    relationId("report", "public", "orders"),
+  );
+  expect(relation).toHaveBeenCalledTimes(3);
+});
+it("shares the completion deadline and allows explicit retry after an FK failure", async () => {
+  vi.useFakeTimers();
+  try {
+    const relation = vi
+      .fn(async () => fkInfo)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(() => new Promise<RelationInfo>(() => {}));
+    const catalog = new CompletionCatalog({ ...server({}).api, relation });
+    const attempt = async (explicit: boolean) => {
+      const req = catalog.config(postgres, "shop", null).request({ explicit });
+      try {
+        await req.relationships!(ordersHint);
+        return [...req.reasons];
+      } finally {
+        req.finish();
+      }
+    };
+    expect(await attempt(false)).toContain("offline");
+    expect(await attempt(false)).toContain("offline");
+    const pending = attempt(true);
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(await pending).toContain("timeout");
+    expect(relation).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

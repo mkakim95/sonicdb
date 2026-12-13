@@ -590,3 +590,95 @@ test("Expand wildcard separates adjacent SQL tokens and preserves other statemen
     "SELECT id, `Unit Price` FROM default.hits; SELECT 2",
   );
 });
+
+test("Ctrl+Space completes a verified JOIN without running SQL", async ({
+  page,
+}) => {
+  await installNativeMock(
+    page,
+    (profile) => {
+      let callback = 0;
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: "main" } },
+          transformCallback: () => ++callback,
+          invoke: window.__createNativeInvoke(
+            {
+              list_connections: () => [profile],
+              query_safety: () => [],
+              metadata_search_path: () => ["public"],
+              metadata_children: ({ parentId }) => {
+                const parts = parentId?.split("\u001f");
+                const node = (kind: MetadataKind, name: string) => ({
+                  id: name,
+                  name,
+                  kind,
+                  primaryKey: false,
+                  detail: "",
+                  expandable: kind !== "column",
+                });
+                return {
+                  source: "server" as const,
+                  loadedAtMs: Date.now(),
+                  truncated: false,
+                  warning: null,
+                  nodes: !parts
+                    ? [node("database", "analytics")]
+                    : parts[0] === "d"
+                      ? [node("namespace", "public")]
+                      : parts[0] === "n"
+                        ? [node("table", "users"), node("table", "orders")]
+                        : [
+                            node(
+                              "column",
+                              parts.at(-1) === "orders" ? "user_id" : "id",
+                            ),
+                          ],
+                };
+              },
+              metadata_relation: () => ({
+                view: false,
+                columns: [],
+                rowKey: null,
+                keys: [],
+                foreignKeys: [],
+                indexes: [],
+                referencedBy: [
+                  {
+                    name: "orders_user_fk",
+                    sourceNamespace: "public",
+                    sourceRelation: "orders",
+                    columns: ["user_id"],
+                    targetColumns: ["id"],
+                  },
+                ],
+              }),
+            },
+            {
+              plugins: {
+                "plugin:event|listen": (args) => args.handler,
+                "plugin:event|unlisten": () => {},
+              },
+            },
+          ),
+        },
+      });
+    },
+    postgres,
+  );
+  await page.goto("/");
+  await useConnection(page, postgres.id);
+  const input = editor(page);
+  const sql = "SELECT * FROM orders o JOIN users u ON ";
+  await input.fill(sql);
+  await input.press("End");
+  await input.press("Control+Space");
+  await hints(page)
+    .getByRole("option")
+    .filter({ hasText: "orders_user_fk" })
+    .click();
+  await expect(input).toHaveText(sql + "o.user_id = u.id");
+  await input.press("ControlOrMeta+z");
+  await expect(input).toHaveText(sql);
+});
