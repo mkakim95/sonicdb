@@ -1234,6 +1234,116 @@ async fn termination_is_refused_on_a_read_only_profile_before_any_network_access
 }
 
 #[tokio::test]
+#[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
+async fn live_monitor_ends_a_blocking_tab_which_then_reports_its_lost_session() {
+    use super::diagnostics::{database_diagnostics, DiagnosticData, DiagnosticSection};
+    use super::monitor::{terminate_session, SessionIdentity, TerminationOutcome};
+    use crate::queries::model::QueryStatus;
+    const LOCK: &str = "SELECT pg_advisory_xact_lock(847259010634)";
+    let mock = mock_app();
+    let app = mock.handle();
+    let password = || PasswordChange::Replace {
+        value: "sonicdb-test-only".into(),
+    };
+    let saved = crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        live_draft(),
+        password(),
+        None,
+    )
+    .await
+    .unwrap();
+    let target = saved.profile.target_key.clone();
+    let mut draft = saved.profile.draft;
+    let profile = draft.id.clone().unwrap();
+    let run = |tab: &str, sql: String| {
+        let (app, tab, profile) = (app.clone(), tab.to_string(), profile.clone());
+        async move {
+            crate::queries::execute_query(
+                app.clone(),
+                app.state(),
+                tab,
+                profile,
+                uuid::Uuid::new_v4().to_string(),
+                sql,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    let holding = run("holder", format!("BEGIN; {LOCK}")).await.unwrap();
+    assert_eq!(holding.status, QueryStatus::Completed);
+    let waiting = tokio::spawn(run("waiter", LOCK.into()));
+    let blocker = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let snapshot = database_diagnostics(
+                app.clone(),
+                profile.clone(),
+                target.clone(),
+                DiagnosticSection::Blocking,
+                None,
+            )
+            .await
+            .unwrap();
+            let DiagnosticData::Blocking(rows) = snapshot.data else {
+                panic!("expected blockers")
+            };
+            if let Some(blocker) = rows
+                .into_iter()
+                .filter(|row| row.query.contains("847259010634"))
+                .flat_map(|row| row.blockers)
+                .next()
+            {
+                break blocker;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let identity = || SessionIdentity {
+        pid: blocker.pid.clone(),
+        user: blocker.user.clone(),
+        backend_started_at: blocker.backend_started_at.clone().unwrap(),
+        transaction_started_at: blocker.transaction_started_at.clone(),
+    };
+    let terminate = || terminate_session(app.clone(), profile.clone(), target.clone(), identity());
+    assert_eq!(terminate().await.unwrap(), TerminationOutcome::Requested);
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .expect("the blocked tab should continue")
+        .unwrap()
+        .unwrap();
+    assert_eq!(waited.status, QueryStatus::Completed);
+
+    // The tab must not run on in a new session as if its transaction survived.
+    if let Ok(outcome) = run("holder", "SELECT 1".into()).await {
+        assert_eq!(outcome.status, QueryStatus::Failed);
+    }
+    let lost = run("holder", "SELECT 1".into()).await.unwrap_err();
+    assert!(lost.contains("Session was lost"), "{lost}");
+
+    // The monitor's connection is open and the row is still on screen when
+    // the profile becomes read-only.
+    draft.read_only = true;
+    crate::connections::save_connection(
+        app.clone(),
+        app.state(),
+        draft,
+        PasswordChange::Keep,
+        None,
+    )
+    .await
+    .unwrap();
+    let refused = terminate().await.unwrap_err();
+    assert!(refused.contains("read-only"), "{refused}");
+}
+
+#[tokio::test]
 async fn refreshing_and_editing_a_profile_retire_editor_completions() {
     let mock = mock_app();
     let app = mock.handle();
