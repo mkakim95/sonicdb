@@ -1,7 +1,10 @@
 use super::{catalog_error, query, PostgresCatalog, QUERY_TIMEOUT};
 use crate::{
     connections::model::Engine,
-    metadata::{monitor::ActiveQuery, redshift},
+    metadata::{
+        monitor::{ActiveQuery, SessionIdentity, TerminationOutcome},
+        redshift,
+    },
 };
 
 impl PostgresCatalog {
@@ -73,5 +76,47 @@ AND state = 'active' AND pid <> pg_catalog.pg_backend_pid()";
             }
         })?;
         Ok(row.map(|row| row.get(0)).unwrap_or(false))
+    }
+
+    /// Ends one session, unless it is no longer the session that was listed.
+    pub(in crate::metadata) async fn terminate_session(
+        &mut self,
+        session: &SessionIdentity,
+    ) -> Result<TerminationOutcome, String> {
+        let pid = session
+            .pid
+            .parse::<i32>()
+            .ok()
+            .filter(|pid| *pid > 0)
+            .ok_or("Invalid PostgreSQL process ID.")?;
+        // A finished transaction has released its locks. Ending a session that
+        // has moved on to other work would only destroy that work.
+        const SQL: &str = "SELECT pg_catalog.pg_terminate_backend(pid) \
+FROM pg_catalog.pg_stat_activity \
+WHERE pid = $1 AND usename::text = $2 AND backend_start::text = $3 \
+AND xact_start::text IS NOT DISTINCT FROM $4 \
+AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()";
+        let row = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.client(None).await?.query_opt(
+                SQL,
+                &[
+                    &pid,
+                    &session.user,
+                    &session.backend_started_at,
+                    &session.transaction_started_at,
+                ],
+            ),
+        )
+        .await
+        .map_err(|_| "Terminating the PostgreSQL session timed out.")?;
+        match row {
+            Ok(Some(row)) if row.get(0) => Ok(TerminationOutcome::Requested),
+            Ok(_) => Ok(TerminationOutcome::SessionChanged),
+            Err(error) if error.code().is_some_and(|code| code.code() == "42501") => {
+                Ok(TerminationOutcome::NotPermitted)
+            }
+            Err(error) => Err(catalog_error(error)),
+        }
     }
 }

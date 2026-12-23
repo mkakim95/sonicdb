@@ -1,7 +1,7 @@
 use super::{clickhouse::ClickHouseCatalog, postgres::PostgresCatalog, Catalog, MetadataManager};
 use crate::connections::model::{validate_id, validate_identity, Engine};
 use crate::connections::{self, model::ConnectionDraft};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 #[derive(Debug, Serialize)]
@@ -19,6 +19,30 @@ pub struct ActiveQuery {
     pub client: String,
     pub client_port: u16,
     pub query: String,
+}
+
+/// What must still be true of a PostgreSQL session when it is terminated.
+/// A process ID alone is not enough: a pooled connection moves on to another
+/// transaction, and the server reuses the ID after a session ends.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SessionIdentity {
+    pub pid: String,
+    pub user: String,
+    pub backend_started_at: String,
+    pub transaction_started_at: Option<String>,
+}
+
+/// Refusals are outcomes rather than errors, because an error closes the
+/// metadata connection that the monitor and the explorer share.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum TerminationOutcome {
+    Requested,
+    SessionChanged,
+    NotPermitted,
 }
 
 #[cfg(test)]
@@ -137,4 +161,53 @@ pub async fn cancel_active_query<R: tauri::Runtime>(
         client_port,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn terminate_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    profile_id: String,
+    target_key: String,
+    session: SessionIdentity,
+) -> Result<TerminationOutcome, String> {
+    validate_id(&profile_id)?;
+    // An open metadata connection does not notice when its profile becomes
+    // read-only, so this reads the saved profile.
+    let connections = app.state::<connections::ConnectionsState>();
+    if connections::profile_target(app.clone(), connections.inner(), profile_id.clone())
+        .await?
+        .read_only
+    {
+        return Err("This connection is read-only. Session termination is disabled.".into());
+    }
+    validate_identity("Process ID", &session.pid, 512)?;
+    validate_identity("Session user", &session.user, 512)?;
+    validate_identity("Connection start", &session.backend_started_at, 128)?;
+    if let Some(started_at) = &session.transaction_started_at {
+        validate_identity("Transaction start", started_at, 128)?;
+    }
+    // The open metadata connection also works when the server has no
+    // connection slots left, which is when a session most needs to be ended.
+    app.state::<MetadataManager>()
+        .poll_catalog(
+            &app,
+            &profile_id,
+            &target_key,
+            "The connection changed. Reopen the monitor for the new target.",
+            |engine| match engine {
+                Engine::PostgreSql => Ok(()),
+                _ => Err("Session termination is available for PostgreSQL only.".into()),
+            },
+            |catalog| {
+                Box::pin(async move {
+                    match catalog {
+                        Catalog::Postgres(catalog) => catalog.terminate_session(&session).await,
+                        Catalog::ClickHouse(_) => {
+                            Err("Session termination is available for PostgreSQL only.".into())
+                        }
+                    }
+                })
+            },
+        )
+        .await
 }

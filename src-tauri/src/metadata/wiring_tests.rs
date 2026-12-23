@@ -1198,6 +1198,42 @@ async fn live_designer_clickhouse_scripts_run_and_read_back() {
 }
 
 #[tokio::test]
+async fn termination_is_refused_on_a_read_only_profile_before_any_network_access() {
+    use super::monitor::{terminate_session, SessionIdentity};
+    let mock = mock_app();
+    let app = mock.handle();
+    for (engine, read_only, message) in [
+        (Engine::PostgreSql, true, "read-only"),
+        (Engine::ClickHouse, false, "PostgreSQL only"),
+        (Engine::Redshift, false, "PostgreSQL only"),
+    ] {
+        let profile = saved_profile(&app, offline_draft(engine, read_only)).await;
+        let target = crate::connections::profile_target(app.clone(), &app.state(), profile.clone())
+            .await
+            .unwrap()
+            .target_key();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            terminate_session(
+                app.clone(),
+                profile,
+                target,
+                SessionIdentity {
+                    pid: "741".into(),
+                    user: "writer".into(),
+                    backend_started_at: "2026-12-01 14:00:00+00".into(),
+                    transaction_started_at: None,
+                },
+            ),
+        )
+        .await
+        .expect("the refusal must not wait for a server")
+        .unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn refreshing_and_editing_a_profile_retire_editor_completions() {
     let mock = mock_app();
     let app = mock.handle();

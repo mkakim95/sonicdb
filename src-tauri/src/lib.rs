@@ -265,6 +265,7 @@ pub fn run_with_native_main_start(
             metadata::monitor::list_active_queries,
             metadata::diagnostics::database_diagnostics,
             metadata::monitor::cancel_active_query,
+            metadata::monitor::terminate_session,
             metadata::metadata_refresh,
             metadata::metadata_search,
             metadata::metadata_search_path,

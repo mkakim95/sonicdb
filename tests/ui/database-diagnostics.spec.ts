@@ -24,6 +24,8 @@ async function setup(
       const session = {
         pid: "742",
         startedAt: "2026-12-01 15:00:00+00",
+        backendStartedAt: "2026-12-01 14:00:00+00",
+        transactionStartedAt: "2026-12-01 14:58:00+00",
         user: "reporter",
         database: "analytics",
         application: "billing",
@@ -38,6 +40,8 @@ async function setup(
           {
             pid: "741",
             startedAt: null,
+            backendStartedAt: "2026-12-01 14:00:00+00",
+            transactionStartedAt: "2026-12-01 14:58:00+00",
             user: "writer",
             state: "idle in transaction",
             query: "UPDATE invoices SET total = 100 WHERE id = 1",

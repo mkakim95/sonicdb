@@ -48,10 +48,12 @@ import type { SaveConnectionResult } from "./SaveConnectionResult";
 import type { SaveOutcome } from "./SaveOutcome";
 import type { SavedQueryDraft } from "./SavedQueryDraft";
 import type { SavedQuerySummary } from "./SavedQuerySummary";
+import type { SessionIdentity } from "./SessionIdentity";
 import type { SessionSnapshot } from "./SessionSnapshot";
 import type { SqlFileBinding } from "./SqlFileBinding";
 import type { TableReadRequest } from "./TableReadRequest";
 import type { TableStructure } from "./TableStructure";
+import type { TerminationOutcome } from "./TerminationOutcome";
 import type { Viewport } from "./Viewport";
 import type { Warning } from "./Warning";
 
@@ -143,5 +145,6 @@ export interface CommandContract {
   "set_result_limits": { args: { limits: ResultLimits }; result: void };
   "sign_in_aws_sso": { args: { profile: string }; result: AwsSsoStatus };
   "sort_result_rows": { args: { resultId: string; setIndex: number; column?: number | null; descending: boolean }; result: void };
+  "terminate_session": { args: { profileId: string; targetKey: string; session: SessionIdentity }; result: TerminationOutcome };
   "test_connection": { args: { draft: ConnectionDraft; password: PasswordChange; sshPassphrase?: PasswordChange | null; probeId?: string | null }; result: ConnectionTestResult };
 }

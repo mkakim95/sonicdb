@@ -57,6 +57,9 @@ impl DiagnosticSection {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PostgresBlocker {
     pub started_at: Option<String>,
+    /// Absent for anything other than a client session.
+    pub backend_started_at: Option<String>,
+    pub transaction_started_at: Option<String>,
     pub pid: String,
     pub user: String,
     pub state: String,
@@ -68,6 +71,8 @@ pub struct PostgresBlocker {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PostgresDiagnosticSession {
     pub started_at: Option<String>,
+    pub backend_started_at: Option<String>,
+    pub transaction_started_at: Option<String>,
     pub pid: String,
     pub user: String,
     pub database: String,
