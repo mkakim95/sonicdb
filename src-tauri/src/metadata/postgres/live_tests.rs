@@ -9,7 +9,9 @@ mod tree;
 
 // Dropping a JoinHandle alone would detach a running connection. This guard
 // terminates it even if a catalog read times out or its future is dropped.
-struct ConnectionTask(tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>);
+pub(in crate::metadata) struct ConnectionTask(
+    tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+);
 impl Drop for ConnectionTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -31,8 +33,10 @@ fn live_draft() -> ConnectionDraft {
 
 /// Fixture DDL runs on its own connection: the catalog connection caps every
 /// statement at the metadata budget, which building and dropping thousands
-/// of tables exceeds, and it is meant to read rather than write anyway.
-async fn fixture_client(draft: &ConnectionDraft) -> (Client, ConnectionTask) {
+/// of tables exceeds, and the server refuses its writes: it is read-only.
+pub(in crate::metadata) async fn fixture_client(
+    draft: &ConnectionDraft,
+) -> (Client, ConnectionTask) {
     let mut config = Config::new();
     config
         .host(&draft.host)

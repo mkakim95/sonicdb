@@ -1,4 +1,4 @@
-use super::live_draft;
+use super::{fixture_client, live_draft};
 use crate::metadata::{
     model::{Expansion, KeyGroup, NodeId},
     postgres::PostgresCatalog,
@@ -11,7 +11,8 @@ async fn live_relation_keys_cover_partitioned_rows_but_not_ordinary_inheritance(
         .await
         .unwrap();
     let schema = format!("meta_inherits_{}", uuid::Uuid::new_v4().simple());
-    catalog.client(None).await.unwrap().batch_execute(&format!(
+    let (fixture, _task) = fixture_client(&live_draft()).await;
+    fixture.batch_execute(&format!(
             "CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".parent (id integer PRIMARY KEY); \
              CREATE TABLE \"{schema}\".child () INHERITS (\"{schema}\".parent); \
              INSERT INTO \"{schema}\".parent VALUES (1); INSERT INTO \"{schema}\".child VALUES (1), (1); \
@@ -49,10 +50,7 @@ async fn live_relation_keys_cover_partitioned_rows_but_not_ordinary_inheritance(
         .unwrap()
         .row_key
         .is_none());
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
         .await
         .unwrap();
@@ -66,7 +64,8 @@ async fn live_relation_reads_keys_foreign_keys_indexes_and_references() {
     let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
-    catalog.client(None).await.unwrap().batch_execute(
+    let (fixture, _task) = fixture_client(&draft).await;
+    fixture.batch_execute(
             "DROP SCHEMA IF EXISTS meta_keys CASCADE; CREATE SCHEMA meta_keys; \
              CREATE TABLE meta_keys.users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
                email text NOT NULL UNIQUE, nick text); \

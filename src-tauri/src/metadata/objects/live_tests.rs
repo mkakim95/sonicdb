@@ -4,7 +4,7 @@
 use super::*;
 use crate::connections::model::{ConnectionDraft, TlsMode};
 use crate::metadata::model::{Expansion, MetadataKind, MetadataNode, NodeId};
-use crate::metadata::postgres::PostgresCatalog;
+use crate::metadata::postgres::{live_tests::fixture_client, PostgresCatalog};
 
 const FIXTURE: &str = include_str!("../../../../tests/fixtures/objects/postgres.sql");
 const PASSWORD: &str = "sonicdb-test-only";
@@ -25,17 +25,10 @@ fn live_draft() -> ConnectionDraft {
 
 /// An administrator's catalog with the fixture installed.
 async fn fixture() -> PostgresCatalog {
-    let mut catalog = PostgresCatalog::connect(&live_draft(), PASSWORD)
-        .await
-        .unwrap();
-    catalog
-        .client(None)
+    run(FIXTURE).await;
+    PostgresCatalog::connect(&live_draft(), PASSWORD)
         .await
         .unwrap()
-        .batch_execute(FIXTURE)
-        .await
-        .unwrap();
-    catalog
 }
 
 async fn limited() -> PostgresCatalog {
@@ -272,17 +265,12 @@ async fn live_objects_postgres_groups_are_fixed_rows_that_survive_a_full_listing
 
     // A parent already at its cap reports its objects as truncated and still
     // shows every group.
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute(
-            "DROP SCHEMA IF EXISTS object_cap CASCADE; CREATE SCHEMA object_cap; \
+    run(
+        "DROP SCHEMA IF EXISTS object_cap CASCADE; CREATE SCHEMA object_cap; \
              DO $$ BEGIN FOR i IN 1..1001 LOOP \
              EXECUTE format('CREATE TABLE object_cap.t%s (id int)', i); END LOOP; END $$;",
-        )
-        .await
-        .unwrap();
+    )
+    .await;
     let (capped, truncated) = catalog
         .children_with_groups(&Expansion::Relations {
             database: Some(DATABASE.into()),
@@ -295,13 +283,7 @@ async fn live_objects_postgres_groups_are_fixed_rows_that_survive_a_full_listing
     assert!(capped[..6]
         .iter()
         .all(|node| node.kind == MetadataKind::Group));
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute("DROP SCHEMA object_cap CASCADE")
-        .await
-        .unwrap();
+    run("DROP SCHEMA object_cap CASCADE").await;
 }
 
 #[tokio::test]
@@ -367,21 +349,9 @@ async fn live_objects_postgres_resolve_selects_the_exact_overload_independent_of
     wanted.signature = Some("\"pg_catalog\".\"int4\"".into());
     assert!(catalog.object(&scope, &wanted).await.is_err());
     wanted.signature = Some(String::new());
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute("ALTER FUNCTION object_fixture.no_args() RENAME TO no_args_renamed")
-        .await
-        .unwrap();
+    run("ALTER FUNCTION object_fixture.no_args() RENAME TO no_args_renamed").await;
     assert!(catalog.object(&scope, &wanted).await.is_err());
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute("DROP FUNCTION object_fixture.no_args_renamed()")
-        .await
-        .unwrap();
+    run("DROP FUNCTION object_fixture.no_args_renamed()").await;
 }
 
 #[tokio::test]
@@ -486,11 +456,11 @@ async fn sequence_position(catalog: &mut PostgresCatalog) -> (i64, bool) {
     (row.get(0), row.get(1))
 }
 
-async fn run(catalog: &mut PostgresCatalog, sql: &str) {
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+/// Runs a script as an administrator would, on a connection of its own: the
+/// catalog under test is read-only.
+async fn run(sql: &str) {
+    let (client, _task) = fixture_client(&live_draft()).await;
+    client
         .batch_execute(sql)
         .await
         .unwrap_or_else(|error| panic!("{sql}\n{error:?}"));
@@ -508,7 +478,7 @@ fn statements(sql: &str) -> String {
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_objects_postgres_definitions_replay_into_a_clean_schema_and_read_back_identically() {
     let mut catalog = fixture().await;
-    run(&mut catalog, "CREATE SCHEMA object_replay").await;
+    run("CREATE SCHEMA object_replay").await;
     let fixture_schema = schema();
     let replay_schema = ObjectScope::schema(DATABASE, "object_replay");
     // Every dependency a definition names is created before it, in order.
@@ -550,11 +520,7 @@ async fn live_objects_postgres_definitions_replay_into_a_clean_schema_and_read_b
         originals.push((id.clone(), definition));
     }
     for (_, definition) in &originals {
-        run(
-            &mut catalog,
-            &definition.replace("object_fixture", "object_replay"),
-        )
-        .await;
+        run(&definition.replace("object_fixture", "object_replay")).await;
     }
     for (id, original) in &originals {
         let replayed_id = match id {
@@ -592,7 +558,7 @@ async fn live_objects_postgres_definitions_replay_into_a_clean_schema_and_read_b
         .unwrap()
         .get(0);
     assert!(count >= 7);
-    run(&mut catalog, "DROP SCHEMA object_replay CASCADE").await;
+    run("DROP SCHEMA object_replay CASCADE").await;
 }
 
 #[tokio::test]
@@ -644,20 +610,20 @@ async fn live_objects_postgres_dependent_definitions_round_trip_through_their_ex
         // the server rather than silently cascading.
         if matches!(&id, NodeId::Object { identity, .. } if identity.kind == MetadataKind::Extension)
         {
-            let refused = catalog
-                .client(None)
-                .await
-                .unwrap()
-                .batch_execute(&drop.sql)
-                .await;
-            assert!(refused.is_err(), "the extension drop cascaded");
+            let (admin, _task) = fixture_client(&live_draft()).await;
+            let refused = admin.batch_execute(&drop.sql).await.unwrap_err();
+            assert_eq!(
+                refused.code(),
+                Some(&tokio_postgres::error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
+                "{refused:?}"
+            );
             assert_eq!(catalog.ddl(&id).await.unwrap(), before);
             continue;
         }
-        run(&mut catalog, &drop.sql).await;
+        run(&drop.sql).await;
         assert!(catalog.ddl(&id).await.is_err(), "{id:?} survived its drop");
         // The definition recreates the object, and reads back the same.
-        run(&mut catalog, &statements(&before)).await;
+        run(&statements(&before)).await;
         assert_eq!(catalog.ddl(&id).await.unwrap(), before, "{id:?}");
     }
     // Role membership options survive the round trip.
@@ -701,7 +667,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
     );
     assert_eq!(drop.title, "Drop function lookup");
     assert_eq!(drop.database, DATABASE);
-    run(&mut catalog, &drop.sql).await;
+    run(&drop.sql).await;
     // The other overload is intact.
     let remaining: Vec<_> = list(&mut catalog, &schema(), ObjectGroup::Functions)
         .await
@@ -725,7 +691,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
         statements(&sql).trim(),
         "DROP FUNCTION \"object_fixture\".\"no_args\"();"
     );
-    run(&mut catalog, &sql).await;
+    run(&sql).await;
     let unicode = ObjectScope::schema(DATABASE, "ünï schéma");
     let unicode_functions = list(&mut catalog, &unicode, ObjectGroup::Functions).await;
     assert_eq!(names(&unicode_functions), ["fünc"]);
@@ -738,7 +704,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
         .await
         .unwrap()
         .sql;
-    run(&mut catalog, &sql).await;
+    run(&sql).await;
     let odd = ObjectScope::schema(DATABASE, "object \"odd\" fixture");
     let odd_function = list(&mut catalog, &odd, ObjectGroup::Functions).await;
     let sql = catalog
@@ -754,7 +720,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
         sql.contains("\"object \"\"odd\"\" fixture\".\"odd \"\"name\"\"\""),
         "{sql}"
     );
-    run(&mut catalog, &sql).await;
+    run(&sql).await;
 
     // An identity-owned sequence has no lifecycle of its own.
     let identity_sequence = object_id(&schema(), MetadataKind::Sequence, "tickets_id_seq", None);
@@ -789,7 +755,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
         .object_sql(&group, ObjectAction::Create, None)
         .await
         .is_err());
-    run(&mut catalog, &created.sql).await;
+    run(&created.sql).await;
     // A stale object is an error rather than a script for something else.
     assert!(catalog
         .object_sql(&no_args, ObjectAction::Edit, None)
@@ -801,7 +767,7 @@ async fn live_objects_postgres_actions_target_exact_overloads_owners_and_names()
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_objects_postgres_reading_a_definition_leaves_a_sequence_where_it_was() {
     let mut catalog = fixture().await;
-    run(&mut catalog, "SELECT nextval('object_fixture.ticket')").await;
+    run("SELECT nextval('object_fixture.ticket')").await;
     let before = sequence_position(&mut catalog).await;
     let id = object_id(&schema(), MetadataKind::Sequence, "ticket", None);
     let definition = catalog.ddl(&id).await.unwrap();
@@ -836,7 +802,7 @@ async fn live_objects_postgres_composite_collations_and_domain_attributes_are_ke
         composite.contains("\"amount\" numeric(10,2)"),
         "{composite}"
     );
-    run(&mut catalog, "CREATE DOMAIN object_fixture.tagged AS text COLLATE \"C\" DEFAULT 'x' NOT NULL CHECK (VALUE <> '')").await;
+    run("CREATE DOMAIN object_fixture.tagged AS text COLLATE \"C\" DEFAULT 'x' NOT NULL CHECK (VALUE <> '')").await;
     let domain = catalog
         .ddl(&object_id(&schema(), MetadataKind::Domain, "tagged", None))
         .await
@@ -862,11 +828,7 @@ fn choose(script: &str, needle: &str) -> String {
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_alternative() {
     let mut catalog = fixture().await;
-    run(
-        &mut catalog,
-        "CREATE VIEW object_fixture.recent AS SELECT 1 AS one",
-    )
-    .await;
+    run("CREATE VIEW object_fixture.recent AS SELECT 1 AS one").await;
     let tickets = ObjectScope::relation(DATABASE, "object_fixture", "tickets");
     let relation = |name: &str| NodeId::Relation {
         database: Some(DATABASE.into()),
@@ -890,11 +852,7 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
     );
     let sql = edit(&mut catalog, &lookup).await;
     assert!(sql.contains("CREATE OR REPLACE FUNCTION"));
-    run(
-        &mut catalog,
-        &sql.replace("SELECT value", "SELECT value + 1"),
-    )
-    .await;
+    run(&sql.replace("SELECT value", "SELECT value + 1")).await;
     let row = catalog
         .client(None)
         .await
@@ -905,18 +863,18 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
     assert_eq!(row.get::<_, i32>(0), 2);
     let sql = edit(&mut catalog, &relation("recent")).await;
     assert!(sql.contains("CREATE OR REPLACE VIEW"));
-    run(&mut catalog, &sql.replace("1 AS one", "2 AS one")).await;
+    run(&sql.replace("1 AS one", "2 AS one")).await;
     let trigger = object_id(&tickets, MetadataKind::Trigger, "validate_ticket", None);
     let sql = edit(&mut catalog, &trigger).await;
     assert!(statements(&sql).contains("CREATE OR REPLACE TRIGGER"));
-    run(&mut catalog, &sql).await;
-    run(&mut catalog, &choose(&sql, "DISABLE TRIGGER")).await;
+    run(&sql).await;
+    run(&choose(&sql, "DISABLE TRIGGER")).await;
     assert!(catalog
         .ddl(&trigger)
         .await
         .unwrap()
         .contains("currently disabled"));
-    run(&mut catalog, &choose(&sql, "ENABLE TRIGGER")).await;
+    run(&choose(&sql, "ENABLE TRIGGER")).await;
 
     // Settings templates re-assert the current state and run unchanged.
     for id in [
@@ -930,15 +888,15 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
     ] {
         let sql = edit(&mut catalog, &id).await;
         assert!(!statements(&sql).trim().is_empty());
-        run(&mut catalog, &sql).await;
+        run(&sql).await;
     }
     let sequence = edit(
         &mut catalog,
         &object_id(&schema(), MetadataKind::Sequence, "ticket", None),
     )
     .await;
-    run(&mut catalog, &choose(&sequence, "RESTART WITH")).await;
-    run(&mut catalog, &choose(&sequence, "OWNED BY NONE")).await;
+    run(&choose(&sequence, "RESTART WITH")).await;
+    run(&choose(&sequence, "OWNED BY NONE")).await;
     let role = edit(
         &mut catalog,
         &object_id(
@@ -949,12 +907,8 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
         ),
     )
     .await;
-    run(&mut catalog, &choose(&role, "REVOKE")).await;
-    run(
-        &mut catalog,
-        &choose(&role, "GRANT \"group_role\"").replace("group_role", "object_group"),
-    )
-    .await;
+    run(&choose(&role, "REVOKE")).await;
+    run(&choose(&role, "GRANT \"group_role\"").replace("group_role", "object_group")).await;
 
     // ALTER-only objects: choose one alternative and fill its placeholder.
     let alternatives = [
@@ -1039,7 +993,7 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
         let sql = edit(&mut catalog, &id).await;
         assert!(statements(&sql).trim().is_empty(), "{id:?}: {sql}");
         let chosen = choose(&sql, needle).replace(placeholder, value);
-        run(&mut catalog, &chosen).await;
+        run(&chosen).await;
     }
     // The renames and additions took effect.
     let labels: Vec<String> = catalog
@@ -1063,11 +1017,7 @@ async fn live_objects_postgres_edit_scripts_run_as_generated_or_with_one_chosen_
 async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_are_named() {
     let mut catalog = fixture().await;
     // A rerun against the same server starts without the extension it installs.
-    run(
-        &mut catalog,
-        "DROP EXTENSION IF EXISTS pg_trgm; DROP ROLE IF EXISTS new_role",
-    )
-    .await;
+    run("DROP EXTENSION IF EXISTS pg_trgm; DROP ROLE IF EXISTS new_role").await;
     let db = DATABASE.to_string();
     let schema_id = NodeId::Namespace {
         database: Some(db.clone()),
@@ -1156,7 +1106,7 @@ async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_a
         for (placeholder, value) in fills {
             sql = sql.replace(placeholder, value);
         }
-        run(&mut catalog, &sql).await;
+        run(&sql).await;
     }
     // Nothing was created by generating a script: only the runs above did.
     let created: i64 = catalog
@@ -1178,16 +1128,14 @@ async fn live_objects_postgres_every_create_starter_runs_once_its_placeholders_a
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_objects_postgres_search_finds_objects_with_exact_paths_and_searches_roles_once() {
     let mut catalog = fixture().await;
-    run(
-        &mut catalog,
-        "DROP DATABASE IF EXISTS object_other WITH (FORCE)",
-    )
+    run("DROP DATABASE IF EXISTS object_other WITH (FORCE)").await;
+    run("CREATE DATABASE object_other").await;
+    let (other, _task) = fixture_client(&ConnectionDraft {
+        database: "object_other".into(),
+        ..live_draft()
+    })
     .await;
-    run(&mut catalog, "CREATE DATABASE object_other").await;
-    catalog
-        .client(Some("object_other"))
-        .await
-        .unwrap()
+    other
         .batch_execute(
             "CREATE FUNCTION public.lookup_other() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
         )
@@ -1375,11 +1323,7 @@ async fn live_objects_postgres_search_finds_objects_with_exact_paths_and_searche
             .count(),
         1
     );
-    run(
-        &mut catalog,
-        "DROP DATABASE IF EXISTS object_other WITH (FORCE)",
-    )
-    .await;
+    run("DROP DATABASE IF EXISTS object_other WITH (FORCE)").await;
 }
 
 mod clickhouse_live {

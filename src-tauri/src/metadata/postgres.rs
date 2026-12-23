@@ -11,7 +11,7 @@ mod sql;
 mod tree;
 
 #[cfg(test)]
-mod live_tests;
+pub(in crate::metadata) mod live_tests;
 #[cfg(test)]
 mod ssh_guard_tests;
 

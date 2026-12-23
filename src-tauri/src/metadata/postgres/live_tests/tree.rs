@@ -15,6 +15,7 @@ async fn live_root_lists_the_servers_databases_and_each_one_is_browsed_on_its_ow
     let mut catalog = PostgresCatalog::connect(&draft, "sonicdb-test-only")
         .await
         .unwrap();
+    let (admin, _admin_task) = fixture_client(&draft).await;
     // CREATE/DROP DATABASE cannot run inside a transaction block, and the
     // simple protocol wraps a multi-statement batch in one, so each
     // statement is sent on its own.
@@ -35,13 +36,7 @@ async fn live_root_lists_the_servers_databases_and_each_one_is_browsed_on_its_ow
         ddl.push(format!("CREATE DATABASE meta_pool_{index}"));
     }
     for statement in &ddl {
-        catalog
-            .client(None)
-            .await
-            .unwrap()
-            .batch_execute(statement)
-            .await
-            .unwrap();
+        admin.batch_execute(statement).await.unwrap();
     }
 
     let (databases, truncated) = catalog.children(&Expansion::Databases).await.unwrap();
@@ -206,13 +201,7 @@ async fn live_root_lists_the_servers_databases_and_each_one_is_browsed_on_its_ow
         cleanup.push(format!("DROP DATABASE meta_pool_{index} WITH (FORCE)"));
     }
     for statement in &cleanup {
-        catalog
-            .client(None)
-            .await
-            .unwrap()
-            .batch_execute(statement)
-            .await
-            .unwrap();
+        admin.batch_execute(statement).await.unwrap();
     }
 }
 
@@ -222,10 +211,8 @@ async fn live_tree_is_lazy_exact_and_bound() {
     let mut catalog = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
         .await
         .unwrap();
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    let (fixture, _task) = fixture_client(&live_draft()).await;
+    fixture
         .batch_execute(
             "DROP SCHEMA IF EXISTS meta_probe CASCADE; \
                  CREATE SCHEMA meta_probe; \
@@ -302,10 +289,7 @@ async fn live_tree_is_lazy_exact_and_bound() {
         .0
         .is_empty());
 
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute("DROP SCHEMA meta_probe CASCADE;")
         .await
         .unwrap();
@@ -314,13 +298,8 @@ async fn live_tree_is_lazy_exact_and_bound() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() {
-    let mut admin = PostgresCatalog::connect(&live_draft(), "sonicdb-test-only")
-        .await
-        .unwrap();
-    admin
-        .client(None)
-        .await
-        .unwrap()
+    let (fixture, _task) = fixture_client(&live_draft()).await;
+    fixture
         .batch_execute(
             "DROP SCHEMA IF EXISTS grant_probe CASCADE; \
                  DROP ROLE IF EXISTS sonicdb_column_reader; \
@@ -386,10 +365,7 @@ async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() 
         .all(|hit| hit.column.as_deref() != Some("note")));
 
     drop(reader);
-    admin
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute("DROP SCHEMA grant_probe CASCADE; DROP ROLE sonicdb_column_reader;")
         .await
         .unwrap();
@@ -399,13 +375,8 @@ async fn live_column_grants_keep_their_table_and_only_granted_columns_visible() 
 #[ignore = "requires isolated PostgreSQL on SONICDB_TEST_PG_PORT"]
 async fn live_objects_postgres_trigger_catalog_denial_preserves_columns_and_keys() {
     let draft = live_draft();
-    let mut admin = PostgresCatalog::connect(&draft, "sonicdb-test-only")
-        .await
-        .unwrap();
-    admin
-        .client(None)
-        .await
-        .unwrap()
+    let (fixture, _task) = fixture_client(&draft).await;
+    fixture
         .batch_execute(
             "CREATE SCHEMA catalog_isolation_regression; \
              CREATE TABLE catalog_isolation_regression.tickets (id integer PRIMARY KEY); \
@@ -440,10 +411,7 @@ async fn live_objects_postgres_trigger_catalog_denial_preserves_columns_and_keys
         .await;
     // Restore global catalog permissions before asserting, including when
     // the behavior under test is broken, so later fixture tests stay isolated.
-    admin
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute(
             "GRANT SELECT ON pg_catalog.pg_trigger TO PUBLIC; \
              DROP SCHEMA catalog_isolation_regression CASCADE; \
@@ -479,13 +447,8 @@ async fn live_listing_is_capped_and_reports_truncation() {
             "CREATE VIEW meta_wide.v{index} AS SELECT {index} AS n;"
         ));
     }
-    catalog
-        .client(None)
-        .await
-        .unwrap()
-        .batch_execute(&ddl)
-        .await
-        .unwrap();
+    let (fixture, _task) = fixture_client(&live_draft()).await;
+    fixture.batch_execute(&ddl).await.unwrap();
 
     let (nodes, truncated) = catalog
         .children(&Expansion::Relations {
@@ -497,10 +460,7 @@ async fn live_listing_is_capped_and_reports_truncation() {
     assert!(truncated);
     assert_eq!(nodes.len(), MAX_CHILDREN);
 
-    catalog
-        .client(None)
-        .await
-        .unwrap()
+    fixture
         .batch_execute("DROP SCHEMA meta_wide CASCADE;")
         .await
         .unwrap();
