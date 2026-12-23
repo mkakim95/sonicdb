@@ -7,6 +7,7 @@ import {
   databaseDiagnostics,
   terminateSession,
   type DatabaseDiagnostics,
+  type DiagnosticOrder,
   type DiagnosticSection,
 } from "../queries/monitor";
 import { terminable } from "../queries/postgresDiagnostics";
@@ -14,6 +15,7 @@ import type { TerminationOutcome } from "../ipc/generated/TerminationOutcome";
 import { formatByteCount } from "../queries/analysis";
 import { formatCount } from "../formatCount";
 import MonitorTabs from "./MonitorTabs.vue";
+import PostgresDiagnostics from "./PostgresDiagnostics.vue";
 import RedshiftDiagnostics from "./RedshiftDiagnostics.vue";
 
 const props = defineProps<{ profile: ConnectionProfile }>();
@@ -23,6 +25,7 @@ const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
       return [
         { id: "blocking", label: "Blocking sessions" },
         { id: "transactions", label: "Long transactions" },
+        { id: "tables", label: "Tables" },
       ];
     case "redshift":
       return [
@@ -40,6 +43,19 @@ const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
   }
 });
 const section = ref<DiagnosticSection>(options.value[0]!.id);
+// Sections with an order are expensive to read, so they refresh on demand.
+const orderOptions: Partial<
+  Record<DiagnosticSection, { id: DiagnosticOrder; label: string }[]>
+> = {
+  tables: [
+    { id: "size", label: "Size" },
+    { id: "deadRows", label: "Dead rows" },
+  ],
+};
+const orders = ref<Partial<Record<DiagnosticSection, DiagnosticOrder>>>({
+  tables: "size",
+});
+const manual = computed(() => !!orderOptions[section.value]);
 const snapshot = ref<DatabaseDiagnostics | null>(null);
 const loading = ref(false);
 type SessionTarget = {
@@ -157,6 +173,14 @@ const emptyText: Partial<Record<DiagnosticSection, string>> = {
   merges: "No running merges.",
   replicas: "No replicated tables are visible on this server.",
 };
+const sessionsHint =
+  "Server-wide sessions visible to this account. Long transactions have been open for at least one minute.";
+const postgresHint: Partial<Record<DiagnosticSection, string>> = {
+  blocking: sessionsHint,
+  transactions: sessionsHint,
+  tables:
+    "Tables and materialized views in this database. Row counts are PostgreSQL estimates.",
+};
 const redshiftHint: Partial<Record<DiagnosticSection, string>> = {
   redshiftLocks:
     "Shows waiting locks and visible granted locks on the same relations.",
@@ -178,6 +202,7 @@ async function refresh() {
       props.profile.id,
       props.profile.targetKey ?? "",
       section.value,
+      orders.value[section.value],
     );
     if (version !== generation) return;
     snapshot.value = result;
@@ -191,7 +216,7 @@ async function refresh() {
     if (version === generation) loading.value = false;
   }
 }
-watch(section, () => {
+watch([section, () => orders.value[section.value]], () => {
   generation++;
   loading.value = false;
   snapshot.value = null;
@@ -213,7 +238,11 @@ function duration(ms: number) {
 onMounted(() => {
   void refresh();
   timer = setInterval(() => {
-    if (automatic.value && document.visibilityState === "visible")
+    if (
+      automatic.value &&
+      !manual.value &&
+      document.visibilityState === "visible"
+    )
       void refresh();
   }, 5000);
 });
@@ -233,14 +262,26 @@ onBeforeUnmount(() => {
     <p class="session-monitor-hint">
       {{
         profile.engine === "postgresql"
-          ? "Server-wide sessions visible to this account. Long transactions have been open for at least one minute."
+          ? postgresHint[section]
           : profile.engine === "redshift"
             ? redshiftHint[section]
             : "Reads system tables on this server. Visibility depends on this account’s privileges; cluster-wide coverage is not implied."
       }}
     </p>
     <div class="session-monitor-controls">
-      <label class="monitor-auto"
+      <label v-if="manual"
+        >Sort by
+        <select v-model="orders[section]" class="form-control">
+          <option
+            v-for="option in orderOptions[section]"
+            :key="option.id"
+            :value="option.id"
+          >
+            {{ option.label }}
+          </option>
+        </select></label
+      >
+      <label v-else class="monitor-auto"
         ><input v-model="automatic" type="checkbox" />Auto-refresh every 5
         seconds</label
       >
@@ -307,6 +348,7 @@ onBeforeUnmount(() => {
           "
           :data="data"
         />
+        <PostgresDiagnostics v-else-if="data.kind === 'tables'" :data="data" />
         <p v-else-if="!data.rows.length" class="history-empty">
           {{ emptyText[section] }}
         </p>

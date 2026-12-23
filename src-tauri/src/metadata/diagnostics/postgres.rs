@@ -1,9 +1,40 @@
 use super::{
-    DatabaseDiagnostics, DiagnosticData, DiagnosticSection, PostgresDiagnosticSession, LIMIT,
+    postgres_tables, DatabaseDiagnostics, DiagnosticData, DiagnosticOrder, DiagnosticSection,
+    PostgresDiagnosticSession, LIMIT,
 };
 use crate::metadata::postgres::{PostgresCatalog, QUERY_TIMEOUT};
 
 pub(super) async fn read(
+    catalog: &mut PostgresCatalog,
+    section: DiagnosticSection,
+    order: Option<DiagnosticOrder>,
+) -> Result<DatabaseDiagnostics, String> {
+    match section {
+        DiagnosticSection::Tables => {
+            let client = catalog.client(None).await?;
+            let order = order.unwrap_or(DiagnosticOrder::Size);
+            let (tables, truncated) = postgres_tables::read(client, order).await?;
+            Ok(DatabaseDiagnostics {
+                data: DiagnosticData::Tables(tables),
+                truncated,
+                // PostgreSQL shows table statistics to every account.
+                limited_visibility: false,
+            })
+        }
+        _ => read_sessions(catalog, section).await,
+    }
+}
+
+pub(super) fn diagnostic_error(error: tokio_postgres::Error) -> String {
+    if error.code().is_some_and(|code| code.code() == "42501") {
+        "This account cannot read PostgreSQL diagnostics."
+    } else {
+        "PostgreSQL could not read server diagnostics."
+    }
+    .into()
+}
+
+async fn read_sessions(
     catalog: &mut PostgresCatalog,
     section: DiagnosticSection,
 ) -> Result<DatabaseDiagnostics, String> {
@@ -37,13 +68,7 @@ FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) 
     })
     .await
     .map_err(|_| "Reading PostgreSQL diagnostics timed out.".to_string())?
-    .map_err(|error| {
-        if error.code().is_some_and(|code| code.code() == "42501") {
-            "This account cannot read PostgreSQL diagnostics.".to_string()
-        } else {
-            "PostgreSQL could not read server diagnostics.".to_string()
-        }
-    })?;
+    .map_err(diagnostic_error)?;
     let truncated = rows.len() > LIMIT;
     let sessions = rows
         .into_iter()

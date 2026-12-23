@@ -89,6 +89,7 @@ async fn monitor_and_diagnostics_reuse_one_http_connection() {
             profile.clone(),
             target.clone(),
             DiagnosticSection::Mutations,
+            None,
         )
         .await
         .unwrap();
@@ -185,6 +186,25 @@ async fn diagnostics_reject_sections_for_the_wrong_engine_without_connecting() {
 }
 
 #[tokio::test]
+async fn diagnostics_reject_an_order_from_another_section() {
+    use super::diagnostics::{read_ordered, DiagnosticOrder, DiagnosticSection};
+    let draft = model::example();
+    let error = read_ordered(
+        &draft,
+        "",
+        None,
+        DiagnosticSection::Blocking,
+        Some(DiagnosticOrder::Size),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "This sort order is not available for this diagnostic."
+    );
+}
+
+#[tokio::test]
 async fn diagnostics_reject_malformed_counts_instead_of_showing_zero() {
     use super::diagnostics::{read, DiagnosticSection};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -229,6 +249,7 @@ async fn diagnostics_reject_a_changed_target_before_network_access() {
         saved.profile.draft.id.unwrap(),
         "old-target".into(),
         super::diagnostics::DiagnosticSection::Blocking,
+        None,
     )
     .await
     .unwrap_err();

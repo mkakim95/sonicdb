@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { terminable } from "../src/queries/postgresDiagnostics";
+import {
+  agoText,
+  deadShare,
+  terminable,
+} from "../src/queries/postgresDiagnostics";
 
 test("only visible client sessions on writable profiles can be terminated", () => {
   const session = {
@@ -13,4 +17,21 @@ test("only visible client sessions on writable profiles can be terminated", () =
   expect(terminable({ ...session, user: "" }, false)).toBe(false);
   // PostgreSQL reports a prepared transaction as process 0.
   expect(terminable({ ...session, pid: "0" }, false)).toBe(false);
+});
+
+test("the dead share is a whole percentage that never hides dead rows", () => {
+  expect(deadShare("41000000", "9200000")).toBe("18%");
+  expect(deadShare("0", "0")).toBe("0%");
+  expect(deadShare("1000000", "1")).toBe("<1%");
+  expect(deadShare("0", "5")).toBe("100%");
+  expect(deadShare("1", "9007199254740993")).toBe("99%");
+});
+
+test("maintenance ages use the largest whole unit", () => {
+  expect(agoText(null)).toBe("Not recorded");
+  expect(agoText(30_000)).toBe("Less than a minute ago");
+  expect(agoText(60_000)).toBe("1 minute ago");
+  expect(agoText(3_599_999)).toBe("59 minutes ago");
+  expect(agoText(3_600_000)).toBe("1 hour ago");
+  expect(agoText(518_400_000)).toBe("6 days ago");
 });

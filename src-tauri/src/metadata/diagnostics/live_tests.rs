@@ -1,5 +1,8 @@
 //! These tests use only the disposable databases named by the live runner.
-use super::{read, read_catalog, DiagnosticData, DiagnosticSection};
+use super::{
+    postgres_tables::PostgresTables, read, read_catalog, read_ordered, DiagnosticData,
+    DiagnosticOrder, DiagnosticSection,
+};
 use crate::connections::model::{self, ConnectionDraft, Engine, TlsMode};
 use crate::metadata::{
     monitor::{SessionIdentity, TerminationOutcome},
@@ -211,7 +214,7 @@ async fn blocked_pair(catalog: &mut Catalog, draft: &ConnectionDraft) -> Blocked
     let waiting = tokio::spawn(async move { waiter.batch_execute(TERMINATION_LOCK).await });
     let blocker = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let snapshot = read_catalog(catalog, DiagnosticSection::Blocking)
+            let snapshot = read_catalog(catalog, DiagnosticSection::Blocking, None)
                 .await
                 .unwrap();
             let DiagnosticData::Blocking(rows) = snapshot.data else {
@@ -344,6 +347,185 @@ async fn live_postgres_termination_reports_missing_privilege_and_keeps_the_conne
     admin_task.abort();
     assert_eq!(outcome, TerminationOutcome::NotPermitted);
     assert!(still_usable.is_ok());
+}
+
+async fn tables(draft: &ConnectionDraft, order: Option<DiagnosticOrder>) -> PostgresTables {
+    let snapshot = read_ordered(
+        draft,
+        "sonicdb-test-only",
+        None,
+        DiagnosticSection::Tables,
+        order,
+    )
+    .await
+    .unwrap();
+    let DiagnosticData::Tables(tables) = snapshot.data else {
+        panic!("expected tables")
+    };
+    tables
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_tables_report_sizes_and_dead_rows() {
+    let draft = draft(Engine::PostgreSql);
+    let (admin, admin_task) = postgres(&draft).await;
+    let schema = format!("diagnostic_tables_{}", uuid::Uuid::new_v4().simple());
+    // The extra option guards the autovacuum check, which casts only its own
+    // value to a boolean. Statistics are flushed before ANALYZE replaces them.
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE TABLE {schema}.bloated (id integer PRIMARY KEY, pad text) WITH (fillfactor = 70, autovacuum_enabled = off)"),
+        format!("CREATE TABLE {schema}.larger (pad text)"),
+        format!("INSERT INTO {schema}.bloated SELECT i, 'x' FROM generate_series(1, 1000) i"),
+        format!("DELETE FROM {schema}.bloated WHERE id <= 400"),
+        format!("INSERT INTO {schema}.larger SELECT repeat('y', 300) FROM generate_series(1, 5000)"),
+        "SELECT pg_stat_force_next_flush()".into(),
+        format!("ANALYZE {schema}.bloated"),
+    ] {
+        admin.batch_execute(&sql).await.unwrap();
+    }
+    let sizes = admin
+        .query_one(
+            &format!("SELECT pg_total_relation_size('{schema}.bloated')::text, pg_indexes_size('{schema}.bloated')::text"),
+            &[],
+        )
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let result = tables(&draft, None).await;
+            if result
+                .tables
+                .iter()
+                .any(|row| row.schema == schema && row.dead_rows == "400")
+            {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let by_dead_rows = tables(&draft, Some(DiagnosticOrder::DeadRows)).await;
+    admin
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    admin_task.abort();
+
+    let result = result.expect("the table should be listed with its dead rows");
+    let position = |result: &PostgresTables, name: &str| {
+        result
+            .tables
+            .iter()
+            .position(|row| row.schema == schema && row.table == name)
+            .unwrap()
+    };
+    assert!(!result.estimated);
+    let bloated = &result.tables[position(&result, "bloated")];
+    assert_eq!(bloated.total_bytes, Some(sizes.get(0)));
+    assert_eq!(bloated.index_bytes, Some(sizes.get(1)));
+    assert_eq!(bloated.live_rows, "600");
+    assert!(bloated.autovacuum_off);
+    assert!(bloated.analyzed_ago_ms.is_some());
+    assert!(bloated.vacuumed_ago_ms.is_none());
+    let larger = &result.tables[position(&result, "larger")];
+    assert!(!larger.autovacuum_off);
+    assert!(position(&result, "larger") < position(&result, "bloated"));
+    assert!(position(&by_dead_rows, "bloated") < position(&by_dead_rows, "larger"));
+    assert_eq!(
+        by_dead_rows.tables[position(&by_dead_rows, "bloated")].total_bytes,
+        bloated.total_bytes
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT"]
+async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() {
+    let draft = draft(Engine::PostgreSql);
+    let (admin, admin_task) = postgres(&draft).await;
+    let schema = format!("diagnostic_locked_{}", uuid::Uuid::new_v4().simple());
+    admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema}; CREATE TABLE {schema}.held (id integer PRIMARY KEY); \
+             INSERT INTO {schema}.held SELECT generate_series(1, 1000); CREATE TABLE {schema}.fresh (id integer)"
+        ))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!("ANALYZE {schema}.held"))
+        .await
+        .unwrap();
+    let exact: String = admin
+        .query_one(
+            &format!("SELECT (pg_relation_size('{schema}.held') + pg_indexes_size('{schema}.held'))::text"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut catalog = catalog(&draft).await;
+    admin
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {schema}.held IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await
+        .unwrap();
+    let mut estimates = Vec::new();
+    for order in [DiagnosticOrder::Size, DiagnosticOrder::DeadRows] {
+        estimates.push(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                read_catalog(&mut catalog, DiagnosticSection::Tables, Some(order)),
+            )
+            .await,
+        );
+    }
+    admin.batch_execute("ROLLBACK").await.unwrap();
+    // The same connection must be left as it was found.
+    let after = read_catalog(&mut catalog, DiagnosticSection::Tables, None).await;
+    let Catalog::Postgres(connection) = &mut catalog else {
+        panic!("expected PostgreSQL")
+    };
+    let lock_timeout: String = connection
+        .client(None)
+        .await
+        .unwrap()
+        .query_one("SHOW lock_timeout", &[])
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    admin_task.abort();
+
+    for estimate in estimates {
+        let snapshot = estimate
+            .expect("a locked table must not hold up the list")
+            .unwrap();
+        let DiagnosticData::Tables(tables) = snapshot.data else {
+            panic!("expected tables")
+        };
+        assert!(tables.estimated);
+        let row = |name: &str| {
+            tables
+                .tables
+                .iter()
+                .find(|row| row.schema == schema && row.table == name)
+                .unwrap()
+        };
+        assert_eq!(row("held").total_bytes.as_ref(), Some(&exact));
+        assert!(row("held").index_bytes.is_some());
+        assert_eq!(row("fresh").total_bytes, None);
+        assert_eq!(row("fresh").index_bytes, None);
+    }
+    let DiagnosticData::Tables(tables) = after.unwrap().data else {
+        panic!("expected tables")
+    };
+    assert!(!tables.estimated);
+    assert_eq!(lock_timeout, "0");
 }
 
 #[tokio::test]

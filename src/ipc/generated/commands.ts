@@ -18,6 +18,7 @@ import type { CsvPreview } from "./CsvPreview";
 import type { CsvSource } from "./CsvSource";
 import type { DatabaseDiagnostics } from "./DatabaseDiagnostics";
 import type { DeleteConnectionResult } from "./DeleteConnectionResult";
+import type { DiagnosticOrder } from "./DiagnosticOrder";
 import type { DiagnosticSection } from "./DiagnosticSection";
 import type { DiagnosticSnapshot } from "./DiagnosticSnapshot";
 import type { EditRow } from "./EditRow";
@@ -77,7 +78,7 @@ export interface CommandContract {
   "confirm_app_close": { args: Record<string, never>; result: void };
   "confirm_app_restart": { args: Record<string, never>; result: void };
   "csv_import_progress": { args: { sourceId: string; attempt: number }; result: CsvImportProgress | null };
-  "database_diagnostics": { args: { profileId: string; targetKey: string; section: DiagnosticSection }; result: DatabaseDiagnostics };
+  "database_diagnostics": { args: { profileId: string; targetKey: string; section: DiagnosticSection; order?: DiagnosticOrder | null }; result: DatabaseDiagnostics };
   "delete_connection": { args: { id: string }; result: DeleteConnectionResult };
   "diagnostics_snapshot": { args: { tabCount: number }; result: DiagnosticSnapshot };
   "discover_aws_databases": { args: { profile: string; region: string; service: AwsService }; result: AwsDatabaseDiscovery };

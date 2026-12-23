@@ -10,3 +10,26 @@ export function terminable(
     /^[1-9]\d*$/.test(session.pid)
   );
 }
+
+/** Dead rows as a share of all rows. Counts can exceed a safe integer. */
+export function deadShare(live: string, dead: string): string {
+  const removed = BigInt(dead);
+  const total = BigInt(live) + removed;
+  if (!removed) return "0%";
+  const percent = (removed * 100n) / total;
+  return percent ? `${percent}%` : "<1%";
+}
+
+export function agoText(ms: number | null): string {
+  if (ms === null) return "Not recorded";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "Less than a minute ago";
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const [value, unit] = days
+    ? [days, "day"]
+    : hours
+      ? [hours, "hour"]
+      : [minutes, "minute"];
+  return `${value} ${unit}${value === 1 ? "" : "s"} ago`;
+}

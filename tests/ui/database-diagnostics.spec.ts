@@ -1,4 +1,5 @@
 import type { DiagnosticData } from "../../src/ipc/generated/DiagnosticData";
+import type { DiagnosticOrder } from "../../src/ipc/generated/DiagnosticOrder";
 import type { TerminationOutcome } from "../../src/ipc/generated/TerminationOutcome";
 import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
@@ -22,6 +23,10 @@ async function setup(
         holdSection: "",
         release: null as (() => void) | null,
         termination: "requested" as TerminationOutcome,
+        orders: [] as (DiagnosticOrder | null)[],
+        holdOrder: "",
+        estimated: false,
+        noTables: false,
       };
       const session = {
         pid: "742",
@@ -115,8 +120,53 @@ async function setup(
                   throw new Error("Wrong connection route");
                 const kind = args.section;
                 state.calls.push(kind);
+                state.orders.push(args.order ?? null);
                 if (state.fail || kind === "merges")
                   throw new Error("This account cannot read system.merges.");
+                if (kind === "tables") {
+                  const { order } = args;
+                  const events = {
+                    schema: "public",
+                    table: "events",
+                    totalBytes: "13314398618",
+                    indexBytes: "3328599655",
+                    liveRows: "41000000",
+                    deadRows: "9200000",
+                    vacuumedAgoMs: 518400000,
+                    analyzedAgoMs: null,
+                    autovacuumOff: true,
+                  };
+                  const sessions = {
+                    ...events,
+                    table: "sessions",
+                    totalBytes: null,
+                    indexBytes: null,
+                    liveRows: "10",
+                    deadRows: "0",
+                    vacuumedAgoMs: null,
+                    analyzedAgoMs: 3600000,
+                    autovacuumOff: false,
+                  };
+                  if (state.holdOrder && state.holdOrder === order)
+                    await new Promise<void>((resolve) => {
+                      state.release = resolve;
+                    });
+                  return {
+                    data: {
+                      kind,
+                      rows: {
+                        estimated: state.estimated,
+                        tables: state.noTables
+                          ? []
+                          : order === "deadRows"
+                            ? [sessions, events]
+                            : [events, sessions],
+                      },
+                    },
+                    truncated: false,
+                    limitedVisibility: false,
+                  };
+                }
                 if (kind === "redshiftLocks") {
                   return {
                     data: {
@@ -866,4 +916,128 @@ test("a read-only profile offers no termination", async ({ page }) => {
     dialog.getByText("Transaction age: 2m 0s", { exact: true }),
   ).toBeVisible();
   await expect(terminate).toHaveCount(0);
+});
+
+test("tables show sizes, dead rows and maintenance ages", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Tables", exact: true }).click();
+  const rows = dialog.locator(".session-monitor-entry");
+  await expect(rows).toHaveCount(2);
+  for (const text of [
+    "public.events",
+    "Autovacuum off",
+    "Size: 12.4 GiB",
+    "Indexes: 3.1 GiB",
+    "Live rows: 41 000 000",
+    "Dead rows: 9 200 000 (18%)",
+    "Last vacuum: 6 days ago",
+    "Last analyze: Not recorded",
+  ])
+    await expect(rows.first().getByText(text, { exact: true })).toBeVisible();
+  await expect(rows.last()).toContainText("Size unknown");
+  await expect(rows.last()).toContainText("Last analyze: 1 hour ago");
+  await expect(rows.last()).not.toContainText("Autovacuum off");
+  await expect(dialog.getByText("Estimated", { exact: true })).toHaveCount(0);
+  await expect(
+    dialog.getByText(
+      "Tables and materialized views in this database. Row counts are PostgreSQL estimates.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  const notice = dialog.getByText(
+    "A table is locked or sizes took too long to read. Sizes are estimates from the last vacuum or analyze.",
+    { exact: true },
+  );
+  await expect(notice).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.estimated = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(notice).toBeVisible();
+  await expect(
+    rows.first().getByText("Estimated", { exact: true }),
+  ).toBeVisible();
+  // An unknown size has nothing to estimate.
+  await expect(rows.last().getByText("Estimated", { exact: true })).toHaveCount(
+    0,
+  );
+
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.noTables = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    dialog.getByText("No tables in this database.", { exact: true }),
+  ).toBeVisible();
+});
+
+test("tables refresh only on demand", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await page.clock.install();
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  const automatic = dialog.getByRole("checkbox", {
+    name: "Auto-refresh every 5 seconds",
+  });
+  await expect(automatic).toBeVisible();
+  await dialog.getByRole("tab", { name: "Tables", exact: true }).click();
+  await expect(dialog.locator(".session-monitor-entry")).toHaveCount(2);
+  await expect(automatic).toHaveCount(0);
+  const calls = () =>
+    page.evaluate(() => (window as any).__diagnosticsTest.calls);
+  expect(await calls()).toEqual(["blocking", "tables"]);
+  await page.clock.fastForward(15000);
+  expect(await calls()).toEqual(["blocking", "tables"]);
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.poll(calls).toEqual(["blocking", "tables", "tables"]);
+  await dialog
+    .getByRole("tab", { name: "Blocking sessions", exact: true })
+    .click();
+  await expect(automatic).toBeChecked();
+  await expect(
+    dialog.getByText("Lock · transactionid", { exact: true }),
+  ).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect
+    .poll(async () => (await calls()).slice(3))
+    .toEqual(["blocking", "blocking"]);
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.orders),
+  ).toEqual([null, "size", "size", null, null]);
+});
+
+test("a late reply for the previous order is ignored", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.holdOrder = "size";
+  });
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Tables", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => !!(window as any).__diagnosticsTest.release),
+    )
+    .toBe(true);
+  const order = dialog.getByRole("combobox", { name: "Sort by" });
+  await expect(order).toHaveValue("size");
+  await order.selectOption({ label: "Dead rows" });
+  const first = dialog.locator(".session-monitor-entry strong").first();
+  await expect(first).toHaveText("public.sessions");
+  await page.evaluate(() => (window as any).__diagnosticsTest.release());
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(resolve)),
+  );
+  await expect(first).toHaveText("public.sessions");
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.orders),
+  ).toEqual([null, "size", "deadRows"]);
+
+  // The choice survives a visit to another section.
+  await dialog
+    .getByRole("tab", { name: "Long transactions", exact: true })
+    .click();
+  await expect(order).toHaveCount(0);
+  await dialog.getByRole("tab", { name: "Tables", exact: true }).click();
+  await expect(order).toHaveValue("deadRows");
 });

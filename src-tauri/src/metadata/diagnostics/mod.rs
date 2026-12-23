@@ -3,6 +3,7 @@ mod clickhouse;
 #[cfg(test)]
 mod live_tests;
 mod postgres;
+mod postgres_tables;
 mod redshift;
 
 use super::{Catalog, MetadataManager};
@@ -24,15 +25,34 @@ pub enum DiagnosticSection {
     RedshiftPerformance,
     RedshiftLoadErrors,
     Transactions,
+    Tables,
     Mutations,
     Merges,
     Replicas,
 }
 
+/// Ranking happens on the server, before the row limit.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum DiagnosticOrder {
+    Size,
+    DeadRows,
+}
+
 impl DiagnosticSection {
+    fn validate_order(self, order: Option<DiagnosticOrder>) -> Result<(), String> {
+        match (self, order) {
+            (_, None) | (Self::Tables, Some(DiagnosticOrder::Size | DiagnosticOrder::DeadRows)) => {
+                Ok(())
+            }
+            _ => Err("This sort order is not available for this diagnostic.".into()),
+        }
+    }
+
     fn validate(self, engine: &Engine) -> Result<(), String> {
         match (engine, self) {
-            (Engine::PostgreSql, Self::Blocking | Self::Transactions)
+            (Engine::PostgreSql, Self::Blocking | Self::Transactions | Self::Tables)
             | (
                 Engine::Redshift,
                 Self::RedshiftLocks
@@ -162,6 +182,7 @@ pub enum DiagnosticData {
     RedshiftPerformance(redshift::RedshiftPerformance),
     RedshiftLoadErrors(redshift::RedshiftLoadErrors),
     Transactions(Vec<PostgresDiagnosticSession>),
+    Tables(postgres_tables::PostgresTables),
     Mutations(Vec<ClickHouseMutation>),
     Merges(Vec<ClickHouseMerge>),
     Replicas(Vec<ClickHouseReplica>),
@@ -179,12 +200,13 @@ pub struct DatabaseDiagnostics {
 async fn read_catalog(
     catalog: &mut Catalog,
     section: DiagnosticSection,
+    order: Option<DiagnosticOrder>,
 ) -> Result<DatabaseDiagnostics, String> {
     match catalog {
         Catalog::Postgres(catalog) if catalog.draft.engine == Engine::Redshift => {
             redshift::read(catalog, section).await
         }
-        Catalog::Postgres(catalog) => postgres::read(catalog, section).await,
+        Catalog::Postgres(catalog) => postgres::read(catalog, section, order).await,
         Catalog::ClickHouse(catalog) => clickhouse::read(catalog, section).await,
     }
 }
@@ -196,7 +218,19 @@ pub(super) async fn read(
     tunnel: Option<crate::ssh::SshLease>,
     section: DiagnosticSection,
 ) -> Result<DatabaseDiagnostics, String> {
+    read_ordered(draft, password, tunnel, section, None).await
+}
+
+#[cfg(test)]
+pub(super) async fn read_ordered(
+    draft: &ConnectionDraft,
+    password: &str,
+    tunnel: Option<crate::ssh::SshLease>,
+    section: DiagnosticSection,
+    order: Option<DiagnosticOrder>,
+) -> Result<DatabaseDiagnostics, String> {
     section.validate(&draft.engine)?;
+    section.validate_order(order)?;
     let mut catalog = match draft.engine {
         Engine::PostgreSql | Engine::Redshift => Catalog::Postgres(Box::new(
             super::postgres::PostgresCatalog::connect_with_tunnel(draft, password, tunnel).await?,
@@ -206,7 +240,7 @@ pub(super) async fn read(
                 .await?,
         )),
     };
-    read_catalog(&mut catalog, section).await
+    read_catalog(&mut catalog, section, order).await
 }
 
 #[tauri::command]
@@ -215,8 +249,10 @@ pub async fn database_diagnostics<R: tauri::Runtime>(
     profile_id: String,
     target_key: String,
     section: DiagnosticSection,
+    order: Option<DiagnosticOrder>,
 ) -> Result<DatabaseDiagnostics, String> {
     validate_id(&profile_id)?;
+    section.validate_order(order)?;
     app.state::<MetadataManager>()
         .poll_catalog(
             &app,
@@ -224,7 +260,7 @@ pub async fn database_diagnostics<R: tauri::Runtime>(
             &target_key,
             "The connection changed. Reopen the monitor for the new target.",
             |engine| section.validate(engine),
-            |catalog| Box::pin(read_catalog(catalog, section)),
+            |catalog| Box::pin(read_catalog(catalog, section, order)),
         )
         .await
 }
