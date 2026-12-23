@@ -150,6 +150,9 @@ fn details(total: &str, index: &str, rank: &str) -> String {
 (pg_catalog.clock_timestamp() - {column})) * 1000)::bigint) END"
         )
     };
+    // The sort key is qualified because a bare name would mean the text column
+    // selected here, and text puts 98304 above 2105344.
+    //
     // CASE fixes the evaluation order. AND does not, and casting another
     // option such as fillfactor to a boolean would fail.
     format!(
@@ -158,7 +161,7 @@ dead_rows::text, {}, {}, \
 NOT pg_catalog.current_setting('autovacuum')::boolean OR EXISTS (\
 SELECT 1 FROM pg_catalog.pg_options_to_table(reloptions) o \
 WHERE CASE WHEN o.option_name = 'autovacuum_enabled' THEN NOT o.option_value::boolean ELSE false END) \
-FROM ranked ORDER BY {rank} DESC NULLS LAST, schema_name, table_name",
+FROM ranked ORDER BY ranked.{rank} DESC NULLS LAST, schema_name, table_name",
         age("vacuumed"),
         age("analyzed"),
     )

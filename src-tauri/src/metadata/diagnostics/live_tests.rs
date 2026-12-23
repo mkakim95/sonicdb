@@ -381,8 +381,13 @@ async fn live_postgres_tables_report_sizes_and_dead_rows() {
         format!("INSERT INTO {schema}.bloated SELECT i, 'x' FROM generate_series(1, 1000) i"),
         format!("DELETE FROM {schema}.bloated WHERE id <= 400"),
         format!("INSERT INTO {schema}.larger SELECT repeat('y', 300) FROM generate_series(1, 5000)"),
+        // As text, "9" outranks "400" and "98304" outranks "2105344".
+        format!("CREATE TABLE {schema}.tiny (id integer) WITH (autovacuum_enabled = off)"),
+        format!("INSERT INTO {schema}.tiny SELECT generate_series(1, 2000)"),
+        format!("DELETE FROM {schema}.tiny WHERE id <= 9"),
         "SELECT pg_stat_force_next_flush()".into(),
         format!("ANALYZE {schema}.bloated"),
+        format!("ANALYZE {schema}.tiny"),
     ] {
         admin.batch_execute(&sql).await.unwrap();
     }
@@ -432,8 +437,18 @@ async fn live_postgres_tables_report_sizes_and_dead_rows() {
     assert!(bloated.vacuumed_ago_ms.is_none());
     let larger = &result.tables[position(&result, "larger")];
     assert!(!larger.autovacuum_off);
-    assert!(position(&result, "larger") < position(&result, "bloated"));
-    assert!(position(&by_dead_rows, "bloated") < position(&by_dead_rows, "larger"));
+    let names = |result: &PostgresTables| {
+        result
+            .tables
+            .iter()
+            .filter(|row| row.schema == schema)
+            .map(|row| row.table.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&result), ["larger", "bloated", "tiny"]);
+    assert_eq!(names(&by_dead_rows), ["bloated", "tiny", "larger"]);
+    let tiny = &by_dead_rows.tables[position(&by_dead_rows, "tiny")];
+    assert_eq!(tiny.dead_rows, "9");
     assert_eq!(
         by_dead_rows.tables[position(&by_dead_rows, "bloated")].total_bytes,
         bloated.total_bytes
@@ -449,7 +464,9 @@ async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() 
     admin
         .batch_execute(&format!(
             "CREATE SCHEMA {schema}; CREATE TABLE {schema}.held (id integer PRIMARY KEY); \
-             INSERT INTO {schema}.held SELECT generate_series(1, 1000); CREATE TABLE {schema}.fresh (id integer)"
+             INSERT INTO {schema}.held SELECT generate_series(1, 1000); CREATE TABLE {schema}.fresh (id integer); \
+             CREATE TABLE {schema}.larger AS SELECT repeat('y', 300) FROM generate_series(1, 5000); \
+             ANALYZE {schema}.larger"
         ))
         .await
         .unwrap();
@@ -473,7 +490,8 @@ async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() 
         .await
         .unwrap();
     let mut estimates = Vec::new();
-    for order in [DiagnosticOrder::Size, DiagnosticOrder::DeadRows] {
+    let orders = [DiagnosticOrder::Size, DiagnosticOrder::DeadRows];
+    for order in orders {
         estimates.push(
             tokio::time::timeout(
                 Duration::from_secs(3),
@@ -502,7 +520,7 @@ async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() 
         .unwrap();
     admin_task.abort();
 
-    for estimate in estimates {
+    for (order, estimate) in orders.into_iter().zip(estimates) {
         let snapshot = estimate
             .expect("a locked table must not hold up the list")
             .unwrap();
@@ -521,6 +539,16 @@ async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() 
         assert!(row("held").index_bytes.is_some());
         assert_eq!(row("fresh").total_bytes, None);
         assert_eq!(row("fresh").index_bytes, None);
+        if matches!(order, DiagnosticOrder::Size) {
+            let names: Vec<_> = tables
+                .tables
+                .iter()
+                .filter(|row| row.schema == schema)
+                .map(|row| row.table.as_str())
+                .collect();
+            // Unknown sizes come last.
+            assert_eq!(names, ["larger", "held", "fresh"]);
+        }
     }
     let DiagnosticData::Tables(tables) = after.unwrap().data else {
         panic!("expected tables")
