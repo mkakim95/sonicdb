@@ -99,6 +99,7 @@ fn rank(order: DiagnosticOrder) -> Result<&'static str, String> {
     Ok(match order {
         DiagnosticOrder::Size => "total_bytes",
         DiagnosticOrder::DeadRows => "dead_rows",
+        _ => return Err(super::WRONG_ORDER.into()),
     })
 }
 

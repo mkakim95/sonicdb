@@ -33,3 +33,16 @@ export function agoText(ms: number | null): string {
       : [minutes, "minute"];
   return `${value} ${unit}${value === 1 ? "" : "s"} ago`;
 }
+
+/** Thresholds sit where the smaller unit would round up to the next one. */
+export function statementTime(ms: number): string {
+  if (ms < 9.995) return `${ms.toFixed(2)} ms`;
+  if (ms < 999.95) return `${ms.toFixed(1)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (!hours) return `${minutes}m ${seconds % 60}s`;
+  const days = Math.floor(hours / 24);
+  return days ? `${days}d ${hours % 24}h` : `${hours}h ${minutes % 60}m`;
+}

@@ -1,6 +1,6 @@
 use super::{
-    postgres_tables, DatabaseDiagnostics, DiagnosticData, DiagnosticOrder, DiagnosticSection,
-    PostgresDiagnosticSession, LIMIT,
+    postgres_statements, postgres_tables, DatabaseDiagnostics, DiagnosticData, DiagnosticOrder,
+    DiagnosticSection, PostgresDiagnosticSession, LIMIT,
 };
 use crate::metadata::postgres::{PostgresCatalog, QUERY_TIMEOUT};
 
@@ -10,6 +10,16 @@ pub(super) async fn read(
     order: Option<DiagnosticOrder>,
 ) -> Result<DatabaseDiagnostics, String> {
     match section {
+        DiagnosticSection::SlowQueries => {
+            let client = catalog.client(None).await?;
+            let order = order.unwrap_or(DiagnosticOrder::TotalTime);
+            let statements = postgres_statements::read(client, order).await?;
+            Ok(DatabaseDiagnostics {
+                data: DiagnosticData::SlowQueries(statements.queries),
+                truncated: statements.truncated,
+                limited_visibility: statements.limited_visibility,
+            })
+        }
         DiagnosticSection::Tables => {
             let client = catalog.client(None).await?;
             let order = order.unwrap_or(DiagnosticOrder::Size);
@@ -23,6 +33,18 @@ pub(super) async fn read(
         }
         _ => read_sessions(catalog, section).await,
     }
+}
+
+/// PostgreSQL hides other owners' statistics rather than returning a
+/// permission error, so an account without this has a partial view.
+pub(super) async fn full_visibility(
+    client: &tokio_postgres::Client,
+) -> Result<bool, tokio_postgres::Error> {
+    let row = client.query_one(
+        "SELECT pg_catalog.current_setting('is_superuser')::boolean OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_all_stats', 'USAGE')",
+        &[],
+    ).await?;
+    Ok(row.get(0))
 }
 
 pub(super) fn diagnostic_error(error: tokio_postgres::Error) -> String {
@@ -56,13 +78,9 @@ s.wait_event_type, s.wait_event, pg_catalog.cardinality(blocking.pids), \
 COALESCE((SELECT pg_catalog.json_agg(pg_catalog.json_build_object('pid', b.pid::text, 'startedAt', a.query_start::text, 'backendStartedAt', CASE WHEN a.backend_type = 'client backend' THEN a.backend_start::text END, 'transactionStartedAt', a.xact_start::text, 'user', COALESCE(a.usename::text,''), 'state', CASE WHEN b.pid = 0 THEN 'prepared transaction' ELSE COALESCE(a.state,'unknown') END, 'query', COALESCE(pg_catalog.left(a.query,512),''))) FROM (SELECT pg_catalog.unnest(blocking.pids) AS pid LIMIT 8) b LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = b.pid), '[]'::json), s.query_start::text, s.backend_start::text, s.xact_start::text \
 FROM candidates s CROSS JOIN LATERAL (SELECT pg_catalog.pg_blocking_pids(s.pid) AS pids) blocking ORDER BY s.{order}");
     let client = catalog.client(None).await?;
-    // PostgreSQL redacts other owners' statistics rather than returning a
-    // permission error. Report that limitation even when all rows are hidden.
+    // Report limited visibility even when all rows are hidden.
     let (rows, limited_visibility) = tokio::time::timeout(QUERY_TIMEOUT, async {
-        let full_visibility: bool = client.query_one(
-            "SELECT pg_catalog.current_setting('is_superuser')::boolean OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_all_stats', 'USAGE')",
-            &[],
-        ).await?.get(0);
+        let full_visibility = full_visibility(client).await?;
         let rows = client.query(&sql, &[&((LIMIT + 1) as i64)]).await?;
         Ok::<_, tokio_postgres::Error>((rows, !full_visibility))
     })

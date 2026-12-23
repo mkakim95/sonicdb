@@ -3,6 +3,7 @@ mod clickhouse;
 #[cfg(test)]
 mod live_tests;
 mod postgres;
+mod postgres_statements;
 mod postgres_tables;
 mod redshift;
 
@@ -25,6 +26,7 @@ pub enum DiagnosticSection {
     RedshiftPerformance,
     RedshiftLoadErrors,
     Transactions,
+    SlowQueries,
     Tables,
     Mutations,
     Merges,
@@ -36,23 +38,36 @@ pub enum DiagnosticSection {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum DiagnosticOrder {
+    TotalTime,
+    MeanTime,
+    Calls,
     Size,
     DeadRows,
 }
 
+const WRONG_ORDER: &str = "This sort order is not available for this diagnostic.";
+
 impl DiagnosticSection {
     fn validate_order(self, order: Option<DiagnosticOrder>) -> Result<(), String> {
         match (self, order) {
-            (_, None) | (Self::Tables, Some(DiagnosticOrder::Size | DiagnosticOrder::DeadRows)) => {
-                Ok(())
-            }
-            _ => Err("This sort order is not available for this diagnostic.".into()),
+            (_, None)
+            | (
+                Self::SlowQueries,
+                Some(
+                    DiagnosticOrder::TotalTime | DiagnosticOrder::MeanTime | DiagnosticOrder::Calls,
+                ),
+            )
+            | (Self::Tables, Some(DiagnosticOrder::Size | DiagnosticOrder::DeadRows)) => Ok(()),
+            _ => Err(WRONG_ORDER.into()),
         }
     }
 
     fn validate(self, engine: &Engine) -> Result<(), String> {
         match (engine, self) {
-            (Engine::PostgreSql, Self::Blocking | Self::Transactions | Self::Tables)
+            (
+                Engine::PostgreSql,
+                Self::Blocking | Self::Transactions | Self::SlowQueries | Self::Tables,
+            )
             | (
                 Engine::Redshift,
                 Self::RedshiftLocks
@@ -182,6 +197,7 @@ pub enum DiagnosticData {
     RedshiftPerformance(redshift::RedshiftPerformance),
     RedshiftLoadErrors(redshift::RedshiftLoadErrors),
     Transactions(Vec<PostgresDiagnosticSession>),
+    SlowQueries(postgres_statements::SlowQueries),
     Tables(postgres_tables::PostgresTables),
     Mutations(Vec<ClickHouseMutation>),
     Merges(Vec<ClickHouseMerge>),

@@ -1,5 +1,6 @@
 import type { DiagnosticData } from "../../src/ipc/generated/DiagnosticData";
 import type { DiagnosticOrder } from "../../src/ipc/generated/DiagnosticOrder";
+import type { StatementAvailability } from "../../src/ipc/generated/StatementAvailability";
 import type { TerminationOutcome } from "../../src/ipc/generated/TerminationOutcome";
 import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
@@ -27,6 +28,9 @@ async function setup(
         holdOrder: "",
         estimated: false,
         noTables: false,
+        availability: "ready" as StatementAvailability,
+        noStatements: false,
+        executed: 0,
       };
       const session = {
         pid: "742",
@@ -102,6 +106,10 @@ async function setup(
                   },
                 ]),
               list_active_queries: () => [],
+              execute_query: () => {
+                state.executed++;
+                throw new Error("Nothing should run.");
+              },
               cancel_active_query: (args) => {
                 Object.assign(window, { __cancelledDiagnostic: args });
                 return false;
@@ -123,6 +131,51 @@ async function setup(
                 state.orders.push(args.order ?? null);
                 if (state.fail || kind === "merges")
                   throw new Error("This account cannot read system.merges.");
+                if (kind === "slowQueries") {
+                  const ready = state.availability === "ready";
+                  const statement = {
+                    queryId: "9007199254740993",
+                    user: "reporter",
+                    calls: "18231",
+                    totalMs: 18720000,
+                    meanMs: 1026.8,
+                    rows: "9007199254740993",
+                    query: "SELECT * FROM events WHERE id = $1" as
+                      string | null,
+                    textComplete: true,
+                  };
+                  return {
+                    data: {
+                      kind,
+                      rows: {
+                        availability: state.availability,
+                        collectingForMs: ready ? 1051200000 : null,
+                        statements:
+                          !ready || state.noStatements
+                            ? []
+                            : [
+                                statement,
+                                {
+                                  ...statement,
+                                  queryId: null,
+                                  user: "writer",
+                                  meanMs: 0.042,
+                                  query: null,
+                                  textComplete: false,
+                                },
+                                {
+                                  ...statement,
+                                  user: "admin",
+                                  query: "ALTER ROLE app PASSWORD '[removed]'",
+                                  textComplete: false,
+                                },
+                              ],
+                      },
+                    },
+                    truncated: false,
+                    limitedVisibility: state.limitedVisibility,
+                  };
+                }
                 if (kind === "tables") {
                   const { order } = args;
                   const events = {
@@ -1040,4 +1093,124 @@ test("a late reply for the previous order is ignored", async ({ page }) => {
   await expect(order).toHaveCount(0);
   await dialog.getByRole("tab", { name: "Tables", exact: true }).click();
   await expect(order).toHaveValue("deadRows");
+});
+
+test("slow queries show their cost and rank on the server", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Slow queries", exact: true }).click();
+  const row = dialog.locator(".session-monitor-entry").first();
+  for (const text of [
+    "reporter",
+    "Calls: 18 231",
+    "Total time: 5h 12m",
+    "Mean time: 1.0 s",
+    "Rows: 9 007 199 254 740 993",
+  ])
+    await expect(row.getByText(text, { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByText(
+      "Statements recorded by pg_stat_statements in this database. Collected for 12d 4h.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const order = dialog.getByRole("combobox", { name: "Sort by" });
+  await expect(order).toHaveValue("totalTime");
+  for (const label of ["Mean time", "Calls"]) {
+    await order.selectOption({ label });
+    await expect(row).toBeVisible();
+  }
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.orders),
+  ).toEqual([null, "totalTime", "meanTime", "calls"]);
+});
+
+test("slow queries open in a console without running", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Slow queries", exact: true }).click();
+  await dialog
+    .locator(".session-monitor-entry")
+    .first()
+    .getByRole("button", { name: "Open in console", exact: true })
+    .click();
+  await expect(dialog).not.toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: "Slow query", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByRole("button", { name: /^Query connection:/ }),
+  ).toHaveText(/Warehouse/);
+  await expect(page.getByLabel("Query database")).toHaveText(/analytics/);
+  await expect(page.locator(".cm-content")).toHaveText(
+    "SELECT * FROM events WHERE id = $1",
+  );
+  expect(
+    await page.evaluate(() => (window as any).__diagnosticsTest.executed),
+  ).toBe(0);
+});
+
+test("incomplete or hidden query text cannot be opened", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.limitedVisibility = true;
+  });
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Slow queries", exact: true }).click();
+  const rows = dialog.locator(".session-monitor-entry");
+  await expect(
+    rows.nth(1).getByText("Query text hidden from this account", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(rows.nth(2)).toContainText("ALTER ROLE app PASSWORD");
+  await expect(
+    dialog.getByRole("button", { name: "Open in console", exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    dialog.getByText(
+      "Limited visibility: query text from other users is hidden.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
+test("slow queries explain each unavailable state", async ({ page }) => {
+  const dialog = await setup(page, "postgresql");
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Slow queries", exact: true }).click();
+  await expect(dialog.locator(".session-monitor-entry")).toHaveCount(3);
+  for (const [availability, message] of [
+    [
+      "notInstalled",
+      "pg_stat_statements is not installed in this database. After the library is preloaded, an administrator can run CREATE EXTENSION pg_stat_statements.",
+    ],
+    [
+      "notLoaded",
+      "pg_stat_statements is installed but not loaded. Add it to shared_preload_libraries and restart the server. Managed services set this in their parameter settings.",
+    ],
+    ["notPermitted", "This account cannot read pg_stat_statements."],
+  ]) {
+    await page.evaluate((value) => {
+      (window as any).__diagnosticsTest.availability = value;
+    }, availability);
+    await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(dialog.getByText(message!, { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Collected for")).toHaveCount(0);
+    await expect(
+      dialog.getByText("No statements recorded for this database yet."),
+    ).toHaveCount(0);
+  }
+  await page.evaluate(() => {
+    (window as any).__diagnosticsTest.availability = "ready";
+    (window as any).__diagnosticsTest.noStatements = true;
+  });
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    dialog.getByText("No statements recorded for this database yet.", {
+      exact: true,
+    }),
+  ).toBeVisible();
 });

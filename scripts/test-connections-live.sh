@@ -73,7 +73,8 @@ chmod 600 "$task_dir/client.key" "$task_dir/untrusted-client.key"
 
 pg_id=$(docker run -d --rm --label sonicdb.test=connections \
   -p 127.0.0.1::5432 -e POSTGRES_USER=sonicdb \
-  -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:16-alpine)
+  -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:16-alpine \
+  -c shared_preload_libraries=pg_stat_statements)
 ch_id=$(docker run -d --rm --label sonicdb.test=connections \
   -p 127.0.0.1::8123 -p 127.0.0.1::8443 -e CLICKHOUSE_USER=sonicdb \
   -e CLICKHOUSE_PASSWORD=sonicdb-test-only \
@@ -95,9 +96,11 @@ if [ "$ready" != true ]; then
   exit 1
 fi
 
-# The version-gated role replay test requires its own older engine.
-pg15_test=metadata::objects::postgres_definition::live_postgres_regression_tests::live_pg15_objects_regression_legacy_memberships_revoke_and_replay
-if [[ "$pg15_test" == *"$filter"* ]]; then
+# The version-gated role replay test requires its own older engine. The same
+# server has no preloaded library, which the query statistics test relies on.
+pg15_role_test=metadata::objects::postgres_definition::live_postgres_regression_tests::live_pg15_objects_regression_legacy_memberships_revoke_and_replay
+pg15_statistics_test=metadata::diagnostics::live_tests::live_pg15_statistics_report_an_unloaded_extension
+if [[ "$pg15_role_test" == *"$filter"* || "$pg15_statistics_test" == *"$filter"* ]]; then
   pg15_id=$(docker run -d --rm --label sonicdb.test=connections \
     -p 127.0.0.1::5432 -e POSTGRES_USER=sonicdb \
     -e POSTGRES_PASSWORD=sonicdb-test-only -e POSTGRES_DB=sonicdb postgres:15-alpine)

@@ -15,6 +15,9 @@ import {
   type ActiveQuery,
 } from "../queries/monitor";
 
+const emit = defineEmits<{
+  console: [profile: ConnectionProfile, sql: string];
+}>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const modal = useModalDialog(dialog);
 const profile = ref<ConnectionProfile | null>(null);
@@ -95,6 +98,14 @@ function close() {
   loading.value = false;
   cancelling.value = false;
   modal.close();
+}
+
+/** The monitor closes first, because the console opens behind it. */
+function openConsole(sql: string) {
+  const target = profile.value;
+  if (!target) return;
+  close();
+  emit("console", target, sql);
 }
 
 async function refresh() {
@@ -216,6 +227,7 @@ defineExpose({ open });
       v-if="view === 'diagnostics' && profile"
       :key="`${profile.id}:${profile.targetKey}`"
       :profile="profile"
+      @console="openConsole"
     />
     <section v-else role="tabpanel" aria-label="Active queries">
       <p v-if="profile?.engine === 'clickhouse'" class="session-monitor-hint">

@@ -3,4 +3,4 @@
 /**
  * Ranking happens on the server, before the row limit.
  */
-export type DiagnosticOrder = "size" | "deadRows";
+export type DiagnosticOrder = "totalTime" | "meanTime" | "calls" | "size" | "deadRows";

@@ -10,7 +10,7 @@ import {
   type DiagnosticOrder,
   type DiagnosticSection,
 } from "../queries/monitor";
-import { terminable } from "../queries/postgresDiagnostics";
+import { statementTime, terminable } from "../queries/postgresDiagnostics";
 import type { TerminationOutcome } from "../ipc/generated/TerminationOutcome";
 import { formatByteCount } from "../queries/analysis";
 import { formatCount } from "../formatCount";
@@ -19,12 +19,14 @@ import PostgresDiagnostics from "./PostgresDiagnostics.vue";
 import RedshiftDiagnostics from "./RedshiftDiagnostics.vue";
 
 const props = defineProps<{ profile: ConnectionProfile }>();
+const emit = defineEmits<{ console: [sql: string] }>();
 const options = computed<{ id: DiagnosticSection; label: string }[]>(() => {
   switch (props.profile.engine) {
     case "postgresql":
       return [
         { id: "blocking", label: "Blocking sessions" },
         { id: "transactions", label: "Long transactions" },
+        { id: "slowQueries", label: "Slow queries" },
         { id: "tables", label: "Tables" },
       ];
     case "redshift":
@@ -47,12 +49,18 @@ const section = ref<DiagnosticSection>(options.value[0]!.id);
 const orderOptions: Partial<
   Record<DiagnosticSection, { id: DiagnosticOrder; label: string }[]>
 > = {
+  slowQueries: [
+    { id: "totalTime", label: "Total time" },
+    { id: "meanTime", label: "Mean time" },
+    { id: "calls", label: "Calls" },
+  ],
   tables: [
     { id: "size", label: "Size" },
     { id: "deadRows", label: "Dead rows" },
   ],
 };
 const orders = ref<Partial<Record<DiagnosticSection, DiagnosticOrder>>>({
+  slowQueries: "totalTime",
   tables: "size",
 });
 const manual = computed(() => !!orderOptions[section.value]);
@@ -175,12 +183,23 @@ const emptyText: Partial<Record<DiagnosticSection, string>> = {
 };
 const sessionsHint =
   "Server-wide sessions visible to this account. Long transactions have been open for at least one minute.";
-const postgresHint: Partial<Record<DiagnosticSection, string>> = {
-  blocking: sessionsHint,
-  transactions: sessionsHint,
-  tables:
-    "Tables and materialized views in this database. Row counts are PostgreSQL estimates.",
-};
+const statementsHint = computed(() => {
+  const collected =
+    data.value?.kind === "slowQueries" ? data.value.rows.collectingForMs : null;
+  return (
+    "Statements recorded by pg_stat_statements in this database." +
+    (collected === null ? "" : ` Collected for ${statementTime(collected)}.`)
+  );
+});
+const postgresHint = computed<Partial<Record<DiagnosticSection, string>>>(
+  () => ({
+    blocking: sessionsHint,
+    transactions: sessionsHint,
+    slowQueries: statementsHint.value,
+    tables:
+      "Tables and materialized views in this database. Row counts are PostgreSQL estimates.",
+  }),
+);
 const redshiftHint: Partial<Record<DiagnosticSection, string>> = {
   redshiftLocks:
     "Shows waiting locks and visible granted locks on the same relations.",
@@ -329,7 +348,9 @@ onBeforeUnmount(() => {
       {{
         section === "redshiftPerformance" || section === "redshiftLoadErrors"
           ? "Limited visibility: Redshift may hide records from other users."
-          : "Limited visibility: other users’ sessions may be hidden. Results cover only sessions this account can inspect."
+          : section === "slowQueries"
+            ? "Limited visibility: query text from other users is hidden."
+            : "Limited visibility: other users’ sessions may be hidden. Results cover only sessions this account can inspect."
       }}
     </p>
     <p v-if="snapshot?.truncated" class="session-monitor-hint" role="status">
@@ -348,7 +369,11 @@ onBeforeUnmount(() => {
           "
           :data="data"
         />
-        <PostgresDiagnostics v-else-if="data.kind === 'tables'" :data="data" />
+        <PostgresDiagnostics
+          v-else-if="data.kind === 'slowQueries' || data.kind === 'tables'"
+          :data="data"
+          @console="emit('console', $event)"
+        />
         <p v-else-if="!data.rows.length" class="history-empty">
           {{ emptyText[section] }}
         </p>

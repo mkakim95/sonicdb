@@ -1652,7 +1652,18 @@ const paletteCommands = computed(() =>
       @insert="insertSql"
       @open="openSavedQuery"
     />
-    <SessionMonitor ref="sessionMonitor" />
+    <SessionMonitor
+      ref="sessionMonitor"
+      @console="
+        (profile, sql) =>
+          openConsole({
+            profile,
+            database: profile.database,
+            sql,
+            title: 'Slow query',
+          })
+      "
+    />
     <WorkspaceCloseDialog
       ref="closeDialog"
       :pending-close="pendingClose"

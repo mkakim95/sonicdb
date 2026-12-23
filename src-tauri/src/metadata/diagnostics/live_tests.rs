@@ -1,7 +1,8 @@
 //! These tests use only the disposable databases named by the live runner.
 use super::{
-    postgres_tables::PostgresTables, read, read_catalog, read_ordered, DiagnosticData,
-    DiagnosticOrder, DiagnosticSection,
+    postgres_statements::{SlowQueries, StatementAvailability},
+    postgres_tables::PostgresTables,
+    read, read_catalog, read_ordered, DiagnosticData, DiagnosticOrder, DiagnosticSection,
 };
 use crate::connections::model::{self, ConnectionDraft, Engine, TlsMode};
 use crate::metadata::{
@@ -526,6 +527,172 @@ async fn live_postgres_tables_fall_back_to_estimates_behind_an_exclusive_lock() 
     };
     assert!(!tables.estimated);
     assert_eq!(lock_timeout, "0");
+}
+
+/// The statements and whether the account's visibility is limited.
+async fn statements(
+    draft: &ConnectionDraft,
+    order: Option<DiagnosticOrder>,
+) -> (SlowQueries, bool) {
+    let snapshot = read_ordered(
+        draft,
+        "sonicdb-test-only",
+        None,
+        DiagnosticSection::SlowQueries,
+        order,
+    )
+    .await
+    .unwrap();
+    let DiagnosticData::SlowQueries(queries) = snapshot.data else {
+        panic!("expected slow queries")
+    };
+    (queries, snapshot.limited_visibility)
+}
+
+/// A database of its own, so that each test starts without the extension.
+async fn statistics_database(
+    admin: &tokio_postgres::Client,
+    draft: &ConnectionDraft,
+) -> ConnectionDraft {
+    let mut own = draft.clone();
+    own.database = format!("statistics_{}", uuid::Uuid::new_v4().simple());
+    admin
+        .batch_execute(&format!("CREATE DATABASE {}", own.database))
+        .await
+        .unwrap();
+    own
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT with pg_stat_statements preloaded"]
+async fn live_postgres_statements_rank_queries_from_a_custom_schema() {
+    let (admin, admin_task) = postgres(&draft(Engine::PostgreSql)).await;
+    let draft = statistics_database(&admin, &draft(Engine::PostgreSql)).await;
+    let (missing, _) = statements(&draft, None).await;
+    let (client, task) = postgres(&draft).await;
+    // Outside search_path, as on Supabase, and needing quotes.
+    client
+        .batch_execute("CREATE SCHEMA \"Query stats\"; CREATE EXTENSION pg_stat_statements SCHEMA \"Query stats\"")
+        .await
+        .unwrap();
+    client
+        .query("SELECT \"Query stats\".pg_stat_statements_reset()", &[])
+        .await
+        .unwrap();
+    client.batch_execute("SELECT pg_sleep(0.2)").await.unwrap();
+    for _ in 0..20 {
+        client.batch_execute("SELECT 1").await.unwrap();
+    }
+    // The statistics cover the whole server; the list covers one database.
+    admin
+        .batch_execute("SELECT 'elsewhere' AS other_database_marker")
+        .await
+        .unwrap();
+    let (by_total, limited) = statements(&draft, None).await;
+    let (by_mean, _) = statements(&draft, Some(DiagnosticOrder::MeanTime)).await;
+    let (by_calls, _) = statements(&draft, Some(DiagnosticOrder::Calls)).await;
+    drop(client);
+    task.abort();
+    admin
+        .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", draft.database))
+        .await
+        .unwrap();
+    admin_task.abort();
+
+    assert_eq!(missing.availability, StatementAvailability::NotInstalled);
+    assert!(missing.statements.is_empty());
+    assert_eq!(by_total.availability, StatementAvailability::Ready);
+    assert!(!limited);
+    assert!(by_total.collecting_for_ms.is_some());
+    let text = |queries: &SlowQueries| queries.statements[0].query.clone().unwrap();
+    assert!(text(&by_total).contains("pg_sleep"));
+    assert!(text(&by_mean).contains("pg_sleep"));
+    let slowest = &by_total.statements[0];
+    assert_eq!(slowest.calls, "1");
+    assert_eq!(slowest.user, "sonicdb");
+    assert_eq!(slowest.rows, "1");
+    assert!(slowest.total_ms >= 200.0);
+    assert!(slowest.text_complete);
+    assert!(slowest.query_id.is_some());
+    assert!(text(&by_calls).contains("SELECT $1"));
+    assert_eq!(by_calls.statements[0].calls, "20");
+    assert!(!by_total.statements.iter().any(|row| row
+        .query
+        .as_ref()
+        .is_some_and(|query| query.contains("other_database_marker"))));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL SONICDB_TEST_PG_PORT with pg_stat_statements preloaded"]
+async fn live_postgres_statements_hide_other_users_text() {
+    let (admin, admin_task) = postgres(&draft(Engine::PostgreSql)).await;
+    let owner = statistics_database(&admin, &draft(Engine::PostgreSql)).await;
+    let role = format!("statistics_reader_{}", uuid::Uuid::new_v4().simple());
+    let (client, task) = postgres(&owner).await;
+    client
+        .batch_execute(&format!(
+            "CREATE EXTENSION pg_stat_statements; CREATE ROLE {role} LOGIN PASSWORD 'sonicdb-test-only'"
+        ))
+        .await
+        .unwrap();
+    client.batch_execute("SELECT 'private'").await.unwrap();
+    let mut reader = owner.clone();
+    reader.username = role.clone();
+    let (hidden, limited) = statements(&reader, None).await;
+    client
+        .batch_execute("REVOKE SELECT ON pg_stat_statements FROM PUBLIC")
+        .await
+        .unwrap();
+    let (refused, _) = statements(&reader, None).await;
+    drop(client);
+    task.abort();
+    admin
+        .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", owner.database))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!("DROP ROLE {role}"))
+        .await
+        .unwrap();
+    admin_task.abort();
+
+    assert!(limited);
+    assert_eq!(hidden.availability, StatementAvailability::Ready);
+    let other = hidden
+        .statements
+        .iter()
+        .find(|row| row.user == "sonicdb")
+        .unwrap();
+    assert_eq!(other.query, None);
+    assert!(!other.text_complete);
+    assert_eq!(refused.availability, StatementAvailability::NotPermitted);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 15 SONICDB_TEST_PG15_PORT without pg_stat_statements preloaded"]
+async fn live_pg15_statistics_report_an_unloaded_extension() {
+    let mut server = draft(Engine::PostgreSql);
+    server.port = std::env::var("SONICDB_TEST_PG15_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (admin, admin_task) = postgres(&server).await;
+    let draft = statistics_database(&admin, &server).await;
+    let (client, task) = postgres(&draft).await;
+    client
+        .batch_execute("CREATE EXTENSION pg_stat_statements")
+        .await
+        .unwrap();
+    let (unloaded, _) = statements(&draft, None).await;
+    drop(client);
+    task.abort();
+    admin
+        .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", draft.database))
+        .await
+        .unwrap();
+    admin_task.abort();
+    assert_eq!(unloaded.availability, StatementAvailability::NotLoaded);
+    assert!(unloaded.statements.is_empty());
 }
 
 #[tokio::test]
