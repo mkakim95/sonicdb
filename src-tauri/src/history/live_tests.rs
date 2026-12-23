@@ -301,29 +301,31 @@ fn only_cell(mock: &MockApp, query: &str, column: &str) -> String {
 }
 
 /// A review raised this from the code: history named the database the *profile*
-/// pointed at, which an edit can move while a session is open. The server
-/// settles it — `current_database()` says where each statement actually ran.
+/// pointed at, which an edit can move while a statement is running. Saving a
+/// new target closes the sessions opened on the old one, so the entry of the
+/// interrupted statement is written when the profile already points elsewhere.
+/// It still has to name where the statement ran.
 #[tokio::test]
 #[ignore = "requires the disposable databases from scripts/test-connections-live.sh"]
-async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profile() {
+async fn live_history_names_the_database_a_statement_ran_in_not_the_edited_profile() {
+    use crate::queries::model::Activity;
     let mock = mock_app();
     let app = mock.handle();
     let profile = connect(&mock, Engine::PostgreSql).await;
-    let original_target = serde_json::to_value(
-        crate::connections::list_connections(app.clone(), app.state())
+    let target = || async {
+        let profiles = crate::connections::list_connections(app.clone(), app.state())
             .await
-            .unwrap(),
-    )
-    .unwrap()[0]["targetKey"]
-        .clone();
-    assert!(
-        original_target.is_string(),
-        "profiles must expose a non-secret target identity"
-    );
-    let open = "history-moved-open";
-    let fresh = "history-moved-fresh";
+            .unwrap();
+        serde_json::to_value(profiles).unwrap()[0]["targetKey"]
+            .as_str()
+            .expect("profiles must expose a non-secret target identity")
+            .to_string()
+    };
+    let original = target().await;
+    let tab = "history-moved";
+    let database = "SELECT current_database()";
 
-    let (first, outcome) = run(&mock, &profile, open, "SELECT current_database()").await;
+    let (first, outcome) = run(&mock, &profile, tab, database).await;
     assert_eq!(
         outcome.status,
         QueryStatus::Completed,
@@ -332,37 +334,60 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     );
     assert_eq!(only_cell(&mock, &first, "current_database"), "sonicdb");
 
-    // Point the saved profile at another database. The password has to be
-    // restated because the target changed, exactly as the form requires.
+    // Point the saved profile at another database while a statement runs. The
+    // password has to be restated because the target changed, exactly as the
+    // form requires.
     let mut moved = live_draft(Engine::PostgreSql);
     moved.id = Some(profile.clone());
     moved.database = "postgres".into();
-    crate::connections::save_connection(
-        app.clone(),
-        app.state(),
-        moved,
-        PasswordChange::Replace {
-            value: PASSWORD.into(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
+    let sessions = app.state::<SessionManager>();
+    let edit = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while sessions.snapshot(tab).unwrap().activity != Activity::Running {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the statement must be running when the profile is saved");
+        crate::connections::save_connection(
+            app.clone(),
+            app.state(),
+            moved,
+            PasswordChange::Replace {
+                value: PASSWORD.into(),
+            },
+            None,
+        )
+        .await
+        .unwrap()
+    };
+    let ((_, interrupted), saved) =
+        tokio::join!(run(&mock, &profile, tab, "SELECT pg_sleep(30)"), edit);
+    assert_eq!(
+        interrupted.status,
+        QueryStatus::Cancelled,
+        "{}",
+        interrupted.message
+    );
+    assert_eq!(saved.warning, None);
+    assert!(
+        sessions.snapshot(tab).is_none(),
+        "a session opened on the old target must not outlive it"
+    );
+    let edited = target().await;
+    assert_ne!(edited, original);
 
-    // The open session did not move with the profile, and a new tab, which
-    // connects afresh, does go where the profile now points.
-    let (second, outcome) = run(&mock, &profile, open, "SELECT current_database()").await;
+    // The tab connects afresh, so it goes where the profile now points.
+    let (third, outcome) = run(&mock, &profile, tab, database).await;
     assert_eq!(
         outcome.status,
         QueryStatus::Completed,
         "{}",
         outcome.message
     );
-    assert_eq!(
-        only_cell(&mock, &second, "current_database"),
-        "sonicdb",
-        "an edited profile does not move a session that is already connected"
-    );
+    assert_eq!(only_cell(&mock, &third, "current_database"), "postgres");
+
+    // Newest first, each entry naming where its own statement ran.
     let page = super::query_history_page(
         app.clone(),
         app.state(),
@@ -374,46 +399,30 @@ async fn live_history_names_the_database_the_session_ran_in_not_the_edited_profi
     .await
     .unwrap();
     let recorded = serde_json::to_value(&page).unwrap();
-    assert_eq!(
-        recorded["entries"][0]["targetKey"], original_target,
-        "history must use the open session target, not the edited profile"
-    );
-    let (third, outcome) = run(&mock, &profile, fresh, "SELECT current_database()").await;
-    assert_eq!(
-        outcome.status,
-        QueryStatus::Completed,
-        "{}",
-        outcome.message
-    );
-    assert_eq!(only_cell(&mock, &third, "current_database"), "postgres");
-
-    // Newest first, each entry naming the database its own statement ran in.
-    let page = super::query_history_page(
-        app.clone(),
-        app.state(),
-        Some(profile.clone()),
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    let named: Vec<&str> = page
-        .entries
+    let ran_in: Vec<_> = recorded["entries"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|entry| entry.database.as_str())
+        .map(|entry| {
+            (
+                entry["database"].as_str().unwrap(),
+                entry["targetKey"].as_str().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
-        named,
-        ["postgres", "sonicdb", "sonicdb"],
+        ran_in,
+        [
+            ("postgres", edited.as_str()),
+            ("sonicdb", original.as_str()),
+            ("sonicdb", original.as_str()),
+        ],
         "history records where a statement ran, not where its profile points now"
     );
 
-    for tab in [open, fresh] {
-        crate::queries::close_session(app.clone(), app.state(), tab.into())
-            .await
-            .unwrap();
-    }
+    crate::queries::close_session(app.clone(), app.state(), tab.into())
+        .await
+        .unwrap();
     crate::connections::delete_connection(app.clone(), app.state(), profile)
         .await
         .unwrap();

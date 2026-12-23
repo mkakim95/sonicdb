@@ -790,6 +790,24 @@ async fn live_postgres_explain_returns_json_and_cannot_write() {
         ))
         .await
         .unwrap_err();
+    assert!(
+        rejected.contains("needs one read statement"),
+        "a visible write must be refused before it is sent: {rejected}"
+    );
+    // A function hides its write from that check. EXPLAIN ANALYZE runs it, so
+    // only the server's read-only transaction can stop it.
+    succeeds(
+        &mut session,
+        &format!(
+            "CREATE FUNCTION \"{schema}\".add_probe() RETURNS integer LANGUAGE sql \
+             AS 'INSERT INTO \"{schema}\".probe VALUES (1) RETURNING id'"
+        ),
+    )
+    .await;
+    let rejected = session
+        .explain_json(&format!("SELECT \"{schema}\".add_probe()"))
+        .await
+        .unwrap_err();
     assert!(rejected.contains("25006"), "{rejected}");
     let count: i64 = session
         .client
@@ -2131,7 +2149,7 @@ async fn live_csv_import_cancel_postgres_rolls_back_a_partially_processed_copy()
         .unwrap()
         .unwrap()
         .unwrap_err();
-    assert!(outcome.contains("cancelled"), "{outcome}");
+    assert!(outcome.contains("CSV import canceled."), "{outcome}");
     observer
         .client
         .batch_execute(&format!("SELECT pg_advisory_unlock({pid})"))
