@@ -1,4 +1,5 @@
 import type { DiagnosticData } from "../../src/ipc/generated/DiagnosticData";
+import type { TerminationOutcome } from "../../src/ipc/generated/TerminationOutcome";
 import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
 import { connectionAction } from "./rowMenu";
@@ -20,6 +21,7 @@ async function setup(
         limitedVisibility: false,
         holdSection: "",
         release: null as (() => void) | null,
+        termination: "requested" as TerminationOutcome,
       };
       const session = {
         pid: "742",
@@ -98,6 +100,10 @@ async function setup(
               cancel_active_query: (args) => {
                 Object.assign(window, { __cancelledDiagnostic: args });
                 return false;
+              },
+              terminate_session: (args) => {
+                Object.assign(window, { __terminated: args });
+                return state.termination;
               },
               database_diagnostics: async (args) => {
                 if (!(
@@ -738,4 +744,126 @@ test("diagnostic cancellation retains the snapshot identity and an idle blocker 
     startedAt: "2026-12-01 15:00:00+00",
     targetKey: "route-1",
   });
+});
+
+test("an idle blocker can be terminated after confirmation", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql", false);
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  const terminate = dialog
+    .locator(".monitor-blocker")
+    .getByRole("button", { name: "Terminate session", exact: true });
+  await terminate.click();
+  const confirmation = dialog.getByRole("alert");
+  await expect(confirmation).toContainText(
+    "Terminate the session from writer (PID 741)? Its connection closes and any open transaction is rolled back.",
+  );
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__terminated)).toBe(
+    undefined,
+  );
+
+  await terminate.click();
+  await confirmation
+    .getByRole("button", { name: "Keep session", exact: true })
+    .click();
+  await expect(confirmation).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__terminated)).toBe(
+    undefined,
+  );
+
+  const calls = () =>
+    page.evaluate(() => (window as any).__diagnosticsTest.calls.length);
+  const before = await calls();
+  await terminate.click();
+  await confirmation
+    .getByRole("button", { name: "Terminate session", exact: true })
+    .click();
+  await expect(
+    dialog.getByText(
+      "Termination requested. PostgreSQL rolls back any open transaction.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__terminated)).toEqual({
+    profileId: "profile-1",
+    targetKey: "route-1",
+    session: {
+      pid: "741",
+      user: "writer",
+      backendStartedAt: "2026-12-01 14:00:00+00",
+      transactionStartedAt: "2026-12-01 14:58:00+00",
+    },
+  });
+  await expect.poll(calls).toBeGreaterThan(before);
+});
+
+test("termination reports a changed session and a missing privilege", async ({
+  page,
+}) => {
+  const dialog = await setup(page, "postgresql", false);
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await dialog
+    .getByRole("tab", { name: "Long transactions", exact: true })
+    .click();
+  for (const [outcome, message] of [
+    [
+      "sessionChanged",
+      "That session has ended or started another transaction. Nothing was terminated.",
+    ],
+    ["notPermitted", "This account cannot terminate that session."],
+  ]) {
+    await page.evaluate((value) => {
+      (window as any).__diagnosticsTest.termination = value;
+    }, outcome);
+    await dialog
+      .locator(".session-monitor-entry")
+      .getByRole("button", { name: "Terminate session", exact: true })
+      .click();
+    await dialog
+      .getByRole("alert")
+      .getByRole("button", { name: "Terminate session", exact: true })
+      .click();
+    await expect(dialog.getByText(message!, { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  }
+});
+
+test("a waiting session offers no termination", async ({ page }) => {
+  const dialog = await setup(page, "postgresql", false);
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  // The only button belongs to the blocker, not to the session that waits.
+  await expect(
+    dialog.getByRole("button", { name: "Terminate session", exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    dialog
+      .locator(".monitor-blocker")
+      .getByRole("button", { name: "Terminate session", exact: true }),
+  ).toHaveCount(1);
+});
+
+test("a read-only profile offers no termination", async ({ page }) => {
+  const dialog = await setup(page, "postgresql", true);
+  await dialog.getByRole("tab", { name: "Diagnostics", exact: true }).click();
+  await expect(
+    dialog.getByText("Blocked by PID 741 · writer · idle in transaction", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const terminate = dialog.getByRole("button", {
+    name: "Terminate session",
+    exact: true,
+  });
+  await expect(terminate).toHaveCount(0);
+  await dialog
+    .getByRole("tab", { name: "Long transactions", exact: true })
+    .click();
+  await expect(
+    dialog.getByText("Transaction age: 2m 0s", { exact: true }),
+  ).toBeVisible();
+  await expect(terminate).toHaveCount(0);
 });

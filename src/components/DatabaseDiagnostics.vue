@@ -5,9 +5,12 @@ import { errorText } from "../connections/errors";
 import {
   cancelActiveQuery,
   databaseDiagnostics,
+  terminateSession,
   type DatabaseDiagnostics,
   type DiagnosticSection,
 } from "../queries/monitor";
+import { terminable } from "../queries/postgresDiagnostics";
+import type { TerminationOutcome } from "../ipc/generated/TerminationOutcome";
 import { formatByteCount } from "../queries/analysis";
 import { formatCount } from "../formatCount";
 import MonitorTabs from "./MonitorTabs.vue";
@@ -44,10 +47,22 @@ type SessionTarget = {
   state: string;
   user: string;
   startedAt: string | null;
+  backendStartedAt: string | null;
+  transactionStartedAt: string | null;
 };
-const pending = ref<SessionTarget | null>(null),
-  cancelling = ref(false),
+type SessionAction = "cancel" | "terminate";
+const pending = ref<{ action: SessionAction; session: SessionTarget } | null>(
+    null,
+  ),
+  acting = ref(false),
   notice = ref("");
+const terminationNotice: Record<TerminationOutcome, string> = {
+  requested:
+    "Termination requested. PostgreSQL rolls back any open transaction.",
+  sessionChanged:
+    "That session has ended or started another transaction. Nothing was terminated.",
+  notPermitted: "This account cannot terminate that session.",
+};
 function eligible(s: SessionTarget) {
   return (
     !props.profile.readOnly &&
@@ -57,46 +72,69 @@ function eligible(s: SessionTarget) {
     /^[1-9]\d*$/.test(s.pid)
   );
 }
-function request(s: SessionTarget) {
-  if (!eligible(s)) return;
+function allowed(action: SessionAction, s: SessionTarget) {
+  return action === "cancel"
+    ? eligible(s)
+    : terminable(s, props.profile.readOnly);
+}
+function request(action: SessionAction, session: SessionTarget) {
+  if (!allowed(action, session)) return;
   generation++;
   loading.value = false;
-  pending.value = s;
+  pending.value = { action, session };
   notice.value = "";
 }
 function escape() {
   if (!pending.value) return false;
-  if (!cancelling.value) pending.value = null;
+  if (!acting.value) pending.value = null;
   return true;
 }
 defineExpose({ escape });
+async function cancel(s: SessionTarget) {
+  const sent = await cancelActiveQuery(
+    props.profile.id,
+    props.profile.targetKey ?? "",
+    {
+      id: s.pid,
+      user: s.user,
+      startedAt: s.startedAt ?? "",
+      client: "",
+      clientPort: 0,
+    },
+  );
+  return sent ? "Cancellation requested." : "That query is no longer active.";
+}
+async function terminate(s: SessionTarget) {
+  const outcome = await terminateSession(
+    props.profile.id,
+    props.profile.targetKey ?? "",
+    {
+      pid: s.pid,
+      user: s.user,
+      backendStartedAt: s.backendStartedAt ?? "",
+      transactionStartedAt: s.transactionStartedAt,
+    },
+  );
+  return terminationNotice[outcome];
+}
 async function confirm() {
-  const s = pending.value;
-  if (!s?.startedAt || !eligible(s) || cancelling.value) return;
+  const target = pending.value;
+  if (!target || !allowed(target.action, target.session) || acting.value)
+    return;
   const token = generation;
-  cancelling.value = true;
+  acting.value = true;
   try {
-    const sent = await cancelActiveQuery(
-      props.profile.id,
-      props.profile.targetKey ?? "",
-      {
-        id: s.pid,
-        user: s.user,
-        startedAt: s.startedAt,
-        client: "",
-        clientPort: 0,
-      },
+    const message = await (target.action === "cancel" ? cancel : terminate)(
+      target.session,
     );
     if (token !== generation) return;
     pending.value = null;
-    notice.value = sent
-      ? "Cancellation requested."
-      : "That query is no longer active.";
+    notice.value = message;
     void refresh();
   } catch (cause) {
     if (token === generation) notice.value = errorText(cause);
   } finally {
-    cancelling.value = false;
+    acting.value = false;
   }
 }
 const error = ref("");
@@ -161,7 +199,7 @@ watch(section, () => {
   void refresh();
 });
 function select(id: string) {
-  if (!cancelling.value) {
+  if (!acting.value) {
     pending.value = null;
     notice.value = "";
     section.value = id as DiagnosticSection;
@@ -218,13 +256,27 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <p v-if="pending && !profile.readOnly" class="history-confirm" role="alert">
-      <span
-        >Cancel the query from {{ pending.user }} (PID {{ pending.pid }})?</span
-      ><button class="secondary-button" :disabled="cancelling" @click="escape">
-        Keep running</button
-      ><button class="danger-button" :disabled="cancelling" @click="confirm">
-        {{ cancelling ? "Canceling…" : "Confirm cancellation" }}
-      </button>
+      <template v-if="pending.action === 'cancel'">
+        <span
+          >Cancel the query from {{ pending.session.user }} (PID
+          {{ pending.session.pid }})?</span
+        ><button class="secondary-button" :disabled="acting" @click="escape">
+          Keep running</button
+        ><button class="danger-button" :disabled="acting" @click="confirm">
+          {{ acting ? "Canceling…" : "Confirm cancellation" }}
+        </button>
+      </template>
+      <template v-else>
+        <span
+          >Terminate the session from {{ pending.session.user }} (PID
+          {{ pending.session.pid }})? Its connection closes and any open
+          transaction is rolled back.</span
+        ><button class="secondary-button" :disabled="acting" @click="escape">
+          Keep session</button
+        ><button class="danger-button" :disabled="acting" @click="confirm">
+          {{ acting ? "Terminating…" : "Terminate session" }}
+        </button>
+      </template>
     </p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="history-error" role="alert">{{ error }}</p>
@@ -294,14 +346,27 @@ onBeforeUnmount(() => {
             <pre class="session-monitor-sql">{{
               session.query || "Query text unavailable"
             }}</pre>
-            <button
-              v-if="eligible(session)"
-              class="secondary-button"
-              :disabled="!!pending"
-              @click="request(session)"
-            >
-              Cancel query
-            </button>
+            <div class="monitor-actions">
+              <button
+                v-if="eligible(session)"
+                class="secondary-button"
+                :disabled="!!pending"
+                @click="request('cancel', session)"
+              >
+                Cancel query
+              </button>
+              <button
+                v-if="
+                  data.kind === 'transactions' &&
+                  terminable(session, profile.readOnly)
+                "
+                class="secondary-button"
+                :disabled="!!pending"
+                @click="request('terminate', session)"
+              >
+                Terminate session
+              </button>
+            </div>
             <div
               v-for="blocker in session.blockers"
               :key="blocker.pid"
@@ -315,14 +380,24 @@ onBeforeUnmount(() => {
               <pre v-if="blocker.query" class="session-monitor-sql">{{
                 blocker.query
               }}</pre>
-              <button
-                v-if="eligible(blocker)"
-                class="secondary-button"
-                :disabled="!!pending"
-                @click="request(blocker)"
-              >
-                Cancel blocking query
-              </button>
+              <div class="monitor-actions">
+                <button
+                  v-if="eligible(blocker)"
+                  class="secondary-button"
+                  :disabled="!!pending"
+                  @click="request('cancel', blocker)"
+                >
+                  Cancel blocking query
+                </button>
+                <button
+                  v-if="terminable(blocker, profile.readOnly)"
+                  class="secondary-button"
+                  :disabled="!!pending"
+                  @click="request('terminate', blocker)"
+                >
+                  Terminate session
+                </button>
+              </div>
             </div>
             <p
               v-if="session.blockerCount > session.blockers.length"

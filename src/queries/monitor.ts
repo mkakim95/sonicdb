@@ -1,6 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { invokeCommand as invoke } from "../ipc/commands";
 import type { DiagnosticSection } from "../ipc/generated/DiagnosticSection";
+import type { SessionIdentity } from "../ipc/generated/SessionIdentity";
+import type { TerminationOutcome } from "../ipc/generated/TerminationOutcome";
 export type { DiagnosticSection } from "../ipc/generated/DiagnosticSection";
 export type { DatabaseDiagnostics } from "../ipc/generated/DatabaseDiagnostics";
 
@@ -12,6 +14,16 @@ export function databaseDiagnostics(
   if (!isTauri())
     throw new Error("Database diagnostics are available in the desktop app.");
   return invoke("database_diagnostics", { profileId, targetKey, section });
+}
+
+export function terminateSession(
+  profileId: string,
+  targetKey: string,
+  session: SessionIdentity,
+): Promise<TerminationOutcome> {
+  if (!isTauri())
+    throw new Error("Session termination is available in the desktop app.");
+  return invoke("terminate_session", { profileId, targetKey, session });
 }
 
 export interface ActiveQuery {
