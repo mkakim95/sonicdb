@@ -68,18 +68,30 @@ function withoutLiteralText(
   return visible;
 }
 
+export function sqlRelationName(
+  sql: string,
+  engine: SessionSnapshot["engine"],
+) {
+  return relationName(withoutLiteralText(sql, engine));
+}
+function relationName(visible: string) {
+  const found = relation.exec(visible)?.[1];
+  const parts = found?.match(identifierPart);
+  const last = parts?.[parts.length - 1];
+  return last
+    ?.replace(/^['"`]|['"`]$/g, "")
+    .replace(/""/g, '"')
+    .replace(/``/g, "`");
+}
+
 function shortName(
   sql: string,
   ordinal: number,
   engine: SessionSnapshot["engine"],
 ): string {
   const visible = withoutLiteralText(sql, engine);
-  const found = relation.exec(visible)?.[1];
-  if (found) {
-    const parts = found.match(identifierPart);
-    const last = parts?.[parts.length - 1];
-    if (last) return last.replace(/^['"`]|['"`]$/g, "").replace(/""/g, '"');
-  }
+  const name = relationName(visible);
+  if (name) return name;
   const excerpt = visible.replace(/\s+/g, " ").trim().replace(/;$/, "");
   if (!excerpt) return `Result ${ordinal}`;
   return excerpt.length <= 24 ? excerpt : `${excerpt.slice(0, 23)}…`;

@@ -142,7 +142,7 @@ test("shows growing rows before completion and retains the viewport after a late
   ).toBeDisabled();
   await expect(
     page.getByRole("button", {
-      name: "Export loaded rows",
+      name: "Export",
       exact: true,
     }),
   ).toBeDisabled();

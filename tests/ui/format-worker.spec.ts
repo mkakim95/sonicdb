@@ -91,7 +91,7 @@ for (const action of ["edit", "selection", "tab"] as const) {
     ).toHaveCount(0);
     release();
     if (action === "tab")
-      await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+      await page.getByRole("tab", { name: "t", exact: true }).click();
     await expect(editor(page)).toHaveText(
       action === "edit" ? "select replacement;" : "select a,b from t;",
     );

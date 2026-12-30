@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import OverflowActions from "./OverflowActions.vue";
+import ToolIcon from "./ToolIcon.vue";
+import { isProduction } from "../connections/production";
 import { useModalDialog } from "../platform/useModalDialog";
 import { QUERY_HISTORY_VISIBLE } from "../features";
 import { computed, onMounted, onBeforeUnmount, ref, useTemplateRef } from "vue";
@@ -18,6 +21,7 @@ import {
 } from "../queries/status";
 
 const props = defineProps<{
+  compact: boolean;
   session: QueryTab;
   warnAfterSeconds: number;
   profiles: ConnectionProfile[];
@@ -81,7 +85,7 @@ const emit = defineEmits<{
   runMode: [mode: "current" | "selection" | "all" | "explain"];
   format: [];
   exportQuery: [];
-  exportLoaded: [format: "csv" | "json"];
+  exportLoaded: [format: "csv" | "json" | "copy"];
   redshiftS3: [];
   newConsole: [];
   toggleSql: [];
@@ -109,7 +113,7 @@ const {
 } = useMenu(() => exportTrigger.value);
 void exportRoot;
 void exportMenu;
-function chooseExport(format?: "csv" | "json") {
+function chooseExport(format?: "csv" | "json" | "copy") {
   closeExportMenu();
   if (format) emit("exportLoaded", format);
   else emit("exportQuery");
@@ -361,7 +365,7 @@ defineExpose({
 <template>
   <div
     class="editor-toolbar query-controls"
-    :class="{ colored: !!color }"
+    :class="{ colored: !!color, production: isProduction(session.profileId) }"
     :style="color ? { '--connection-color': color } : undefined"
   >
     <button
@@ -693,6 +697,14 @@ defineExpose({
           >
             Loaded rows as JSON…
           </button>
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="!canExportLoaded"
+            @click="chooseExport('copy')"
+          >
+            Copy to clipboard
+          </button>
           <template v-if="!usesDataApi">
             <hr class="menu-separator" />
             <span class="export-menu-heading"
@@ -718,21 +730,45 @@ defineExpose({
       <span v-if="!desktop" class="connection-hint"
         >Run queries in the desktop app</span
       >
-      <button
-        v-if="QUERY_HISTORY_VISIBLE"
-        class="toolbar-button"
-        :title="shortcutLabel('queryHistory', 'Query history')"
-        @click="emit('history')"
-      >
-        History
-      </button>
-      <button
-        class="toolbar-button"
-        :title="shortcutLabel('savedQueries', 'Saved queries')"
-        @click="emit('savedQueries')"
-      >
-        Saved
-      </button>
+      <OverflowActions :compact="compact" label="More query actions">
+        <button
+          v-if="QUERY_HISTORY_VISIBLE"
+          class="toolbar-button"
+          :title="shortcutLabel('queryHistory', 'Query history')"
+          @click="emit('history')"
+        >
+          History
+        </button>
+        <button
+          class="toolbar-button"
+          :title="shortcutLabel('savedQueries', 'Saved queries')"
+          @click="emit('savedQueries')"
+        >
+          Saved
+        </button>
+        <button
+          v-if="session.bound"
+          class="toolbar-button"
+          title="Disconnect"
+          aria-label="Disconnect"
+          :disabled="session.closing || session.checking"
+          @click="disconnectModal.open()"
+        >
+          <ToolIcon name="disconnect" /><span v-if="compact">Disconnect</span>
+        </button>
+        <button
+          class="toolbar-button"
+          :aria-label="editorExpanded ? 'Restore editor' : 'Expand editor'"
+          :title="editorExpanded ? 'Restore editor' : 'Expand editor'"
+          :aria-pressed="editorExpanded"
+          @click="emit('toggleEditor')"
+        >
+          <ToolIcon :name="editorExpanded ? 'restore' : 'expand'" /><span
+            v-if="compact"
+            >{{ editorExpanded ? "Restore editor" : "Expand editor" }}</span
+          >
+        </button>
+      </OverflowActions>
       <button
         v-if="session.bound && session.snapshot?.connected === false"
         class="toolbar-button"
@@ -752,22 +788,6 @@ defineExpose({
         @click="emit('reconnectAll')"
       >
         Reconnect all ({{ lostTabCount }})
-      </button>
-      <button
-        v-if="session.bound"
-        class="toolbar-button"
-        :disabled="session.closing || session.checking"
-        @click="disconnectModal.open()"
-      >
-        Disconnect
-      </button>
-
-      <button
-        class="toolbar-button"
-        :aria-pressed="editorExpanded"
-        @click="emit('toggleEditor')"
-      >
-        {{ editorExpanded ? "Restore editor" : "Expand editor" }}
       </button>
     </div>
   </div>

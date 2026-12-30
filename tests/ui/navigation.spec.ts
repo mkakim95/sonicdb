@@ -479,6 +479,7 @@ test("a connection exposes its actions through one hover menu", async ({
     /Duplicate/,
     /Move to folder/,
     /Color/,
+    /Mark as production/,
     /Delete…/,
   ]);
   // Delete stands apart, after a separator, in the danger colour.
@@ -586,7 +587,10 @@ test("a table's menu opens its data, writes SELECT *, shows its DDL and copies i
 
   await menu.getByRole("menuitem", { name: "SELECT * in console" }).click();
   // A console in the table's own database, named for it, holding the query.
-  await expect(activeTab(page)).toHaveAccessibleName("reporting — console");
+  await expect(activeTab(page)).toHaveAccessibleName("revenue");
+  await expect(activeTab(page).locator(".tab-context")).toHaveText(
+    "Warehouse · reporting",
+  );
   await expect(editor(page)).toHaveText('SELECT * FROM "marts"."revenue";');
   await expect(page.getByLabel("Query database")).toHaveText(/reporting/);
   expect(await calls(page, "execute_query")).toEqual([]);
@@ -941,7 +945,7 @@ test("Cmd+B opens table data from SQL using its connection and database", async 
     await expect(cursor).toHaveText("Ln 1, Col 21");
     await editor(page).press("Control+b");
     await expect(cursor).toHaveText("Ln 1, Col 20");
-    await expect(activeTab(page)).toHaveAccessibleName("Warehouse — console");
+    await expect(activeTab(page)).toHaveAccessibleName("orders");
     expect(await calls(page, "execute_query")).toEqual([]);
   }
   await editor(page).press("Meta+b");
@@ -1445,4 +1449,79 @@ test("SQL productivity authoring stays local until Run", async ({ page }) => {
     .toMatchObject([
       { profileId: "profile-1", database: "reporting", sql: sql + "\n" },
     ]);
+});
+
+test("console titles follow relations and recent tabs search SQL behind manual names", async ({
+  page,
+}) => {
+  await native(page);
+  await chooseConnection(page, "profile-1");
+  await editor(page).fill(
+    'SELECT \'FROM ignored\' FROM "public"."orders" WHERE customer_id = 18',
+  );
+  await expect(activeTab(page)).toHaveAccessibleName("orders");
+  await expect(activeTab(page).locator(".tab-context")).toHaveText(
+    "Warehouse · analytics",
+  );
+  await page.getByRole("button", { name: "New SQL tab" }).click();
+  await editor(page).fill("SELECT * FROM orders");
+  await expect(activeTab(page)).toHaveAccessibleName("orders 2");
+  await activeTab(page).dblclick();
+  const rename = page.getByRole("textbox", { name: "Tab name" });
+  await rename.fill("Review");
+  await rename.press("Enter");
+  await editor(page).fill("SELECT amount FROM invoices");
+  await expect(activeTab(page)).toHaveAccessibleName("Review");
+  await sqlTabs(page).first().click();
+  await page.keyboard.press("Meta+e");
+  const filter = page.getByRole("combobox", { name: "Filter tabs" });
+  await filter.fill("AMOUNT FROM INVOICES");
+  await expect(
+    page.getByRole("dialog", { name: "Recent tabs" }).getByRole("option"),
+  ).toHaveText([/Review.*No connection/]);
+  await filter.press("Enter");
+  await expect(activeTab(page)).toHaveAccessibleName("Review");
+  await expect(editor(page)).toHaveText("SELECT amount FROM invoices");
+  expect(await calls(page, "execute_query")).toEqual([]);
+});
+
+test("production warnings are opt-in, persist locally and follow the connection", async ({
+  page,
+}) => {
+  await native(page);
+  await chooseConnection(page, "profile-1");
+  const warning = page.locator(".query-controls .prod-badge");
+  await expect(warning).toHaveCount(0);
+  await connection(page, "Warehouse").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Mark as production" }).click();
+  await expect(warning).toHaveText("PROD");
+  await expect(activeTab(page).locator(".prod-badge")).toBeVisible();
+  await expect(connection(page, "Staging").locator(".prod-badge")).toHaveCount(
+    0,
+  );
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ interfaceScale: 150 }),
+    ),
+  );
+  await page.reload();
+  const name = connection(page, "Warehouse").locator(
+    ".connection-item-main strong",
+  );
+  await expect
+    .poll(() => name.evaluate((el) => el.clientWidth))
+    .toBeGreaterThan(40);
+  await expect(
+    connection(page, "Warehouse").locator(".prod-badge"),
+  ).toBeVisible();
+  await connection(page, "Warehouse").click({ button: "right" });
+  await page
+    .getByRole("menuitem", { name: "Remove production marker" })
+    .click();
+  await expect(
+    connection(page, "Warehouse").locator(".prod-badge"),
+  ).toHaveCount(0);
+  await expect(warning).toHaveCount(0);
 });

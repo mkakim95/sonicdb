@@ -33,23 +33,6 @@
   flex-shrink: 0;
   flex-wrap: wrap;
 }
-.result-actions label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.result-actions select {
-  max-width: 180px;
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--control-border);
-  border-radius: 4px;
-  padding: 4px;
-}
-.result-actions button {
-  font-size: 12px;
-  padding: 5px 9px;
-}
 .result-sort-scope {
   padding: 2px 6px;
   border: 1px solid var(--border);
@@ -61,6 +44,7 @@
    the row. */
 .clause-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -72,7 +56,7 @@
   gap: 8px;
   padding: 3px 10px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 350px;
 }
 .clause + .clause {
   border-left: 1px solid var(--border);
@@ -108,23 +92,6 @@
   border-color: var(--control-border);
   background: var(--active-line);
 }
-/* The right corner, where DataGrip keeps the export action. */
-.result-export {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  position: relative;
-}
-.result-export .menu {
-  left: auto;
-  right: 0;
-  min-width: 180px;
-}
-.result-export .secondary-button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
 /* Keep paging controls outside the scrollable result area. */
 .pager {
   flex: none;
@@ -140,6 +107,7 @@
   white-space: nowrap;
 }
 .pager button {
+  flex: none;
   min-width: 24px;
   height: 22px;
   padding: 0 6px;
@@ -181,7 +149,7 @@
   padding: 1px 3px;
 }
 .grid-panel {
-  min-height: 0;
+  min-height: 76px;
   flex: 1;
   display: flex;
   overflow: hidden;
@@ -415,17 +383,7 @@
   gap: 8px;
 }
 
-.clause-bar {
-  flex-wrap: wrap;
-}
-.clause {
-  flex-wrap: wrap;
-  flex-basis: 320px;
-}
-.clause input {
-  flex-basis: 100px;
-}
-.clause .clause-state {
+.clause-state {
   color: var(--syntax-number);
   font: inherit;
   letter-spacing: normal;
@@ -607,4 +565,62 @@
 .result-content .menu-at-pointer {
   max-height: calc(var(--ui-viewport-height, 100vh) - 16px);
   overflow-y: auto;
+}
+
+.filter-actions,
+.applied-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  flex-basis: 100%;
+}
+.filter-actions .clause-state {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.filter-actions button:last-child {
+  color: var(--accent);
+}
+.applied-filter {
+  flex: none;
+  background: var(--accent-soft);
+  font:
+    12px/20px "SFMono-Regular",
+    Consolas,
+    monospace;
+}
+.applied-filter span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.applied-filter strong {
+  flex: none;
+  color: var(--syntax-number);
+}
+.pager .tool-icon {
+  display: none;
+}
+@container (max-width:540px) {
+  .pager-size > span,
+  .pager-key-text {
+    display: none;
+  }
+  .pager .tool-icon {
+    display: block;
+  }
+  .pager {
+    gap: 2px;
+    padding-inline: 3px;
+  }
+  .pager button {
+    padding-inline: 3px;
+  }
+  .pager-range {
+    padding-inline: 2px;
+  }
+  .pager-size {
+    gap: 2px;
+  }
 }

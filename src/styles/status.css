@@ -1,19 +1,19 @@
 .status-bar {
-  height: 29px;
+  height: 26px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-top: 1px solid var(--border);
   background: var(--surface);
-  padding: 0 15px;
+  padding: 0 10px;
   color: var(--secondary);
   font-size: 12px;
 }
 .status-bar > div {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
 }
 .panel-actions {
   display: flex;

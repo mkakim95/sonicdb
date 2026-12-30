@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { markProduction } from "../connections/production";
 import { shortcutLabel } from "../platform/shortcutLabels";
 import { computed, nextTick, ref, onMounted, useTemplateRef, watch } from "vue";
 import RelationShortcuts from "./RelationShortcuts.vue";
@@ -159,6 +160,7 @@ async function confirmDelete() {
   await remove(id);
   if (!profiles.value.some((profile) => profile.id === id)) {
     setColor(id, null);
+    markProduction(id, false);
     useRelationLibrary().removeProfile(id);
   }
   cancelDelete();

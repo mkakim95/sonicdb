@@ -538,6 +538,7 @@ test("row-key ordering keeps the chosen sort and shows the full SQL", async ({
   await native(page, ROWS);
   await openOrders(page);
   await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const order = page.getByLabel("ORDER BY clause");
   await order.fill("id desc");
   await order.press("Enter");
@@ -596,6 +597,7 @@ test("the WHERE and ORDER BY boxes over the grid run the relation again", async 
   await native(page, ROWS);
   await openOrders(page);
   await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   const order = page.getByLabel("ORDER BY clause");
   const editor = page.getByLabel("SQL editor");
@@ -665,6 +667,7 @@ for (const trigger of ["WHERE", "ORDER BY"] as const)
     await native(page, ROWS);
     await openOrders(page);
     await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
     await page.getByLabel("WHERE clause").fill("id > 700");
     await page.getByLabel("ORDER BY clause").fill("id desc");
     const before = (await statements(page)).length;
@@ -685,6 +688,7 @@ test("switching tabs preserves unapplied clause drafts on their owning page", as
     name: "public.orders",
     exact: true,
   });
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await page.getByLabel("WHERE clause").fill("id > 700");
   await page.getByLabel("ORDER BY clause").fill("id desc");
   const before = await statements(page);
@@ -694,6 +698,7 @@ test("switching tabs preserves unapplied clause drafts on their owning page", as
   await expect(page.getByLabel("ORDER BY clause")).toHaveValue("id desc");
   expect(await statements(page)).toEqual(before);
   await page.getByRole("treeitem", { name: "orders" }).dblclick();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await expect(page.getByLabel("WHERE clause")).toHaveValue("");
   await tableTab.first().click();
   await page.getByLabel("ORDER BY clause").press("Escape");
@@ -709,6 +714,7 @@ test("the count counts the rows the filter selects, not the relation", async ({
 }) => {
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   await where.fill("id > 700");
   await where.press("Enter");
@@ -742,6 +748,7 @@ test("a statement runs from the keyboard, and a clause box keeps its own Enter",
   );
   // In a clause box the same chord applies the clause it was typed into,
   // rather than running the statement the box has not changed yet.
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   await where.fill("id > 1200");
   await where.press(`${modifier}+Enter`);
@@ -951,23 +958,24 @@ test("a new table tab starts on the default page size, and an open one keeps its
   ]);
 });
 
-test("visible clause actions apply and clear only their own clause", async ({
+test("Apply filters runs both clauses once and Clear resets only its clause", async ({
   page,
 }) => {
   await native(page, ROWS);
   await openOrders(page);
   await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   const order = page.getByLabel("ORDER BY clause");
   await where.fill("id > 1200");
   await order.fill("id desc");
-  await expect(page.getByText("Not applied", { exact: true })).toHaveCount(2);
-  await page.getByRole("button", { name: "Apply WHERE", exact: true }).click();
-  await expect(page.getByLabel("SQL editor")).toContainText("WHERE id > 1200");
-  await expect(order).toHaveValue("id desc");
-  await page
-    .getByRole("button", { name: "Apply ORDER BY", exact: true })
-    .click();
+  await expect(page.getByText("Not applied", { exact: true })).toHaveCount(1);
+  const before = (await statements(page)).length;
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page.getByLabel("SQL editor")).toContainText(
+    "WHERE id > 1200 ORDER BY id desc",
+  );
+  expect(await statements(page)).toHaveLength(before + 1);
   await expect(page.getByRole("gridcell").first()).toHaveText("1203");
   await page.getByRole("button", { name: "Clear WHERE", exact: true }).click();
   await expect(page.getByLabel("SQL editor")).not.toContainText("WHERE");
@@ -1036,8 +1044,95 @@ test("compact controls remain reachable at 150 percent", async ({ page }) => {
   );
   await native(page, ROWS);
   await openOrders(page);
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await expect(page.getByLabel("WHERE clause")).toBeInViewport();
   await expect(pager(page)).toBeInViewport();
   await page.getByRole("button", { name: "Show SQL" }).click();
   await expect(page.getByLabel("SQL editor")).toBeFocused();
 });
+
+for (const scale of [100, 125, 150]) {
+  test(
+    "table split keeps rows and actions accessible at " + scale + " percent",
+    async ({ page }) => {
+      await page.setViewportSize(
+        scale === 100
+          ? { width: 1200, height: 800 }
+          : { width: 900, height: 600 },
+      );
+      await page.addInitScript(
+        (interfaceScale) =>
+          localStorage.setItem(
+            "sonicdb.preferences",
+            JSON.stringify({ interfaceScale }),
+          ),
+        scale,
+      );
+      await native(page, ROWS);
+      await openOrders(page);
+      await page.getByRole("button", { name: "Show SQL", exact: true }).click();
+      const grid = page.getByRole("grid");
+      await expect
+        .poll(() =>
+          grid.evaluate((el) => {
+            const bottom = Math.min(
+              window.innerHeight,
+              el.getBoundingClientRect().bottom,
+            );
+            const header = el
+              .querySelector(".grid-column")!
+              .getBoundingClientRect();
+            return [...el.querySelectorAll("[role=gridcell]")].filter(
+              (item) => {
+                const box = item.getBoundingClientRect();
+                return box.top >= header.bottom && box.bottom <= bottom;
+              },
+            ).length;
+          }),
+        )
+        .toBeGreaterThanOrEqual(scale === 100 ? 16 : scale === 125 ? 5 : 3);
+      await expect(page.getByLabel("Rows per page")).toBeInViewport({
+        ratio: 1,
+      });
+      await page.getByRole("button", { name: "Export", exact: true }).click();
+      await expect(
+        page.getByRole("menu", { name: "Export scope" }),
+      ).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      const divider = page.getByRole("separator", { name: "Resize results" });
+      const initial = Number(await divider.getAttribute("aria-valuenow"));
+      await divider.press("ArrowDown");
+      await expect(divider).toHaveAttribute(
+        "aria-valuenow",
+        String(initial - 16),
+      );
+      await divider.dblclick();
+      await expect(divider).toHaveAttribute("aria-valuenow", String(initial));
+      if (scale > 100) {
+        const more = page.getByRole("button", { name: "More result actions" });
+        await more.press("Enter");
+        await expect(
+          page.getByRole("button", { name: "Columns" }),
+        ).toBeFocused();
+        await page.keyboard.press("ArrowDown");
+        await expect(
+          page.getByRole("button", { name: "Row view" }),
+        ).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(more).toBeFocused();
+      }
+      const filter = page.getByRole("button", { name: "Filter", exact: true });
+      await filter.click();
+      const before = (await grid.boundingBox())!.y;
+      const where = page.getByLabel("WHERE clause");
+      await where.fill("id > 700");
+      expect((await grid.boundingBox())!.y).toBe(before);
+      await where.press("Enter");
+      await filter.click();
+      await expect(
+        page.getByRole("button", { name: "WHERE id > 700" }),
+      ).toBeVisible();
+      expect(await statements(page)).toHaveLength(2);
+    },
+  );
+}

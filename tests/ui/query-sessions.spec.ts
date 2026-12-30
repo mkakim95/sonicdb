@@ -812,13 +812,17 @@ test("interface scaling keeps a connected toolbar usable in a 900 px window", as
       name: "Export",
       exact: true,
     }),
-    toolbar.getByRole("button", { name: "Disconnect" }),
+    toolbar.getByRole("button", { name: "More query actions" }),
   ]) {
     const box = (await control.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(bounds.x);
     expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
     expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height);
   }
+  await toolbar.getByRole("button", { name: "More query actions" }).click();
+  await expect(
+    toolbar.getByRole("button", { name: "Disconnect" }),
+  ).toBeInViewport();
 });
 
 // The clock is installed so the threshold is crossed deterministically rather

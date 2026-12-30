@@ -50,14 +50,14 @@ test("a saved SQL tab closes without prompting and reopens with its text", async
   page,
 }) => {
   await editor(page).fill("delete from important;");
-  await page.getByRole("button", { name: "Close Query 1" }).click();
+  await page.getByRole("button", { name: "Close important" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByRole("tab", { name: "Query 2", exact: true }),
   ).toBeVisible();
   await editor(page).press(`${modifier}+Shift+t`);
   await expect(
-    page.getByRole("tab", { name: "Query 1", exact: true }),
+    page.getByRole("tab", { name: "important", exact: true }),
   ).toBeVisible();
   await expect(editor(page)).toHaveText("delete from important;");
 });
@@ -386,7 +386,7 @@ for (const bytes of [1024, 102400, 1048576]) {
     await page.getByRole("button", { name: "New SQL tab" }).click();
     await editor(page).fill("select 1;");
     await expect(editor(page)).toHaveText("select 1;");
-    await page.getByRole("tab", { name: "Query 1", exact: true }).click();
+    await page.getByRole("tab", { name: "events", exact: true }).click();
     await expect(page.locator(".cm-editor")).toHaveCount(1);
     await expect(page.locator(".status-bar")).toContainText(expectedCursor);
     await expect(page.locator(".cm-line").last()).toHaveText(lines.at(-1)!);

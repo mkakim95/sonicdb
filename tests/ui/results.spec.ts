@@ -1011,9 +1011,7 @@ test("keeps one compact result status and copies the chosen set from Export", as
   await expect(
     page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
   ).toHaveCount(3);
-  await page
-    .getByRole("button", { name: "Export loaded rows", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect(
     page.getByText("This result is too large to copy. Export as CSV or JSON."),
@@ -1023,9 +1021,7 @@ test("keeps one compact result status and copies the chosen set from Export", as
     .getByRole("tab")
     .nth(2)
     .click();
-  await page
-    .getByRole("button", { name: "Export loaded rows", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect
     .poll(() => page.evaluate(() => window.__resultFixture.copiedText()))
@@ -1105,17 +1101,13 @@ test("virtualizes both dimensions, reads exact pages, selects empty sets and exp
     expect(c.columnCount).toBeLessThanOrEqual(64);
   }
   // The one menu chooses the action without a permanent format field.
-  await page
-    .getByRole("button", { name: "Export loaded rows", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: "CSV" }).click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Loaded rows as CSV…" }).click();
   await expect(page.getByText("Exported 100 000 rows.")).toBeVisible();
   // The same status line, and the renaming a JSON document had to do is
   // stated rather than left for the reader to discover in the file.
-  await page
-    .getByRole("button", { name: "Export loaded rows", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: "JSON" }).click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Loaded rows as JSON…" }).click();
   await expect(
     page.getByText(
       "Exported 100 000 rows. 2 duplicate or empty column names were renamed.",
@@ -1857,6 +1849,7 @@ test("auto-fit uses pinned data and leaves room for sortable header controls", a
     .toBeLessThanOrEqual(0);
 
   await page.setViewportSize({ width: 650, height: 800 });
+  await page.getByRole("button", { name: "More result actions" }).click();
   await openColumns.click();
   await columns.getByRole("button", { name: "Auto-fit all" }).click();
   await columns.getByRole("button", { name: "Done" }).click();
@@ -2219,4 +2212,23 @@ test("restores a range and horizontal offset on a wide result", async ({
     .toBe(2);
   await expect(grid.getByRole("gridcell").first()).toBeVisible();
   await expect(grid.getByRole("gridcell", { selected: true })).toHaveCount(0);
+});
+
+test("a short window still shows data below multiple result tabs at 150 percent", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "sonicdb.preferences",
+      JSON.stringify({ interfaceScale: 150 }),
+    ),
+  );
+  await fixture(page);
+  await run(page, "SELECT * FROM orders");
+  await expect(
+    page.getByRole("tablist", { name: "Query result tabs" }).getByRole("tab"),
+  ).toHaveCount(3);
+  await expect(page.getByRole("gridcell").first()).toBeInViewport({ ratio: 1 });
+  await expect(page.getByLabel("SQL editor")).toBeInViewport();
 });

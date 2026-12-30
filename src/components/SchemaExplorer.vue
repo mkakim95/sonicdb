@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isProduction, markProduction } from "../connections/production";
 import {
   entryFor,
   useRelationLibrary,
@@ -282,6 +283,13 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
           current: current === color.name,
         })),
       ],
+    },
+    {
+      id: "production",
+      label: isProduction(profile.id)
+        ? "Remove production marker"
+        : "Mark as production",
+      glyph: "!",
     },
     {
       id: "delete",
@@ -711,7 +719,11 @@ function chooseFromMenu(id: string) {
     return;
   }
   if (target.kind === "connection") {
-    if (id === "console")
+    if (id === "production") {
+      if (!markProduction(profile.id, !isProduction(profile.id)))
+        notice.value =
+          "Production marker changed for this window only. Local storage is unavailable.";
+    } else if (id === "console")
       emit("console", { profile, database: profile.database });
     else if (id === "monitor") emit("monitor", profile);
     else if (id === "refresh") refresh(profile);
@@ -1187,12 +1199,17 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
                   {{ engineLabel(row.profile) }}</small
                 ></span
               ><span class="connection-state-badge">
+                <span class="prod-badge" v-if="isProduction(row.profileId)"
+                  >PROD</span
+                >
                 <span
-                  class="status-dot"
-                  :data-state="stateOf(row.profileId)"
-                  aria-hidden="true"
-                />
-                {{ connectionLabel(stateOf(row.profileId)) }}</span
+                  ><span
+                    class="status-dot"
+                    :data-state="stateOf(row.profileId)"
+                    aria-hidden="true"
+                  />
+                  {{ connectionLabel(stateOf(row.profileId)) }}</span
+                ></span
               ><abbr
                 v-if="row.profile.readOnly"
                 class="read-only-badge"

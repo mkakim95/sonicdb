@@ -19,6 +19,7 @@ const props = defineProps<{
   tabColor: (id: string) => string | undefined;
   tabDetail: (id: string) => string;
   tabState: (id: string) => {
+    production: boolean;
     running: boolean;
     transaction: boolean;
     edits: boolean;
@@ -163,6 +164,7 @@ const displayTabs = computed(() =>
           : tab.file
             ? "SQL file"
             : "SQL console",
+      state.production && "Production connection",
       readOnly && "Read-only connection",
       state.running && "Running query",
       state.transaction && "Open transaction",
@@ -347,6 +349,8 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
           'tab-item',
           {
             active: tab.id === activeId,
+            production: tab.state.production,
+            'table-tab': tab.table,
             colored: !!tab.color,
             'insert-before': insertion.id === tab.id && !insertion.after,
             'insert-after': insertion.id === tab.id && insertion.after,
@@ -401,7 +405,9 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
               tab.diagram ? "ER" : tab.table ? "▦" : tab.file ? "FILE" : "SQL"
             }}</span
           ><span class="tab-label"
-            ><span class="tab-title">{{ tab.title }}</span
+            ><span class="tab-title"
+              ><span v-if="tab.state.production" class="prod-badge">PROD</span
+              >{{ tab.title }}</span
             ><span v-if="tab.context" class="tab-context">{{
               tab.context
             }}</span></span

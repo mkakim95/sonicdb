@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import OverflowActions from "./OverflowActions.vue";
+import ToolIcon from "./ToolIcon.vue";
 import { stageFilter, tableView } from "../queries/tableViewState";
 import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
@@ -49,6 +51,7 @@ const ResultChartPanel = defineAsyncComponent(
   () => import("./ResultChartPanel.vue"),
 );
 const props = defineProps<{
+  compact: boolean;
   tabId: string;
   expanded?: boolean;
   outcome: QueryOutcome | null;
@@ -101,6 +104,28 @@ watch(
     if (props.page) clauseDraft.value = tableView(props.page).draft;
   },
   { immediate: true },
+);
+const filterOpen = ref(false);
+const pending = computed(
+  () =>
+    !!props.page &&
+    (clauseDraft.value.filter !== props.page.filter ||
+      clauseDraft.value.order !== props.page.order),
+);
+watch(
+  pending,
+  (dirty) => {
+    if (dirty) filterOpen.value = true;
+  },
+  { immediate: true },
+);
+const applied = computed(() =>
+  [
+    props.page?.filter && "WHERE " + props.page.filter,
+    props.page?.order && "ORDER BY " + props.page.order,
+  ]
+    .filter(Boolean)
+    .join("  "),
 );
 function openFullExport() {
   if (props.outcome?.exportSource)
@@ -174,7 +199,7 @@ const inspectorWidth = defineModel<number>("inspectorWidth", {
 });
 const result = computed(() => props.outcome?.result);
 const previewing = computed(() => props.outcome?.status === "running");
-const exportTrigger = ref<HTMLButtonElement | null>(null);
+
 const {
   csvImport,
   importBusy,
@@ -183,29 +208,15 @@ const {
   chooseCsv,
   csvImported,
 } = useCsvResultImport(props, setIndex, () => emit("imported"));
-const {
-  busyAction,
-  exportMessage,
-  exportRoot,
-  exportMenu,
-  exportMenuOpen,
-  moveExportMenu,
-  openExportMenu,
-  escapeExportMenu,
-  exportFocusOut,
-  toggleExportMenu,
-  chooseExport,
-  resetLoadedExport,
-} = useLoadedResultExport({
-  edits: () => (setIndex.value === 0 ? props.edits : null),
-  result,
-  outcome: computed(() => props.outcome),
-  previewing,
-  setIndex,
-  exportTrigger,
-});
-void exportRoot;
-void exportMenu;
+const { busyAction, exportMessage, chooseExport, resetLoadedExport } =
+  useLoadedResultExport({
+    edits: () => (setIndex.value === 0 ? props.edits : null),
+    result,
+    outcome: computed(() => props.outcome),
+    previewing,
+    setIndex,
+  });
+
 const grid = useTemplateRef<InstanceType<typeof ResultGrid>>("grid");
 const hiddenColumnCount = computed(() => grid.value?.hiddenColumnCount ?? 0);
 const limitedLocalSort = computed(
@@ -430,7 +441,13 @@ const outputStatus = computed(() => {
 </script>
 <template>
   <section class="result-region" aria-label="Query output">
-    <div class="output-header">
+    <div
+      class="output-header"
+      :class="{
+        'many-results': tabs.length > 1,
+        'single-result': tabs.length === 1,
+      }"
+    >
       <div role="tablist" aria-label="Output panels" @keydown="navigateTabList">
         <button
           role="tab"
@@ -563,6 +580,7 @@ const outputStatus = computed(() => {
         </div>
         <button
           v-if="selectedTab"
+          :title="selectedTab.pinned ? 'Unpin result' : 'Pin result'"
           class="secondary-button result-pin"
           :aria-label="selectedTab.pinned ? 'Unpin result' : 'Pin result'"
           :aria-pressed="selectedTab.pinned"
@@ -574,16 +592,128 @@ const outputStatus = computed(() => {
             )
           "
         >
-          {{ selectedTab.pinned ? "Unpin" : "Pin" }}
+          <ToolIcon name="pin" />
         </button>
       </div>
-      <span class="output-status">{{ outputStatus }}</span>
+      <span
+        class="output-status"
+        :class="{ 'sr-only': outcome?.status === 'completed' && !!tabs.length }"
+        >{{ outputStatus }}</span
+      >
+      <div
+        v-if="
+          panel === 'results' &&
+          hasData &&
+          result &&
+          result.status !== 'evicted'
+        "
+        class="result-tools"
+      >
+        <button
+          class="secondary-button result-find-toggle"
+          aria-label="Find"
+          :title="shortcutLabel('find', 'Find in loaded rows')"
+          :aria-pressed="findOpen"
+          :disabled="previewing"
+          @click="findOpen ? closeFind() : openFind()"
+        >
+          <ToolIcon name="find" /><span class="tool-label">Find</span>
+        </button>
+        <button
+          v-if="page"
+          class="secondary-button"
+          :aria-expanded="filterOpen"
+          :aria-pressed="filterOpen || !!applied || pending"
+          title="Filter and order"
+          aria-label="Filter"
+          @click="filterOpen = !filterOpen"
+        >
+          <ToolIcon name="filter" /><span class="tool-label">Filter</span>
+        </button>
+        <OverflowActions :compact="compact" label="More result actions">
+          <button
+            class="secondary-button"
+            :disabled="previewing"
+            @click="grid?.openColumns()"
+            :aria-label="
+              hiddenColumnCount
+                ? 'Columns · ' + formatCount(hiddenColumnCount) + ' hidden'
+                : 'Columns'
+            "
+            :title="
+              formatColumns(result.sets[setIndex]?.columns.length ?? 0) +
+              (hiddenColumnCount
+                ? ' · ' + formatCount(hiddenColumnCount) + ' hidden'
+                : '')
+            "
+            :class="{ 'has-hidden-columns': hiddenColumnCount }"
+          >
+            <ToolIcon name="columns" /><span class="tool-label">
+              Columns<template v-if="hiddenColumnCount">
+                · {{ formatCount(hiddenColumnCount) }} hidden</template
+              >
+            </span>
+          </button>
+          <button
+            class="secondary-button"
+            :disabled="
+              previewing ||
+              (!result.sets[setIndex]?.rowCount && !edits?.inserts.length)
+            "
+            @click="grid?.openRowView()"
+            title="Row view"
+            aria-label="Row view"
+          >
+            <ToolIcon name="row" /><span class="tool-label"> Row view </span>
+          </button>
+          <button
+            class="secondary-button"
+            :aria-pressed="inspectorOpen"
+            :disabled="
+              !inspectorOpen &&
+              (previewing ||
+                (!result.sets[setIndex]?.rowCount && !edits?.inserts.length))
+            "
+            @click="grid?.toggleInspector()"
+            title="Inspector"
+            aria-label="Inspector"
+          >
+            <ToolIcon name="inspector" /><span class="tool-label">
+              Inspector
+            </span>
+          </button>
+          <button
+            v-if="importable"
+            class="secondary-button"
+            :disabled="importBusy || !!importDisabledReason"
+            :title="importDisabledReason || 'Import CSV into this table'"
+            @click="chooseCsv"
+            aria-label="Import CSV"
+          >
+            <ToolIcon name="upload" /><span class="tool-label">
+              {{ importBusy ? "Reading CSV…" : "Import CSV" }}
+            </span>
+          </button>
+          <button
+            v-if="page && edits?.state === 'editable' && setIndex === 0"
+            class="secondary-button"
+            :disabled="busy || edits.submitting"
+            @click="grid?.addNewRow()"
+            title="Add row"
+            aria-label="Add row"
+          >
+            <ToolIcon name="add" /><span class="tool-label"> Add row </span>
+          </button>
+        </OverflowActions>
+      </div>
       <button
         class="panel-action"
         :aria-pressed="expanded"
+        :title="expanded ? 'Restore results' : 'Expand results'"
+        :aria-label="expanded ? 'Restore results' : 'Expand results'"
         @click="emit('toggleExpand')"
       >
-        {{ expanded ? "Restore results" : "Expand results" }}
+        <ToolIcon :name="expanded ? 'restore' : 'expand'" />
       </button>
     </div>
     <div
@@ -656,137 +786,36 @@ const outputStatus = computed(() => {
         />
       </div>
       <template v-else-if="hasData && result">
-        <div class="result-actions">
-          <span>{{ formatRows(result.sets[setIndex]?.rowCount ?? 0) }}</span>
-          <span>{{
-            formatColumns(result.sets[setIndex]?.columns.length ?? 0)
-          }}</span>
+        <div
+          v-if="
+            limitedLocalSort || exportMessage || importMessage || busyAction
+          "
+          class="result-actions"
+          role="group"
+        >
           <span v-if="limitedLocalSort" class="result-sort-scope" role="status"
             >Local sort · Loaded rows only</span
           >
           <span v-if="exportMessage" role="status">{{ exportMessage }}</span>
           <span v-if="importMessage" role="status">{{ importMessage }}</span>
-          <button
-            class="secondary-button result-find-toggle"
-            :title="shortcutLabel('find', 'Find in loaded rows')"
-            :aria-pressed="findOpen"
-            :disabled="previewing"
-            @click="findOpen ? closeFind() : openFind()"
-          >
-            Find
-          </button>
-          <button
-            class="secondary-button"
-            :disabled="previewing"
-            @click="grid?.openColumns()"
-          >
-            Columns<template v-if="hiddenColumnCount">
-              · {{ formatCount(hiddenColumnCount) }} hidden</template
-            >
-          </button>
-          <button
-            class="secondary-button"
-            :disabled="
-              previewing ||
-              (!result.sets[setIndex]?.rowCount && !edits?.inserts.length)
-            "
-            @click="grid?.openRowView()"
-          >
-            Row view
-          </button>
-          <button
-            class="secondary-button"
-            :aria-pressed="inspectorOpen"
-            :disabled="
-              !inspectorOpen &&
-              (previewing ||
-                (!result.sets[setIndex]?.rowCount && !edits?.inserts.length))
-            "
-            @click="grid?.toggleInspector()"
-          >
-            Inspector
-          </button>
-          <button
-            v-if="importable"
-            class="secondary-button"
-            :disabled="importBusy || !!importDisabledReason"
-            :title="importDisabledReason || 'Import CSV into this table'"
-            @click="chooseCsv"
-          >
-            {{ importBusy ? "Reading CSV…" : "Import CSV" }}
-          </button>
-          <button
-            v-if="page && edits?.state === 'editable' && setIndex === 0"
-            class="secondary-button"
-            :disabled="busy || edits.submitting"
-            @click="grid?.addNewRow()"
-          >
-            Add row
-          </button>
-          <div
-            ref="exportRoot"
-            class="result-export"
-            @keydown.esc.prevent="escapeExportMenu()"
-            @keydown.down.prevent="
-              exportMenuOpen ? moveExportMenu(1) : openExportMenu()
-            "
-            @keydown.up.prevent="
-              exportMenuOpen ? moveExportMenu(-1) : openExportMenu()
-            "
-            @focusout="exportFocusOut"
-          >
-            <button
-              ref="exportTrigger"
-              class="secondary-button"
-              aria-haspopup="menu"
-              :aria-expanded="exportMenuOpen"
-              :disabled="!!busyAction || previewing"
-              @click="toggleExportMenu"
-            >
-              {{
-                busyAction === "copy"
-                  ? "Copying…"
-                  : busyAction
-                    ? "Exporting…"
-                    : "Export loaded rows"
-              }}
-              <span aria-hidden="true">▾</span>
-            </button>
-            <div
-              v-if="exportMenuOpen"
-              ref="exportMenu"
-              class="menu"
-              role="menu"
-              aria-label="Export options"
-            >
-              <button
-                class="menu-item"
-                role="menuitem"
-                @click="chooseExport('csv')"
-              >
-                CSV
-              </button>
-              <button
-                class="menu-item"
-                role="menuitem"
-                @click="chooseExport('json')"
-              >
-                JSON
-              </button>
-              <button
-                class="menu-item"
-                role="menuitem"
-                @click="chooseExport('copy')"
-              >
-                Copy to clipboard
-              </button>
-            </div>
-          </div>
+
+          <span v-if="busyAction" role="status">{{
+            busyAction === "copy" ? "Copying…" : "Exporting…"
+          }}</span>
         </div>
+        <button
+          v-if="page && !filterOpen && (applied || pending)"
+          class="applied-filter"
+          :title="applied"
+          @click="filterOpen = true"
+        >
+          <span>{{ applied || "Filters" }}</span
+          ><strong v-if="pending">Not applied</strong>
+        </button>
         <!-- Filtering and ordering belong to a tab whose statement the pager
              owns; a statement the user typed is read, never rewritten. -->
         <ClauseBar
-          v-if="page"
+          v-if="page && filterOpen"
           :key="`${tabId}:${page.source.nodeId}`"
           v-model:draft="clauseDraft"
           :view="tableView(page)"

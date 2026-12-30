@@ -55,11 +55,12 @@ function chooseRecent(event: Event) {
   if (list.value) stageFilter(props.view, list.value);
   list.selectedIndex = 0;
 }
-function run(key: "filter" | "order") {
-  if (draft.value.filter !== props.filter && draft.value.order !== props.order)
-    emit("clauses", { ...draft.value });
-  else if (key === "filter") emit("filter", draft.value.filter);
-  else emit("order", draft.value.order);
+const pending = computed(
+  () =>
+    draft.value.filter !== props.filter || draft.value.order !== props.order,
+);
+function run() {
+  if (!props.busy) emit("clauses", { ...draft.value });
 }
 </script>
 <template>
@@ -88,20 +89,9 @@ function run(key: "filter" | "order") {
         autocomplete="off"
         :class="{ 'clause-pending': draft.filter !== filter }"
         :disabled="busy"
-        @keydown.enter.prevent="run('filter')"
+        @keydown.enter.prevent="run()"
         @keydown.esc.prevent="draft.filter = filter"
       />
-      <span v-if="draft.filter !== filter" class="clause-state" role="status"
-        >Not applied</span
-      >
-      <button
-        class="clause-action"
-        aria-label="Apply WHERE"
-        :disabled="busy || draft.filter === filter"
-        @click="emit('filter', draft.filter)"
-      >
-        Apply
-      </button>
       <button
         class="clause-action"
         aria-label="Clear WHERE"
@@ -110,6 +100,34 @@ function run(key: "filter" | "order") {
       >
         Clear
       </button>
+    </div>
+    <div class="clause">
+      <span aria-hidden="true">ORDER BY</span>
+      <input
+        v-model="draft.order"
+        placeholder="Columns and direction"
+        :list="suggestions + 'order'"
+        aria-label="ORDER BY clause"
+        title="Order these rows. Enter runs it."
+        spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        autocomplete="off"
+        :class="{ 'clause-pending': draft.order !== order }"
+        :disabled="busy"
+        @keydown.enter.prevent="run()"
+        @keydown.esc.prevent="draft.order = order"
+      />
+      <button
+        class="clause-action"
+        aria-label="Clear ORDER BY"
+        :disabled="busy || (!draft.order && !order)"
+        @click="emit('order', '')"
+      >
+        Clear
+      </button>
+    </div>
+    <div class="filter-actions">
       <button
         class="clause-action"
         aria-label="Undo filter"
@@ -131,42 +149,12 @@ function run(key: "filter" | "order") {
           {{ item }}
         </option>
       </select>
-    </div>
-    <div class="clause">
-      <span aria-hidden="true">ORDER BY</span>
-      <input
-        v-model="draft.order"
-        placeholder="Columns and direction"
-        :list="suggestions + 'order'"
-        aria-label="ORDER BY clause"
-        title="Order these rows. Enter runs it."
-        spellcheck="false"
-        autocapitalize="off"
-        autocorrect="off"
-        autocomplete="off"
-        :class="{ 'clause-pending': draft.order !== order }"
-        :disabled="busy"
-        @keydown.enter.prevent="run('order')"
-        @keydown.esc.prevent="draft.order = order"
-      />
-      <span v-if="draft.order !== order" class="clause-state" role="status"
-        >Not applied</span
-      >
-      <button
-        class="clause-action"
-        aria-label="Apply ORDER BY"
-        :disabled="busy || draft.order === order"
-        @click="emit('order', draft.order)"
-      >
-        Apply
-      </button>
-      <button
-        class="clause-action"
-        aria-label="Clear ORDER BY"
-        :disabled="busy || (!draft.order && !order)"
-        @click="emit('order', '')"
-      >
-        Clear
+
+      <span class="clause-state" role="status">{{
+        pending ? "Not applied" : ""
+      }}</span>
+      <button class="clause-action" :disabled="busy" @click="run">
+        Apply filters
       </button>
     </div>
   </div>

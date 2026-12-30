@@ -19,6 +19,7 @@
   background: var(--accent-soft);
 }
 .connection-node {
+  container-type: inline-size;
   /* Indented by the tree like any other node, and sized by the row rather
      than by `.explorer-node`'s full width, which the actions share. */
   width: auto;
@@ -57,6 +58,16 @@
   color: var(--secondary);
   font-size: 11px;
   padding-inline-end: 4px;
+}
+@container (max-width: 220px) {
+  .connection-state-badge {
+    flex-direction: column;
+    gap: 2px;
+    align-items: flex-end;
+  }
+  .connection-state-badge .prod-badge {
+    margin-right: 0;
+  }
 }
 .connection-state-badge:has([data-state="lost"]) {
   color: var(--danger);

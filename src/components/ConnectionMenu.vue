@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isProduction } from "../connections/production";
 import { computed, ref } from "vue";
 import { useMenu } from "./useMenu";
 import { useConnectionColors } from "../connections/colors";
@@ -55,7 +56,7 @@ function choose(id: string) {
     <button
       ref="trigger"
       class="toolbar-button database-trigger connection-trigger"
-      :aria-label="`Query connection: ${currentName}`"
+      :aria-label="`Query connection: ${currentName}${isProduction(current) ? ' · Production' : ''}`"
       :title="currentName"
       aria-haspopup="menu"
       :aria-expanded="open"
@@ -69,6 +70,7 @@ function choose(id: string) {
         :style="{ background: colorOf(current) }"
         aria-hidden="true"
       ></span
+      ><span v-if="isProduction(current)" class="prod-badge">PROD</span
       ><span class="connection-menu-name">{{ currentName }}</span
       ><span aria-hidden="true">▾</span>
     </button>
@@ -115,6 +117,7 @@ function choose(id: string) {
           :style="{ background: colorOf(profile.id) || undefined }"
           aria-hidden="true"
         ></span
+        ><span v-if="isProduction(profile.id)" class="prod-badge">PROD</span
         ><span class="connection-menu-name">{{ profile.name }}</span
         ><abbr
           v-if="profile.readOnly"

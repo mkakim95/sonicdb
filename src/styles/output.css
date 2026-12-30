@@ -13,19 +13,21 @@
   display: none;
 }
 .output-header {
-  height: 40px;
+  min-height: 36px;
+  flex-wrap: wrap;
+  row-gap: 3px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 17px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
 .output-header > [role="tablist"] {
   display: flex;
-  height: 100%;
-  gap: 22px;
+  height: 35px;
+  gap: 14px;
 }
 .output-header > [role="tablist"] > [role="tab"] {
   padding: 0 1px;
@@ -224,4 +226,93 @@
 }
 .plan-skew {
   color: var(--syntax-number);
+}
+.result-tools {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin-left: auto;
+}
+.result-tools button,
+.output-header .result-pin,
+.output-header .panel-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  min-height: 27px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.result-tools button:is([aria-pressed="true"], :hover:not(:disabled)),
+.output-header .result-pin:is([aria-pressed="true"], :hover),
+.output-header .panel-action:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: var(--control-border);
+}
+.output-header .result-pin[aria-pressed="true"] .tool-icon {
+  fill: var(--accent);
+}
+.many-results .result-tabs-row {
+  order: 5;
+  flex: 1 0 100%;
+  margin: 0;
+  padding-bottom: 4px;
+}
+.single-result .result-tabs-row {
+  min-width: 100px;
+}
+.single-result .result-tab-item {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.single-result .result-tab-detail:not(:has(span)),
+.single-result .result-tab-time {
+  display: none;
+}
+.output-header .output-status:not(.sr-only) {
+  white-space: nowrap;
+  padding-inline: 5px;
+}
+@container (max-width:1050px) {
+  .result-tools > .has-hidden-columns {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .result-tools
+    > button:not(.result-find-toggle):not([aria-label="Filter"])
+    .tool-label {
+    display: none;
+  }
+}
+@container (max-width:680px) {
+  .result-tools > button .tool-label {
+    display: none;
+  }
+  .output-header {
+    padding: 0 5px;
+  }
+  .output-header > [role="tablist"] {
+    gap: 9px;
+  }
+  .output-header .result-tabs-row {
+    gap: 2px;
+  }
+  .result-tools button,
+  .output-header .panel-action,
+  .output-header .result-pin {
+    padding-inline: 4px;
+  }
+  .output-header > .panel-action {
+    margin-left: 1px;
+  }
+}
+@container (max-width:490px) {
+  .output-header > [role="tablist"] > button:disabled {
+    display: none;
+  }
 }

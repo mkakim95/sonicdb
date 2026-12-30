@@ -313,6 +313,7 @@ test("persists a renamed, reordered PostgreSQL table and restores its page after
   await tree.getByRole("treeitem", { name: "public" }).click();
   await tree.getByRole("treeitem", { name: "orders" }).dblclick();
   await expect(pager(page)).toBeVisible();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await page.getByLabel("WHERE clause").fill("id > 10");
   await page.getByLabel("WHERE clause").press("Enter");
   await page.getByLabel("ORDER BY clause").fill("id DESC");

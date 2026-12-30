@@ -55,9 +55,15 @@ export function useWorkbenchLayout(scale = () => 1) {
       Math.min(MAX_SIDEBAR_WIDTH, windowWidth.value / scale() - 580),
     ),
   );
-  const resultsMax = computed(() =>
-    Math.max(MIN_RESULTS_HEIGHT, windowHeight.value / scale() - 330),
-  );
+  const resultsMax = computed(() => {
+    const height = windowHeight.value / scale();
+    // Allow room for a data row even when result tabs and read-only hints wrap.
+    return Math.max(
+      MIN_RESULTS_HEIGHT,
+      Math.min(200, height / 2),
+      height - 330,
+    );
+  });
   const saved = readSavedLayout();
   const preferredSidebarWidth = ref(
     Math.max(

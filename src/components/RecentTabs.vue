@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { SearchCursor } from "@codemirror/search";
+import type { Text } from "@codemirror/state";
 import { useModalDialog } from "../platform/useModalDialog";
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import { macKeyboard } from "../platform/shortcutLabels";
@@ -8,11 +10,12 @@ import type { TabSummary } from "../editor/useWorkspace";
 /**
  * ⌘E, the reference's Recent Files for tabs: the tabs by when they were last
  * in front, the one before this already chosen, so ⌘E then Enter goes back.
- * Typing narrows the list by title.
+ * Search titles, destinations and SQL without copying full scripts.
  */
 const props = defineProps<{
   /** Most recent first; the tab in front is the first of them. */
   tabs: TabSummary[];
+  documentOf: (id: string) => Text | undefined;
   colorOf: (id: string) => string;
   detailOf: (id: string) => string;
 }>();
@@ -26,9 +29,21 @@ const active = ref(0);
 const shown = computed(() => {
   const wanted = filter.value.trim().toLowerCase();
   return wanted
-    ? props.tabs.filter((tab) =>
-        `${tab.title} ${props.detailOf(tab.id)}`.toLowerCase().includes(wanted),
-      )
+    ? props.tabs.filter((tab) => {
+        if (
+          `${tab.title} ${props.detailOf(tab.id)}`
+            .toLowerCase()
+            .includes(wanted)
+        )
+          return true;
+        const doc = props.documentOf(tab.id);
+        return (
+          doc &&
+          !new SearchCursor(doc, wanted, 0, doc.length, (s) =>
+            s.toLowerCase(),
+          ).next().done
+        );
+      })
     : props.tabs;
 });
 
@@ -42,6 +57,7 @@ async function open() {
 }
 function close() {
   modal.close();
+  filter.value = "";
 }
 function reveal() {
   void nextTick(() =>
@@ -93,7 +109,7 @@ defineExpose({ open });
       aria-controls="recent-tabs"
       aria-expanded="true"
       :aria-activedescendant="shown[active] ? `recent-${active}` : undefined"
-      placeholder="Recent tabs"
+      placeholder="Search tabs, connections or SQL"
       autocapitalize="off"
       autocorrect="off"
       spellcheck="false"

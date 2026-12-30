@@ -1309,6 +1309,7 @@ test("an edit abandoned before filtering never lands on the row the filter shows
   await cell(page, 1, "name").dblclick();
   await page.getByRole("textbox", { name: "Edit name" }).press("Escape");
   // Nothing changed, so filtering does not ask; the grid now shows id 2 first.
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await page.getByLabel("WHERE clause").fill(`"id" = E'2'`);
   await page.getByLabel("WHERE clause").press("Enter");
   await expect(cell(page, 1, "name")).toHaveText("b");
@@ -2157,9 +2158,7 @@ test("copies staged and inserted values with exact types and confirms a bulk rev
       { id: 2, name: "staged" },
       { id: 3, name: "new" },
     ]);
-  await page
-    .getByRole("button", { name: "Export loaded rows", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.getByRole("menuitem", { name: "Copy to clipboard" }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__copied))
@@ -2182,6 +2181,7 @@ test("filters table rows by exact values and NULL from the cell menu", async ({
   await openTable(page, "accounts");
   await cell(page, 1, "id").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Filter by value" }).click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await expect(page.getByLabel("WHERE clause")).toHaveValue('"id" = 1');
   await cell(page, 1, "note").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Filter IS NULL" }).click();
@@ -2278,6 +2278,7 @@ test("CSV upload shows real progress and stays open until cancellation is confir
 test("compound filters preserve drafts", async ({ page }) => {
   await native(page);
   await openTable(page, "accounts");
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   await where.fill("id = 1 OR id = 2");
   const before = await sql(page);
@@ -2288,7 +2289,7 @@ test("compound filters preserve drafts", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Add to filter (AND)" }).click();
   await expect(where).toHaveValue('(id = 1 OR id = 2) AND ("id" = 1)');
   expect(await sql(page)).toEqual(before);
-  await page.getByLabel("Apply WHERE").click();
+  await page.getByRole("button", { name: "Apply filters" }).click();
   await expect
     .poll(async () => (await sql(page)).length)
     .toBe(before.length + 1);
@@ -2317,6 +2318,7 @@ test("late range filter cannot mutate a different tab", async ({ page }) => {
   await page.getByRole("button", { name: "New SQL tab" }).click();
   await page.waitForTimeout(450);
   await page.getByRole("tab", { name: "public.accounts", exact: true }).click();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   await expect(page.getByLabel("WHERE clause")).toHaveValue("");
   expect(await sql(page)).toEqual(before);
   await cell(page, 1, "id").click({ button: "right" });
@@ -2333,6 +2335,7 @@ test("cancelled clear preserves draft and filter history", async ({ page }) => {
   const input = page.getByRole("textbox", { name: "Edit name" });
   await input.fill("Ann");
   await input.press("Enter");
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
   const where = page.getByLabel("WHERE clause");
   await where.fill("id > 7");
   const before = await sql(page);

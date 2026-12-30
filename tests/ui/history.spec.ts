@@ -212,9 +212,9 @@ test("recalls a statement into a new tab without touching the open document", as
     "aria-selected",
     "true",
   );
-  await expect(sqlTabs.getByRole("tab").nth(1)).toHaveText(
-    /Warehouse — console/,
-  );
+  await expect(
+    sqlTabs.getByRole("tab").nth(1).locator(".tab-context"),
+  ).toHaveText("Warehouse · analytics");
   // The statement's own connection comes with it, so running it again does
   // not need the user to remember which database it belongs to.
   await expect(page.getByLabel("Query connection")).toHaveAttribute(
@@ -298,6 +298,7 @@ test("stays inside the narrowest window the workbench supports", async ({
 }) => {
   await page.setViewportSize({ width: 420, height: 720 });
   await native(page);
+  await page.getByRole("button", { name: "More query actions" }).click();
   await page.getByRole("button", { name: "History" }).click();
   const overflow = await dialog(page).evaluate((element) => ({
     scrollWidth: element.scrollWidth,
@@ -316,6 +317,7 @@ test("the entries are drawn, not collapsed, in a window the size of the app's ow
 }) => {
   await page.setViewportSize({ width: 940, height: 630 });
   await native(page);
+  await page.getByRole("button", { name: "More query actions" }).click();
   await page.getByRole("button", { name: "History" }).click();
   await expect(dialog(page).getByText("SELECT * FROM orders")).toBeVisible();
   const scroll = dialog(page).locator(".history-scroll");

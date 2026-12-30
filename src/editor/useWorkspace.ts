@@ -297,6 +297,10 @@ export function useWorkspace(
 
   return {
     tabs,
+    activeDocument,
+    documents: computed(
+      () => new Map(model.value.tabs.map((tab) => [tab.id, tab.state.doc])),
+    ),
     activeTab,
     editorTab,
     activeId,

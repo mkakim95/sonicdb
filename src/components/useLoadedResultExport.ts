@@ -7,7 +7,6 @@ import { formatGridCopy } from "../queries/gridCopy";
 import { copyErrorText, resultErrorText } from "../queries/resultError";
 import { resultApi, type ResultDescriptor } from "../queries/results";
 import type { QueryOutcome } from "../queries/sessions";
-import { useMenu } from "./useMenu";
 
 type LoadedExportAction = "csv" | "json" | "copy";
 
@@ -16,7 +15,6 @@ export function useLoadedResultExport({
   outcome,
   previewing,
   setIndex,
-  exportTrigger,
   edits,
 }: {
   result: Readonly<Ref<ResultDescriptor | undefined>>;
@@ -24,28 +22,11 @@ export function useLoadedResultExport({
   previewing: Readonly<Ref<boolean>>;
   setIndex: Readonly<Ref<number>>;
   edits: () => GridEdits | undefined | null;
-  exportTrigger: Readonly<Ref<HTMLButtonElement | null>>;
 }) {
   const busyAction = ref<LoadedExportAction | null>(null);
   const exportMessage = ref("");
-  const {
-    root: exportRoot,
-    menu: exportMenu,
-    open: exportMenuOpen,
-    move: moveExportMenu,
-    openMenu: openExportMenu,
-    closeMenu: closeExportMenu,
-    onEscape: escapeExportMenu,
-    onFocusOut: exportFocusOut,
-  } = useMenu(() => exportTrigger.value);
   let generation = 0;
-  function toggleExportMenu() {
-    if (previewing.value) return;
-    if (exportMenuOpen.value) closeExportMenu();
-    else void openExportMenu();
-  }
   function chooseExport(action: LoadedExportAction) {
-    closeExportMenu();
     if (action === "copy") void copyResult();
     else void exportResult(action);
   }
@@ -140,20 +121,11 @@ export function useLoadedResultExport({
     generation++;
     exportMessage.value = "";
     busyAction.value = null;
-    closeExportMenu(false);
   }
 
   return {
     busyAction,
     exportMessage,
-    exportRoot,
-    exportMenu,
-    exportMenuOpen,
-    moveExportMenu,
-    openExportMenu,
-    escapeExportMenu,
-    exportFocusOut,
-    toggleExportMenu,
     chooseExport,
     resetLoadedExport,
   };

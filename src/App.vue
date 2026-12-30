@@ -14,7 +14,10 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
+import { isProduction } from "./connections/production";
+import { sqlRelationName } from "./queries/resultTabPresentation";
 import { currentConsoleTarget } from "./editor/consoleTarget";
+import ToolIcon from "./components/ToolIcon.vue";
 import ResultOutput from "./components/ResultOutput.vue";
 import QueryControls from "./components/QueryControls.vue";
 import CommandPalette from "./components/CommandPalette.vue";
@@ -516,7 +519,7 @@ function openConsole(request: ConsoleRequest) {
 }
 
 function duplicateTab(id: string) {
-  const source = tabs.value.find((tab) => tab.id === id);
+  const source = namedTabs.value.find((tab) => tab.id === id);
   const state = getState(id);
   if (!source || !state) return;
   editor.value?.captureScroll();
@@ -610,9 +613,48 @@ const tabContext = (id: string, title: string) => {
     .filter((name) => name && name !== titleContext)
     .join(" · ");
 };
+// Derive labels without renaming saved drafts or triggering autosave.
+// Only scan a bounded prefix, and reuse names for inactive documents.
+function documentOf(id: string) {
+  return id === activeId.value
+    ? workspace.activeDocument.value
+    : workspace.documents.value.get(id);
+}
+const cachedNames = new WeakMap<
+  typeof workspace.activeDocument.value,
+  { engine: ConnectionProfile["engine"]; name?: string }
+>();
+function relationFor(id: string) {
+  const doc = documentOf(id);
+  if (!doc?.length) return;
+  const engine = profileForTab(id)?.engine ?? "postgresql";
+  const cached = cachedNames.get(doc);
+  if (cached?.engine === engine) return cached.name;
+  const name = sqlRelationName(doc.sliceString(0, 4096), engine)?.trim();
+  cachedNames.set(doc, { engine, name });
+  return name;
+}
+const activeRelation = computed(() =>
+  activeTab.value.auto ? relationFor(activeId.value) : undefined,
+);
+const namedTabs = computed(() => {
+  const taken = new Set(tabs.value.map((tab) => tab.title));
+  return tabs.value.map((tab) => {
+    if (!tab.auto || tab.table || tab.file || tab.diagram) return tab;
+    const name =
+      tab.id === activeId.value ? activeRelation.value : relationFor(tab.id);
+    if (!name) return tab;
+    let title = name;
+    for (let i = 2; taken.has(title); i++) title = name + " " + i;
+    taken.add(title);
+    return { ...tab, title };
+  });
+});
 watch(
   [
-    () => activeTab.value.title,
+    () =>
+      namedTabs.value.find((tab) => tab.id === activeId.value)?.title ??
+      activeTab.value.title,
     () => profileForTab(activeId.value)?.name ?? "No connection",
   ],
   ([title, connection]) =>
@@ -622,6 +664,7 @@ watch(
 const tabState = (id: string) => {
   const s = sessions.states[id];
   return {
+    production: isProduction(profileForTab(id)?.id),
     running: !!s?.busy,
     transaction: !!s?.snapshot?.connected && s.snapshot.transaction !== "none",
     edits: edits.count(id) > 0,
@@ -636,6 +679,7 @@ const tabDetail = (id: string) => {
   // tells dev, staging and prod apart.
   return [
     getFile(id)?.path,
+    isProduction(profile.id) && "PROD",
     profile.name,
     profile.kube && `k8s ${kubeRouteLabel(profile.kube)}`,
     diagram
@@ -651,9 +695,10 @@ const tabDetail = (id: string) => {
 };
 const recentTabs =
   useTemplateRef<InstanceType<typeof RecentTabs>>("recentTabs");
-const recentSummaries = computed(() =>
-  recent.value.flatMap((id) => tabs.value.filter((tab) => tab.id === id)),
-);
+const recentSummaries = computed(() => {
+  const byId = new Map(namedTabs.value.map((tab) => [tab.id, tab]));
+  return recent.value.flatMap((id) => byId.get(id) ?? []);
+});
 const connectionManager =
   useTemplateRef<InstanceType<typeof ConnectionManager>>("connectionManager");
 const resultOutput =
@@ -983,6 +1028,58 @@ function revealEditor() {
 }
 
 const tableTab = computed(() => !!getTable(activeId.value));
+// Measure the space below the toolbar, including when controls wrap at high zoom.
+const split = useTemplateRef<HTMLElement>("split");
+const available = ref(0);
+const compact = ref(false);
+watch(
+  split,
+  (el, _, cleanup) => {
+    if (!el) return;
+    const measure = () => {
+      available.value = el.clientHeight - 1;
+      compact.value = el.clientWidth < 800;
+    };
+    // Switching the toolbar layout can change the space being observed.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    observer.observe(el);
+    measure();
+    cleanup(() => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    });
+  },
+  { flush: "post" },
+);
+const tableHeights = reactive(new WeakMap<object, number>());
+const splitMax = computed(() =>
+  activePage.value ? Math.max(130, available.value - 56) : resultsMax.value,
+);
+const splitHeight = computed(() => {
+  const page = activePage.value;
+  if (!page) return resultsHeight.value;
+  const lines = Math.min(5, workspace.activeDocument.value.lines);
+  const desired = Math.max(
+    70,
+    36 + lines * preferences.values.editorFontSize * 1.6,
+  );
+  return Math.min(
+    splitMax.value,
+    Math.max(130, tableHeights.get(page) ?? available.value - desired),
+  );
+});
+function resizeSplit(height?: number) {
+  const page = activePage.value;
+  if (page) {
+    if (height === undefined) tableHeights.delete(page);
+    else tableHeights.set(page, height);
+  } else if (height === undefined) resetResultsHeight();
+  else resultsHeight.value = height;
+}
 if (!tableTab.value && !activeTab.value.diagram)
   modes.set(activeId.value, storedMode.value);
 watch(
@@ -1238,7 +1335,7 @@ const paletteCommands = computed(() =>
     :inert="closingApp"
     :style="{
       '--sidebar-width': `${sidebarWidth}px`,
-      '--results-height': `${resultsHeight}px`,
+      '--results-height': `${splitHeight}px`,
     }"
   >
     <div class="workspace-body">
@@ -1281,7 +1378,7 @@ const paletteCommands = computed(() =>
       >
         <WorkspaceTabs
           ref="workspaceTabs"
-          :tabs="tabs"
+          :tabs="namedTabs"
           :active-id="activeId"
           :tab-color="tabColor"
           :tab-read-only="tabReadOnly"
@@ -1323,6 +1420,7 @@ const paletteCommands = computed(() =>
         <QueryControls
           v-if="!activeTab.diagram"
           ref="queryControls"
+          :compact="compact"
           :can-new-console="!!consoleDestination()"
           @new-console="newConsole"
           :session="session"
@@ -1421,93 +1519,93 @@ const paletteCommands = computed(() =>
             Cancel
           </button>
         </div>
-        <section
-          v-if="!activeTab.diagram"
-          v-show="verticalMode !== 'results'"
-          id="sql-region"
-          class="editor-region"
-          aria-label="Query editor"
-        >
-          <SqlEditor
-            ref="editor"
-            :tab="editorTab"
-            :table-tab="tableTab"
-            :busy="session.busy"
-            :error="errorPosition"
-            :engine="activeEngine"
-            :completion="completion"
-            :profile="activeProfile"
-            :database="activeDatabase"
-            @open="openTableRows"
-            @reveal="connectionManager?.revealTable($event)"
-            :appearance="editorAppearance"
-            @change="updateEditor"
-            @scroll="saveScroll"
-            @ready="editorReady"
+        <div class="sql-split" ref="split" v-if="!activeTab.diagram">
+          <section
+            v-show="verticalMode !== 'results'"
+            id="sql-region"
+            class="editor-region"
+            aria-label="Query editor"
+          >
+            <SqlEditor
+              ref="editor"
+              :tab="editorTab"
+              :table-tab="tableTab"
+              :busy="session.busy"
+              :error="errorPosition"
+              :engine="activeEngine"
+              :completion="completion"
+              :profile="activeProfile"
+              :database="activeDatabase"
+              @open="openTableRows"
+              @reveal="connectionManager?.revealTable($event)"
+              :appearance="editorAppearance"
+              @change="updateEditor"
+              @scroll="saveScroll"
+              @ready="editorReady"
+            />
+          </section>
+          <ResizeHandle
+            v-show="verticalMode === 'split'"
+            label="Resize results"
+            axis="y"
+            :value="splitHeight"
+            :min="130"
+            :max="splitMax"
+            reverse
+            @change="resizeSplit($event)"
+            @dblclick="resizeSplit()"
           />
-        </section>
-        <ResizeHandle
-          v-if="!activeTab.diagram"
-          v-show="verticalMode === 'split'"
-          label="Resize results"
-          axis="y"
-          :value="resultsHeight"
-          :min="130"
-          :max="resultsMax"
-          reverse
-          @change="resultsHeight = $event"
-          @dblclick="resetResultsHeight"
-        />
-        <ResultOutput
-          v-if="!activeTab.diagram"
-          ref="resultOutput"
-          v-model:inspector-open="inspector.open"
-          v-model:inspector-width="inspector.width"
-          :expanded="verticalMode === 'results'"
-          @toggle-expand="toggleVertical('results')"
-          :key="activeId"
-          :tab-id="activeId"
-          :order-error="orderError"
-          :outcome="session.outcome"
-          :latest-execution="session.latestExecution"
-          :tabs="session.results"
-          :selected-set-index="session.selectedSetIndex"
-          :busy="session.busy || orderBusy"
-          :can-navigate="canNavigate"
-          :page="
-            !session.outcome ||
-            session.outcome?.result?.resultId === session.latestResultId
-              ? activePage
-              : null
-          "
-          :can-load="!!session.profileId && !session.busy && !session.closing"
-          :edits="session.outcome?.status === 'running' ? null : activeEdits"
-          :import-target="activeCsvTarget"
-          :import-disabled-reason="csvImportDisabledReason"
-          @imported="guarded(() => reloadPage(activeId))"
-          @selection-summary="selectionSummary = $event"
-          @export-query="openQueryExport($event)"
-          @navigate="navigateError"
-          @goto="guarded(() => goToPage($event))"
-          @resize="guarded(() => resizePage($event))"
-          @count="guarded(() => countPage($event))"
-          @sort="guarded(() => sortPage($event))"
-          @clauses="guarded(() => applyClauses($event))"
-          @filter="guarded(() => filterPage($event))"
-          @order="guarded(() => orderPage($event))"
-          @stabilize-order="guarded(stabilizeOrder)"
-          @load="guarded(loadRestoredPage)"
-          @open-row="openRelatedRow"
-          @select-tab="
-            (resultId, setIndex) =>
-              sessions.selectResult(activeId, resultId, setIndex)
-          "
-          @close-tab="closeResult"
-          @pin-tab="
-            (resultId, setIndex) =>
-              sessions.toggleResultPin(activeId, resultId, setIndex)
-          "
-        />
+          <ResultOutput
+            ref="resultOutput"
+            :compact="compact"
+            v-model:inspector-open="inspector.open"
+            v-model:inspector-width="inspector.width"
+            :expanded="verticalMode === 'results'"
+            @toggle-expand="toggleVertical('results')"
+            :key="activeId"
+            :tab-id="activeId"
+            :order-error="orderError"
+            :outcome="session.outcome"
+            :latest-execution="session.latestExecution"
+            :tabs="session.results"
+            :selected-set-index="session.selectedSetIndex"
+            :busy="session.busy || orderBusy"
+            :can-navigate="canNavigate"
+            :page="
+              !session.outcome ||
+              session.outcome?.result?.resultId === session.latestResultId
+                ? activePage
+                : null
+            "
+            :can-load="!!session.profileId && !session.busy && !session.closing"
+            :edits="session.outcome?.status === 'running' ? null : activeEdits"
+            :import-target="activeCsvTarget"
+            :import-disabled-reason="csvImportDisabledReason"
+            @imported="guarded(() => reloadPage(activeId))"
+            @selection-summary="selectionSummary = $event"
+            @export-query="openQueryExport($event)"
+            @navigate="navigateError"
+            @goto="guarded(() => goToPage($event))"
+            @resize="guarded(() => resizePage($event))"
+            @count="guarded(() => countPage($event))"
+            @sort="guarded(() => sortPage($event))"
+            @clauses="guarded(() => applyClauses($event))"
+            @filter="guarded(() => filterPage($event))"
+            @order="guarded(() => orderPage($event))"
+            @stabilize-order="guarded(stabilizeOrder)"
+            @load="guarded(loadRestoredPage)"
+            @open-row="openRelatedRow"
+            @select-tab="
+              (resultId, setIndex) =>
+                sessions.selectResult(activeId, resultId, setIndex)
+            "
+            @close-tab="closeResult"
+            @pin-tab="
+              (resultId, setIndex) =>
+                sessions.toggleResultPin(activeId, resultId, setIndex)
+            "
+          />
+        </div>
       </section>
     </div>
     <footer class="status-bar">
@@ -1552,7 +1650,9 @@ const paletteCommands = computed(() =>
             :title="shortcutLabel('toggleTree', 'Toggle connections')"
             @click="toggleTree"
           >
-            {{ sidebarHidden ? "Show connections" : "Hide connections" }}
+            <ToolIcon name="sidebar" /><span class="sr-only">{{
+              sidebarHidden ? "Show connections" : "Hide connections"
+            }}</span>
           </button>
         </div>
         <button
@@ -1560,7 +1660,7 @@ const paletteCommands = computed(() =>
           :title="shortcutLabel('palette', 'Command palette')"
           @click="palette?.open()"
         >
-          Commands
+          <ToolIcon name="commands" /><span class="sr-only">Commands</span>
         </button>
         <button
           class="settings-toggle"
@@ -1621,6 +1721,7 @@ const paletteCommands = computed(() =>
     <RecentTabs
       ref="recentTabs"
       :tabs="recentSummaries"
+      :document-of="documentOf"
       :color-of="tabColor"
       :detail-of="tabDetail"
       @choose="activateTab"

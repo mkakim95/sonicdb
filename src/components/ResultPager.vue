@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ToolIcon from "./ToolIcon.vue";
 import { computed } from "vue";
 import { formatCount } from "../formatCount";
 import {
@@ -75,7 +76,7 @@ const lastPageOffset = computed(() =>
       :disabled="busy"
       @click="emit('stabilizeOrder')"
     >
-      Add row key
+      <ToolIcon name="key" /><span class="pager-key-text">Add row key</span>
     </button>
     <!-- The `+` is a lower bound the pager got for free. Making it
          exact costs a count over the whole relation, so it is asked
@@ -111,7 +112,7 @@ const lastPageOffset = computed(() =>
       ›|
     </button>
     <label class="pager-size"
-      >Rows
+      ><span>Rows</span>
       <select
         aria-label="Rows per page"
         :value="page.size"
