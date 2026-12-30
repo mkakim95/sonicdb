@@ -56,6 +56,7 @@
 .csv-import-body {
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 12px 22px;
 }
 .csv-import-options {
@@ -282,6 +283,7 @@
   list-style: none;
   max-height: min(340px, calc(var(--ui-viewport-height) - 160px));
   overflow: auto;
+  overscroll-behavior: contain;
 }
 .palette-list li:not(.palette-group),
 .palette-shortcuts div {
@@ -291,6 +293,7 @@
 .palette-list li:not(.palette-group) {
   cursor: pointer;
   border-radius: 4px;
+  transition: background-color var(--motion-fast) var(--motion-ease);
 }
 .palette-list [role="option"][aria-selected="true"] {
   background: var(--accent-soft);

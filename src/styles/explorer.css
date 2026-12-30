@@ -27,6 +27,7 @@
   flex-shrink: 0;
   max-height: 30%;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 0 8px 6px;
 }
 .explorer-hit {
@@ -47,6 +48,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding-bottom: 6px;
 }
 .explorer-node {
@@ -62,6 +64,7 @@
 }
 .explorer-node.selected {
   background: var(--selection);
+  transition: none;
 }
 /* Icons share one column so names align from database through column rows. */
 .tree-icon,
@@ -88,12 +91,23 @@
   background: var(--accent-soft);
 }
 .explorer-twisty {
-  /* Solid triangles: the outline glyphs read as one faint dot at this size,
-     leaving open and closed nodes indistinguishable. */
+  /* Solid triangle rotated smoothly on expand: outline glyphs read as a faint
+     dot at this size, leaving open and closed nodes hard to tell apart. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 11px;
+  height: 11px;
   flex-shrink: 0;
   font-size: 8px;
+  line-height: 1;
   color: var(--muted);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+[aria-expanded="true"] > .explorer-twisty {
+  transform: rotate(90deg);
 }
 .explorer-name {
   flex: 0 1 auto;
@@ -178,22 +192,35 @@
 }
 .explorer-actions {
   position: absolute;
-  top: 2px;
+  top: 50%;
   right: 4px;
-  padding: 0 4px;
+  transform: translateY(-50%);
+  padding: 0 5px;
   height: 20px;
+  border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface);
   color: var(--secondary);
+  box-shadow: 0 1px 3px color-mix(in srgb, #000 24%, transparent);
+  opacity: 0;
   visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    visibility var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 .tree-slot:hover .explorer-actions,
 .tree-slot:focus-within .explorer-actions {
+  opacity: 1;
   visibility: visible;
+  pointer-events: auto;
 }
-.tree-slot:hover .explorer-node,
-.tree-slot:focus-within .explorer-node {
-  padding-right: 26px;
+.explorer-actions:hover {
+  border-color: var(--control-border);
+  color: var(--text);
 }
 .submenu {
   overflow-y: auto;

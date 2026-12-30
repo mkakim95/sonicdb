@@ -1006,7 +1006,7 @@ defineExpose({
       :aria-rowcount="displayCount + 1"
       :aria-colcount="columns.length"
       tabindex="0"
-      @scroll="scroll"
+      @scroll.passive="scroll"
       @keydown="move"
       @paste="pasteRange"
       @contextmenu="contextMenu($event)"

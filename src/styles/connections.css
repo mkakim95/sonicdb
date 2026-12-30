@@ -13,6 +13,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  transition: background-color var(--motion-fast) var(--motion-ease);
 }
 .connection-item:hover,
 .connection-item:focus-within {
@@ -105,12 +106,17 @@
   width: min(600px, calc(var(--ui-viewport-width) - 32px));
   max-height: min(calc(var(--ui-viewport-height) * 0.9), 850px);
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 24px;
   background: var(--editor);
   color: var(--text);
   box-shadow: var(--shadow);
+}
+.connection-dialog[open],
+.connection-delete-dialog[open] {
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .connection-dialog {
   padding: 0;
@@ -147,6 +153,11 @@
 .connection-dialog::backdrop,
 .connection-delete-dialog::backdrop {
   background: var(--backdrop);
+  backdrop-filter: blur(2px);
+}
+.connection-dialog[open]::backdrop,
+.connection-delete-dialog[open]::backdrop {
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .connection-dialog h2,
 .connection-delete-dialog h2 {
@@ -394,6 +405,11 @@
   border-radius: 5px;
   padding: 4px 6px;
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease);
 }
 .connection-color-picker label:has(:checked) {
   border-color: var(--accent);

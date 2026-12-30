@@ -221,6 +221,7 @@ function closeOnAuxClick(event: MouseEvent, id: string) {
   if (event.button === 1) emit("close", id);
 }
 let draggedTab = "";
+const draggingId = ref("");
 const insertion = ref({ id: "", after: false });
 function dragOver(event: DragEvent, id: string) {
   if (!draggedTab || draggedTab === id) {
@@ -246,10 +247,12 @@ function dragLeave(event: DragEvent, id: string) {
 }
 function endDrag() {
   draggedTab = "";
+  draggingId.value = "";
   insertion.value.id = "";
 }
 function startTabDrag(event: DragEvent, id: string) {
   draggedTab = id;
+  draggingId.value = id;
   event.dataTransfer?.setData("text/plain", id);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
 }
@@ -336,7 +339,7 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
       class="sql-tabs"
       :class="{ 'fade-left': hiddenLeft, 'fade-right': hiddenRight }"
       @wheel="wheel"
-      @scroll="updateEdges"
+      @scroll.passive="updateEdges"
       role="tablist"
       aria-label="SQL tabs"
     >
@@ -352,6 +355,7 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
             production: tab.state.production,
             'table-tab': tab.table,
             colored: !!tab.color,
+            dragging: draggingId === tab.id,
             'insert-before': insertion.id === tab.id && !insertion.after,
             'insert-after': insertion.id === tab.id && insertion.after,
           },

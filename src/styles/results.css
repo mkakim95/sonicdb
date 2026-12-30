@@ -32,6 +32,7 @@
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   flex-wrap: wrap;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .result-sort-scope {
   padding: 2px 6px;
@@ -49,6 +50,7 @@
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   font-size: 12px;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .clause {
   display: flex;
@@ -170,6 +172,7 @@
   --grid-header-indicator-end: 18px;
   position: relative;
   overflow: auto;
+  overscroll-behavior: contain;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -304,6 +307,7 @@
   height: var(--grid-row-height);
   font-size: 12px;
   line-height: 28px;
+  contain: style;
 }
 .grid-row-number {
   border-bottom: 1px solid var(--grid-border, var(--border));
@@ -447,6 +451,7 @@
 .row-view-table {
   max-height: min(360px, calc(var(--ui-viewport-height) * 0.45));
   overflow: auto;
+  overscroll-behavior: contain;
 }
 .row-view-table table {
   width: 100%;
@@ -529,6 +534,9 @@
   width: 16px;
   align-self: center;
   flex: none;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease);
 }
 .json-node-actions::before {
   content: "⋯";
@@ -589,6 +597,7 @@
     12px/20px "SFMono-Regular",
     Consolas,
     monospace;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .applied-filter span {
   overflow: hidden;

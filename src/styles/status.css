@@ -53,6 +53,7 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: var(--shadow);
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .diagnostics strong {
   font-size: 12px;

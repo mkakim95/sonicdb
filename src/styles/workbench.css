@@ -68,6 +68,17 @@
   color: var(--secondary);
   position: relative;
   min-width: 120px;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease);
+}
+.tab-item.dragging {
+  opacity: 0.45;
+}
+:where(.tab-item:not(.active):not(.colored):not(.production)):hover {
+  background: color-mix(in srgb, var(--editor) 55%, var(--surface));
+  color: var(--text);
 }
 .tab-item.active {
   background: var(--editor);
@@ -142,6 +153,12 @@
   border-radius: 4px;
   font-size: 17px;
   color: var(--muted);
+  opacity: 0.55;
+}
+.tab-item:hover .tab-close,
+.tab-item.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
 }
 .new-tab {
   margin: 7px 9px;
@@ -173,6 +190,7 @@
   border-bottom: 1px solid var(--border);
   color: var(--secondary);
   font-size: 12px;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .query-export-banner span {
   flex: 1;
@@ -332,6 +350,9 @@
   border-radius: 5px;
   background: var(--panel);
   overflow: hidden;
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease);
 }
 .result-tab-item:has([aria-selected="true"]) {
   border-color: var(--accent);
@@ -435,11 +456,20 @@
   background: var(--border);
   touch-action: none;
   z-index: 2;
+  transition: background-color var(--motion-fast) var(--motion-ease);
 }
 .resize-handle:after {
   content: "";
   position: absolute;
   z-index: 3;
+  background: transparent;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+.resize-handle:hover:not(.dragging)::after {
+  transition-delay: 50ms;
+}
+.resize-handle.dragging::after {
+  transition-delay: 0ms;
 }
 .resize-handle.x {
   width: 1px;
@@ -467,6 +497,14 @@
 }
 .resizing {
   user-select: none;
+}
+.resizing-x,
+.resizing-x * {
+  cursor: col-resize !important;
+}
+.resizing-y,
+.resizing-y * {
+  cursor: row-resize !important;
 }
 
 .tab-label {

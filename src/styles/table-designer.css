@@ -444,6 +444,9 @@ ul.designer-warnings {
   white-space: nowrap;
   text-align: right;
 }
+.designer-grid tbody td {
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
 .designer-grid tbody tr:hover td {
   background: var(--active-line);
 }

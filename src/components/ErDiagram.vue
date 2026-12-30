@@ -103,6 +103,47 @@ const layout = computed(() =>
   graph.value ? layoutDiagram(graph.value) : null,
 );
 const camera = ref({ x: 0, y: 0, scale: 1 });
+let cameraFrame = 0;
+let panFrame = 0;
+let pendingPan: { x: number; y: number } | undefined;
+function stopCameraAnimation() {
+  if (cameraFrame) cancelAnimationFrame(cameraFrame);
+  cameraFrame = 0;
+}
+function setCamera(
+  target: { x: number; y: number; scale: number },
+  animate = false,
+) {
+  stopCameraAnimation();
+  const reduced =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (!animate || reduced) {
+    camera.value = target;
+    return;
+  }
+  const from = { ...camera.value };
+  const start = performance.now();
+  const duration = 150;
+  const step = (now: number) => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - (1 - t) ** 3;
+    camera.value = {
+      x: from.x + (target.x - from.x) * eased,
+      y: from.y + (target.y - from.y) * eased,
+      scale: from.scale + (target.scale - from.scale) * eased,
+    };
+    if (t < 1) cameraFrame = requestAnimationFrame(step);
+    else cameraFrame = 0;
+  };
+  cameraFrame = requestAnimationFrame(step);
+}
+onScopeDispose(() => {
+  stopCameraAnimation();
+  if (panFrame) cancelAnimationFrame(panFrame);
+  panFrame = 0;
+  pendingPan = undefined;
+});
 const transform = computed(() => {
   const { x, y, scale } = camera.value;
   return `translate(${x} ${y}) scale(${scale})`;
@@ -112,16 +153,19 @@ const size = () => ({
   height: viewport.value?.clientHeight ?? 0,
 });
 let hasFit = false;
-function fit() {
+function fit(animate = false) {
   const sheet = layout.value;
   const { width, height } = size();
   if (!sheet || !width || !height) return;
   const scale = Math.min(1, width / sheet.width, height / sheet.height);
-  camera.value = {
-    x: (width - sheet.width * scale) / 2,
-    y: (height - sheet.height * scale) / 2,
-    scale,
-  };
+  setCamera(
+    {
+      x: (width - sheet.width * scale) / 2,
+      y: (height - sheet.height * scale) / 2,
+      scale,
+    },
+    animate,
+  );
   hasFit = true;
 }
 let resize: ResizeObserver | undefined;
@@ -134,16 +178,23 @@ onMounted(() => {
 });
 onScopeDispose(() => resize?.disconnect());
 
-function zoom(factor: number, center?: { x: number; y: number }) {
+function zoom(
+  factor: number,
+  center?: { x: number; y: number },
+  animate = false,
+) {
   const { x, y, scale } = camera.value;
   const next = Math.min(3, Math.max(Math.min(scale, 0.08), scale * factor));
   const { width, height } = size();
   const anchor = center ?? { x: width / 2, y: height / 2 };
-  camera.value = {
-    x: anchor.x - ((anchor.x - x) * next) / scale,
-    y: anchor.y - ((anchor.y - y) * next) / scale,
-    scale: next,
-  };
+  setCamera(
+    {
+      x: anchor.x - ((anchor.x - x) * next) / scale,
+      y: anchor.y - ((anchor.y - y) * next) / scale,
+      scale: next,
+    },
+    animate,
+  );
 }
 
 function offset(event: MouseEvent) {
@@ -173,6 +224,7 @@ function startPan(event: PointerEvent) {
     (event.target as Element).closest("[data-selectable]")
   )
     return;
+  stopCameraAnimation();
   const { x, y } = offset(event);
   pointer = {
     id: event.pointerId,
@@ -184,17 +236,30 @@ function startPan(event: PointerEvent) {
   viewport.value?.setPointerCapture(event.pointerId);
   dragging.value = true;
 }
+function flushPan() {
+  panFrame = 0;
+  if (!pendingPan) return;
+  const next = pendingPan;
+  pendingPan = undefined;
+  camera.value = {
+    ...camera.value,
+    x: next.x,
+    y: next.y,
+  };
+}
 function pan(event: PointerEvent) {
   if (pointer?.id !== event.pointerId) return;
   const { x, y } = offset(event);
-  camera.value = {
-    ...camera.value,
+  pendingPan = {
     x: pointer.left + x - pointer.x,
     y: pointer.top + y - pointer.y,
   };
+  if (!panFrame) panFrame = requestAnimationFrame(flushPan);
 }
 function endPan(event: PointerEvent) {
   if (pointer?.id !== event.pointerId) return;
+  if (panFrame) cancelAnimationFrame(panFrame);
+  flushPan();
   pointer = undefined;
   dragging.value = false;
 }
@@ -313,12 +378,16 @@ function chooseTable(id: string) {
   const { width, height } = size();
   const scale = Math.max(0.9, Math.min(1.3, camera.value.scale));
   const centerX = width >= 580 ? width * 0.36 : width / 2;
-  camera.value = {
-    x: centerX - (position.x + CARD_WIDTH / 2) * scale,
-    y:
-      height * 0.35 - (position.y + Math.min(position.height / 2, 110)) * scale,
-    scale,
-  };
+  setCamera(
+    {
+      x: centerX - (position.x + CARD_WIDTH / 2) * scale,
+      y:
+        height * 0.35 -
+        (position.y + Math.min(position.height / 2, 110)) * scale,
+      scale,
+    },
+    hasFit,
+  );
   hasFit = true;
 }
 function searchKey(event: KeyboardEvent) {
@@ -477,7 +546,7 @@ watch(
           aria-label="Zoom out"
           title="Zoom out"
           :disabled="!layout?.tables.length"
-          @click="zoom(1 / 1.25)"
+          @click="zoom(1 / 1.25, undefined, true)"
         >
           −
         </button>
@@ -487,7 +556,7 @@ watch(
           aria-label="Zoom in"
           title="Zoom in"
           :disabled="!layout?.tables.length"
-          @click="zoom(1.25)"
+          @click="zoom(1.25, undefined, true)"
         >
           +
         </button>
@@ -495,7 +564,7 @@ watch(
           type="button"
           aria-label="Fit diagram"
           :disabled="!layout?.tables.length"
-          @click="fit"
+          @click="fit(true)"
         >
           Fit
         </button>

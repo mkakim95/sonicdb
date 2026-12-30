@@ -91,6 +91,29 @@ export function useWorkbenchLayout(scale = () => 1) {
   const sidebarHidden = ref(saved.sidebarHidden ?? false);
   const verticalMode = ref<VerticalMode>(saved.verticalMode ?? "split");
 
+  let saveDirty = false;
+  function saveLayout() {
+    saveDirty = false;
+    try {
+      localStorage.setItem(
+        LAYOUT_STORAGE_KEY,
+        JSON.stringify({
+          sidebarWidth: preferredSidebarWidth.value,
+          resultsHeight: preferredResultsHeight.value,
+          ...(sidebarHidden.value ? { sidebarHidden: true } : {}),
+          ...(verticalMode.value !== "split"
+            ? { verticalMode: verticalMode.value }
+            : {}),
+        }),
+      );
+    } catch {
+      // Keep the workspace usable when browser storage is unavailable.
+    }
+  }
+  function flushLayoutSave() {
+    if (saveDirty) saveLayout();
+  }
+
   watch(
     [
       preferredSidebarWidth,
@@ -98,20 +121,13 @@ export function useWorkbenchLayout(scale = () => 1) {
       sidebarHidden,
       verticalMode,
     ],
-    ([width, height, hidden, mode]) => {
-      try {
-        localStorage.setItem(
-          LAYOUT_STORAGE_KEY,
-          JSON.stringify({
-            sidebarWidth: width,
-            resultsHeight: height,
-            ...(hidden ? { sidebarHidden: true } : {}),
-            ...(mode !== "split" ? { verticalMode: mode } : {}),
-          }),
-        );
-      } catch {
-        // Keep the workspace usable when browser storage is unavailable.
+    () => {
+      // Avoid synchronous storage writes on every pointermove frame while dragging.
+      if (document.body.classList.contains("resizing")) {
+        saveDirty = true;
+        return;
       }
+      saveLayout();
     },
   );
 
@@ -120,8 +136,21 @@ export function useWorkbenchLayout(scale = () => 1) {
     windowHeight.value = window.innerHeight;
   }
 
-  onMounted(() => window.addEventListener("resize", resize));
-  onBeforeUnmount(() => window.removeEventListener("resize", resize));
+  onMounted(() => {
+    window.addEventListener("resize", resize);
+    window.addEventListener("pointerup", flushLayoutSave);
+    window.addEventListener("pointercancel", flushLayoutSave);
+    window.addEventListener("pagehide", flushLayoutSave);
+    window.addEventListener("beforeunload", flushLayoutSave);
+  });
+  onBeforeUnmount(() => {
+    flushLayoutSave();
+    window.removeEventListener("resize", resize);
+    window.removeEventListener("pointerup", flushLayoutSave);
+    window.removeEventListener("pointercancel", flushLayoutSave);
+    window.removeEventListener("pagehide", flushLayoutSave);
+    window.removeEventListener("beforeunload", flushLayoutSave);
+  });
   function resetSidebarWidth() {
     preferredSidebarWidth.value = DEFAULT_SIDEBAR_WIDTH;
   }

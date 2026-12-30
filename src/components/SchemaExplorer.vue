@@ -1087,7 +1087,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       class="explorer-tree"
       role="tree"
       aria-label="Connections and objects"
-      @scroll="onScroll"
+      @scroll.passive="onScroll"
       @keydown="treeKey"
     >
       <div
@@ -1141,9 +1141,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               openFolderMenu($event, row.name, row.held)
             "
           >
-            <span class="explorer-twisty" aria-hidden="true">{{
-              folderOpen(row.name) ? "▼" : "▶"
-            }}</span>
+            <span class="explorer-twisty" aria-hidden="true">▶</span>
             <TreeIcon kind="folder" label="Folder" />
             <span class="explorer-name">{{ row.name }}</span>
             <span class="explorer-detail">{{ row.held }}</span>
@@ -1185,11 +1183,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               "
             >
               <span class="explorer-twisty" aria-hidden="true">{{
-                desktop && !row.profile.redshiftDataApi
-                  ? opened(row.profileId)
-                    ? "▼"
-                    : "▶"
-                  : ""
+                desktop && !row.profile.redshiftDataApi ? "▶" : ""
               }}</span>
               <TreeIcon :kind="row.profile.engine" />
               <span class="connection-item-main"
@@ -1320,13 +1314,7 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
               aria-hidden="true"
               @click.stop="activate(row.profileId, row.row)"
               @dblclick.stop
-              >{{
-                row.row.node.expandable
-                  ? row.row.state.expanded
-                    ? "▼"
-                    : "▶"
-                  : ""
-              }}</span
+              >{{ row.row.node.expandable ? "▶" : "" }}</span
             >
             <MetadataIcon
               :kind="

@@ -114,6 +114,9 @@
   border-radius: 8px;
   padding: 12px;
   background: var(--surface);
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease);
 }
 .session-monitor-meta {
   display: flex;
@@ -135,6 +138,7 @@
   max-height: 112px;
   margin: 9px 0;
   overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--text);

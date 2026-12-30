@@ -54,6 +54,7 @@
   padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .edit-bar > button {
   padding: 4px 9px;

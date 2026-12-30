@@ -155,6 +155,7 @@
   padding: 0;
   max-height: calc(var(--ui-viewport-height) * 0.5);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .goto-result {
   display: flex;
@@ -164,6 +165,7 @@
   border-radius: 5px;
   font-size: 12px;
   cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease);
 }
 .goto-result[aria-selected="true"] {
   background: var(--accent-soft);
@@ -199,6 +201,7 @@
   padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .result-find input {
   width: 240px;

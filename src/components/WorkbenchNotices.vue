@@ -21,6 +21,7 @@ const items = ref<
   }[]
 >([]);
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
+const leaving = ref(0);
 let next = 0;
 function dismiss(id: number) {
   items.value = items.value.filter((item) => item.id !== id);
@@ -77,36 +78,43 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
 </script>
 <template>
   <aside
-    v-if="items.length"
+    v-show="items.length > 0 || leaving > 0"
     class="workbench-notices"
     aria-label="Notifications"
   >
-    <div
-      v-for="item in items"
-      :key="item.severity === 'error' ? item.source : item.id"
-      :class="['workbench-notice', item.severity]"
-      :role="item.severity === 'info' ? 'status' : undefined"
+    <TransitionGroup
+      name="notice"
+      @before-leave="leaving++"
+      @after-leave="leaving = Math.max(0, leaving - 1)"
+      @leave-cancelled="leaving = Math.max(0, leaving - 1)"
     >
-      <span
-        :key="item.id"
-        :role="item.severity === 'error' ? 'alert' : undefined"
-        >{{ item.text }}</span
+      <div
+        v-for="item in items"
+        :key="item.severity === 'error' ? item.source : item.id"
+        :class="['workbench-notice', item.severity]"
+        :role="item.severity === 'info' ? 'status' : undefined"
       >
-      <button
-        v-if="item.action"
-        class="secondary-button"
-        @click="runAction(item.id, item.action)"
-      >
-        {{ item.action.label }}
-      </button>
-      <button
-        class="icon-button"
-        aria-label="Dismiss notification"
-        @click="dismiss(item.id)"
-      >
-        ×
-      </button>
-    </div>
+        <span
+          :key="item.id"
+          :role="item.severity === 'error' ? 'alert' : undefined"
+          >{{ item.text }}</span
+        >
+        <button
+          v-if="item.action"
+          class="secondary-button"
+          @click="runAction(item.id, item.action)"
+        >
+          {{ item.action.label }}
+        </button>
+        <button
+          class="icon-button"
+          aria-label="Dismiss notification"
+          @click="dismiss(item.id)"
+        >
+          ×
+        </button>
+      </div>
+    </TransitionGroup>
   </aside>
 </template>
 <style scoped>
@@ -140,5 +148,16 @@ onBeforeUnmount(() => timers.forEach(clearTimeout));
 }
 .workbench-notice button {
   flex: none;
+}
+.notice-enter-active,
+.notice-leave-active {
+  transition:
+    opacity var(--motion-normal) var(--motion-ease),
+    transform var(--motion-normal) var(--motion-ease);
+}
+.notice-enter-from,
+.notice-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 </style>

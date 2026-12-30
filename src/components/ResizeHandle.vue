@@ -25,29 +25,60 @@ function start(event: PointerEvent) {
     (props.axis === "x"
       ? el.getBoundingClientRect().height / el.offsetHeight
       : el.getBoundingClientRect().width / el.offsetWidth) || 1;
-  const move = (e: PointerEvent) =>
-    update(
+  const axisClass = props.axis === "x" ? "resizing-x" : "resizing-y";
+  const pointerId = event.pointerId;
+  let frame = 0;
+  let pending: number | undefined;
+  const flush = () => {
+    frame = 0;
+    if (pending === undefined) return;
+    const next = pending;
+    pending = undefined;
+    update(next);
+  };
+  const move = (e: PointerEvent) => {
+    pending =
       initial +
-        (((props.axis === "x" ? e.clientX : e.clientY) - origin) / scale) *
-          (props.reverse ? -1 : 1),
-    );
+      (((props.axis === "x" ? e.clientX : e.clientY) - origin) / scale) *
+        (props.reverse ? -1 : 1);
+    if (!frame) frame = requestAnimationFrame(flush);
+  };
   cleanup?.();
   dragging.value = true;
+  try {
+    el.setPointerCapture?.(pointerId);
+  } catch {
+    // Synthetic pointer events without an active pointer id cannot be captured.
+  }
   cleanup = () => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    pending = undefined;
     dragging.value = false;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
-    document.body.classList.remove("resizing");
+    window.removeEventListener("blur", end);
+    if (el.hasPointerCapture?.(pointerId)) {
+      try {
+        el.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore if capture was already released.
+      }
+    }
+    document.body.classList.remove("resizing", axisClass);
   };
   const end = () => {
+    if (frame) cancelAnimationFrame(frame);
+    flush();
     cleanup?.();
     cleanup = undefined;
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
-  document.body.classList.add("resizing");
+  window.addEventListener("blur", end);
+  document.body.classList.add("resizing", axisClass);
 }
 function key(event: KeyboardEvent) {
   const positive = props.axis === "x" ? "ArrowRight" : "ArrowDown";

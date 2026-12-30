@@ -50,6 +50,16 @@
   --error-mark: #d16b6b;
   --cell-changed: color-mix(in srgb, #2a4a7a 33%, var(--editor));
   --row-new: #274c3955;
+  --motion-fast: 100ms;
+  --motion-normal: 150ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --scrollbar-thumb: color-mix(in srgb, var(--muted) 38%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-normal: 0ms;
+  }
 }
 /* Light surfaces need darker text, icons, and connection accents. */
 :root[data-theme="light"] {
@@ -140,6 +150,8 @@
 }
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 html,
 body,
@@ -175,6 +187,30 @@ button {
   color: inherit;
   cursor: pointer;
 }
+:where(button:not(.grid-cell, .grid-row-number)) {
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease),
+    opacity var(--motion-fast) var(--motion-ease),
+    filter var(--motion-fast) var(--motion-ease);
+}
+:where(
+    .primary-button,
+    .secondary-button,
+    .danger-button,
+    .toolbar-button,
+    .icon-button
+  ):not(:disabled):active {
+  filter: brightness(0.92);
+}
+:where(input, select, textarea) {
+  transition:
+    border-color var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease);
+}
 button:disabled {
   cursor: default;
   opacity: 0.45;
@@ -202,6 +238,9 @@ button:disabled {
   flex-shrink: 0;
   margin-right: 5px;
   vertical-align: 1px;
+  transition:
+    background-color var(--motion-normal) var(--motion-ease),
+    opacity var(--motion-normal) var(--motion-ease);
 }
 /* Color repeats what the label beside it already says; it never states
    anything on its own. */
@@ -212,14 +251,39 @@ button:disabled {
 .status-dot[data-state="busy"] {
   background: var(--syntax-keyword);
   opacity: 1;
+  animation: status-pulse 1.4s ease-in-out infinite;
 }
 .status-dot[data-state="connecting"] {
   background: var(--syntax-number);
   opacity: 1;
+  animation: status-pulse 1.4s ease-in-out infinite;
 }
 .status-dot[data-state="lost"] {
   background: var(--danger);
   opacity: 1;
+}
+@keyframes status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-dot[data-state="busy"],
+  .status-dot[data-state="connecting"] {
+    animation: none;
+  }
 }
 .workspace-body {
   display: flex;
@@ -272,6 +336,8 @@ button:disabled {
   border-radius: 8px;
   background: var(--editor);
   box-shadow: var(--menu-shadow);
+  overscroll-behavior: contain;
+  animation: ui-fade-in var(--motion-fast) var(--motion-ease);
 }
 .menu {
   position: absolute;
@@ -420,8 +486,15 @@ p {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow);
+  overscroll-behavior: contain;
+}
+.modal-dialog[open] {
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
 .modal-dialog::backdrop {
   background: var(--backdrop-soft);
   backdrop-filter: blur(2px);
+}
+.modal-dialog[open]::backdrop {
+  animation: ui-fade-in var(--motion-normal) var(--motion-ease);
 }
