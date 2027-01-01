@@ -2,7 +2,7 @@
 
 ## Publish from your Mac
 
-Releases are built locally and hosted in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). This workflow uses no GitHub Actions or update server. Set up the GitHub CLI (`brew install gh`, then `gh auth login`) with write access to both `mkakim95/sonicdb` and `mkakim95/sonicdb-releases`. Install both Rust targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, and install the UI test browser with `npx playwright install webkit`.
+Releases are built locally and hosted in [mkakim95/sonicdb-releases](https://github.com/mkakim95/sonicdb-releases). GitHub Releases hosts the files and manifest. All builds and checks run locally. Set up the GitHub CLI (`brew install gh`, then `gh auth login`) with write access to both `mkakim95/sonicdb` and `mkakim95/sonicdb-releases`. Install both Rust targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, and install the UI test browser with `npx playwright install webkit`.
 
 For each release, commit your source changes on `main` and make sure the working tree is clean, then run from the repository root:
 

@@ -23,11 +23,11 @@ With the [development prerequisites](development.md#develop) installed, review t
 ## Update an installed app
 
 1. Launch the installed `SonicDB.app`. It checks for a newer published version at startup. You can also open **Updates** to check manually, including when the app was already open when a release was published.
-2. A dot on the icon means an update is available. Click it to see the version and release notes. If your version is current, the window says **You're up to date**.
-3. Click **Update and Restart**. SonicDB downloads the package, verifies its signature against the trusted public key, and installs it. Keep the app open until installation finishes. A download or verification failure appears in the update window and can be retried.
-4. Before restarting, SonicDB uses its usual SQL-file, table-edit and transaction protection. Resolve any prompts to save files, keep workspace drafts, apply table edits, or discard pending work. If you cancel the restart, the update stays installed; reopen the icon and choose **Restart SonicDB** when ready.
+2. Click **Update available** to see the version and release notes. If your version is current, the window says **You're up to date**.
+3. Click **Update and restart**. SonicDB downloads the package, verifies its signature against the trusted public key, and installs it. Keep the app open until installation finishes. A download or verification failure appears in the update window and can be retried.
+4. Before restarting, SonicDB uses its usual SQL-file, table-edit and transaction protection. Resolve any prompts to save files, keep workspace drafts, apply table edits, or discard pending work. If you cancel the restart, the update stays installed. Open **Restart to update** and choose **Restart SonicDB** when ready.
 
-Updates are offered only when the published version is newer. Debug builds, browser previews and executables outside a macOS `.app` bundle cannot install updates. The original **0.1.0** release has no updater: install the first release containing this feature manually using the installer above. Later releases can be installed from the update icon.
+Updates are offered only when the published version is newer. Debug builds, browser previews and executables outside a macOS `.app` bundle cannot install updates. The original **0.1.0** release has no updater: install the first release containing this feature manually using the installer above. Later releases can be installed from **Updates**.
 
 ## Uninstall
 

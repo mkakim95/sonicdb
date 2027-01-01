@@ -246,6 +246,8 @@ describe("local release workflow", () => {
     ).toBe("Private tabs");
     const notes = readFileSync(join(out, "release-notes.md"), "utf8");
     expect(notes).toContain("Private tabs");
+    expect(notes).toContain("docs/install.md");
+    expect(notes).not.toContain("| bash");
     expect(notes).not.toContain("Older version");
   });
 

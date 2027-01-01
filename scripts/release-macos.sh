@@ -59,7 +59,17 @@ mkdir -p "$OUT"
   ditto "$APP" "$work/image/SonicDB.app"
   ln -s /Applications "$work/image/Applications"
   hdiutil create -quiet -volname SonicDB -srcfolder "$work/image" -format UDZO "$work/$dmg"
-  hdiutil verify "$work/$dmg"
+  # macOS can briefly hold the image open after creation.
+  for attempt in 1 2 3 4; do
+    if LC_ALL=C hdiutil verify "$work/$dmg" >"$work/verify.log" 2>&1; then
+      break
+    fi
+    if [ "$attempt" -eq 4 ] || ! grep -q "Resource temporarily unavailable" "$work/verify.log"; then
+      cat "$work/verify.log" >&2
+      fail "could not verify the disk image."
+    fi
+    sleep "$attempt"
+  done
   mv -f "$work/$dmg" "$OUT/$dmg"
   (cd "$OUT" && shasum -a 256 "$dmg" > "$dmg.sha256")
 )

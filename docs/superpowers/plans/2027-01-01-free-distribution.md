@@ -350,7 +350,9 @@ SONICDB_DOWNLOAD_BASE="file://$out" SONICDB_INSTALL_DIR="$tmp/apps" bash "$out/i
   for dir in "$tmp/mount" "$tmp/apps" "$tmp/update"; do
     app="$dir/SonicDB.app"
     codesign --verify --strict "$app"
-    lipo "$app/Contents/MacOS/sonicdb" -verify_arch arm64 x86_64
+    for arch in arm64 x86_64; do
+      lipo "$app/Contents/MacOS/sonicdb" -verify_arch "$arch"
+    done
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.1.7
     cmp LICENSE "$app/Contents/Resources/LICENSE"
     cmp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"

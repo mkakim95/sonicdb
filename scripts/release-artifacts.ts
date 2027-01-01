@@ -88,11 +88,7 @@ macOS may block this app because it is not notarized by Apple.
 
 SHA-256 of SonicDB-macos-universal.dmg: ${hash(join(out, "SonicDB-macos-universal.dmg"))}
 
-Install or update from Terminal:
-
-\`\`\`sh
-curl -fsSL https://github.com/${releaseRepository}/releases/latest/download/install.sh | bash
-\`\`\`
+[Installation guide and checksum instructions](https://github.com/mkakim95/sonicdb/blob/${commit}/docs/install.md)
 
 SHA-256 of SonicDB-macos-universal.zip: ${hash(join(out, "SonicDB-macos-universal.zip"))}
 `,
