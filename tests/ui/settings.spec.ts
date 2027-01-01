@@ -47,3 +47,43 @@ test("result limits are applied to the native store and restored after reload", 
   );
   await expect.poll(applied).toEqual({ limits });
 });
+
+for (const denied of [false, true]) {
+  test(`support link remains public and usable with clipboard denied=${denied}`, async ({
+    page,
+  }) => {
+    await page.addInitScript((blocked) => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text: string) => {
+            if (blocked) throw new Error("Denied");
+            document.body.dataset.copied = text;
+          },
+        },
+      });
+    }, denied);
+    await page.goto("/");
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page
+      .getByRole("button", { name: "New private SQL tab", exact: true })
+      .click();
+    await page
+      .getByRole("textbox", { name: "SQL editor" })
+      .fill("SELECT 'private-fixture'");
+    await openFromFooter(page);
+    const dialog = settings(page);
+    const address = "https://github.com/mkakim95/sonicdb/issues/new/choose";
+    await dialog.getByRole("button", { name: "Copy issue link" }).click();
+    await expect(dialog.getByText(address, { exact: true })).toBeVisible();
+    if (denied) {
+      await expect(
+        dialog.getByText("Select and copy the link above."),
+      ).toBeVisible();
+    } else {
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-copied",
+        address,
+      );
+    }
+  });
+}

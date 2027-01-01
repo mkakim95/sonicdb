@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { version } from "../../package.json";
 import { computed, nextTick, reactive, ref, useTemplateRef } from "vue";
 import { useModalDialog } from "../platform/useModalDialog";
 import { PAGE_SIZES } from "../queries/paging";
@@ -211,9 +212,21 @@ const themes: { value: ThemePreference; label: string }[] = [
   { value: "system", label: "System" },
 ];
 
+const issueUrl = "https://github.com/mkakim95/sonicdb/issues/new/choose";
+const supportStatus = ref("");
+async function copyIssueUrl() {
+  try {
+    await navigator.clipboard.writeText(issueUrl);
+    supportStatus.value = "Link copied.";
+  } catch {
+    supportStatus.value = "Select and copy the link above.";
+  }
+}
+
 function open() {
   if (dialog.value?.open) return;
   readValues();
+  supportStatus.value = "";
   clearing.value = false;
   draftNotice.value = "";
   saveError.value = limits.error.value;
@@ -447,6 +460,16 @@ defineExpose({ open });
         </button>
       </template>
       <p v-if="draftNotice" role="status">{{ draftNotice }}</p>
+    </fieldset>
+    <fieldset class="settings-group" :disabled="finishing || confirming">
+      <legend>Help and feedback</legend>
+      <p>SonicDB {{ version }}</p>
+      <p>Report a bug or request a feature on GitHub. Issues are public.</p>
+      <p style="user-select: text; overflow-wrap: anywhere">{{ issueUrl }}</p>
+      <button type="button" class="secondary-button" @click="copyIssueUrl">
+        Copy issue link
+      </button>
+      <p role="status">{{ supportStatus }}</p>
     </fieldset>
     <p
       v-if="preferences.saveFailed.value"

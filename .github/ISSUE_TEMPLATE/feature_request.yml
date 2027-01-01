@@ -1,0 +1,16 @@
+name: Request a feature
+description: Suggest a workflow improvement.
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Use fictional examples. Remove SQL, results, credentials, hostnames and local paths.
+  - type: textarea
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would help?
+    validations:
+      required: true

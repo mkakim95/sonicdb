@@ -1,0 +1,16 @@
+name: Report a bug
+description: Describe a reproducible problem.
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Use fictional examples. Remove SQL, results, credentials, hostnames and local paths.
+  - type: input
+    attributes:
+      label: SonicDB version, macOS version and database engine
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps, expected behavior and actual behavior
+    validations:
+      required: true
