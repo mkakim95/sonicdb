@@ -181,6 +181,13 @@ impl HistoryStore {
             db.execute_batch(ADD_RETENTION_INDEXES)
                 .map_err(|_| STORAGE_ERROR)?;
         }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS history_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            days INTEGER NOT NULL CHECK (days BETWEEN 1 AND 365)
+        )",
+        )
+        .map_err(|_| STORAGE_ERROR)?;
         let store = Self {
             db,
             limits: Limits::default(),
@@ -195,8 +202,32 @@ impl HistoryStore {
         self
     }
 
+    pub fn retention_days(&self) -> Result<u32, String> {
+        self.db
+            .query_row(
+                "SELECT COALESCE((SELECT days FROM history_settings WHERE id=1), ?1)",
+                [RETENTION.as_secs() / 86_400],
+                |row| row.get(0),
+            )
+            .map_err(|_| STORAGE_ERROR.into())
+    }
+
+    pub fn set_retention(&self, days: u32, now_ms: u64) -> Result<(), String> {
+        if !(1..=365).contains(&days) {
+            return Err("Choose a history retention period from 1 to 365 days.".into());
+        }
+        let tx = self.db.unchecked_transaction().map_err(|_| STORAGE_ERROR)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO history_settings (id, days) VALUES (1, ?1)",
+            [days],
+        )
+        .map_err(|_| STORAGE_ERROR)?;
+        self.sweep(now_ms)?;
+        tx.commit().map_err(|_| STORAGE_ERROR.into())
+    }
+
     pub fn sweep(&self, now_ms: u64) -> Result<(), String> {
-        let cutoff = now_ms.saturating_sub(RETENTION.as_millis() as u64) as i64;
+        let cutoff = now_ms.saturating_sub(u64::from(self.retention_days()?) * 86_400_000) as i64;
         // The common case is an indexed read. Only start a write transaction
         // when there are entries to remove.
         let expired = self
@@ -731,6 +762,39 @@ mod tests {
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].sql_preview.len(), PREVIEW_BYTES);
         assert!(page.entries[0].sql_truncated);
+    }
+
+    #[test]
+    fn retention_changes_are_persistent_and_purge_only_expired_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = store(&directory);
+        history
+            .append(NewEntry {
+                started_at_ms: NOW - 2 * 86_400_000,
+                ..entry(PROFILE, "old")
+            })
+            .unwrap();
+        history.append(entry(PROFILE, "fresh")).unwrap();
+        // The v4 history database in 0.1.5 had no settings table.
+        history
+            .db
+            .execute_batch("DROP TABLE history_settings")
+            .unwrap();
+        drop(history);
+        let history = store(&directory);
+        assert_eq!(history.retention_days().unwrap(), 90);
+        assert!(history.set_retention(0, NOW).is_err());
+        assert!(history.set_retention(366, NOW).is_err());
+        assert_eq!(history.page(None, "", None).unwrap().entries.len(), 2);
+        history.set_retention(1, NOW).unwrap();
+        assert_eq!(history.page(None, "", None).unwrap().entries.len(), 1);
+        drop(history);
+        let reopened = store(&directory);
+        assert_eq!(reopened.retention_days().unwrap(), 1);
+        assert_eq!(
+            reopened.page(None, "", None).unwrap().entries[0].sql_preview,
+            "fresh"
+        );
     }
 
     #[test]

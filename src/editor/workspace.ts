@@ -12,6 +12,7 @@ import {
 } from "./sqlFiles";
 
 export interface SqlTab {
+  privateSession?: boolean;
   id: string;
   title: string;
   /**
@@ -211,11 +212,23 @@ export class Workspace {
     } else this.add();
   }
   snapshot(): WorkspaceSnapshot {
+    const saved = this.tabs.filter((tab) => !tab.privateSession);
+    // Older readers require at least one tab. Never reuse a private title,
+    // route, file binding or table filter for the blank replacement.
+    if (!saved.length) {
+      const id = this.activeId;
+      return {
+        version: 3,
+        nextId: this.nextId,
+        activeId: id,
+        tabs: [{ id, title: "Query " + id.slice(4), doc: "", auto: true }],
+      };
+    }
     return {
       version: 3,
       nextId: this.nextId,
-      activeId: this.activeId,
-      tabs: this.tabs.map((tab) => {
+      activeId: this.active.privateSession ? saved[0].id : this.activeId,
+      tabs: saved.map((tab) => {
         const doc = this.textOf(tab);
         return {
           id: tab.id,
@@ -378,6 +391,10 @@ export class Workspace {
     );
     return true;
   }
+  forgetDrafts() {
+    this.closed = [];
+    for (const tab of this.tabs) if (!tab.diagram) tab.privateSession = true;
+  }
   restoreClosed(): SqlTab | null {
     const saved = this.closed.pop();
     if (!saved) return null;
@@ -406,7 +423,8 @@ export class Workspace {
   close(id: string, _discard = false): boolean {
     const index = this.tabs.findIndex((tab) => tab.id === id);
     if (index < 0) return false;
-    this.closed.push({ tab: this.tabs[index], index });
+    if (!this.tabs[index].privateSession)
+      this.closed.push({ tab: this.tabs[index], index });
     if (this.closed.length > 20) this.closed.shift();
     this.tabs.splice(index, 1);
     if (!this.tabs.length) this.replacementId = this.add().id;

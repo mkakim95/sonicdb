@@ -227,7 +227,7 @@ export function useConnectionForm(options: {
       return "The server certificate is verified, but its hostname is not checked.";
     if (useSsl.value) return "";
     return sshEnabled.value
-      ? "The SSH tunnel encrypts this connection."
+      ? "SSH encrypts the connection to the bastion. The database connection beyond it has TLS off."
       : "This connection is not encrypted.";
   });
 
@@ -687,6 +687,7 @@ export function useConnectionForm(options: {
       name: draft.value.name,
       folder: draft.value.folder,
       historyEnabled: draft.value.historyEnabled,
+      ...(current.privateSession && { privateSession: true }),
       readOnly: draft.value.readOnly,
       host: parsed.host,
       port: parsed.port,

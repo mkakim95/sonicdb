@@ -283,13 +283,32 @@ defineExpose({
                 min="1"
                 max="3600"
             /></ConnectionField>
+            <label class="connection-wide connection-checkbox">
+              <input
+                type="checkbox"
+                :checked="!!draft.privateSession"
+                @change="
+                  draft.privateSession = ticked($event);
+                  if (draft.privateSession) enableHistory(false);
+                "
+              />
+              Private SQL tabs for this connection
+            </label>
+            <p class="connection-wide connection-help">
+              {{
+                draft.privateSession
+                  ? "Open tabs on this connection become private. Their drafts and history will no longer be saved, even after switching connections. Explicit saves still write to disk."
+                  : "Turning off history alone still saves open SQL drafts on this Mac."
+              }}
+            </p>
             <label
               v-if="QUERY_HISTORY_VISIBLE"
               class="connection-wide connection-checkbox"
             >
               <input
                 type="checkbox"
-                :checked="draft.historyEnabled"
+                :checked="!draft.privateSession && draft.historyEnabled"
+                :disabled="!!draft.privateSession"
                 @change="enableHistory(ticked($event))"
               />
               Record query history for this connection

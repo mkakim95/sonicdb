@@ -76,6 +76,7 @@ async fn run(
         None,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -136,6 +137,45 @@ async fn records_and_exports(engine: Engine, tab: &str, sql: &str) {
         "{}",
         outcome.message
     );
+
+    // Private statements on the same session must neither replace nor append
+    // to the ordinary submission, even when EXPLAIN succeeds.
+    let private_sql = "SELECT 'synthetic-private-marker'";
+    let private = crate::queries::execute_query(
+        app.clone(),
+        app.state(),
+        tab.into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        private_sql.into(),
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        private.status,
+        QueryStatus::Completed,
+        "{}",
+        private.message
+    );
+    let plan = crate::queries::explain_query(
+        app.clone(),
+        app.state(),
+        tab.into(),
+        profile.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        private_sql.into(),
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.status, QueryStatus::Completed, "{}", plan.message);
 
     // The submission is in history, with the database it ran against.
     let page = super::query_history_page(

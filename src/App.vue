@@ -229,6 +229,7 @@ const {
   switchDatabase,
   switchConnection,
 } = useQueryExecution({
+  isPrivate: workspace.isPrivate,
   activeId,
   activeTab,
   getState,
@@ -291,6 +292,14 @@ watch(profiles, (available) => {
   }
 });
 watch(profiles, (available, previous) => {
+  for (const tab of tabs.value) {
+    const id =
+      sessions.states[tab.id]?.profileId || getBinding(tab.id)?.profileId;
+    if (
+      available.some((profile) => profile.id === id && profile.privateSession)
+    )
+      workspace.makePrivate(tab.id);
+  }
   void syncConnectionModes(available, previous);
 });
 watch(
@@ -311,6 +320,7 @@ watch(
       if (prior?.profileId === profileId && prior.database === database)
         continue;
       const profile = profiles.value.find((item) => item.id === profileId);
+      if (profile?.privateSession) workspace.makePrivate(id);
       const existing = getBinding(id);
       // Another tab's activity cannot certify a changed server as this tab's route.
       const targetKey =
@@ -485,6 +495,7 @@ function openConsole(request: ConsoleRequest) {
     request.sql ?? "",
     request.title ?? consoleTitle(request.profile, request.database),
     !request.title,
+    !!request.profile.privateSession,
   );
   sessions.select(
     tab.id,
@@ -527,7 +538,12 @@ function duplicateTab(id: string) {
     workspace.addDiagram(source.diagram, `${source.title} (copy)`);
     return;
   }
-  const copy = add(state.doc.toString(), `${source.title} (copy)`);
+  const copy = add(
+    state.doc.toString(),
+    `${source.title} (copy)`,
+    false,
+    source.privateSession,
+  );
   const original = sessions.states[id];
   const binding = getBinding(id);
   const table = getTable(id);
@@ -734,6 +750,11 @@ function findInResults(target: HTMLElement | null) {
   return true;
 }
 
+function addPrivateTab() {
+  editor.value?.captureScroll();
+  add("", undefined, true, true);
+  revealEditor();
+}
 function addTab() {
   editor.value?.captureScroll();
   add();
@@ -1243,7 +1264,10 @@ const {
   dialog: computed(() => closeDialog.value?.dialog ?? null),
   keepButton: computed(() => closeDialog.value?.keepButton ?? null),
   closeTab,
-  needsProtection: (id) => sessions.needsProtection(id) || edits.count(id) > 0,
+  needsProtection: (id) =>
+    sessions.needsProtection(id) ||
+    edits.count(id) > 0 ||
+    (workspace.isPrivate(id) && !getFile(id) && !!getState(id)?.doc.length),
   pendingEdits: (id) => edits.count(id),
   pendingTransaction: (id) => {
     const state = sessions.get(id);
@@ -1389,6 +1413,7 @@ const paletteCommands = computed(() =>
           :sidebar-width="sidebarHidden ? 0 : sidebarWidth"
           @activate="activateTab"
           @add="addTab"
+          @add-private="addPrivateTab"
           @close="requestTabClose"
           @close-many="requestTabsClose"
           @move="move"
@@ -1710,7 +1735,10 @@ const paletteCommands = computed(() =>
       ]"
     />
     <CommandPalette ref="palette" :commands="paletteCommands" />
-    <SettingsDialog ref="settingsDialog" />
+    <SettingsDialog
+      ref="settingsDialog"
+      :clear-drafts="workspace.clearDrafts"
+    />
     <QueryParametersDialog ref="queryParametersDialog" />
     <QuerySafetyDialog ref="querySafetyDialog" />
     <component
@@ -1769,6 +1797,16 @@ const paletteCommands = computed(() =>
       ref="closeDialog"
       :pending-close="pendingClose"
       :has-pending-edits="hasCloseEdits"
+      :private-drafts="
+        tabs.some(
+          (tab) =>
+            tab.privateSession &&
+            tab.hasText &&
+            (!tab.file || tab.fileDirty) &&
+            (pendingClose?.kind !== 'tab' || pendingClose.id === tab.id),
+        )
+      "
+      :private-files="tabs.some((tab) => tab.privateSession && tab.fileDirty)"
       :file-saving="fileSaving"
       :applying-close="applyingClose"
       :close-error="closeError"

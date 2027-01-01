@@ -259,7 +259,11 @@ export function useAppLifecycle(options: LifecycleOptions) {
   }
   async function keepDraftsAndQuit() {
     const pending = pendingClose.value;
-    if (pending?.kind !== "app-files") return;
+    if (
+      pending?.kind !== "app-files" ||
+      options.tabs.value.some((tab) => tab.privateSession && tab.fileDirty)
+    )
+      return;
     const saved = await options.persistWorkspace?.();
     if (pendingClose.value !== pending) return;
     if (!saved) {

@@ -211,6 +211,21 @@ describe("local release workflow", () => {
     );
   });
 
+  it("includes only the matching changelog section in the app and download page", () => {
+    const root = fixture();
+    writeFileSync(
+      join(root, "CHANGELOG.md"),
+      "# Releases\n\n## 0.1.10\n\nLater version\n\n## 0.1.1\n\nPrivate tabs\n\n## 0.1.0\n\nOlder version\n",
+    );
+    const out = artifacts(root, "0.1.1");
+    expect(
+      JSON.parse(readFileSync(join(out, "latest.json"), "utf8")).notes,
+    ).toBe("Private tabs");
+    const notes = readFileSync(join(out, "release-notes.md"), "utf8");
+    expect(notes).toContain("Private tabs");
+    expect(notes).not.toContain("Older version");
+  });
+
   it("points both Mac architectures at the signed universal package", () => {
     const root = fixture();
     const out = artifacts(root, "0.1.1");

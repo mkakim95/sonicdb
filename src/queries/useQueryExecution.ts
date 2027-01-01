@@ -19,7 +19,7 @@ import {
   type QueryMessage,
   type TableReadContext,
 } from "./sessions";
-import { onSessionLost, queryApi, queriesAvailable } from "./api";
+import { onSessionLost, createQueryApi, queriesAvailable } from "./api";
 import { checkQuerySafety, type QueryWarning } from "./safety";
 
 interface ExecutionMapping {
@@ -29,6 +29,7 @@ interface ExecutionMapping {
 
 export function useQueryExecution(options: {
   activeId: Ref<string>;
+  isPrivate?: (tabId: string) => boolean;
   activeTab: Ref<{ state: EditorState }>;
   getState: (id: string) => EditorState | undefined;
   engineOf?: (id: string) => Engine | undefined;
@@ -44,7 +45,7 @@ export function useQueryExecution(options: {
 }) {
   const { activeId, activeTab } = options;
   const sessions = new QuerySessions(
-    queryApi,
+    createQueryApi(options.isPrivate),
     undefined,
     async (id, sql) => {
       const tab = sessions.get(id);

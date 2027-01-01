@@ -4,6 +4,8 @@ A focused desktop SQL workbench for PostgreSQL, ClickHouse and Amazon Redshift, 
 
 ## Status
 
+See the [release notes](CHANGELOG.md) for changes, limitations and upgrade guidance.
+
 Stages M0–M2 of the [roadmap](ROADMAP.md) are delivered: the editor shell, the query core (profiles, per-tab sessions, exact bounded results, the grid, the inspector and CSV export), the lazy schema explorer, the SSH tunnel, query history with JSON export, and the status indicators. Later work followed friction found in daily use: SQL completion, table data editing, CSV import, full-query export to XLSX, Markdown and SQL INSERT, query analysis, a read-only connection mode, confirmation before destructive SQL, manual transactions, an active-query monitor, SQL files and settings.
 
 macOS is the only validated platform. M0 was narrowed to macOS on 2026-09-11, so treat any other build as unvalidated. Keychain credential storage and the native file pickers are macOS-only. A task counts as complete only after its acceptance checks pass.
@@ -105,6 +107,10 @@ npm run build:desktop
 
 The macOS app is written to `src-tauri/target/release/bundle/macos/SonicDB.app`. It is a local development bundle and is not notarized for distribution.
 
+### Workspace upgrade test
+
+After building the frontend for both versions, run `node scripts/test-workspace-upgrade.mjs <previous-dist> [candidate-dist]`. The candidate defaults to `dist`. The test uses a disposable WebKit profile, exercises ordinary and private tabs, checks settings, a simulated storage failure, Retry Save and all workspace records, and reopens the ordinary drafts with both builds. It does not replace the installed app or test a native updater installation.
+
 ### Live tests
 
 The live runners need Docker Desktop. Each one starts disposable containers on random loopback ports and removes them on exit. None of them reads an existing database or credential.
@@ -175,6 +181,16 @@ Closing the last tab opens a new, empty one. Switching tabs keeps each document'
 
 The local workspace restores SQL text, tab names and order, the active tab, and each tab's saved connection route. Open Data tabs also restore their relation, applied WHERE/ORDER BY, page size and offset. They start as **Data not loaded**: switching tabs or restarting does not execute SQL or reconnect. **Load data** reads the saved page and refreshes its metadata. Results, pending data edits, row versions and transactions are not restored. If the saved profile is missing or its target changed, the SQL and page settings stay visible, but loading needs an explicit connection choice. Editing a table tab's generated SQL by hand turns it into an ordinary SQL tab and leaves the text intact. Typing is saved after a short pause, and pending text is flushed on explicit save, on quit and when the window loses visibility.
 
+### Private SQL tabs
+
+Choose **New private SQL tab** (the lock beside **+**) before entering sensitive SQL. In a connection's **Advanced** settings, **Private SQL tabs for this connection** also makes open SQL tabs on that connection private. Those tabs stay private when duplicated or switched to another connection. To resume ordinary autosave, open a new regular tab on a non-private connection.
+
+Private tabs skip automatic workspace storage, recently closed tabs and query history. Save important work explicitly before closing. Explicit file saves, saved queries, exports, clipboard copies and server logs remain separate. Turning off history alone still allows ordinary draft recovery. Ordinary drafts can contain unredacted SQL.
+
+To remove stored drafts, choose **Settings → SQL drafts → Clear local drafts…** and confirm. Open SQL stays in memory in private tabs. Draft recovery copies and the list of recently closed tabs are cleared. This leaves SQL files, saved queries and existing history in place. Clearing local data does not guarantee forensic erasure.
+
+### SQL files
+
 **Open SQL File…** uses the macOS file chooser and opens one UTF-8 `.sql` file of up to 1 MiB in a separate tab. After restarting SonicDB, choose a restored file once with Open or Save As to authorize further saves. Both the selected name and its resolved target must have a `.sql` extension. Opening does not run SQL or connect. Save writes the whole document to the same file; an unbound tab opens Save As instead. In an Open Data tab, Save As writes a copy of the page SQL and leaves the table page and any pending data edits alone. A file tab shows a dot while its text differs from the last file save. Workspace autosave keeps drafts between launches, but it does not write the SQL file or clear that dot. If the file on disk changed or was removed, Save is blocked and the draft stays available for Save As to a different path. When closing, choose Save, Don't Save or Cancel. Quit can save files, or keep drafts if workspace persistence succeeds. Files with uniform LF or CRLF line endings keep them, and a UTF-8 BOM is preserved. Mixed line endings are normalized to LF, with a notice.
 
 **Format SQL** runs in a background worker for the tab's dialect. It formats the selection or the whole document and applies the result as a single undo step. Cancelling the format, or editing while it runs, discards the result.
@@ -221,9 +237,11 @@ Completion is not a full SQL analyser, and editing and running SQL never depend 
 
 ### Transfer connections
 
-Use **Connections → New → Export Connection Profiles** to save a JSON file, or **Import Connection Profiles** to add profiles from one. Import validates the full file and creates new profiles. Name conflicts get a copy suffix. The file includes connection, TLS, SSH and AWS settings, connection colors, and local paths to certificate and key files. Backups with colors use format version 2. Backups without colors retain version 1, and SonicDB can import either version. It contains no Keychain credentials, private key contents or AWS credentials. Set up credentials and any machine-specific settings on the destination Mac. The Session Manager plugin is resolved from the destination Mac's configuration.
+Use **Connections → New → Export Connection Profiles** to save a JSON file, or **Import Connection Profiles** to add profiles from one. Import validates the full file and creates new profiles. Name conflicts get a copy suffix. The file includes connection, TLS, SSH and AWS settings, connection colors, and local paths to certificate and key files. Backups with colors use format version 2. Backups without colors retain version 1, and SonicDB can import either version. Use 0.1.6 or later to import profiles that carry the private tab setting. It contains no Keychain credentials, private key contents or AWS credentials. Set up credentials and any machine-specific settings on the destination Mac. The Session Manager plugin is resolved from the destination Mac's configuration.
 
 ## Connections
+
+New manual profiles start with certificate and hostname verification, including on localhost. PostgreSQL defaults to port 5432 and ClickHouse to HTTPS on 8443. For a local development server without TLS, open **TLS / SSL** and turn off **Use SSL** explicitly. ClickHouse HTTP normally uses 8123. Check the port if you entered a custom value. Editing an existing profile preserves its saved TLS mode.
 
 Use **+** in the connection sidebar to add a PostgreSQL or ClickHouse profile, a folder, or a profile inside a folder. An empty sidebar offers **Add connection** directly. Choose the host, port, database, username and TLS mode, and optionally paste a PEM CA certificate. Expand the route, TLS, database or advanced section as needed. General includes a profile color and a password visibility control. When creating or editing a profile, use **Import URL** or paste a connection URL into **Host**. Review the imported settings before testing or saving. Editing keeps the profile identity, color, folder and history choice. These examples use disposable credentials.
 
@@ -248,7 +266,9 @@ Non-secret profiles live in an application-private SQLite file. A released build
 
 During one app run, successfully read or saved Keychain passwords are reused from memory for each credential reference, including database passwords and SSH passphrases. Testing, reconnecting, or duplicating a connection does not ask macOS again for a password already available in that run. Changing or removing a saved password invalidates its cached value. An unanswered Keychain dialog remains a single pending request even after SonicDB's 20-second wait expires; answer that existing dialog and retry. Quit SonicDB to clear the in-memory credentials. In the macOS dialog, **Always Allow** remembers access for the current app build; **Allow** grants one Keychain read. Ad-hoc signed updates can still require fresh permission.
 
-A development build does not read Keychain for a password it already has. An ad-hoc signed binary has no stable code identity, so macOS treated each rebuild as a different application and asked again for every entry the previous build had saved. Debug builds therefore also keep passwords in `dev-credentials.json` beside the profiles. That file is owner-readable but plain text, and both the file and the code that writes it exist only in a debug build. A password is still written to Keychain as well, so one entered in a development build is found by a released build. A reference the file does not hold, such as a profile saved before the file existed, is read from Keychain once and then kept in the file. The system asks once rather than on every rebuild. Set `SONICDB_KEYCHAIN=1` to put a development build back on Keychain alone; that exercises the real path without a release build.
+Debug builds now use the separate `com.sonicdb.app.dev` data directory and the `com.sonicdb.app.dev.connections` Keychain service. To reuse earlier profiles in development, export and import the profiles and enter their passwords again. Debug builds use Keychain by default. Only use `SONICDB_KEYCHAIN=0` with disposable credentials. This enables a plaintext `dev-credentials.json` in the development directory.
+
+If you used an earlier debug build, the release directory may still contain a legacy `dev-credentials.json`. The release can recover a missing Keychain item from that file. Verify that you can access each connection and have a way to re-enter its password before removing the legacy file.
 
 The connection timeout is 1–120 seconds and the query timeout is 1–3600 seconds. PostgreSQL applies them separately to connection establishment and to its test query. ClickHouse limits connection establishment and server execution separately, and the overall HTTP test deadline is their sum.
 
@@ -504,7 +524,9 @@ Saved queries live in the private `saved-queries` application data directory bes
 
 ## Query history and status
 
-Every submission is recorded in a durable history for its connection, unless **Record query history for this connection** is unticked in the profile. **History** searches the recorded SQL and filters by execution status. Focus a row and use the up and down arrows to move, Enter to open it in a new tab, or the platform copy shortcut to copy the full statement. **Insert in current tab** inserts at the editor selection and leaves the current connection unchanged. History recall binds the new tab automatically only when the recorded server, database, user, TLS configuration and SSH route still match the saved profile. Older entries without a recorded target, and entries whose target changed, open without a connection selected. Deleting a profile also deletes its history.
+Private tabs skip history. For ordinary tabs, each submission is recorded for its connection unless **Record query history for this connection** is unticked in the profile. **History** searches the recorded SQL and filters by execution status. Focus a row and use the up and down arrows to move, Enter to open it in a new tab, or the platform copy shortcut to copy the full statement. **Insert in current tab** inserts at the editor selection and leaves the current connection unchanged. History recall binds the new tab automatically only when the recorded server, database, user, TLS configuration and SSH route still match the saved profile. Older entries without a recorded target, and entries whose target changed, open without a connection selected. Deleting a profile also deletes its history.
+
+Use **History → Keep history for** to choose 1, 7, 30, 90 (default), 180 or 365 days for all connections. Confirming a change removes expired entries immediately. History is also pruned when the store opens and on subsequent history operations. Each profile keeps at most 2,000 entries and 16 MiB of SQL, dropping the oldest first. Saved queries are kept separately until you delete them. New failures use a generic summary in history to avoid retaining SQL echoed in server errors.
 
 Password literals after `PASSWORD` or `IDENTIFIED … BY`, and strings containing a `password = …` setting or a URL password, are replaced by `/* password removed by SonicDB */` before recording. PostgreSQL escape strings and every segment of continued literals are removed together. Review redacted statements and retype their passwords before reuse. An unreadable statement that may contain credentials is replaced by an explanatory comment. Existing history is cleaned when first opened by this version; older builds cannot read the upgraded history file. This is lexical protection: passwords in SQL comments, positional arguments to table functions, or arbitrary encryption functions are not detected.
 

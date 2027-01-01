@@ -11,7 +11,9 @@ pub struct OsCredentialStore;
 #[cfg(any(target_os = "macos", debug_assertions))]
 const MISSING_PASSWORD: &str = "No password is saved for this connection. Enter it again.";
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", debug_assertions))]
+const SERVICE: &str = "com.sonicdb.app.dev.connections";
+#[cfg(all(target_os = "macos", not(debug_assertions)))]
 const SERVICE: &str = "com.sonicdb.app.connections";
 
 /// Maximum time a caller waits for Keychain. The process-wide read cache
@@ -448,12 +450,10 @@ impl CredentialStore for MigratingCredentialStore {
     }
 }
 
-/// Whether this build should use the OS keychain although it is a development
-/// build. The real path has to stay reachable without a release build, since
-/// that is the only way to exercise it by hand.
+/// Plaintext storage requires an explicit opt-in for disposable fixtures.
 #[cfg(debug_assertions)]
 fn keychain_requested(setting: Option<&std::ffi::OsStr>) -> bool {
-    setting.is_some_and(|value| !value.is_empty() && value != "0")
+    setting != Some(std::ffi::OsStr::new("0"))
 }
 
 #[cfg(debug_assertions)]
@@ -807,10 +807,10 @@ mod development_tests {
     }
 
     #[test]
-    fn a_development_build_uses_the_keychain_only_when_it_is_asked_to() {
+    fn a_development_build_defaults_to_the_keychain() {
         use std::ffi::OsStr;
-        assert!(!keychain_requested(None));
-        assert!(!keychain_requested(Some(OsStr::new(""))));
+        assert!(keychain_requested(None));
+        assert!(keychain_requested(Some(OsStr::new(""))));
         assert!(!keychain_requested(Some(OsStr::new("0"))));
         assert!(keychain_requested(Some(OsStr::new("1"))));
         assert!(keychain_requested(Some(OsStr::new("yes"))));

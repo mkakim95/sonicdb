@@ -54,6 +54,7 @@ describe("AWS SSM TLS", () => {
   it("upgrades the draft when selecting SSM or reopening a saved SSM route", async () => {
     const view = form();
     await view.open();
+    view.enableSsl(false);
     expect(view.draft.value.tlsMode).toBe("disable");
     view.setRoute("ssm");
     expect(view.draft.value.tlsMode).toBe("verify-full");
@@ -515,7 +516,8 @@ describe("what the form fills in for the user", () => {
     await view.open();
     expect(view.namePlaceholder.value).toBe("Connection name");
     expect(view.summary.value).toBe("");
-    expect(view.useSsl.value).toBe(false);
+    expect(view.useSsl.value).toBe(true);
+    view.enableSsl(false);
     expect(view.transportNote.value).toBe("This connection is not encrypted.");
 
     view.draft.value.host = "db.internal";
@@ -527,7 +529,7 @@ describe("what the form fills in for the user", () => {
     view.enableSsh(true);
     view.draft.value.ssh = { ...settings };
     expect(view.transportNote.value).toBe(
-      "The SSH tunnel encrypts this connection.",
+      "SSH encrypts the connection to the bastion. The database connection beyond it has TLS off.",
     );
     expect(view.summary.value).toBe(
       "postgresql://me@db.internal:5432/app through tunnel@bastion.example.com:2222",
@@ -545,7 +547,7 @@ describe("what the form fills in for the user", () => {
     await view.open();
     view.draft.value.engine = "clickhouse";
     view.changeEngine();
-    expect(view.draft.value.port).toBe(8123);
+    expect(view.draft.value.port).toBe(8443);
 
     view.enableSsl(true);
     expect(view.draft.value.port).toBe(8443);
@@ -563,7 +565,7 @@ describe("what the form fills in for the user", () => {
     const view = form();
     await view.open(undefined, "clickhouse");
     expect(view.draft.value.engine).toBe("clickhouse");
-    expect(view.draft.value.port).toBe(8123);
+    expect(view.draft.value.port).toBe(8443);
 
     await view.open();
     expect(view.draft.value.engine).toBe("postgresql");

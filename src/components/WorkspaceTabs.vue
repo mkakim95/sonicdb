@@ -31,6 +31,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   activate: [id: string];
   add: [];
+  addPrivate: [];
   close: [id: string];
   closeMany: [ids: string[]];
   move: [id: string, target: string, after: boolean];
@@ -164,6 +165,7 @@ const displayTabs = computed(() =>
           : tab.file
             ? "SQL file"
             : "SQL console",
+      tab.privateSession && "Private tab. Drafts and history are off.",
       state.production && "Production connection",
       readOnly && "Read-only connection",
       state.running && "Running query",
@@ -410,6 +412,11 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
             }}</span
           ><span class="tab-label"
             ><span class="tab-title"
+              ><span
+                v-if="tab.privateSession"
+                class="prod-badge private-badge"
+                title="Private tab. No automatic draft or query history."
+                >Private</span
               ><span v-if="tab.state.production" class="prod-badge">PROD</span
               >{{ tab.title }}</span
             ><span v-if="tab.context" class="tab-context">{{
@@ -463,6 +470,25 @@ onBeforeUnmount(() => cancelAnimationFrame(revealFrame));
       @click="emit('add')"
     >
       +
+    </button>
+    <button
+      class="icon-button new-tab private-tab-action"
+      aria-label="New private SQL tab"
+      title="New private SQL tab · No autosave or query history"
+      @click="emit('addPrivate')"
+    >
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.4"
+        aria-hidden="true"
+      >
+        <rect x="3" y="7" width="10" height="7" rx="2" />
+        <path d="M5 7V5a3 3 0 0 1 6 0v2M8 10v2" />
+      </svg>
     </button>
     <div
       ref="listRoot"

@@ -11,6 +11,12 @@ const LEGACY_KEYS = [
   "sonicdb.sql-workspace.v2",
   "sonicdb.sql-workspace.v1",
 ];
+export function clearLegacyDrafts() {
+  for (const key of LEGACY_KEYS) {
+    window.localStorage.removeItem(key);
+    window.localStorage.removeItem(key + ".recovery");
+  }
+}
 const DATABASE = "sonicdb.sql-workspace";
 const STATE = "workspace";
 const TABS = "tabs";

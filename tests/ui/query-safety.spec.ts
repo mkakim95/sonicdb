@@ -1,3 +1,4 @@
+import { storedWorkspace } from "./workspaceStorage";
 import { chooseConnection } from "./chooseConnection";
 import type { Warning } from "../../src/ipc/generated/Warning";
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
@@ -203,4 +204,38 @@ test("a failed safety check does not execute anything", async ({ page }) => {
   await page.getByRole("button", { name: "Run query" }).click();
   await expect(page.getByText(/Nothing was run/)).toBeVisible();
   expect(await executed(page)).toEqual([]);
+});
+
+test("private SQL is excluded from automatic storage, execution history and closed tabs", async ({
+  page,
+}) => {
+  await workbench(page, "", []);
+  await page.locator(".cm-content").fill("SELECT 12");
+  await page.getByRole("button", { name: "New private SQL tab" }).click();
+  await chooseConnection(page, "pg");
+  await page.locator(".cm-content").fill("SELECT 'test-only-secret'");
+  await page.getByRole("button", { name: "Run query" }).click();
+  await expect
+    .poll(async () => (await executed(page))[0]?.privateSession)
+    .toBe(true);
+  await page
+    .locator(".sql-tabs")
+    .getByRole("tab", { selected: true })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Duplicate tab" }).click();
+  await expect(page.locator(".private-badge")).toHaveCount(2);
+  await page.getByRole("button", { name: "New SQL tab", exact: true }).click();
+  await page.locator(".cm-content").fill("SELECT 23");
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs.map((t) => t.doc))
+    .toEqual(["SELECT 12", "SELECT 23"]);
+  await page
+    .locator(".tab-item")
+    .filter({ hasText: "Private" })
+    .first()
+    .getByRole("button", { name: /Close/ })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("cannot be restored");
+  await page.getByRole("button", { name: "Discard and close" }).click();
+  await expect(page.locator(".private-badge")).toHaveCount(1);
 });

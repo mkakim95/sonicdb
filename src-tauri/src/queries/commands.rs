@@ -82,6 +82,7 @@ pub async fn execute_query<R: tauri::Runtime>(
     table_read: Option<super::table_read::TableReadRequest>,
     dangerous_confirmed: Option<bool>,
     history_sql: Option<String>,
+    private_session: Option<bool>,
 ) -> Result<QueryOutcome, String> {
     execute_sql(
         app,
@@ -94,6 +95,7 @@ pub async fn execute_query<R: tauri::Runtime>(
         table_read,
         dangerous_confirmed,
         history_sql,
+        private_session,
         false,
     )
     .await
@@ -110,6 +112,7 @@ pub async fn explain_query<R: tauri::Runtime>(
     sql: String,
     database: Option<String>,
     history_sql: Option<String>,
+    private_session: Option<bool>,
 ) -> Result<QueryOutcome, String> {
     execute_sql(
         app,
@@ -122,6 +125,7 @@ pub async fn explain_query<R: tauri::Runtime>(
         None,
         None,
         history_sql.map(|sql| format!("{EXPLAIN_PREFIX}{sql}")),
+        private_session,
         true,
     )
     .await
@@ -139,6 +143,7 @@ async fn execute_sql<R: tauri::Runtime>(
     table_read: Option<super::table_read::TableReadRequest>,
     dangerous_confirmed: Option<bool>,
     history_sql: Option<String>,
+    private_session: Option<bool>,
     explain: bool,
 ) -> Result<QueryOutcome, String> {
     let current_draft = connections::profile_target(
@@ -172,10 +177,17 @@ async fn execute_sql<R: tauri::Runtime>(
     // Kept for history, which records what was submitted whatever becomes of
     // it. The submission is already bounded at 1 MiB by `reserve`.
     use crate::history::RecordedSql;
-    let submitted = match history_sql {
-        Some(template) if template.len() <= 1024 * 1024 => RecordedSql::Parameterized(template),
-        Some(_) => return Err("The SQL template must fit within 1 MiB.".into()),
-        None => RecordedSql::Original(sql.clone()),
+    let submitted = if private_session == Some(true)
+        || current_draft.private_session == Some(true)
+        || !current_draft.history_enabled
+    {
+        None
+    } else {
+        Some(match history_sql {
+            Some(template) if template.len() <= 1024 * 1024 => RecordedSql::Parameterized(template),
+            Some(_) => return Err("The SQL template must fit within 1 MiB.".into()),
+            None => RecordedSql::Original(sql.clone()),
+        })
     };
     let (slot, control, _) = state.reserve(&tab_id, &profile_id, &wanted, &query_id, &sql)?;
     *control.table_read.lock().unwrap() = read;

@@ -424,3 +424,23 @@ test("history status filters and keyboard navigation insert full SQL without run
     page.getByRole("tablist", { name: "SQL tabs" }).getByRole("tab"),
   ).toHaveCount(1);
 });
+
+test("changing retention requires confirmation across all connections", async ({
+  page,
+}) => {
+  await native(page);
+  await page.getByRole("button", { name: "History" }).click();
+  const period = page.getByLabel("History retention for all connections");
+  await expect(period).toHaveValue("90");
+  await period.selectOption("7");
+  await dialog(page)
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(period).toHaveValue("90");
+  await period.selectOption("30");
+  await dialog(page).getByRole("button", { name: "Apply retention" }).click();
+  await expect(
+    dialog(page).getByRole("button", { name: "Apply retention" }),
+  ).toHaveCount(0);
+  await expect(period).toHaveValue("30");
+});

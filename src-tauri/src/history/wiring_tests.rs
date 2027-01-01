@@ -38,6 +38,7 @@ async fn run(
         None,
         None,
         None,
+        None,
     )
     .await
     .expect("a submission that cannot connect is still an outcome")
@@ -86,6 +87,49 @@ async fn a_submission_that_never_connected_is_recorded_with_its_profile_and_data
             .unwrap(),
         "SELECT 'recorded'"
     );
+}
+
+#[tokio::test]
+async fn private_tabs_and_private_profiles_skip_history_even_on_failure() {
+    for private_profile in [true, false] {
+        let mock = mock_app();
+        let app = mock.handle();
+        let mut draft = unreachable_draft();
+        draft.private_session = Some(private_profile);
+        let profile = crate::connections::save_connection(
+            app.clone(),
+            app.state(),
+            draft,
+            PasswordChange::Forget,
+            None,
+        )
+        .await
+        .unwrap()
+        .profile
+        .draft
+        .id
+        .unwrap();
+        let outcome = crate::queries::execute_query(
+            app.clone(),
+            app.state(),
+            "private-tab".into(),
+            profile,
+            uuid::Uuid::new_v4().to_string(),
+            "SELECT 1".into(),
+            None,
+            None,
+            None,
+            Some("SELECT :private".into()),
+            Some(!private_profile),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, QueryStatus::Failed);
+        let page = super::query_history_page(app.clone(), app.state(), None, None, None, None)
+            .await
+            .unwrap();
+        assert!(page.entries.is_empty());
+    }
 }
 
 #[tokio::test]

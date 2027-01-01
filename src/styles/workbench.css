@@ -164,6 +164,13 @@
   margin: 7px 9px;
   flex-shrink: 0;
 }
+.private-badge {
+  color: var(--accent);
+}
+.new-tab.private-tab-action {
+  margin-left: -6px;
+  margin-right: 3px;
+}
 .editor-toolbar {
   height: 46px;
   flex-shrink: 0;

@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { storedWorkspace } from "./workspaceStorage";
+import { chooseConnection } from "./chooseConnection";
 import { connectionAction } from "./rowMenu";
 import { installNativeMock, type NativeMockHandlers } from "./nativeMock";
 import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
@@ -1209,7 +1211,8 @@ test("ClickHouse transport defaults and timeout limits are validated before IPC"
   await native(page);
   await addDataSource(page);
   await openSection(page, "TLS / SSL");
-  // No TLS is the default, and the certificate field only exists once TLS does.
+  await expect(page.getByLabel("Use SSL")).toBeChecked();
+  await page.getByLabel("Use SSL").uncheck();
   await expect(page.getByLabel("Use SSL")).not.toBeChecked();
   await expect(
     page.getByText("This connection is not encrypted."),
@@ -1586,7 +1589,7 @@ test("the engine is chosen in the menu, and the dialog opens on it", async ({
   ).toBeVisible();
   await expect(page.getByLabel("Engine")).toHaveValue("clickhouse");
   await expect(page.getByRole("spinbutton", { name: "Port" })).toHaveValue(
-    "8123",
+    "8443",
   );
   await page.getByRole("button", { name: "Cancel" }).click();
 
@@ -2343,4 +2346,34 @@ test("a Redshift Data API profile can be tested and saved after editing database
   await expect(
     dialog.getByRole("combobox", { name: "Connection route" }),
   ).toHaveValue("redshiftDataApi");
+});
+
+test("private profile settings remove already saved drafts and preserve the old TLS choice", async ({
+  page,
+}) => {
+  await native(page, [{ ...profile, tlsMode: "disable" }]);
+  await chooseConnection(page, profile.id);
+  await page.locator(".cm-content").fill("SELECT 42");
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs[0]?.doc)
+    .toBe("SELECT 42");
+  await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "TLS / SSL");
+  await expect(page.getByLabel("Use SSL")).not.toBeChecked();
+  await openSection(page, "Advanced");
+  await page.getByLabel("Private SQL tabs for this connection").check();
+  await expect(
+    page.getByLabel("Record query history for this connection"),
+  ).not.toBeChecked();
+  await page.getByRole("button", { name: "Save connection" }).click();
+  await expect(page.locator(".private-badge")).toBeVisible();
+  await expect
+    .poll(async () => (await storedWorkspace(page))?.tabs[0]?.doc)
+    .toBe("");
+  await expect(page.locator(".cm-content")).toHaveText("SELECT 42");
+  await connectionAction(page, "Warehouse", "Edit…");
+  await openSection(page, "Advanced");
+  await expect(
+    page.getByLabel("Private SQL tabs for this connection"),
+  ).toBeChecked();
 });

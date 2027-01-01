@@ -414,7 +414,14 @@ test("Run has a shared split-button hover and Stop keeps its warning color", asy
   const run = page.getByRole("button", { name: "Run query" });
   const options = page.getByRole("button", { name: "Run options" });
   const background = (button: typeof run) =>
-    button.evaluate((element) => getComputedStyle(element).backgroundColor);
+    button.evaluate(async (element) => {
+      // Sample the final color. Two IPC calls can span different frames of
+      // the same hover transition even when both buttons animate together.
+      await Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      );
+      return getComputedStyle(element).backgroundColor;
+    });
   const runRest = await background(run);
   expect.soft(await background(options)).toBe(runRest);
   for (const button of [run, options]) {

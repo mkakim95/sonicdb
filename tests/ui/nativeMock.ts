@@ -123,6 +123,7 @@ function createNativeInvoke(
     editor_ready: diagnostics,
     diagnostics_snapshot: diagnostics,
     app_updates_enabled: () => false,
+    query_history_retention: ({ days }) => days ?? 90,
     set_result_limits: () => {},
     close_session: () => {},
     close_session_keep_results: () => {},

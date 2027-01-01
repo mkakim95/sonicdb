@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invokeCommand } from "../ipc/commands";
 import { navigateSqlRow, elapsedTime } from "../platform/listNavigation";
 import ExpandableSql from "./ExpandableSql.vue";
 import { useModalDialog } from "../platform/useModalDialog";
@@ -48,6 +49,23 @@ const shown = computed(() =>
 const busy = ref(false);
 const notice = ref("");
 const confirming = ref(false);
+const retention = ref<number>();
+const proposed = ref<number>();
+async function retentionDays(days?: number) {
+  const token = lifecycle;
+  if (days) busy.value = true;
+  try {
+    const value = await invokeCommand("query_history_retention", { days });
+    if (token !== lifecycle) return;
+    retention.value = value;
+    proposed.value = undefined;
+    if (days) await reload();
+  } catch (error) {
+    if (token === lifecycle) notice.value = errorText(error);
+  } finally {
+    if (days && token === lifecycle) busy.value = false;
+  }
+}
 let debounce: ReturnType<typeof setTimeout> | undefined;
 let lifecycle = 0;
 
@@ -63,7 +81,11 @@ async function open() {
   notice.value = "";
   await nextTick();
   modal.open();
-  if (desktop) void reload();
+  retention.value = proposed.value = undefined;
+  if (desktop) {
+    void reload();
+    void retentionDays();
+  }
 }
 function reload() {
   return history.load(
@@ -83,7 +105,8 @@ function onFilter(event: Event) {
   debounce = setTimeout(() => void reload(), 180);
 }
 function escape() {
-  if (confirming.value) confirming.value = false;
+  if (proposed.value) proposed.value = undefined;
+  else if (confirming.value) confirming.value = false;
   else close();
 }
 function close() {
@@ -223,14 +246,57 @@ defineExpose({ open });
             :value="term"
             @input="onFilter"
         /></label>
+        <label v-if="retention"
+          >Keep history for
+          <select
+            aria-label="History retention for all connections"
+            :disabled="busy || confirming"
+            :value="proposed ?? retention"
+            @change="
+              proposed =
+                Number(($event.target as HTMLSelectElement).value) === retention
+                  ? undefined
+                  : Number(($event.target as HTMLSelectElement).value)
+            "
+          >
+            <option
+              v-for="days in [1, 7, 30, 90, 180, 365]"
+              :key="days"
+              :value="days"
+            >
+              {{ days }} {{ days === 1 ? "day" : "days" }}
+            </option>
+          </select>
+        </label>
         <button
           class="secondary-button"
-          :disabled="busy || !state.entries.length"
+          :disabled="busy || !!proposed || !state.entries.length"
           @click="confirming = true"
         >
           Clear…
         </button>
       </div>
+      <p
+        v-if="proposed && proposed !== retention"
+        class="history-confirm"
+        role="alert"
+      >
+        Apply to all connections? Older entries will be permanently deleted.
+        <button
+          class="secondary-button"
+          :disabled="busy"
+          @click="proposed = undefined"
+        >
+          Cancel
+        </button>
+        <button
+          class="danger-button"
+          :disabled="busy"
+          @click="retentionDays(proposed)"
+        >
+          Apply retention
+        </button>
+      </p>
       <p v-if="confirming" class="history-confirm" role="alert">
         <span>{{
           scope

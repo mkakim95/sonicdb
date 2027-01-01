@@ -99,6 +99,7 @@ export interface ConnectionDraft {
   ssh: SshSettings | null;
   /** Absent in profiles saved before M2.3, which recorded history. */
   historyEnabled: boolean;
+  privateSession?: boolean | null;
   /** Protect this profile from SQL writes and table edits. */
   readOnly: boolean;
   /**

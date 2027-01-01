@@ -165,6 +165,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         None,
         Some(true),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -198,6 +199,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         profile.clone(),
         uuid::Uuid::new_v4().to_string(),
         "CREATE TABLE wiring_probe (id integer)".into(),
+        None,
         None,
         None,
         None,
@@ -247,6 +249,7 @@ async fn live_metadata_wiring_serves_cache_refresh_and_an_unaided_tree_after_ddl
         None,
         None,
         Some(true),
+        None,
         None,
     )
     .await
@@ -351,6 +354,7 @@ async fn ssh_wiring(engine: Engine) {
         None,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -410,6 +414,7 @@ async fn live_review_disconnect_releases_metadata_connection() {
         None,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -421,6 +426,7 @@ async fn live_review_disconnect_releases_metadata_connection() {
         profile.clone(),
         uuid::Uuid::new_v4().to_string(),
         "SELECT 2".into(),
+        None,
         None,
         None,
         None,
@@ -622,6 +628,7 @@ async fn run_sql(
         None,
         // A prepared drop is destructive, so Run asks and this confirms it.
         Some(true),
+        None,
         None,
     )
     .await
@@ -943,6 +950,7 @@ async fn run_designer_script(
         None,
         Some(true),
         None,
+        None,
     )
     .await
     .unwrap_or_else(|error| panic!("{sql}: {error}"));
@@ -1075,6 +1083,7 @@ async fn live_designer_postgres_alter_script_runs_atomically_and_reads_back() {
         None,
         Some(true),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1107,6 +1116,7 @@ async fn live_designer_postgres_dropping_a_column_waits_for_confirmation() {
         profile,
         uuid::Uuid::new_v4().to_string(),
         "ALTER TABLE \"designer_fixture\".\"orders\" DROP COLUMN \"note\";".into(),
+        None,
         None,
         None,
         None,
@@ -1267,6 +1277,7 @@ async fn live_monitor_ends_a_blocking_tab_which_then_reports_its_lost_session() 
                 profile,
                 uuid::Uuid::new_v4().to_string(),
                 sql,
+                None,
                 None,
                 None,
                 None,

@@ -164,6 +164,8 @@ describe("Kubernetes route in the form", () => {
     expect(view.summary.value).toContain(
       "through kubectl port-forward (staging/data · svc/postgres)",
     );
+    expect(view.transportNote.value).toBe("");
+    view.enableSsl(false);
     expect(view.transportNote.value).toMatch(/Kubernetes API server/);
   });
 });

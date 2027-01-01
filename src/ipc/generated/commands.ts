@@ -85,8 +85,8 @@ export interface CommandContract {
   "discover_ssm_nodes": { args: { profile: string; region: string }; result: AwsSsmDiscovery };
   "duplicate_connection": { args: { id: string }; result: SaveConnectionResult };
   "editor_ready": { args: { tabCount: number }; result: DiagnosticSnapshot };
-  "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null }; result: QueryOutcome };
-  "explain_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; historySql?: string | null }; result: QueryOutcome };
+  "execute_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; tableRead?: TableReadRequest | null; dangerousConfirmed?: boolean | null; historySql?: string | null; privateSession?: boolean | null }; result: QueryOutcome };
+  "explain_query": { args: { tabId: string; profileId: string; queryId: string; sql: string; database?: string | null; historySql?: string | null; privateSession?: boolean | null }; result: QueryOutcome };
   "export_connection_profiles": { args: { colors: Array<ProfileColor> }; result: boolean };
   "export_er_diagram": { args: { schema: string; format: string; contents: Array<number> }; result: ExportStatus };
   "export_query": { args: { exportId: string; profileId: string; targetKey: string; database?: string | null; sql: string; options: ExportOptions }; result: FullExportOutcome };
@@ -117,6 +117,7 @@ export interface CommandContract {
   "query_export_progress": { args: { exportId: string }; result: ProgressSnapshot | null };
   "query_history_clear": { args: { profileId?: string | null }; result: number };
   "query_history_page": { args: { profileId?: string | null; filter?: string | null; before?: number | null; status?: string | null }; result: HistoryPage };
+  "query_history_retention": { args: { days?: number | null }; result: number };
   "query_history_sql": { args: { id: number }; result: string };
   "query_safety": { args: { profileId: string; sql: string }; result: Array<Warning> };
   "read_ca_certificate_file": { args: Record<string, never>; result: string | null };

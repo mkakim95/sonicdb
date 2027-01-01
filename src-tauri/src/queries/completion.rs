@@ -70,7 +70,7 @@ pub(super) async fn complete_query<R: tauri::Runtime>(
     host: &tauri::AppHandle<R>,
     session: &SessionSlot,
     profile: &str,
-    submitted: crate::history::RecordedSql,
+    submitted: Option<crate::history::RecordedSql>,
     started_at_ms: u64,
     may_change_schema: bool,
     outcome: &QueryOutcome,
@@ -96,6 +96,7 @@ pub(super) async fn complete_query<R: tauri::Runtime>(
         // cache. The in-memory browser must retire its copy as well.
         let _ = host.emit("metadata-invalidated", &profile);
     }
+    let Some(submitted) = submitted else { return };
     // History is written after the result exists and its failure is dropped
     // here on purpose: losing an entry is not losing a query result. An
     // unusable store is reported when the user opens their history.

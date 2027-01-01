@@ -103,6 +103,10 @@ pub struct ConnectionDraft {
     /// recording history before the switch existed, so they keep doing it.
     #[serde(default = "recording")]
     pub history_enabled: bool,
+    /// Omit workspace drafts and query history for this connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub private_session: Option<bool>,
     /// Existing profiles were writable before this switch existed.
     #[serde(default)]
     pub read_only: bool,
@@ -601,6 +605,7 @@ pub(crate) fn example() -> ConnectionDraft {
         query_timeout_seconds: 30,
         ssh: None,
         history_enabled: true,
+        private_session: None,
         read_only: false,
         // Empty: every database the account can open, which is what a profile
         // that has never been told otherwise shows.

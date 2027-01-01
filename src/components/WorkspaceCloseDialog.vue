@@ -6,6 +6,8 @@ import type { PendingClose } from "../platform/useAppLifecycle";
 defineProps<{
   pendingClose: PendingClose | null;
   hasPendingEdits: boolean;
+  privateDrafts: boolean;
+  privateFiles: boolean;
   fileSaving: boolean;
   applyingClose: boolean;
   closeError: string;
@@ -65,14 +67,20 @@ defineExpose({ dialog, keepButton });
     <template v-else-if="pendingClose?.kind === 'app-files'">
       <div class="dialog-symbol" aria-hidden="true">!</div>
       <h2>Save SQL files before quitting?</h2>
-      <p>File changes can be saved to disk or kept as workspace drafts.</p>
+      <p v-if="privateFiles">
+        Private file edits cannot be kept as workspace drafts. Save them or
+        cancel and close the individual file.
+      </p>
+      <p v-else>
+        File changes can be saved to disk or kept as workspace drafts.
+      </p>
       <p v-if="closeError" role="alert" class="query-error">
         {{ closeError }}
       </p>
       <div class="dialog-actions">
         <button
           class="secondary-button"
-          :disabled="fileSaving || !!saveError"
+          :disabled="fileSaving || !!saveError || privateFiles"
           @click="emit('keepDraftsAndQuit')"
         >
           Keep Drafts
@@ -103,7 +111,14 @@ defineExpose({ dialog, keepButton });
             : "Close SonicDB?"
         }}
       </h2>
-      <p>
+      <p v-if="privateDrafts">
+        Private SQL drafts will be discarded and cannot be restored. Active work
+        will be canceled and open transactions rolled back.{{
+          hasPendingEdits ? " Unsubmitted table edits will be lost." : ""
+        }}
+      </p>
+      <p v-if="privateDrafts && saveError" role="alert">{{ saveError }}</p>
+      <p v-if="!privateDrafts">
         {{
           pendingClose?.kind === "tab"
             ? `Active work will be canceled and open transactions rolled back.${hasPendingEdits ? " Unsaved changes to its table will be lost." : ""} You can restore the tab with ${shortcutLabel("restoreTab")}.`

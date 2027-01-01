@@ -279,6 +279,7 @@ pub fn run_with_native_main_start(
             metadata::metadata_disconnect,
             history::query_history_page,
             history::query_history_sql,
+            history::query_history_retention,
             history::query_history_clear,
             saved_queries::saved_query_list,
             saved_queries::saved_query_sql,
@@ -319,7 +320,13 @@ pub fn run_with_native_main_start(
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build({
+            let mut context = tauri::generate_context!();
+            if cfg!(debug_assertions) {
+                context.config_mut().identifier = "com.sonicdb.app.dev".into();
+            }
+            context
+        })
         .expect("error while building tauri application");
 
     app.run(lifecycle::handle_event);

@@ -61,12 +61,10 @@ export function emptyDraft(preset: ConnectionPreset | Engine): ConnectionDraft {
     name: "",
     engine,
     host: "",
-    port: defaultPort(engine, "disable"),
+    port: defaultPort(engine, "verify-full"),
     database: "",
     username: "",
-    // Off, like every other client's default: a profile that needs TLS says
-    // so with one tick, and the form says in words when a route is plaintext.
-    tlsMode: service ? "verify-full" : "disable",
+    tlsMode: "verify-full",
     ...(service && {
       aws: awsSettings(service),
       awsCaBundle: engine === "redshift" ? "awsRedshift" : "awsRds",
@@ -134,6 +132,7 @@ export function draftFromProfile(
         // A profile saved before the switch existed was recording, and the
         // form must not quietly turn that off by sending a missing field.
         historyEnabled: profile.historyEnabled ?? true,
+        ...(profile.privateSession && { privateSession: true }),
         readOnly: profile.readOnly ?? false,
         // A copy for the same reason the SSH settings are copied: the form
         // edits the draft in place, and a shared array would edit the saved

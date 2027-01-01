@@ -235,3 +235,30 @@ test("manual checks report the current version and recover from network errors",
     .getByRole("button", { name: "SonicDB 0.1.1 is available" });
   await expect(ready).toBeFocused();
 });
+
+test("canceling an update restart keeps private SQL in memory only", async ({
+  page,
+}) => {
+  await native(page);
+  const editor = page.getByRole("textbox", { name: "SQL editor" });
+  const ordinary = "SELECT 42";
+  await editor.fill(ordinary);
+  await page.getByRole("button", { name: "New private SQL tab" }).click();
+  const sql = "SELECT 'private-update-fixture'";
+  await editor.fill(sql);
+  await page
+    .getByRole("button", { name: "SonicDB 0.1.1 is available" })
+    .click();
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "Private SQL drafts will be discarded",
+  );
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await expect(editor).toHaveText(sql);
+  expect(
+    await page.evaluate(() => (window as any).__updatesMock.restarts),
+  ).toBe(0);
+  await page.reload();
+  await expect(editor).toHaveText(ordinary);
+  await expect(page.locator(".private-badge")).toHaveCount(0);
+});

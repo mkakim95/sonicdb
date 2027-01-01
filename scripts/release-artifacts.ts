@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyUpdate } from "./verify-update.ts";
@@ -32,6 +32,14 @@ export function prepareArtifacts(
   ).trim();
   if (!signature) throw new Error("The update signature is empty.");
   verifyPackage(root, out, signature);
+  const changelog = join(root, "CHANGELOG.md");
+  const section = existsSync(changelog)
+    ? readFileSync(changelog, "utf8")
+        .split(/^## /m)
+        .slice(1)
+        .find((entry) => entry.split(/\s/, 1)[0] === version)
+    : undefined;
+  const changes = section?.slice(section.indexOf("\n") + 1).trim();
   const platform = {
     signature,
     url: `https://github.com/${releaseRepository}/releases/download/v${version}/SonicDB.app.tar.gz`,
@@ -41,7 +49,8 @@ export function prepareArtifacts(
     JSON.stringify(
       {
         version,
-        notes: `SonicDB ${version}. Built from source commit ${commit}.`,
+        notes:
+          changes || `SonicDB ${version}. Built from source commit ${commit}.`,
         pub_date: new Date().toISOString(),
         platforms: { "darwin-aarch64": platform, "darwin-x86_64": platform },
       },
@@ -65,7 +74,9 @@ export function prepareArtifacts(
   );
   writeFileSync(
     join(out, "release-notes.md"),
-    `Universal macOS build for Apple Silicon and Intel, from source commit ${commit}.
+    [
+      changes,
+      `Universal macOS build for Apple Silicon and Intel, from source commit ${commit}.
 
 SonicDB can check for, download and install signed updates from its update button in the top-right corner.
 
@@ -77,6 +88,9 @@ curl -fsSL https://github.com/${releaseRepository}/releases/latest/download/inst
 
 SHA-256 of SonicDB-macos-universal.zip: ${hash(join(out, "SonicDB-macos-universal.zip"))}
 `,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   );
 }
 

@@ -133,7 +133,7 @@ pub(crate) async fn record<R: tauri::Runtime>(
     let draft =
         crate::connections::profile_target(app.clone(), &connections, profile_id.to_owned())
             .await?;
-    if !draft.history_enabled {
+    if !draft.history_enabled || draft.private_session == Some(true) {
         return Ok(());
     }
     let state = app.state::<HistoryState>();
@@ -146,7 +146,8 @@ pub(crate) async fn record<R: tauri::Runtime>(
     let rows_seen = outcome.rows_seen.parse().unwrap_or_default();
     let error_summary =
         matches!(outcome.status, crate::queries::model::QueryStatus::Failed).then(|| match &sql {
-            RecordedSql::Original(_) => outcome.message.clone(),
+            // Server errors can echo literals, including credentials.
+            RecordedSql::Original(_) => "Query failed.".into(),
             RecordedSql::Parameterized(_) => "Parameterized query failed.".into(),
         });
 
@@ -229,6 +230,21 @@ pub async fn query_history_sql<R: tauri::Runtime>(
     id: i64,
 ) -> Result<String, String> {
     with_history(&app, &state, move |store| store.sql(id)).await
+}
+
+#[tauri::command]
+pub async fn query_history_retention<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HistoryState>,
+    days: Option<u32>,
+) -> Result<u32, String> {
+    with_history(&app, &state, move |store| {
+        if let Some(days) = days {
+            store.set_retention(days, now_ms())?;
+        }
+        store.retention_days()
+    })
+    .await
 }
 
 #[tauri::command]

@@ -17,6 +17,23 @@ import {
   useResultLimits,
 } from "../settings/resultLimits";
 
+const props = defineProps<{ clearDrafts: () => Promise<boolean> }>();
+const clearing = ref(false);
+const draftNotice = ref("");
+async function clearWorkspaceDrafts() {
+  finishing.value = true;
+  clearing.value = false;
+  draftNotice.value =
+    "Could not clear all draft storage. Keep this window open and save important SQL to files.";
+  try {
+    if (await props.clearDrafts())
+      draftNotice.value = "Drafts cleared. Open SQL tabs are now private.";
+  } catch {
+    // A blocked browser store may still contain a legacy recovery copy.
+  } finally {
+    finishing.value = false;
+  }
+}
 const limits = useResultLimits();
 const preferences = usePreferences();
 const { values } = preferences;
@@ -197,6 +214,8 @@ const themes: { value: ThemePreference; label: string }[] = [
 function open() {
   if (dialog.value?.open) return;
   readValues();
+  clearing.value = false;
+  draftNotice.value = "";
   saveError.value = limits.error.value;
   confirming.value = false;
   modal.open();
@@ -401,6 +420,33 @@ defineExpose({ open });
           lost</label
         >
       </div>
+    </fieldset>
+    <fieldset class="settings-group" :disabled="finishing || confirming">
+      <legend>SQL drafts</legend>
+      <p class="settings-note">
+        Use History to manage recorded queries. Saved queries and files are
+        separate.
+      </p>
+      <button
+        class="secondary-button"
+        v-if="!clearing"
+        @click="clearing = true"
+      >
+        Clear local drafts…
+      </button>
+      <template v-else>
+        <p role="alert">
+          Remove stored SQL drafts and recovery copies? Open SQL tabs will stay
+          open in private mode. Closed tabs cannot be reopened.
+        </p>
+        <button class="secondary-button" @click="clearing = false">
+          Keep drafts
+        </button>
+        <button class="danger-button" @click="clearWorkspaceDrafts">
+          Clear drafts
+        </button>
+      </template>
+      <p v-if="draftNotice" role="status">{{ draftNotice }}</p>
     </fieldset>
     <p
       v-if="preferences.saveFailed.value"

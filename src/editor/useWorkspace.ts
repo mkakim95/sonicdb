@@ -14,6 +14,7 @@ import { hashSqlText, type SqlFileBinding } from "./sqlFiles";
 
 import {
   LEGACY_WORKSPACE_KEY,
+  clearLegacyDrafts,
   readLegacyWorkspace,
   WorkspaceConflict,
   WORKSPACE_SAVE_ERROR,
@@ -25,6 +26,7 @@ const AUTOSAVE_IDLE_MS = 250;
 const AUTOSAVE_MAX_MS = 1_500;
 
 export interface TabSummary {
+  privateSession?: boolean;
   id: string;
   title: string;
   hasText: boolean;
@@ -63,6 +65,7 @@ export function useWorkspace(
     model.value.tabs.map((tab) => ({
       id: tab.id,
       title: tab.title,
+      ...(tab.privateSession && { privateSession: true }),
       hasText: tab.state.doc.length > 0,
       auto: !!tab.auto,
       file: tab.file,
@@ -336,9 +339,31 @@ export function useWorkspace(
       }),
     setFile: (id: string, file: SqlFileBinding, savedText: string) =>
       mutate((workspace) => workspace.setFile(id, file, savedText)),
-    add: (doc?: string, title?: string, auto?: boolean) =>
+    clearDrafts: async () => {
+      if (!write || !canOverwrite) return false;
+      mutate((workspace) => workspace.forgetDrafts());
+      if (!(await persist())) return false;
+      clearLegacyDrafts();
+      return true;
+    },
+    makePrivate: (id: string) => {
+      const tab = model.value.tabs.find((item) => item.id === id);
+      if (tab && !tab.privateSession && !tab.diagram)
+        mutate(() => {
+          tab.privateSession = true;
+        });
+    },
+    isPrivate: (id: string) =>
+      !!model.value.tabs.find((tab) => tab.id === id)?.privateSession,
+    add: (
+      doc?: string,
+      title?: string,
+      auto?: boolean,
+      privateSession = false,
+    ) =>
       mutate((workspace) => {
         const tab = workspace.add(doc, title, auto);
+        if (privateSession) tab.privateSession = true;
         visit(tab.id);
         return tab;
       }),

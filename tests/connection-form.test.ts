@@ -289,7 +289,7 @@ describe("connection form rules", () => {
     { port: 5555 },
     { database: "other-db" },
     { username: "other-user" },
-    { tlsMode: "verify-full" },
+    { tlsMode: "disable" },
     { caCertificatePem: "new-cert" },
     {
       ssh: {
@@ -606,14 +606,14 @@ describe("connection form rules", () => {
     expect(explorerTargetChanged(elsewhere, original)).toBe(true);
   });
 
-  it("starts a new profile on the plaintext port of its engine", () => {
+  it("starts new profiles with verified TLS on the engine port", () => {
     expect(emptyDraft("postgresql")).toMatchObject({
-      tlsMode: "disable",
+      tlsMode: "verify-full",
       port: 5432,
     });
     expect(emptyDraft("clickhouse")).toMatchObject({
-      tlsMode: "disable",
-      port: 8123,
+      tlsMode: "verify-full",
+      port: 8443,
     });
     expect(defaultPort("clickhouse", "verify-full")).toBe(8443);
     expect(defaultPort("postgresql", "verify-full")).toBe(5432);

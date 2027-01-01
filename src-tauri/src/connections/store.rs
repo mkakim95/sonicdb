@@ -106,6 +106,25 @@ impl CredentialPlan {
     }
 }
 
+// Version 0.1.5 rejects unknown JSON fields. Keep the extra preference
+// beside the old profile and change both in the same SQLite transaction.
+fn profile_json(draft: &ConnectionDraft) -> serde_json::Result<String> {
+    let mut persisted = draft.clone();
+    persisted.private_session = None;
+    serde_json::to_string(&persisted)
+}
+
+fn save_privacy(db: &Connection, draft: &ConnectionDraft) -> rusqlite::Result<usize> {
+    db.execute(
+        if draft.private_session == Some(true) {
+            "INSERT OR IGNORE INTO private_profiles (profile_id) VALUES (?1)"
+        } else {
+            "DELETE FROM private_profiles WHERE profile_id=?1"
+        },
+        [draft.id.as_deref()],
+    )
+}
+
 impl StoredProfile {
     fn decode(
         id: &str,
@@ -219,23 +238,28 @@ impl ProfileStore {
             2 => (),
             _ => return Err(STORAGE_ERROR.into()),
         }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS private_profiles (
+            profile_id TEXT PRIMARY KEY NOT NULL REFERENCES connection_profiles(id) ON DELETE CASCADE
+        )").map_err(|_| STORAGE_ERROR)?;
         Ok(Self { db, vault })
     }
 
     fn get(&self, id: &str) -> Result<StoredProfile, String> {
         validate_id(id)?;
-        let row: Option<(String, Option<String>, Option<String>)> = self
+        let row = self
             .db
             .query_row(
-                "SELECT config, credential_ref, ssh_credential_ref FROM connection_profiles WHERE id = ?1",
+                "SELECT config, credential_ref, ssh_credential_ref, EXISTS(SELECT 1 FROM private_profiles WHERE profile_id=?1) FROM connection_profiles WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get::<_,String>(0)?, row.get(1)?, row.get(2)?, row.get::<_,bool>(3)?)),
             )
             .optional()
             .map_err(|_| STORAGE_ERROR)?;
-        let (json, credential_ref, ssh_credential_ref) =
+        let (json, credential_ref, ssh_credential_ref, private) =
             row.ok_or("This connection no longer exists. Reload the connection list.")?;
-        StoredProfile::decode(id, &json, credential_ref, ssh_credential_ref)
+        let mut profile = StoredProfile::decode(id, &json, credential_ref, ssh_credential_ref)?;
+        profile.draft.private_session = private.then_some(true);
+        Ok(profile)
     }
 
     pub fn draft(&self, id: &str) -> Result<ConnectionDraft, String> {
@@ -268,7 +292,7 @@ impl ProfileStore {
             let mut draft = self.draft(id)?;
             draft.folder = folder.to_owned();
             draft.validate()?;
-            let config = serde_json::to_string(&draft).map_err(|_| STORAGE_ERROR)?;
+            let config = profile_json(&draft).map_err(|_| STORAGE_ERROR)?;
             transaction
                 .execute(
                     "UPDATE connection_profiles SET config = ?1 WHERE id = ?2",
@@ -282,7 +306,7 @@ impl ProfileStore {
     pub fn list(&self) -> Result<Vec<ConnectionProfile>, String> {
         let mut statement = self
             .db
-            .prepare("SELECT id, config, credential_ref, ssh_credential_ref FROM connection_profiles ORDER BY rowid")
+            .prepare("SELECT id, config, credential_ref, ssh_credential_ref, EXISTS(SELECT 1 FROM private_profiles WHERE profile_id=connection_profiles.id) FROM connection_profiles ORDER BY rowid")
             .map_err(|_| STORAGE_ERROR)?;
         let rows = statement
             .query_map([], |row| {
@@ -291,12 +315,16 @@ impl ProfileStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             })
             .map_err(|_| STORAGE_ERROR)?;
         rows.map(|row| {
-            let (id, json, credential_ref, ssh_credential_ref) = row.map_err(|_| STORAGE_ERROR)?;
-            let profile = StoredProfile::decode(&id, &json, credential_ref, ssh_credential_ref)?;
+            let (id, json, credential_ref, ssh_credential_ref, private) =
+                row.map_err(|_| STORAGE_ERROR)?;
+            let mut profile =
+                StoredProfile::decode(&id, &json, credential_ref, ssh_credential_ref)?;
+            profile.draft.private_session = private.then_some(true);
             profile.draft.validate_ca()?;
             Ok(profile.public())
         })
@@ -329,12 +357,16 @@ impl ProfileStore {
             let id = uuid::Uuid::new_v4().to_string();
             draft.id = Some(id.clone());
             imported.push(super::backup::ProfileColor { id, color });
-            let json = serde_json::to_string(&draft).map_err(|_| STORAGE_ERROR)?;
+            if draft.private_session == Some(true) {
+                draft.history_enabled = false;
+            }
+            let json = profile_json(&draft).map_err(|_| STORAGE_ERROR)?;
             transaction
                 .execute(
                     "INSERT INTO connection_profiles (id, config) VALUES (?1, ?2)",
                     params![draft.id.as_deref(), json],
                 )
+                .and_then(|_| save_privacy(&transaction, &draft))
                 .map_err(|_| STORAGE_ERROR)?;
         }
         transaction.commit().map_err(|_| STORAGE_ERROR)?;
@@ -373,13 +405,16 @@ impl ProfileStore {
         if draft.id.is_none() {
             draft.id = Some(uuid::Uuid::new_v4().to_string());
         }
-        let persisted = serde_json::to_string(&draft)
+        if draft.private_session == Some(true) {
+            draft.history_enabled = false;
+        }
+        let persisted = profile_json(&draft)
             .map_err(|_| STORAGE_ERROR)
             .and_then(|json| {
                 transaction.execute(
                     "INSERT INTO connection_profiles (id, config, credential_ref, ssh_credential_ref) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET config=excluded.config, credential_ref=excluded.credential_ref, ssh_credential_ref=excluded.ssh_credential_ref",
                     params![draft.id.as_deref(), json, credentials.database_ref.as_deref(), credentials.ssh_ref.as_deref()],
-                ).and_then(|_| transaction.commit()).map_err(|_| STORAGE_ERROR)
+                ).and_then(|_|save_privacy(&transaction,&draft)).and_then(|_| transaction.commit()).map_err(|_| STORAGE_ERROR)
             });
         if persisted.is_err() {
             return Err(self.rollback_fresh(&fresh_refs, STORAGE_ERROR.into()));
@@ -892,6 +927,56 @@ mod tests {
                 .unwrap(),
             "legacy-secret"
         );
+    }
+
+    #[test]
+    fn enabling_privacy_preserves_the_legacy_profile_and_saved_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault::default());
+        let store = ProfileStore::open(dir.path(), vault.clone()).unwrap();
+        let mut draft = example();
+        draft.tls_mode = TlsMode::Disable;
+        let old = store.save(draft, replace("test-only")).unwrap().profile;
+        let id = old.draft.id.clone().unwrap();
+        // Recreate the 0.1.5 schema before opening it with the candidate.
+        store
+            .db
+            .execute_batch("DROP TABLE private_profiles")
+            .unwrap();
+        drop(store);
+        let store = ProfileStore::open(dir.path(), vault.clone()).unwrap();
+        let mut changed = store.draft(&id).unwrap();
+        assert_eq!(
+            profile_json(&changed).unwrap(),
+            profile_json(&old.draft).unwrap()
+        );
+        changed.private_session = Some(true);
+        store.save(changed, PasswordChange::Keep).unwrap();
+        drop(store);
+        let reopened = ProfileStore::open(dir.path(), vault).unwrap();
+        let profile = reopened.list().unwrap().pop().unwrap();
+        assert_eq!(profile.draft.private_session, Some(true));
+        assert_eq!(profile.target_key, old.target_key);
+        assert_eq!(profile.draft.tls_mode, TlsMode::Disable);
+        assert!(!profile.draft.history_enabled);
+        let stored = reopened.draft(&id).unwrap();
+        assert_eq!(stored.private_session, Some(true));
+        assert_eq!(
+            reopened
+                .resolve_password(&stored, PasswordChange::Keep)
+                .unwrap(),
+            "test-only"
+        );
+        let json: String = reopened
+            .db
+            .query_row(
+                "SELECT config FROM connection_profiles WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!json.contains("privateSession"));
+        assert!(!json.contains("test-only"));
     }
 
     #[test]

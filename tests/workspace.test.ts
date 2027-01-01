@@ -23,6 +23,29 @@ const make = () =>
   );
 
 describe("SQL workspace", () => {
+  it("excludes private documents, titles and routes even when every tab is private", () => {
+    const ws = new Workspace((doc = "") => EditorState.create({ doc }));
+    const regular = ws.active;
+    ws.setText(regular.id, "SELECT 1");
+    const secret = ws.add("SELECT 'private-text'", "private-title");
+    secret.privateSession = true;
+    ws.setBinding(secret.id, {
+      profileId: "private-profile",
+      database: "private-db",
+      targetKey: "private-route",
+    });
+    const mixed = ws.snapshot();
+    expect(mixed.activeId).toBe(regular.id);
+    expect(mixed.tabs[0].doc).toBe("SELECT 1");
+    expect(JSON.stringify(mixed)).not.toContain("private");
+    ws.close(regular.id);
+    ws.forgetDrafts();
+    const blank = parseWorkspace(JSON.stringify(ws.snapshot()));
+    expect(blank?.tabs[0].doc).toBe("");
+    expect(JSON.stringify(blank)).not.toContain("private");
+    ws.close(secret.id);
+    expect(ws.restoreClosed()).toBeNull();
+  });
   it("restores an ER diagram beside the original SQL draft", () => {
     const create = (doc = "") => EditorState.create({ doc });
     const workspace = new Workspace(create);

@@ -43,6 +43,10 @@ ssh: SshSettings | null,
  */
 historyEnabled: boolean,
 /**
+ * Omit workspace drafts and query history for this connection.
+ */
+privateSession?: boolean | null,
+/**
  * Existing profiles were writable before this switch existed.
  */
 readOnly: boolean,
