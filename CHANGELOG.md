@@ -1,5 +1,13 @@
 # SonicDB release notes
 
+## 0.1.7
+
+- Install the universal macOS app from a disk image or ZIP with a matching SHA-256 file. The app is not notarized by Apple. Device policies may block it.
+- Find the version and copy a public GitHub issue link under Settings → Help and feedback. No diagnostics are sent.
+- Read the [first query guide](https://github.com/mkakim95/sonicdb/blob/main/docs/quick-start.md). MIT and third-party notices are included with the app.
+
+From 0.1.6, save important SQL files and back up local data before using Updates. Signed in-app updates use the same key. Profiles, Keychain service and storage formats are unchanged. macOS may request Keychain access again.
+
 ## 0.1.6
 
 - Open a private SQL tab with the lock next to the new tab button. You can also make tabs private for an entire connection. Private tabs skip automatic draft recovery, Reopen Closed Tab and query history. Save important work explicitly before quitting.
