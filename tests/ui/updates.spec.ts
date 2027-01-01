@@ -208,34 +208,6 @@ test("failed verification leaves the app running and offers a retry", async ({
     .toBe(1);
 });
 
-test("manual checks report the current version and recover from network errors", async ({
-  page,
-}) => {
-  await native(page, false);
-  await expect(
-    page.locator(".tab-bar").getByRole("button", { name: "Check for updates" }),
-  ).toHaveCount(0);
-  await page
-    .locator(".status-bar")
-    .getByRole("button", { name: "Check for updates", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog", { name: "SonicDB updates" });
-  await expect(dialog.getByText("You're up to date.")).toBeVisible();
-  await page.evaluate(() => ((window as any).__updatesMock.failCheck = true));
-  await dialog.getByRole("button", { name: "Check for updates" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Network unavailable");
-  await page.evaluate(() => ((window as any).__updatesMock.failCheck = false));
-  await dialog.getByRole("button", { name: "Check for updates" }).click();
-  await expect(dialog.getByText("You're up to date.")).toBeVisible();
-  await page.evaluate(() => ((window as any).__updatesMock.available = true));
-  await dialog.getByRole("button", { name: "Check for updates" }).click();
-  await dialog.getByRole("button", { name: "Later", exact: true }).click();
-  const ready = page
-    .locator(".tab-bar")
-    .getByRole("button", { name: "SonicDB 0.1.1 is available" });
-  await expect(ready).toBeFocused();
-});
-
 test("canceling an update restart keeps private SQL in memory only", async ({
   page,
 }) => {

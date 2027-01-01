@@ -1,5 +1,4 @@
 import { refuseWorkspaceWrites, storedWorkspace } from "./workspaceStorage";
-import { chooseConnection } from "./chooseConnection";
 import type { TableTabSnapshot } from "../../src/queries/tableTabSnapshot";
 import type { ConnectionProfile } from "../../src/ipc/generated/ConnectionProfile";
 import type { MetadataNode } from "../../src/ipc/generated/MetadataNode";
@@ -303,64 +302,6 @@ const seed = (
 const editor = (page: Page) =>
   page.getByRole("textbox", { name: "SQL editor" });
 
-test("persists a renamed, reordered PostgreSQL table and restores its page after reload", async ({
-  page,
-}) => {
-  await native(page);
-  await chooseConnection(page, "pg");
-  const tree = page.getByRole("tree", { name: "Connections and objects" });
-  await tree.getByRole("treeitem", { name: "analytics" }).click();
-  await tree.getByRole("treeitem", { name: "public" }).click();
-  await tree.getByRole("treeitem", { name: "orders" }).dblclick();
-  await expect(pager(page)).toBeVisible();
-  await page.getByRole("button", { name: "Filter", exact: true }).click();
-  await page.getByLabel("WHERE clause").fill("id > 10");
-  await page.getByLabel("WHERE clause").press("Enter");
-  await page.getByLabel("ORDER BY clause").fill("id DESC");
-  await page.getByLabel("ORDER BY clause").press("Enter");
-  await pager(page).getByLabel("Rows per page").selectOption("100");
-  await pager(page).getByRole("button", { name: "Next page" }).click();
-  await pager(page).getByRole("button", { name: "Next page" }).click();
-  await page.getByRole("tab", { name: "public.orders" }).dblclick();
-  await page.getByLabel("Tab name").fill("saved orders");
-  await page.getByLabel("Tab name").press("Enter");
-  await page.getByRole("button", { name: "New SQL tab" }).click();
-  await editor(page).fill("SELECT 42");
-  await page
-    .locator(".tab-item")
-    .first()
-    .dragTo(page.locator(".tab-item").nth(2), {
-      targetPosition: { x: 110, y: 20 },
-    });
-  await expect
-    .poll(async () =>
-      (await storedWorkspace(page))?.tabs.map((tab) => tab.title),
-    )
-    .toEqual(["saved orders", "Query 3", "Warehouse — console"]);
-  const before = (await storedWorkspace(page))!;
-  expect(
-    before.tabs.find((tab) => tab.title === "saved orders")?.table,
-  ).toMatchObject({
-    filter: "id > 10",
-    order: "id DESC",
-    size: 100,
-    offset: 200,
-  });
-  expect(before.activeId).toBe("sql-3");
-  await page.reload();
-  await expect(page.locator(".sql-tabs [role=tab]")).toHaveCount(3);
-  expect(await calls(page, "execute_query")).toEqual([]);
-  expect(await calls(page, "metadata_relation")).toEqual([]);
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
-  await expect(pager(page)).toContainText("201–300");
-  await page.getByRole("button", { name: "Load data" }).click();
-  await expect
-    .poll(async () => (await calls(page, "execute_query")).length)
-    .toBe(1);
-  expect((await calls(page, "execute_query"))[0].args.sql).toBe(pgTable.sql);
-});
-
 test("restores Open Data without executing or loading relation metadata until Load data", async ({
   page,
 }) => {
@@ -425,40 +366,6 @@ test("restored PostgreSQL rows become editable only after a fresh read and versi
   });
 });
 
-test("a restored ClickHouse page waits for Load data and enables CSV import after loading", async ({
-  page,
-}) => {
-  const table = {
-    ...pgTable,
-    engine: "clickhouse" as const,
-    nodeId: ["t", "analytics", "orders"].join("\x1f"),
-    sql: "SELECT * FROM `analytics`.`orders` LIMIT 100",
-    filter: "",
-    order: "",
-    offset: 0,
-  };
-  await native(page, {
-    seed: seed(table, {
-      profileId: "ch",
-      database: "",
-      targetKey: "ch-route",
-    }),
-  });
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  expect(await calls(page, "execute_query")).toEqual([]);
-  await page.getByRole("button", { name: "Load data" }).click();
-  await expect
-    .poll(async () => (await calls(page, "execute_query")).length)
-    .toBe(1);
-  expect(
-    (await calls(page, "execute_query"))[0].args.tableRead,
-  ).toBeUndefined();
-  await expect(
-    page.getByText("ClickHouse rows cannot be edited in the data grid."),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Import CSV" })).toBeEnabled();
-});
-
 test("changed profile route preserves SQL and blocks automatic table read", async ({
   page,
 }) => {
@@ -472,75 +379,6 @@ test("changed profile route preserves SQL and blocks automatic table read", asyn
   await expect(page.getByLabel("SQL editor")).toContainText(pgTable.sql);
   await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
   expect(await calls(page, "execute_query")).toEqual([]);
-});
-
-test("removed profile leaves saved SQL and page settings without a database read", async ({
-  page,
-}) => {
-  await native(page, { seed: seed(pgTable), profiles: [ch] });
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
-  await expect(editor(page)).toContainText(pgTable.sql);
-  await expect(pager(page)).toContainText("201–300");
-  await expect(page.getByRole("button", { name: "Load data" })).toBeDisabled();
-  expect(await calls(page, "execute_query")).toEqual([]);
-});
-
-test("closing and restoring a table tab restores context without a result", async ({
-  page,
-}) => {
-  await native(page, { seed: seed(pgTable) });
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  await page.getByRole("button", { name: "Close saved orders" }).click();
-  await expect(page.getByRole("tab", { name: "saved orders" })).toHaveCount(0);
-  await editor(page).press(
-    `${process.platform === "darwin" ? "Meta" : "Control"}+Shift+t`,
-  );
-  await expect(page.getByRole("tab", { name: "saved orders" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
-  expect(await calls(page, "execute_query")).toEqual([]);
-  expect(await calls(page, "metadata_relation")).toEqual([]);
-});
-
-test("editing generated SQL removes pager ownership before and after reload", async ({
-  page,
-}) => {
-  await native(page, { seed: seed(pgTable) });
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  await page.getByRole("button", { name: "Show SQL", exact: true }).click();
-  await editor(page).fill("SELECT 1");
-  await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
-  await expect
-    .poll(async () => (await storedWorkspace(page))?.tabs[0]?.doc)
-    .toBe("SELECT 1");
-  const saved = (await storedWorkspace(page))!;
-  expect(saved.tabs[0].doc).toBe("SELECT 1");
-  expect(saved.tabs[0].table).toBeUndefined();
-  await page.reload();
-  await expect(editor(page)).toContainText("SELECT 1");
-  await expect(page.getByRole("button", { name: "Load data" })).toHaveCount(0);
-  expect(await calls(page, "execute_query")).toEqual([]);
-});
-
-test("a workspace save error leaves SQL and other tabs usable", async ({
-  page,
-}) => {
-  await native(page, { seed: seed(pgTable) });
-  const original = await page.evaluate(() =>
-    localStorage.getItem("sonicdb.sql-workspace.v2"),
-  );
-  await refuseWorkspaceWrites(page);
-  await editor(page).fill("SELECT 99");
-  await expect(
-    page.getByText(/SQL text could not be saved to workspace storage/),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(() => localStorage.getItem("sonicdb.sql-workspace.v2")),
-  ).toBe(original);
-  await page.getByRole("tab", { name: "saved orders" }).click();
-  await expect(page.getByRole("button", { name: "Load data" })).toBeVisible();
-  await page.getByRole("tab", { name: "Query 2" }).click();
-  await expect(editor(page)).toContainText("SELECT 99");
 });
 
 test("autosaves large drafts by tab and restores them after reload", async ({

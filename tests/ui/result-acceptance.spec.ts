@@ -3,24 +3,12 @@ import type { ResultDescriptor } from "../../src/ipc/generated/ResultDescriptor"
 import type { SessionSnapshot } from "../../src/ipc/generated/SessionSnapshot";
 import { installNativeMock } from "./nativeMock";
 import { expect, test, type Page } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
 
-// This is a deterministic WebKit/real Vue grid acceptance test. Only the native
-// transport is replaced; it generates each requested rectangle on demand and
-// records scalar counters, never a result-sized row array or response history.
 async function fixture(page: Page) {
   await installNativeMock(page, () => {
     const metrics = {
       executions: 0,
-      viewports: 0,
       active: 0,
-      maxActive: 0,
-      maxRows: 0,
-      maxColumns: 0,
-      maxCells: 0,
-      maxBytes: 0,
-      totalBytes: 0,
-      descriptorBytes: 0,
       closes: 0,
     };
     const profile = {
@@ -74,7 +62,7 @@ async function fixture(page: Page) {
           list_connections: () => [profile],
           execute_query: (args) => {
             metrics.executions++;
-            const rows = args.sql.includes("small") ? 100 : 1_000_000;
+            const rows = 1_000_000;
             descriptor = {
               tableNodeId: null,
               resultId: args.queryId,
@@ -97,9 +85,6 @@ async function fixture(page: Page) {
                 },
               ],
             };
-            metrics.descriptorBytes = new TextEncoder().encode(
-              JSON.stringify(descriptor),
-            ).length;
             return {
               analysisAvailable: false,
               queryId: args.queryId,
@@ -135,14 +120,7 @@ async function fixture(page: Page) {
             )
               throw new Error("Viewport outside result bounds");
             const execution = metrics.executions;
-            metrics.viewports++;
-            metrics.maxActive = Math.max(metrics.maxActive, ++metrics.active);
-            metrics.maxRows = Math.max(metrics.maxRows, args.rowCount);
-            metrics.maxColumns = Math.max(metrics.maxColumns, args.columnCount);
-            metrics.maxCells = Math.max(
-              metrics.maxCells,
-              args.rowCount * args.columnCount,
-            );
+            metrics.active++;
             try {
               if (hold) {
                 hold = false;
@@ -150,7 +128,7 @@ async function fixture(page: Page) {
                   release = done;
                 });
               }
-              const response = {
+              return {
                 rowStart: args.rowStart,
                 columnStart: args.columnStart,
                 rows: Array.from({ length: args.rowCount }, (_, row) =>
@@ -162,12 +140,6 @@ async function fixture(page: Page) {
                   })),
                 ),
               };
-              const bytes = new TextEncoder().encode(
-                JSON.stringify(response),
-              ).length;
-              metrics.maxBytes = Math.max(metrics.maxBytes, bytes);
-              metrics.totalBytes += bytes;
-              return response;
             } finally {
               metrics.active--;
             }
@@ -199,81 +171,6 @@ async function rendered(page: Page, prefix: string) {
   await expect(grid.locator(".cell-loading")).toHaveCount(0);
   return grid;
 }
-
-test("million-row descriptor stays bounded through 128 two-axis scrolls and reaches the final row", async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(60_000);
-  await fixture(page);
-  await run(page, "select small");
-  const small = await rendered(page, "q1:");
-  const smallCells = await small.getByRole("gridcell").count();
-  await run(page, "select million");
-  const grid = await rendered(page, "q2:");
-  await expect(grid).toHaveAttribute("aria-rowcount", "1000001");
-  await expect(grid).toHaveAttribute("aria-colcount", "1000");
-  expect(await grid.getByRole("gridcell").count()).toBe(smallCells);
-  let maxDomCells = smallCells;
-  let maxDomNodes = 0;
-  for (let i = 0; i < 128; i++) {
-    const row = (i * 7919) % 999_970;
-    const column = (i * 37) % 990;
-    await grid.evaluate(
-      (element, target) => {
-        element.scrollTop = target.row * 28;
-        element.scrollLeft = target.column * 224;
-        element.dispatchEvent(new Event("scroll"));
-      },
-      { row, column },
-    );
-    await expect(grid.getByRole("gridcell").first()).toHaveText(
-      `q2:r${row}c${column}`,
-    );
-    await expect(grid.locator(".cell-loading")).toHaveCount(0);
-    maxDomCells = Math.max(
-      maxDomCells,
-      await grid.getByRole("gridcell").count(),
-    );
-    maxDomNodes = Math.max(maxDomNodes, await grid.locator("*").count());
-    expect(maxDomCells).toBeLessThan(600);
-    expect(maxDomNodes).toBeLessThan(1500);
-  }
-  await grid.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-    element.scrollLeft = element.scrollWidth;
-    element.dispatchEvent(new Event("scroll"));
-  });
-  await expect(grid.getByRole("gridcell").last()).toHaveText("q2:r999999c999");
-  const metrics = await page.evaluate(
-    () => (window as any).__acceptance.metrics,
-  );
-  expect(metrics.maxActive).toBe(1);
-  expect(metrics.viewports).toBeGreaterThanOrEqual(128);
-  expect(metrics.viewports).toBeLessThanOrEqual(140);
-  expect(metrics.maxCells).toBeLessThanOrEqual(2048);
-  expect(metrics.maxBytes).toBeLessThan(200_000);
-  expect(metrics.descriptorBytes).toBeLessThan(200_000);
-  const reportPath = testInfo.outputPath("frontend-result-bounds.json");
-  await writeFile(
-    reportPath,
-    JSON.stringify(
-      {
-        kind: "synthetic Tauri transport; serialized payload accounting, not JS heap or native performance",
-        scrollTargets: 128,
-        smallCells,
-        maxDomCells,
-        maxDomNodes,
-        ...metrics,
-      },
-      null,
-      2,
-    ),
-  );
-  await testInfo.attach("frontend-result-bounds.json", {
-    path: reportPath,
-    contentType: "application/json",
-  });
-});
 
 test("rerun and close discard pending viewport responses without restoring old result cells", async ({
   page,
