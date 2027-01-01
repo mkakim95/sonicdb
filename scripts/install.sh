@@ -91,10 +91,6 @@ main() {
     mv "$TARGET" "$STAGING/previous/$APP"
   fi
   mv "$STAGING/new/$APP" "$TARGET"
-  # curl does not quarantine what it downloads; this only covers a copy
-  # that arrived some other way.
-  xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-
   printf 'SonicDB %s installed in %s\n' "$version" "$destination"
   printf 'Open it from Launchpad or with: open "%s"\n' "$TARGET"
 }

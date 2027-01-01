@@ -8,6 +8,8 @@ export const releaseRepository = "mkakim95/sonicdb-releases";
 export const assetNames = [
   "SonicDB-macos-universal.zip",
   "SonicDB-macos-universal.zip.sha256",
+  "SonicDB-macos-universal.dmg",
+  "SonicDB-macos-universal.dmg.sha256",
   "install.sh",
   "SonicDB.app.tar.gz",
   "SonicDB.app.tar.gz.sig",
@@ -78,7 +80,13 @@ export function prepareArtifacts(
       changes,
       `Universal macOS build for Apple Silicon and Intel, from source commit ${commit}.
 
-SonicDB can check for, download and install signed updates from its update button in the top-right corner.
+Open Updates in SonicDB to check for signed updates.
+
+macOS may block this app because it is not notarized by Apple.
+
+[Download the DMG](https://github.com/${releaseRepository}/releases/download/v${version}/SonicDB-macos-universal.dmg)
+
+SHA-256 of SonicDB-macos-universal.dmg: ${hash(join(out, "SonicDB-macos-universal.dmg"))}
 
 Install or update from Terminal:
 

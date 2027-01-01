@@ -37,6 +37,7 @@ export TAURI_SIGNING_PRIVATE_KEY
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
 printf 'Building SonicDB %s for Apple Silicon and Intel...\n' "$VERSION"
+[ -z "${APPLE_SIGNING_IDENTITY:-}" ] || fail "Use the local ad-hoc distribution configuration."
 npx tauri build --bundles app --target universal-apple-darwin
 EXECUTABLE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 ARCHS="$(lipo -archs "$EXECUTABLE")"
@@ -45,11 +46,23 @@ case " $ARCHS " in *" arm64 "*) ;; *) fail "the app lacks arm64." ;; esac
 BUNDLED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 [ "$BUNDLED" = "$VERSION" ] || fail "the bundle version differs from tauri.conf.json."
 
-if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  codesign --force --sign - "$APP"
-fi
+mkdir -p "$APP/Contents/Resources"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+codesign --force --sign - "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 mkdir -p "$OUT"
+(
+  work="$(mktemp -d "$OUT/dmg.XXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  dmg="SonicDB-macos-universal.dmg"
+  mkdir "$work/image"
+  ditto "$APP" "$work/image/SonicDB.app"
+  ln -s /Applications "$work/image/Applications"
+  hdiutil create -quiet -volname SonicDB -srcfolder "$work/image" -format UDZO "$work/$dmg"
+  hdiutil verify "$work/$dmg"
+  mv -f "$work/$dmg" "$OUT/$dmg"
+  (cd "$OUT" && shasum -a 256 "$dmg" > "$dmg.sha256")
+)
 ditto -c -k --keepParent "$APP" "$OUT/$ARCHIVE"
 (cd "$OUT" && shasum -a 256 "$ARCHIVE" >"$ARCHIVE.sha256")
 cp scripts/install.sh "$OUT/install.sh"

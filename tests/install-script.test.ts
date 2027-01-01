@@ -169,3 +169,7 @@ describe.skipIf(process.platform !== "darwin")("install.sh", () => {
     expect(installedVersion(installDir)).toBe("1.0.0");
   });
 });
+
+it("leaves the operating system's quarantine decision intact", () => {
+  expect(readFileSync(script, "utf8")).not.toContain("com.apple.quarantine");
+});

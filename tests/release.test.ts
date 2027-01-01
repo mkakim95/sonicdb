@@ -131,6 +131,26 @@ function runner(root: string, failAt = "") {
 }
 
 describe("local release workflow", () => {
+  it.each([
+    "SonicDB-macos-universal.dmg",
+    "SonicDB-macos-universal.dmg.sha256",
+  ])("checks %s before publishing a resumed build", (name) => {
+    const root = fixture();
+    writeVersions(root, "0.1.1");
+    const out = artifacts(root, "0.1.1");
+    expect(assetNames).toContain(name);
+    const notes = readFileSync(join(out, "release-notes.md"), "utf8");
+    expect(notes).toContain("SonicDB-macos-universal.dmg");
+    expect(notes).toContain("not notarized");
+    writeFileSync(join(out, name), "changed");
+    const { run, calls } = runner(root);
+    expect(() =>
+      runRelease({ root, run, platform: "darwin", env: {}, mode: "publish" }),
+    ).toThrow(/changed/);
+    expect(
+      calls.some((c) => /^git push|^gh release (create|upload|edit)/.test(c)),
+    ).toBe(false);
+  });
   it("updates all five version files without changing dependency versions", () => {
     const root = fixture();
     expect(nextVersion("0.1.9")).toBe("0.1.10");
@@ -168,6 +188,9 @@ describe("local release workflow", () => {
     expect(index("git push")).toBeLessThan(index("gh release create"));
     expect(calls[index("gh release create")]).toContain("--draft");
     expect(calls[index("gh release create")]).toContain("latest.json");
+    expect(calls[index("gh release create")]).toContain(
+      "SonicDB-macos-universal.dmg.sha256",
+    );
     expect(calls.at(-1)).toContain("--draft=false --latest");
   });
 
