@@ -327,6 +327,9 @@ test("validates fields and saves a profile that can be reopened and deleted", as
 }) => {
   await native(page);
   await addDataSource(page);
+  await expect(
+    page.getByRole("textbox", { name: "Name", exact: true }),
+  ).toBeFocused();
   await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.getByText("Host is required")).toBeVisible();
   await page

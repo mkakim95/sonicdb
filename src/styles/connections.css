@@ -228,6 +228,9 @@
   font: inherit;
   font-size: 12px;
 }
+.connection-fields select {
+  height: 33px;
+}
 .connection-fields textarea {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

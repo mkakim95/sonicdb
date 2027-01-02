@@ -21,6 +21,7 @@
   gap: 2px;
 }
 .settings-toggle,
+.diagnostics-toggle,
 .panel-action {
   font-size: 12px;
   color: var(--secondary);
@@ -28,6 +29,7 @@
   border-radius: 3px;
 }
 .settings-toggle:hover,
+.diagnostics-toggle:hover,
 .panel-action:hover {
   color: var(--text);
 }
@@ -36,10 +38,6 @@
   margin: 0 3px;
 }
 .diagnostics-toggle {
-  font-size: 12px;
-  color: var(--accent);
-  padding: 3px 7px;
-  border-radius: 3px;
   margin-right: 8px;
 }
 .diagnostics {

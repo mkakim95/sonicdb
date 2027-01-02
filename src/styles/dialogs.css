@@ -178,6 +178,7 @@
   color: var(--text);
 }
 .settings-row select {
+  height: 27px;
   min-width: 110px;
 }
 .settings-row input[type="number"] {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from "vue";
+import ToolIcon from "./ToolIcon.vue";
 import TreeIcon from "./TreeIcon.vue";
 import { contextPosition, menuOpener, useMenu } from "./useMenu";
 import { connectionPresets } from "../connections/aws";
@@ -130,7 +131,8 @@ defineExpose({ openAt });
         "
         @pointermove="sub = false"
       >
-        <span class="tree-icon menu-glyph" aria-hidden="true">✎</span
+        <span class="tree-icon menu-glyph" aria-hidden="true"
+          ><ToolIcon name="edit" /></span
         ><span class="menu-label">Rename folder</span>
       </button>
       <button
@@ -140,7 +142,9 @@ defineExpose({ openAt });
         @click="remove"
         @pointermove="sub = false"
       >
-        <span class="tree-icon menu-glyph" aria-hidden="true">✕</span>
+        <span class="tree-icon menu-glyph" aria-hidden="true"
+          ><ToolIcon name="trash"
+        /></span>
         <span class="menu-label">Delete folder</span>
       </button>
     </div>

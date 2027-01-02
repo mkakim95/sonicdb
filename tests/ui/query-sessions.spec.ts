@@ -178,6 +178,7 @@ test("executes selection, preserves per-tab binding, cancels and protects erased
   ).toBeVisible();
   await editor.fill("select sleep");
   await page.getByRole("button", { name: "Run query" }).click();
+  await expect(page.getByText(/^Press \S+ to stop\.$/)).toBeVisible();
   await page.getByRole("button", { name: "Cancel query" }).click();
   await expect(page.locator(".output-status")).toContainText("Canceled");
   await editor.fill("");
@@ -402,6 +403,14 @@ async function runOn(
   await page.locator(".cm-content").fill(sql);
   await page.getByRole("button", { name: "Run query" }).click();
 }
+
+test("a first query says how to stop it while it runs", async ({ page }) => {
+  await workbench(page);
+  await runOn(page, "p1", "select hold");
+  const results = page.getByRole("tabpanel", { name: "Results" });
+  await expect(results).toContainText("Running query…");
+  await expect(results).toContainText(/Press \S+ to stop\./);
+});
 
 test("Manual starts a transaction before SQL and Commit or Rollback leaves the grid visible", async ({
   page,

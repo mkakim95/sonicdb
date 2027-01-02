@@ -2,7 +2,12 @@
 import OverflowActions from "./OverflowActions.vue";
 import ToolIcon from "./ToolIcon.vue";
 import { stageFilter, tableView } from "../queries/tableViewState";
-import { keys, shortcutLabel, sqlEntryHint } from "../platform/shortcutLabels";
+import {
+  keys,
+  runningHint,
+  shortcutLabel,
+  sqlEntryHint,
+} from "../platform/shortcutLabels";
 import { writeClipboardText } from "../platform/clipboard";
 import {
   computed,
@@ -744,7 +749,11 @@ const outputStatus = computed(() => {
         role="tabpanel"
         aria-label="Results"
       >
-        <p>Results were cleared. Run the query again.</p>
+        <template v-if="busy">
+          <h2>Running query…</h2>
+          <p>{{ runningHint() }}</p>
+        </template>
+        <p v-else>Results were cleared. Run the query again.</p>
       </div>
       <div
         v-else-if="page && (page.rows < 0 || !outcome) && !hasData"
@@ -938,9 +947,11 @@ const outputStatus = computed(() => {
           {{
             outcome
               ? "See Messages for command details."
-              : latestExecution
-                ? "Run a query to open a new result."
-                : sqlEntryHint()
+              : busy
+                ? runningHint()
+                : latestExecution
+                  ? "Run a query to open a new result."
+                  : sqlEntryHint()
           }}
         </p>
       </div>

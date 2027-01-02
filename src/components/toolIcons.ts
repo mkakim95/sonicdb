@@ -1,0 +1,36 @@
+/** Outline icons on a 24-unit grid, drawn by ToolIcon in the text color. */
+export const toolIconPaths = {
+  key: "M11 10a6 6 0 1 1 4 4l-3 3H9v3H6v2H2v-3ZM17 7h.5",
+  find: "M16 16L21 21M18 10.5A7.5 7.5 0 1 1 3 10.5A7.5 7.5 0 1 1 18 10.5",
+  filter: "M3 5h18L14 13v5l-4 2v-7Z",
+  columns: "M3 4h18v16H3ZM9 4v16M15 4v16",
+  inspector: "M3 4h18v16H3ZM15 4v16",
+  row: "M3 4h18v16H3ZM3 9h18M3 15h18",
+  add: "M4 12h16M12 4v16",
+  upload: "M12 15V3M7 8l5-5 5 5M4 14v6h16v-6",
+  download: "M12 3v12M7 10l5 5 5-5M4 14v6h16v-6",
+  expand: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
+  restore: "M3 9h6V3M15 3v6h6M21 15h-6v6M9 21v-6H3",
+  pin: "M8 3h8l-1 8 4 4H5l4-4zM12 15v6",
+  disconnect: "M12 2v9M6 5a9 9 0 1 0 12 0",
+  sidebar: "M3 4h18v16H3ZM9 4v16",
+  commands: "M4 6l6 6-6 6M12 18h8",
+  table: "M3 4h18v16H3ZM3 10h18M9 4v16",
+  generate: "M13 3 5 13.5h6L10 21l9-10.5h-6Z",
+  ddl: "M8 4H7a2 2 0 0 0-2 2v3.5L3 12l2 2.5V18a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3.5l2 2.5-2 2.5V18a2 2 0 0 1-2 2h-1",
+  diagram: "M3 4h8v6H3ZM13 14h8v6h-8ZM7 10v7h6",
+  copy: "M9 9h11v11H9ZM15 9V4H4v11h5",
+  duplicate: "M9 9h11v11H9ZM15 9V4H4v11h5M14.5 12v5M12 14.5h5",
+  insert: "M3 12h11M10 8l4 4-4 4M20 4v16",
+  favorite:
+    "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8Z",
+  edit: "M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.9ZM14 6.5l3 3",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+  refresh: "M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 3.5v5h-5",
+  monitor: "M3 12h4l3-8 4 16 3-8h4",
+  folder: "M3 5h6l2 2.5h10V19H3Z",
+  color: "M12 3.5s6 6.2 6 10.5a6 6 0 0 1-12 0c0-4.3 6-10.5 6-10.5Z",
+  warning: "M12 4l9 16H3ZM12 10v4.5M12 17.2v.1",
+} as const;
+
+export type ToolIconName = keyof typeof toolIconPaths;

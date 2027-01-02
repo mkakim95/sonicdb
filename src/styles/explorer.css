@@ -191,6 +191,8 @@
   position: relative;
 }
 .explorer-actions {
+  -webkit-user-select: none;
+  user-select: none;
   position: absolute;
   top: 50%;
   right: 4px;

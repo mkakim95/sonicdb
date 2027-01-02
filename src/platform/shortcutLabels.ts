@@ -63,6 +63,9 @@ export function keys(text: string) {
         .replace(/Alt\+/g, "⌥")
     : text.replace(/Mod\+/g, "Ctrl+");
 }
+export function runningHint() {
+  return `Press ${shortcutLabel("cancel").split(" / ")[0]} to stop.`;
+}
 export function sqlEntryHint() {
   const run = shortcutLabel("run").replace("⌘Enter", "⌘↵");
   const commands = shortcutLabel("palette").split(" / ")[0];

@@ -132,6 +132,8 @@ async function openDialog(
   awsFields.resetCa(Boolean(profile?.caCertificatePem));
   await open(profile, engine, folder);
   formVisible.value = formDialog.value?.open ?? false;
+  // Left alone, the dialog focuses its first section heading.
+  formDialog.value?.querySelector<HTMLInputElement>('[name="name"]')?.focus();
 }
 
 defineExpose({

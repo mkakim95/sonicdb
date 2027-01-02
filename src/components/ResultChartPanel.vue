@@ -291,6 +291,7 @@ watch(
   color: var(--secondary);
 }
 .chart-controls select {
+  height: 28px;
   max-width: min(24ch, 42vw);
   padding: 4px 7px;
 }

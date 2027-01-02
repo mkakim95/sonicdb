@@ -62,14 +62,14 @@ function createItems(kinds: MetadataKind[]): TreeMenuItem[] {
       {
         id: `object:create:${known[0]}`,
         label: `Create ${KIND_LABELS[known[0]]?.toLowerCase()} SQL`,
-        glyph: "+",
+        icon: "add",
       },
     ];
   return [
     {
       id: "object:create",
       label: "Create SQL",
-      glyph: "+",
+      icon: "add",
       children: known.map((kind) => ({
         id: `object:create:${kind}`,
         label: KIND_LABELS[kind] ?? kind,
@@ -113,36 +113,37 @@ export function objectMenu(
   parent?: MetadataNode,
   engine: Engine = "postgresql",
 ): TreeMenuItem[] {
-  const copy: TreeMenuItem = { id: "copy", label: "Copy name", glyph: "⎘" };
+  const copy: TreeMenuItem = { id: "copy", label: "Copy name", icon: "copy" };
   const caps = node.capabilities;
   if (node.kind === "group") {
     return caps && !readOnly ? createItems(caps.createKinds) : [];
   }
   if (isDataRelation(node.kind)) {
     const items: TreeMenuItem[] = [
-      { id: "open", label: "Open data", glyph: "▦", hint: "double-click" },
-      { id: "select", label: "SELECT * in console", glyph: "›_" },
+      { id: "open", label: "Open data", icon: "table", hint: "double-click" },
+      { id: "select", label: "SELECT * in console", icon: "commands" },
       {
         id: "generate",
         label: "Generate SQL",
+        icon: "generate",
         children: generationActions(node, readOnly, engine),
       },
-      { id: "ddl", label: "Show DDL", glyph: "{}" },
+      { id: "ddl", label: "Show DDL", icon: "ddl" },
     ];
     if (caps && !readOnly) {
       if (caps.designTable)
         items.push(
-          { id: "design:add-column", label: "Add column…", glyph: "+" },
-          { id: "design:add-index", label: "Add index…", glyph: "+" },
-          { id: "design:modify", label: "Modify table…", glyph: "✎" },
+          { id: "design:add-column", label: "Add column…", icon: "add" },
+          { id: "design:add-index", label: "Add index…", icon: "add" },
+          { id: "design:modify", label: "Modify table…", icon: "edit" },
         );
       if (caps.editSql)
-        items.push({ id: "object:edit", label: "Edit SQL", glyph: "✎" });
+        items.push({ id: "object:edit", label: "Edit SQL", icon: "edit" });
       if (caps.dropSql)
         items.push({
           id: "object:drop",
           label: "Drop SQL",
-          glyph: "✕",
+          icon: "trash",
           danger: true,
         });
       items.push(...createItems(caps.createKinds));
@@ -157,11 +158,11 @@ export function objectMenu(
     parent?.capabilities?.designTable
   )
     return [
-      { id: "design:edit-column", label: "Edit column…", glyph: "✎" },
+      { id: "design:edit-column", label: "Edit column…", icon: "edit" },
       {
         id: "design:drop-column",
         label: "Drop column…",
-        glyph: "✕",
+        icon: "trash",
         danger: true,
       },
       { ...copy, separated: true },
@@ -172,17 +173,17 @@ export function objectMenu(
     items.push({
       id: "ddl",
       label: "Show DDL",
-      glyph: "{}",
+      icon: "ddl",
       hint: "double-click",
     });
   if (!readOnly) {
     if (caps.editSql)
-      items.push({ id: "object:edit", label: "Edit SQL", glyph: "✎" });
+      items.push({ id: "object:edit", label: "Edit SQL", icon: "edit" });
     if (caps.dropSql)
       items.push({
         id: "object:drop",
         label: "Drop SQL",
-        glyph: "✕",
+        icon: "trash",
         danger: true,
       });
   }
@@ -203,14 +204,14 @@ export function containerMenu(
   if (readOnly) return [];
   if (engine === "postgresql" && node.kind === "namespace")
     return [
-      { id: "design:new", label: "New table…", glyph: "+" },
+      { id: "design:new", label: "New table…", icon: "add" },
       ...createItems(["table", "view", "materializedView", "foreignTable"]),
     ];
   if (engine === "redshift" && node.kind === "namespace")
     return createItems(node.capabilities?.createKinds ?? []);
   if (engine === "clickhouse" && node.kind === "database")
     return [
-      { id: "design:new", label: "New table…", glyph: "+" },
+      { id: "design:new", label: "New table…", icon: "add" },
       ...createItems(["table", "view", "materializedView"]),
     ];
   return [];

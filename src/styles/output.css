@@ -49,6 +49,11 @@
     opacity var(--motion-fast) var(--motion-ease),
     transform var(--motion-normal) var(--motion-ease);
 }
+/* The underline marks a tab, so hovering only lights its label. */
+.output-header > [role="tablist"] > [role="tab"]:hover {
+  background: transparent;
+}
+.output-header > [role="tablist"] > [role="tab"]:not(:disabled):hover,
 .output-header > [role="tablist"] > [aria-selected="true"] {
   color: var(--text);
 }
@@ -76,6 +81,7 @@
 }
 .analysis-metrics {
   display: grid;
+  margin-block: 10px;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 8px;
 }
@@ -102,6 +108,9 @@
 }
 .analysis-source {
   font-size: 12px;
+}
+.analysis-source + .secondary-button {
+  margin-top: 10px;
 }
 .analysis-plan {
   margin-top: 14px;

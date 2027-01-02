@@ -147,6 +147,11 @@
   font-size: 12px;
 }
 .pager-size select {
+  height: 22px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
   font-size: 12px;
   padding: 1px 3px;
 }
@@ -566,6 +571,7 @@
 }
 
 .recent-filters {
+  height: 23px;
   max-width: 108px;
   color: var(--text);
   background: var(--panel);

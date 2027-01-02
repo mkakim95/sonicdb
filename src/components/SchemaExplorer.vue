@@ -238,22 +238,28 @@ onBeforeUnmount(() => {
 const notice = ref("");
 const profileOf = (id: string) => props.profiles.find((item) => item.id === id);
 
+const monitorItem: TreeMenuItem = {
+  id: "monitor",
+  label: "Session monitor…",
+  icon: "monitor",
+};
+const refreshItem: TreeMenuItem = {
+  id: "refresh",
+  label: "Refresh",
+  icon: "refresh",
+};
 function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
   const current = colors.value[profile.id];
   return [
-    { id: "console", label: "New query console", glyph: "›_" },
-    ...(desktop && !profile.redshiftDataApi
-      ? [{ id: "monitor", label: "Session monitor…", glyph: "◷" }]
-      : []),
-    ...(desktop && !profile.redshiftDataApi
-      ? [{ id: "refresh", label: "Refresh", glyph: "↻" }]
-      : []),
-    { id: "edit", label: "Edit…", glyph: "✎", separated: true },
-    { id: "duplicate", label: "Duplicate", glyph: "⧉" },
+    { id: "console", label: "New query console", icon: "commands" },
+    ...(desktop && !profile.redshiftDataApi ? [monitorItem] : []),
+    ...(desktop && !profile.redshiftDataApi ? [refreshItem] : []),
+    { id: "edit", label: "Edit…", icon: "edit", separated: true },
+    { id: "duplicate", label: "Duplicate", icon: "duplicate" },
     {
       id: "folder",
       label: "Move to folder",
-      glyph: "▱",
+      icon: "folder",
       children: [
         { id: "folder:", label: "No folder", current: !profile.folder },
         ...[
@@ -273,7 +279,7 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
     {
       id: "color",
       label: "Color",
-      glyph: "●",
+      icon: "color",
       children: [
         { id: "color:", label: "None", current: !current },
         ...CONNECTION_COLORS.map((color) => ({
@@ -289,12 +295,12 @@ function connectionItems(profile: ConnectionProfile): TreeMenuItem[] {
       label: isProduction(profile.id)
         ? "Remove production marker"
         : "Mark as production",
-      glyph: "!",
+      icon: "warning",
     },
     {
       id: "delete",
       label: "Delete…",
-      glyph: "✕",
+      icon: "trash",
       danger: true,
       separated: true,
     },
@@ -312,7 +318,7 @@ function objectItems(
       {
         id: "copy",
         label: "Copy name",
-        glyph: "⎘",
+        icon: "copy",
         separated: create.length > 0 || desktop,
       },
     ];
@@ -335,7 +341,11 @@ function openConnectionMenu(event: MouseEvent | KeyboardEvent, id: string) {
     connectionItems(profile),
   );
 }
-const diagramItem = { id: "diagram", label: "ER Diagram", glyph: "▧" };
+const diagramItem: TreeMenuItem = {
+  id: "diagram",
+  label: "ER Diagram",
+  icon: "diagram",
+};
 function openNodeMenu(
   event: MouseEvent | KeyboardEvent,
   profileId: string,
@@ -347,11 +357,11 @@ function openNodeMenu(
   if (node.kind === "database") {
     menuTarget = { kind: "database", profile, database: node.name, node };
     void treeMenu.value?.openAt(event, `Database ${node.name}`, [
-      { id: "console", label: "New query console", glyph: "›_" },
-      ...(desktop ? [{ id: "refresh", label: "Refresh", glyph: "↻" }] : []),
+      { id: "console", label: "New query console", icon: "commands" },
+      ...(desktop ? [refreshItem] : []),
       ...(desktop && diagramRequest(profile, node) ? [diagramItem] : []),
       ...containerMenu(node, profile.engine, profile.readOnly),
-      { id: "copy", label: "Copy name", glyph: "⎘", separated: true },
+      { id: "copy", label: "Copy name", icon: "copy", separated: true },
     ]);
     return;
   }
@@ -377,17 +387,17 @@ function openNodeMenu(
       {
         id: "insert",
         label: "Insert into editor",
-        glyph: "›_",
+        icon: "insert",
         separated: true,
       },
-      { id: "copy-qualified", label: "Copy qualified name", glyph: "⎘" },
+      { id: "copy-qualified", label: "Copy qualified name", icon: "copy" },
     );
   const entry = entryFor(profile, node);
   if (entry)
     items.push({
       id: "favorite",
       label: library.has(entry) ? "Remove from favorites" : "Add to favorites",
-      glyph: "☆",
+      icon: "favorite",
       separated: true,
     });
   if (!items.length) return;
@@ -945,13 +955,6 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
     <p v-if="!desktop" class="explorer-message">
       Object browsing is available in the desktop app.
     </p>
-    <p
-      v-else-if="profiles.length && targetName"
-      class="explorer-scope"
-      :title="targetName"
-    >
-      Search in {{ targetName }}
-    </p>
     <input
       v-if="desktop && profiles.length"
       ref="searchInput"
@@ -959,7 +962,12 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       class="explorer-search"
       type="search"
       aria-label="Search objects"
-      :title="shortcutLabel('focusSidebarSearch')"
+      :title="
+        shortcutLabel(
+          'focusSidebarSearch',
+          targetName ? `Search ${targetName}` : undefined,
+        )
+      "
       autocapitalize="off"
       autocorrect="off"
       spellcheck="false"
@@ -970,6 +978,14 @@ const opensRows = (node: MetadataNode) => isDataRelation(node.kind);
       :value="term"
       @input="onSearch"
     />
+    <!-- The placeholder names the connection until typing replaces it. -->
+    <p
+      v-if="desktop && term && targetName"
+      class="explorer-scope"
+      :title="targetName"
+    >
+      In {{ targetName }}
+    </p>
     <p v-if="term.trim().length === 1" class="explorer-message" role="status">
       Type at least {{ MIN_SEARCH_CHARS }} characters to search.
     </p>

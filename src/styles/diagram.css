@@ -103,6 +103,10 @@
   background: var(--editor);
 }
 
+.diagram-toolbar select {
+  height: 29px;
+}
+
 .diagram-toolbar button,
 .diagram-toolbar select,
 .diagram-details header button {
@@ -214,6 +218,10 @@
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.diagram-details > .secondary-button {
+  margin: 10px 12px 4px;
 }
 
 .diagram-links,

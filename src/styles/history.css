@@ -58,6 +58,9 @@
   font: inherit;
   font-size: 12px;
 }
+.history-controls :is(input, select) {
+  height: 35px;
+}
 .history-confirm {
   display: flex;
   flex-wrap: wrap;

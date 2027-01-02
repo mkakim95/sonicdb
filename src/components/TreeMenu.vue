@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
+import ToolIcon from "./ToolIcon.vue";
+import type { ToolIconName } from "./toolIcons";
 import { contextPosition, menuOpener, useMenu } from "./useMenu";
 
 /** A shared context menu for row actions, with one nested level for optional choices. */
@@ -8,9 +10,9 @@ export interface TreeMenuItem {
   label: string;
   /** A shortcut or a note, drawn at the item's end. */
   hint?: string;
-  /** A swatch drawn in place of a glyph. */
+  /** A swatch drawn in place of an icon. */
   swatch?: string;
-  glyph?: string;
+  icon?: ToolIconName;
   /** Drawn apart, in the danger colour, after a separator. */
   danger?: boolean;
   /** A separator is drawn above this item. */
@@ -121,9 +123,9 @@ defineExpose({ openAt, close: () => closeMenu(false) });
           @mouseenter="showChildren(item, $event)"
           @keydown.right.prevent="showChildren(item, $event, true)"
         >
-          <span class="tree-icon menu-glyph" aria-hidden="true">{{
-            item.glyph ?? ""
-          }}</span>
+          <span class="tree-icon menu-glyph" aria-hidden="true"
+            ><ToolIcon v-if="item.icon" :name="item.icon"
+          /></span>
           <span class="menu-label">{{ item.label }}</span>
           <span class="menu-arrow" aria-hidden="true">›</span>
         </button>
@@ -135,9 +137,9 @@ defineExpose({ openAt, close: () => closeMenu(false) });
           @click="choose(item)"
           @mouseenter="sub = false"
         >
-          <span class="tree-icon menu-glyph" aria-hidden="true">{{
-            item.glyph ?? ""
-          }}</span>
+          <span class="tree-icon menu-glyph" aria-hidden="true"
+            ><ToolIcon v-if="item.icon" :name="item.icon"
+          /></span>
           <span class="menu-label">{{ item.label }}</span>
           <span v-if="item.hint" class="menu-hint" aria-hidden="true">{{
             item.hint

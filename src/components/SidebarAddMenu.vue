@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import ToolIcon from "./ToolIcon.vue";
 import TreeIcon from "./TreeIcon.vue";
 import { useMenu } from "./useMenu";
 import { connectionPresets } from "../connections/aws";
@@ -124,7 +125,8 @@ function transfer(action: "import" | "export") {
         @pointermove="sub = false"
         @click="transfer('import')"
       >
-        <span class="tree-icon menu-glyph" aria-hidden="true">↓</span
+        <span class="tree-icon menu-glyph" aria-hidden="true"
+          ><ToolIcon name="download" /></span
         ><span class="menu-label">Import connection profiles…</span>
       </button>
       <button
@@ -134,7 +136,8 @@ function transfer(action: "import" | "export") {
         @pointermove="sub = false"
         @click="transfer('export')"
       >
-        <span class="tree-icon menu-glyph" aria-hidden="true">↑</span
+        <span class="tree-icon menu-glyph" aria-hidden="true"
+          ><ToolIcon name="upload" /></span
         ><span class="menu-label">Export connection profiles…</span>
       </button>
     </div>

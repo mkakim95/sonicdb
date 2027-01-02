@@ -190,6 +190,11 @@ select,
 textarea {
   font: inherit;
 }
+/* WebKit ignores padding and min-height on a native select. Only an explicit
+   height lines it up with the inputs beside it. */
+select {
+  height: 30px;
+}
 input:is([type="checkbox"], [type="radio"]) {
   accent-color: var(--accent);
 }
@@ -357,6 +362,9 @@ button:disabled {
   background: var(--editor);
   box-shadow: var(--menu-shadow);
   overscroll-behavior: contain;
+  /* A right-click in WebKit selects text, which would reach the open menu. */
+  -webkit-user-select: none;
+  user-select: none;
   animation: ui-fade-in var(--motion-fast) var(--motion-ease);
 }
 .menu {
@@ -391,6 +399,10 @@ button:disabled {
   letter-spacing: normal;
   text-align: left;
   color: var(--text);
+}
+.menu-glyph > .tool-icon {
+  width: 14px;
+  height: 14px;
 }
 .menu-item[aria-expanded="true"] {
   background: var(--accent-soft);
