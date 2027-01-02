@@ -91,7 +91,7 @@
   left: 0;
   right: 0;
   top: 0;
-  background: var(--accent);
+  background: var(--tab-stripe);
 }
 .tab-item[draggable="true"] {
   cursor: grab;
@@ -216,8 +216,8 @@
   flex-shrink: 0;
 }
 .run-group > :is(.run-button, .run-options-button, .stop-button) {
-  background: var(--accent);
-  color: var(--editor);
+  background: var(--run);
+  color: var(--on-run);
   font-size: 12px;
   font-weight: 650;
 }
@@ -234,20 +234,27 @@
 }
 .run-group:has(> :is(.run-button, .run-options-button):not(:disabled):hover)
   > :is(.run-button, .run-options-button) {
-  background: color-mix(in srgb, var(--accent) 82%, var(--text));
+  background: color-mix(in srgb, var(--run) 82%, var(--text));
 }
 .run-group > :is(.run-button, .run-options-button, .stop-button):disabled {
   opacity: 0.55;
 }
-.run-group > :is(.run-button, .run-options-button, .stop-button):focus-visible {
-  outline-color: var(--editor);
+.run-group > :is(.run-button, .run-options-button):focus-visible {
+  outline-color: var(--on-run);
+}
+.run-group > :is(.run-button, .run-options-button):disabled {
+  background: var(--run-disabled);
+}
+.run-group > .stop-button:focus-visible {
+  outline-color: var(--on-stop);
 }
 .run-group > .stop-button {
-  background: var(--danger);
+  background: var(--stop);
+  color: var(--on-stop);
   border-radius: 5px;
 }
 .run-group > .stop-button:not(:disabled):hover {
-  background: color-mix(in srgb, var(--danger) 82%, var(--text));
+  background: color-mix(in srgb, var(--stop) 82%, var(--text));
 }
 .run-group .menu {
   min-width: 290px;

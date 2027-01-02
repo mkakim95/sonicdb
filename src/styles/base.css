@@ -1,3 +1,5 @@
+/* The default palettes come from the app icon: cobalt surfaces, sky-blue
+   controls and the gold buckle. Red stays with danger and production. */
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text);
@@ -19,37 +21,46 @@
   --connection-violet: #b585e6;
   --match-background: #edba60;
   --match-text: #2c200e;
-  --surface: #161b1d;
-  --editor: #1b2224;
-  --panel: #141a1c;
-  --border: #2a3335;
-  --text: #d8e3dd;
-  --secondary: #afbeb6;
-  --muted: #a5b5ab;
-  --accent: #78caaa;
-  --accent-soft: #233f34;
-  --active-line: #202a2a;
-  --selection: #30473f;
-  --editor-active-line: #33464370;
-  --editor-selection: #273d59;
-  --syntax-keyword: #c9a4ed;
-  --syntax-string: #8dcfa5;
-  --syntax-number: #e2b085;
-  --shadow: 0 18px 64px #0007;
-  --danger: #e08a8a;
+  --surface: #0f1533;
+  --editor: #131a3c;
+  --panel: #0c112b;
+  --border: #28325f;
+  --text: #e4e9f8;
+  --secondary: #b6c0de;
+  --muted: #a7b2d5;
+  --accent: #56b6ff;
+  --accent-soft: #1c3274;
+  /* Gold is reserved for Run, so the one action that matters stands out. */
+  --run: #f9bb00;
+  --on-run: #0f0d4e;
+  /* Faded gold turns olive on navy, so a Run that waits is blue instead. */
+  --run-disabled: #8fa3e8;
+  --stop: #d20117;
+  --on-stop: #fff;
+  --tab-stripe: linear-gradient(90deg, #06c6fc, #3d7bff);
+  --connected: var(--connection-green);
+  --active-line: #1a2450;
+  --selection: #203c85;
+  --editor-active-line: #2c3d8255;
+  --editor-selection: #213b84;
+  --syntax-keyword: #c8abff;
+  --syntax-string: #86dcae;
+  --syntax-number: #ffc845;
+  --shadow: 0 18px 64px #02041499;
+  --danger: #ff7583;
   /* Borders of the fields a user types into or chooses from. */
-  --control-border: #708277;
-  --menu-shadow: 0 8px 24px #0005;
-  --backdrop: #07171491;
-  --backdrop-soft: #0d191977;
-  --danger-strong: #a13f3f;
-  --danger-strong-hover: #883535;
+  --control-border: #6f7eb8;
+  --menu-shadow: 0 8px 24px #02041480;
+  --backdrop: #050820a6;
+  --backdrop-soft: #05082080;
+  --danger-strong: #d20117;
+  --danger-strong-hover: #ab0013;
   --on-danger: #fff;
-  --danger-border: #b45151;
-  --error-text: #eea2a2;
-  --error-mark: #d16b6b;
-  --cell-changed: color-mix(in srgb, #2a4a7a 33%, var(--editor));
-  --row-new: #274c3955;
+  --danger-border: #e0394a;
+  --error-text: #ff9ba5;
+  --error-mark: #ff5566;
+  --cell-changed: color-mix(in srgb, #f9bb00 18%, var(--editor));
+  --row-new: #1f7a5255;
   --motion-fast: 100ms;
   --motion-normal: 150ms;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
@@ -74,35 +85,37 @@
   --connection-green: #177347;
   --connection-blue: #286a9e;
   --connection-violet: #7539af;
-  --surface: #f6f8f7;
+  --surface: #f4f7ff;
   --editor: #ffffff;
-  --panel: #eceff0;
-  --border: #d3dad7;
-  --text: #1d2a26;
-  --secondary: #4c5d56;
-  --muted: #4e5f56;
-  --accent: #146b50;
-  --accent-soft: #d7ece3;
-  --active-line: #e6ecea;
-  --selection: #c5e3d6;
-  --editor-active-line: #e9f0ed80;
-  --editor-selection: #cfe0f6;
+  --panel: #e8eefc;
+  --border: #ccd6ef;
+  --text: #131b40;
+  --secondary: #465079;
+  --muted: #4c5782;
+  --accent: #0a43d6;
+  --accent-soft: #dae5ff;
+  --run-disabled: var(--run);
+  --tab-stripe: linear-gradient(90deg, #06b0f5, #0a43d6);
+  --active-line: #e5ecfd;
+  --selection: #c5d7ff;
+  --editor-active-line: #e7eefe80;
+  --editor-selection: #cadbff;
   --syntax-keyword: #6f35a3;
   --syntax-string: #1a6a3c;
   --syntax-number: #8a4f0e;
-  --shadow: 0 18px 64px #1d2a2633;
-  --danger: #b3261e;
-  --control-border: #798780;
-  --menu-shadow: 0 8px 24px #1d2a2626;
-  --backdrop: #1d2a2659;
-  --backdrop-soft: #1d2a2633;
-  --danger-strong: #b3261e;
-  --danger-strong-hover: #8f1f19;
+  --shadow: 0 18px 64px #131b4033;
+  --danger: #b80015;
+  --control-border: #7280ab;
+  --menu-shadow: 0 8px 24px #131b4026;
+  --backdrop: #131b4059;
+  --backdrop-soft: #131b4033;
+  --danger-strong: #d20117;
+  --danger-strong-hover: #a80012;
   --on-danger: #fff;
-  --danger-border: #c4453d;
-  --error-text: #b3261e;
-  --error-mark: #c0392b;
-  --cell-changed: color-mix(in srgb, #3e7bd6 20%, var(--editor));
+  --danger-border: #d20117;
+  --error-text: #b80015;
+  --error-mark: #d20117;
+  --cell-changed: color-mix(in srgb, #f9bb00 24%, var(--editor));
   --row-new: #2f9e6a2b;
 }
 /* Warm dark palette: deep explorer, quiet chrome and warm editor canvas. */
@@ -121,6 +134,13 @@
   --muted: #bfb0a4;
   --accent: #e3ad79;
   --accent-soft: #3c2d23;
+  --run: var(--accent);
+  --on-run: var(--editor);
+  --run-disabled: var(--run);
+  --stop: var(--danger);
+  --on-stop: var(--editor);
+  --tab-stripe: var(--accent);
+  --connected: var(--accent);
   --active-line: #302a26;
   --selection: #514032;
   --editor-active-line: #4a382a55;
@@ -245,7 +265,7 @@ button:disabled {
 /* Color repeats what the label beside it already says; it never states
    anything on its own. */
 .status-dot[data-state="connected"] {
-  background: var(--accent);
+  background: var(--connected);
   opacity: 1;
 }
 .status-dot[data-state="busy"] {
