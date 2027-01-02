@@ -240,3 +240,23 @@ test("independent console follows confirmed ClickHouse USE and refuses an unknow
   await menu.click();
   await expect(action).toHaveCount(0);
 });
+
+test("an uppercase prefix offers the common keyword before rarer words", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await editor(page).click();
+  const first = hints(page).getByRole("option").first();
+  await page.keyboard.type("SEL");
+  await expect(
+    hints(page).getByRole("option", { name: "self", exact: true }),
+  ).toBeVisible();
+  await expect(first).toHaveText("select");
+  await first.click();
+  await expect(editor(page)).toHaveText("select");
+  await page.keyboard.type(" 1 FR");
+  await expect(
+    hints(page).getByRole("option", { name: "free", exact: true }),
+  ).toBeVisible();
+  await expect(first).toHaveText("from");
+});

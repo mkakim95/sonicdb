@@ -13,7 +13,7 @@ import {
   sqlLanguage,
   sqlLanguageFor,
 } from "../src/editor/config";
-import { dialectFor } from "../src/editor/sqlDialects";
+import { dialectFor, localCompletionSource } from "../src/editor/sqlDialects";
 import type { Engine } from "../src/connections/types";
 import type {
   CompletionConfig,
@@ -353,3 +353,55 @@ it("offers Redshift storage clauses, SUPER types and JSON functions", async () =
   expect(result.find("super")?.option.type).toBe("type");
   expect(result.find("json_parse")?.option.type).toBe("function");
 });
+
+describe.each(["postgresql", "redshift", "clickhouse"] as const)(
+  "local word ranking in %s",
+  (engine) => {
+    const state = EditorState.create({
+      doc: "s",
+      extensions: [sqlLanguageFor(engine, null)],
+    });
+    const result = localCompletionSource(engine)(
+      new CompletionContext(state, 1, true),
+    ) as CompletionResult;
+    /**
+     * The first word CodeMirror lists for a typed prefix. It sorts by boost,
+     * takes the length off a word matched in another case, and breaks a tie
+     * by label.
+     */
+    const first = (typed: string) => {
+      const folded = typed !== typed.toLowerCase();
+      const score = ({ label, boost = 0 }: Completion) =>
+        boost - (folded ? label.length : 0);
+      return result.options
+        .filter(({ label }) => label.startsWith(typed.toLowerCase()))
+        .sort((a, b) => score(b) - score(a) || a.label.localeCompare(b.label))
+        .at(0)?.label;
+    };
+
+    it.each([
+      ["sel", "select"],
+      ["ins", "insert"],
+      ["upd", "update"],
+      ["del", "delete"],
+      ["fr", "from"],
+      ["wh", "where"],
+      ["jo", "join"],
+      ["gr", "group"],
+      ["ord", "order"],
+      ["ha", "having"],
+      ["li", "limit"],
+      ["val", "values"],
+    ])("offers %s as %s in either case", (typed, keyword) => {
+      expect(first(typed)).toBe(keyword);
+      expect(first(typed.toUpperCase())).toBe(keyword);
+    });
+
+    it("stays behind schema objects and ahead of their aliased forms", () => {
+      for (const { label, boost = 0 } of result.options) {
+        expect(boost, label).toBeLessThanOrEqual(-1);
+        expect(boost, label).toBeGreaterThan(-5);
+      }
+    });
+  },
+);

@@ -84,6 +84,24 @@ export function dialectFor(engine: Engine): SQLDialect {
 
 const rank: Record<string, number> = { function: 3, type: 2, keyword: 1 };
 
+/** The words that open the statements and clauses people write most. */
+const clauseWords = new Set(
+  (
+    "select insert update delete create alter drop truncate explain " +
+    "with from where join left right inner full cross on using " +
+    "group order by having limit offset union values set into as and"
+  ).split(" "),
+);
+
+/**
+ * Local words stay behind schema objects, which carry no boost or a positive
+ * one, and ahead of the aliased relations at -5. Within that range, clause
+ * words lead by 3.5: CodeMirror takes a label's length off its score when the
+ * typed case differs, so `SEL` would otherwise offer `self` before `select`.
+ */
+const CLAUSE_BOOST = -1;
+const WORD_BOOST = -4.5;
+
 /**
  * Every word one engine completes locally, each once: a name that is both a
  * keyword and a function — `count`, `coalesce` — is offered as a function.
@@ -105,7 +123,11 @@ function localWords(engine: Engine): Completion[] {
     const key = word.label;
     const known = byName.get(key);
     if (!known || (rank[word.type ?? ""] ?? 0) > (rank[known.type ?? ""] ?? 0))
-      byName.set(key, { label: word.label, type: word.type, boost: -1 });
+      byName.set(key, {
+        label: word.label,
+        type: word.type,
+        boost: clauseWords.has(key) ? CLAUSE_BOOST : WORD_BOOST,
+      });
   }
   return [...byName.values()];
 }
