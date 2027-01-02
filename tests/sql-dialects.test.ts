@@ -392,6 +392,9 @@ describe.each(["postgresql", "redshift", "clickhouse"] as const)(
       ["ha", "having"],
       ["li", "limit"],
       ["val", "values"],
+      ["offs", "offset"],
+      ["trun", "truncate"],
+      ["expl", "explain"],
     ])("offers %s as %s in either case", (typed, keyword) => {
       expect(first(typed)).toBe(keyword);
       expect(first(typed.toUpperCase())).toBe(keyword);

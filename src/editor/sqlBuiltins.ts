@@ -52,7 +52,7 @@ const CLICKHOUSE: SqlBuiltins = {
     ...words(`
       prewhere final sample settings format qualify global asof ilike
       ttl engine optimize attach detach system show use rename exchange
-      describe explain materialized
+      describe explain materialized offset truncate
     `),
     "array join",
     "left array join",
@@ -99,8 +99,9 @@ const CLICKHOUSE: SqlBuiltins = {
 const REDSHIFT: SqlBuiltins = {
   keywords: words(`
     analyze backup cancel compupdate copy credentials diststyle distkey encode
-    external iam_role interleaved materialized noschema optimization qualify
-    sortkey statupdate super unload vacuum workgroup
+    explain external iam_role interleaved materialized noschema offset
+    optimization qualify sortkey statupdate super truncate unload vacuum
+    workgroup
   `).concat([
     "with no schema binding",
     "create external schema",
