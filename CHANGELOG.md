@@ -1,5 +1,14 @@
 # SonicDB release notes
 
+## 0.1.8
+
+- Autocomplete offers common SQL keywords first: `sel` starts with SELECT and `fr` with FROM. Tables and columns keep their place in the list.
+- Complete and highlight more keywords in Amazon Redshift and ClickHouse, including OFFSET, TRUNCATE, OVER and PARTITION. Redshift also gains EXPLAIN, ILIKE and MERGE, and ClickHouse gains RANGE, WINDOW and INDEX.
+- The Dark and Light themes now match the blue SonicDB icon. Gold marks Run, and red marks Stop, danger and production. Umber keeps its own palette.
+- Context menus use drawn icons, dropdowns line up with the fields beside them, and a running query shows how to stop it.
+
+Profiles, Keychain service and storage formats are unchanged from 0.1.7. Save important SQL files before updating. macOS may request Keychain access again.
+
 ## 0.1.7
 
 - Install the universal macOS app from a disk image or ZIP with a matching SHA-256 file. The app is not notarized by Apple. Device policies may block it.
