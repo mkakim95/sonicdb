@@ -408,3 +408,36 @@ describe.each(["postgresql", "redshift", "clickhouse"] as const)(
     });
   },
 );
+
+describe("window and catalog words", () => {
+  const offered = (engine: Engine) => {
+    const state = EditorState.create({
+      doc: "s",
+      extensions: [sqlLanguageFor(engine, null)],
+    });
+    const result = localCompletionSource(engine)(
+      new CompletionContext(state, 1, true),
+    ) as CompletionResult;
+    return result.options.map(({ label }) => label);
+  };
+  const shared = [
+    ..."over partition rows unbounded preceding following nulls".split(" "),
+    "database",
+  ];
+
+  it("completes them in Redshift without the syntax it lacks", () => {
+    const words = offered("redshift");
+    expect(words).toEqual(
+      expect.arrayContaining([...shared, "ilike", "merge", "show", "use"]),
+    );
+    // Its frames are ROWS only, and it has no WINDOW clause and no indexes.
+    for (const word of ["range", "window", "index"])
+      expect(words).not.toContain(word);
+  });
+
+  it("completes them in ClickHouse with RANGE, WINDOW and INDEX", () => {
+    expect(offered("clickhouse")).toEqual(
+      expect.arrayContaining([...shared, "range", "window", "index"]),
+    );
+  });
+});
